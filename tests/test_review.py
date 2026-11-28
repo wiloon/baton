@@ -869,7 +869,7 @@ def review_agent_pr_with(loop, monkeypatch, reviewer):
 
 
 @pytest.mark.parametrize("code, shot", [("changes", "pass"), ("pass", "changes")])
-@pytest.mark.parametrize("reviewer", ["cursor", "agy"])
+@pytest.mark.parametrize("reviewer", ["agy"])
 def test_a_code_review_without_image_support_is_still_followed_by_the_screenshot_review(
         loop, monkeypatch, reviewer, code, shot):
     review_agent_pr_with(loop, monkeypatch, reviewer)
@@ -898,15 +898,15 @@ def test_a_pr_with_no_checks_gets_no_screenshot_review_whoever_reviewed_the_code
 
 
 @pytest.mark.parametrize("code", ["pass", "changes"])
-def test_a_cursor_review_with_no_screenshot_model_left_posts_then_hands_off_once(loop, monkeypatch, code):
+def test_an_imageless_review_with_no_screenshot_model_left_posts_then_hands_off_once(loop, monkeypatch, code):
     seen = _watch(monkeypatch)
-    review_agent_pr_with(loop, monkeypatch, "cursor")
-    write_codex(loop, "gpt-6.1-terra", "claude")   # Terra, the screenshot route's model, wrote it too
+    review_agent_pr_with(loop, monkeypatch, "agy")
+    write_codex(loop, "gpt-6.1-terra", "claude", "cursor")   # nobody left: Terra and an unknown Cursor model too
     loop.reviews = [code]
     assert screen_run(loop) == 0
-    assert [(a["vendor"], a["role"]) for a in loop.agents] == [("cursor", "review")]
+    assert [(a["vendor"], a["role"]) for a in loop.agents] == [("agy", "review")]
     [posted] = [c for c in loop.comments() if c.startswith("<!-- baton-")]
-    assert posted.startswith("<!-- baton-review round=1 by=" "cursor -->")
+    assert posted.startswith("<!-- baton-review round=1 by=" "agy -->")
     assert not loop.fixes and not loop.merged and not loop.checkpoint()
     _one_handoff(loop, seen, "screenshot_reviewer_unavailable")
 
@@ -1052,7 +1052,7 @@ def test_a_screenshot_review_cannot_reuse_the_model_that_wrote_the_code(loop):
 
 def test_unknown_codex_writer_provenance_cannot_fall_back_to_codex_for_screenshots(loop):
     vendors.record_author(loop.env["STATE"], PR, "codex")
-    loop.after["review"] = lambda: rest(loop, "claude", 60)
+    loop.after["review"] = lambda: (rest(loop, "claude", 60), rest(loop, "cursor", 86400))
     loop.reviews, loop.screens = ["pass"], ["pass"]
     with pytest.raises(Deferred, match="claude: cooldown"):
         screen_run(loop)
@@ -1065,7 +1065,7 @@ def test_unknown_codex_writer_provenance_cannot_fall_back_to_codex_for_screensho
 def test_the_model_dispatch_reports_decides_whether_the_screenshot_comment_is_posted(loop, monkeypatch, reported, posts):
     seen = _watch(monkeypatch)
     write_codex(loop, "gpt-6.2-astra")
-    loop.after["review"] = lambda: rest(loop, "claude", 86400)   # only the Codex fallback is left
+    loop.after["review"] = lambda: (rest(loop, "claude", 86400), rest(loop, "cursor", 86400))   # only the Codex fallback is left
     loop.reviews, loop.screens = ["pass"], ["pass"]
     loop.reported_model = reported   # a capacity fallback may land on the model that wrote the code
     assert screen_run(loop) == 0
@@ -1092,7 +1092,7 @@ def test_a_denied_screenshot_reviewer_role_hands_off_once_with_its_reason(loop, 
 
 def test_a_short_block_on_the_other_vendor_defers_the_screenshot_fallback_and_resumes_after_it(loop):
     write_codex(loop, "gpt-6.2-astra")
-    loop.after["review"] = lambda: rest(loop, "claude", 60)
+    loop.after["review"] = lambda: (rest(loop, "claude", 60), rest(loop, "cursor", 86400))
     loop.reviews, loop.screens = ["changes", "pass"], ["pass"]
     loop.gh.set(body=CHECKS_BODY)
     with pytest.raises(Deferred, match="waiting for claude"):
@@ -3028,7 +3028,7 @@ def test_adapters_declare_review_capabilities():
     expected = {
         "claude": ("review-prompt.md", "artifact", "diff_size", "write", False),
         "codex": ("codex-review-prompt.md", "artifact", "direct", "final_message", False),
-        "cursor": ("cursor-review-prompt.md", "reply", "none", "", True),
+        "cursor": ("cursor-review-prompt.md", "reply", "none", "final_message", True),
         "agy": ("agy-review-prompt.md", "reply", "none", "", True),
         "stub": ("stub-review-prompt.md", "reply", "none", "", True),
     }
@@ -3377,7 +3377,9 @@ def pin_cursor_review(text):
 @pytest.mark.parametrize("writer, edit, requested, mode, labelled", [
     ("composer-9", pin_cursor_review, "grok-4.7-high", "same-vendor-different-model", "grok-4.7-high"),
     ("unknown", pin_cursor_review, "grok-4.7-high", "same-model-fresh-context", "grok-4.7-high"),
-    ("composer-9", None, "auto", "same-model-fresh-context", "unknown"),
+    # The pinned screenshot route is another configured model the code review may take (ADR 0004).
+    ("composer-9", None, "grok-4.7-high", "same-vendor-different-model", "grok-4.7-high"),
+    ("unknown", None, "auto", "same-model-fresh-context", "unknown"),
 ])
 def test_cursor_reviews_its_own_pr_when_nobody_else_can(loop, monkeypatch, writer, edit, requested, mode, labelled):
     from baton import cursor_cli

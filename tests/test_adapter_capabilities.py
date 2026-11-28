@@ -285,7 +285,7 @@ def test_claude_cursor_codex_configure_unchanged(stub_runner):
     model, minutes, suffix, options = dispatch.configure("claude", "review", env)
     assert (model, suffix) == ("opus", "") and "budget" in options and "subagent_model" in options
     model, minutes, suffix, options = dispatch.configure("cursor", "dev", env)
-    assert (model, suffix, options) == ("auto", "", {})
+    assert (model, suffix, options) == ("auto", "", {"shots_dir": "", "context_file": ""})
     model, minutes, suffix, options = dispatch.configure("codex", "review", env)
     assert suffix == "-codex" and "effort" in options and "add_dirs" in options
 
