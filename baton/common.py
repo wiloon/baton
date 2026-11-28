@@ -53,7 +53,8 @@ class Request:
     subagent_model: str = ""
     repo: str = ""          # the agent's clone of the repository, for guard.sh
     add_dirs: list[str] = field(default_factory=list)   # Codex dev/fix: shared caches
-    shots_dir: str = ""     # Codex dev: screenshots outside the worktree
+    shots_dir: str = ""     # screenshots outside the worktree: Codex dev writes, Cursor screenshot review reads
+    context_file: str = ""  # Cursor screenshot review: the context file its prompt names
     context_dir: str = ""   # Claude: the runner's ctx directory, where prompts point at context files (#53)
     scratch: str = ""       # Claude: the repository's scratch directory, for guard.sh
     skills_dir: str = ""    # Codex: the Matt skills as plain files

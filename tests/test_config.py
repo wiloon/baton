@@ -338,3 +338,19 @@ def test_the_advisor_backends_default_to_claude_then_deepseek(tmp_path):
 def test_invalid_advisor_backends_are_refused(tmp_path, line, message):
     with pytest.raises(config.ConfigError, match=message):
         config.load(advisor_with(tmp_path, line), home=tmp_path)
+
+
+def test_the_shipped_config_lets_cursor_review_screenshots_on_a_pinned_model():
+    c = config.load(ROOT / 'config.example.toml', home=Path('/nonexistent'))
+    assert c.allows('cursor', 'screenshot_reviewer')
+    assert c.models.route('screenshot_review', 'cursor') == config.ModelRoute('grok-4.7-high')
+
+
+@pytest.mark.parametrize('alias, identifier', [('cursor_auto', None), ('cursor_other', 'auto'),
+                                               ('cursor_shout', 'AuTo')])
+def test_an_auto_cursor_screenshot_route_is_rejected(tmp_path, alias, identifier):
+    text = TEXT.replace('cursor = { model = "cursor_review" }', f'cursor = {{ model = "{alias}" }}')
+    if identifier:
+        text = text.replace('cursor_auto = "auto"', f'cursor_auto = "auto"\n{alias} = "{identifier}"')
+    with pytest.raises(config.ConfigError, match='models.routes.screenshot_review.cursor.model.*auto'):
+        config.load(write(tmp_path, text))

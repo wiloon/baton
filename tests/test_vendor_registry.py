@@ -67,11 +67,11 @@ def test_moved_keys_raise_config_error_naming_replacement(tmp_path, section, sni
 
 def test_unsupported_role_grant_raises(tmp_path):
     text = three_vendor_text().replace(
-        'roles = ["dev", "fixer", "reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
         'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
+        'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective", "scan"]\nquota = "extra"',
         1,
     )
-    with pytest.raises(config.ConfigError, match="screenshot_reviewer"):
+    with pytest.raises(config.ConfigError, match="scan"):
         config.load(write(tmp_path, text), home=tmp_path)
 
 

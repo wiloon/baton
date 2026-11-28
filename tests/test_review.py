@@ -869,7 +869,7 @@ def review_agent_pr_with(loop, monkeypatch, reviewer):
 
 
 @pytest.mark.parametrize("code, shot", [("changes", "pass"), ("pass", "changes")])
-@pytest.mark.parametrize("reviewer", ["cursor", "agy"])
+@pytest.mark.parametrize("reviewer", ["agy"])
 def test_a_code_review_without_image_support_is_still_followed_by_the_screenshot_review(
         loop, monkeypatch, reviewer, code, shot):
     review_agent_pr_with(loop, monkeypatch, reviewer)
@@ -898,15 +898,15 @@ def test_a_pr_with_no_checks_gets_no_screenshot_review_whoever_reviewed_the_code
 
 
 @pytest.mark.parametrize("code", ["pass", "changes"])
-def test_a_cursor_review_with_no_screenshot_model_left_posts_then_hands_off_once(loop, monkeypatch, code):
+def test_an_imageless_review_with_no_screenshot_model_left_posts_then_hands_off_once(loop, monkeypatch, code):
     seen = _watch(monkeypatch)
-    review_agent_pr_with(loop, monkeypatch, "cursor")
-    write_codex(loop, "gpt-6.1-terra", "claude")   # Terra, the screenshot route's model, wrote it too
+    review_agent_pr_with(loop, monkeypatch, "agy")
+    write_codex(loop, "gpt-6.1-terra", "claude", "cursor")   # nobody left: Terra and an unknown Cursor model too
     loop.reviews = [code]
     assert screen_run(loop) == 0
-    assert [(a["vendor"], a["role"]) for a in loop.agents] == [("cursor", "review")]
+    assert [(a["vendor"], a["role"]) for a in loop.agents] == [("agy", "review")]
     [posted] = [c for c in loop.comments() if c.startswith("<!-- baton-")]
-    assert posted.startswith("<!-- baton-review round=1 by=" "cursor -->")
+    assert posted.startswith("<!-- baton-review round=1 by=" "agy -->")
     assert not loop.fixes and not loop.merged and not loop.checkpoint()
     _one_handoff(loop, seen, "screenshot_reviewer_unavailable")
 
@@ -1052,7 +1052,7 @@ def test_a_screenshot_review_cannot_reuse_the_model_that_wrote_the_code(loop):
 
 def test_unknown_codex_writer_provenance_cannot_fall_back_to_codex_for_screenshots(loop):
     vendors.record_author(loop.env["STATE"], PR, "codex")
-    loop.after["review"] = lambda: rest(loop, "claude", 60)
+    loop.after["review"] = lambda: (rest(loop, "claude", 60), rest(loop, "cursor", 86400))
     loop.reviews, loop.screens = ["pass"], ["pass"]
     with pytest.raises(Deferred, match="claude: cooldown"):
         screen_run(loop)
@@ -1065,7 +1065,7 @@ def test_unknown_codex_writer_provenance_cannot_fall_back_to_codex_for_screensho
 def test_the_model_dispatch_reports_decides_whether_the_screenshot_comment_is_posted(loop, monkeypatch, reported, posts):
     seen = _watch(monkeypatch)
     write_codex(loop, "gpt-6.2-astra")
-    loop.after["review"] = lambda: rest(loop, "claude", 86400)   # only the Codex fallback is left
+    loop.after["review"] = lambda: (rest(loop, "claude", 86400), rest(loop, "cursor", 86400))   # only the Codex fallback is left
     loop.reviews, loop.screens = ["pass"], ["pass"]
     loop.reported_model = reported   # a capacity fallback may land on the model that wrote the code
     assert screen_run(loop) == 0
@@ -1092,7 +1092,7 @@ def test_a_denied_screenshot_reviewer_role_hands_off_once_with_its_reason(loop, 
 
 def test_a_short_block_on_the_other_vendor_defers_the_screenshot_fallback_and_resumes_after_it(loop):
     write_codex(loop, "gpt-6.2-astra")
-    loop.after["review"] = lambda: rest(loop, "claude", 60)
+    loop.after["review"] = lambda: (rest(loop, "claude", 60), rest(loop, "cursor", 86400))
     loop.reviews, loop.screens = ["changes", "pass"], ["pass"]
     loop.gh.set(body=CHECKS_BODY)
     with pytest.raises(Deferred, match="waiting for claude"):
@@ -3028,7 +3028,7 @@ def test_adapters_declare_review_capabilities():
     expected = {
         "claude": ("review-prompt.md", "artifact", "diff_size", "write", False),
         "codex": ("codex-review-prompt.md", "artifact", "direct", "final_message", False),
-        "cursor": ("cursor-review-prompt.md", "reply", "none", "", True),
+        "cursor": ("cursor-review-prompt.md", "reply", "none", "final_message", True),
         "agy": ("agy-review-prompt.md", "reply", "none", "", True),
         "stub": ("stub-review-prompt.md", "reply", "none", "", True),
     }
@@ -3377,7 +3377,9 @@ def pin_cursor_review(text):
 @pytest.mark.parametrize("writer, edit, requested, mode, labelled", [
     ("composer-9", pin_cursor_review, "grok-4.7-high", "same-vendor-different-model", "grok-4.7-high"),
     ("unknown", pin_cursor_review, "grok-4.7-high", "same-model-fresh-context", "grok-4.7-high"),
-    ("composer-9", None, "auto", "same-model-fresh-context", "unknown"),
+    # The pinned screenshot route is another configured model the code review may take (ADR 0004).
+    ("composer-9", None, "grok-4.7-high", "same-vendor-different-model", "grok-4.7-high"),
+    ("unknown", None, "auto", "same-model-fresh-context", "unknown"),
 ])
 def test_cursor_reviews_its_own_pr_when_nobody_else_can(loop, monkeypatch, writer, edit, requested, mode, labelled):
     from baton import cursor_cli
@@ -3387,3 +3389,83 @@ def test_cursor_reviews_its_own_pr_when_nobody_else_can(loop, monkeypatch, write
     assert dispatched(calls[0]) == requested
     assert review_modes(loop) == [f"Review mode: {mode} (cursor/{labelled})."]
     assert not loop.labelled("ready-for-human")
+
+
+# --- Cursor as screenshot reviewer (#383) ---------------------------------------------------
+
+@pytest.mark.parametrize("writer, models, down, expected", [
+    ("claude", (), ("claude", "codex"), "cursor"),
+    ("cursor", ("unknown",), (), "not cursor"),
+    ("cursor", ("unknown",), ("claude", "codex"), "deferred"),
+    ("cursor", ("composer-9",), ("claude", "codex"), "cursor"),
+])
+def test_cursor_joins_the_screenshot_pool_by_the_existing_rules(loop, writer, models, down, expected):
+    wrote(loop, writer, *models)
+    for vendor in down:
+        Path(loop.env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
+    sess = session.resolve(loop.env)
+
+    def choose():
+        return review.pick.choose(sess, "screenshot_reviewer", "", "review", ["claude", "codex", "cursor"],
+                                  pr=str(PR), issue="297")
+
+    if expected == "deferred":
+        with pytest.raises(Deferred):
+            choose()
+    elif expected == "not cursor":
+        assert choose() in ("claude", "codex")
+    else:
+        assert choose() == expected
+
+
+@pytest.mark.parametrize("body, reply", [
+    ("## Must fix\nnone\n" + "x" * 61000 + "\n## Screenshots\n- a.png — ok", None),
+    ("", "REVIEW: pass"),
+    ("", "REVIEW: pass\n"),
+    ("", "\nREVIEW: pass"),
+], ids=["long", "empty", "trailing-newline", "leading-newline"])
+def test_a_cursor_screenshot_review_posts_its_final_message(loop, monkeypatch, body, reply):
+    from baton import cursor_cli, dispatch, scratch
+
+    calls = []
+
+    def cli(args, log, minutes, child, cwd=None):
+        calls.append(args)
+        text = reply or f"{body}\nREVIEW: pass"
+        log.write_text(json.dumps({"type": "assistant", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n"
+            + json.dumps({"type": "result", "subtype": "success", "result": text}) + "\n")
+        return 0
+
+    monkeypatch.setattr(cursor_cli, "run_cli", cli)
+    monkeypatch.setattr(dispatch.agents, "preflight", lambda *_: "")
+    agent = review.dispatch.dispatch
+
+    def dispatch_at_cli_boundary(vendor, role, *args, **kwargs):
+        return (dispatch_run if role == "screenshot_review" else agent)(vendor, role, *args, **kwargs)
+
+    monkeypatch.setattr(review.dispatch, "dispatch", dispatch_at_cli_boundary)
+    handoffs = []
+    monkeypatch.setattr(review.Review, "failed",
+                        lambda self, reason, outcome, *a, **k: handoffs.append((reason, outcome)) or outcome)
+    loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
+    Path(loop.env["STATE"], f"pr-{PR}-authors").write_text("claude\n")
+    loop.after["review"] = lambda: [rest(loop, vendor, 86400) for vendor in ("claude", "codex")]
+    shots = shoot(loop, "01-a.png")
+    loop.reviews = ["pass"]
+    screen_run(loop)
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--model") + 1] == "grok-4.7-high"
+    prompt = calls[0][-1]
+    assert str(shots / "01-a.png") in prompt and "(your file-read tool on each path)" in prompt
+    assert "Include the full review in your final message" in prompt
+    written = scratch.path(session.resolve(loop.env).dirs, "screenshot-review", PR, 1)
+    if body:
+        assert written.read_text() == body + "\n"
+        [comment] = screenshot_comments(loop)
+        header, posted = comment.split("\n", 1)
+        assert "by=" "cursor" in header and posted == body
+        assert not handoffs
+    else:
+        assert not screenshot_comments(loop)
+        assert ("screenshot_run_failed", "RESULT: failed no screenshot review artifact") in handoffs

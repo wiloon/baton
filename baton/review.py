@@ -1059,7 +1059,8 @@ class Review:
             WORKTREE=str(wt), ROUND=str(round), MAX_ROUNDS=str(self.max_rounds), CONTEXT_FILE=str(context),
             OPEN_DESIGN=open_design,
             MANUAL_CHECKS=cut(check_verdicts.numbered(checks), limit), SHOTS_STEP=self.shots_step(notify.shots(pr, self.ctx), vendor), DELIVERY=delivery),
-            f"pr-{pr}-screenshot-review-{round}", str(self.self_dir / "review-settings.json"), str(review_file), self.env)
+            f"pr-{pr}-screenshot-review-{round}", str(self.self_dir / "review-settings.json"), str(review_file),
+            self.env.with_runtime(shots_dir=str(Path(self.ctx, f"pr-{pr}-shots")), context_file=str(context)))
         outcome, model = out["outcome"], out["model"] or ""
         if not vendors.screenshot_allowed(self.state, pr, vendor, model, self.fixed_by):
             return self.failed("screenshot_independence_denied",
