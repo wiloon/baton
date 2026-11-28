@@ -2,9 +2,11 @@
 access at all: it edits and commits in its worktree; the runner pushes, opens the PR
 and comments for it. A read-only run that changed anything is reset here, before a
 quota deferral could leave the change behind."""
+import contextlib
 import json
 import os
 import subprocess
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -24,15 +26,16 @@ ANALYST_ENV_KEEP = ()
 ANALYST_ENV_STRIP = ()
 ANALYST_ENV_SET = {}
 SUPPORTED_ROLES = frozenset({
-    "dev", "fixer", "reviewer", "spec_reviewer", "retrospective",
+    "dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective",
 })
 QUOTA_SOURCE = "api"
 QUOTA_WINDOWS = frozenset({"seven_day"})
 QUOTA_ERROR = (r"usage limit (reached|exceeded)|(monthly|weekly|daily) (usage |request )?limit "
                r"(reached|exceeded)|(insufficient|exhausted) quota")
-IMAGES = False
+IMAGES = True
 SCAN = False
 ROUTE_FIELDS = frozenset({"model"})
+PINNED_ROUTES = frozenset({"screenshot_review"})  # config rejects the model `auto` on these
 EMPTY_MODEL_OK = False
 RECORDS_AUTHOR_MODEL = True
 SAME_VENDOR_REVIEW = True
@@ -56,8 +59,8 @@ READONLY_RESET = True
 REVIEW_TEMPLATE = "cursor-review-prompt.md"
 REVIEW_DELIVERY = "reply"
 REVIEW_SKILL_POLICY = "none"
-SCREENSHOT_DELIVERY = ""
-SCREENSHOT_TOOL = ""
+SCREENSHOT_DELIVERY = "final_message"
+SCREENSHOT_TOOL = "your file-read tool on each path"
 CONTINUITY_PIN = True
 FIX_SCOPE_POLICY = "must_fix_nits_optional"
 FIVE_MINUTE_CACHE_ROLES = ()
@@ -73,10 +76,12 @@ SPEC_UNMARKED_REVIEWER = False
 
 
 def configure(role, route, settings, env):
-    return route.model, settings.max_minutes, LOG_SUFFIX, {}
+    paths = {"shots_dir": env.runtime.shots_dir, "context_file": env.runtime.context_file}
+    return route.model, settings.max_minutes, LOG_SUFFIX, paths
 
 
 def attach_dispatch_inputs(options, settings="", output=""):
+    options["output"] = output
     return options
 
 
@@ -227,13 +232,49 @@ def usage(result):
         return ""
 
 
+def _permission_files(config_dir, project, allow, deny, env):
+    """A private CURSOR_CONFIG_DIR at `config_dir` and a project config in `project`, both
+    carrying the same permissions."""
+    permissions = {"allow": allow, "deny": deny}
+    config_dir.mkdir(mode=0o700)
+    (config_dir / "cli-config.json").write_text(json.dumps(dict(
+        version=1, editor={"vimMode": False}, permissions=permissions)))
+    (config_dir / "mcp.json").write_text('{"mcpServers":{}}')
+    auth = Path(os.environ.get("CURSOR_CONFIG_DIR") or Path.home() / ".config/cursor") / "auth.json"
+    if auth.is_file():
+        (config_dir / "auth.json").symlink_to(auth)
+    env["CURSOR_CONFIG_DIR"] = str(config_dir)
+    # Project permissions are an additional layer even on older config resolvers.
+    (project / ".cursor").mkdir(mode=0o700, parents=True)
+    (project / ".cursor" / "cli.json").write_text(json.dumps({"permissions": permissions}))
+
+
+@contextlib.contextmanager
+def _invocation(req, env):
+    """(command, working directory) of one run. A screenshot review is read-only by its
+    invocation (ADR 0005): ask mode, deny by default, and an empty project of its own, so
+    nothing is written into the PR worktree and its .cursor/ files are not project config."""
+    tail = ["--trust", "--model", req.model, "--output-format", "stream-json", req.prompt]
+    if req.role != "screenshot_review":
+        yield ["cursor-agent", "-p", "--force", *tail], req.cwd
+        return
+    # An empty path would turn into Read(/**), so it is left out.
+    allow = [f"Read({path}/**)" for path in (req.cwd, req.shots_dir) if path]
+    allow += [f"Read({req.context_file})"] if req.context_file else []
+    # No Read deny: deny entries win over allow entries.
+    deny = ["Shell(*)", "Write(**)", "Write(/**)", "WebFetch(*)", "Mcp(*:*)"]
+    with tempfile.TemporaryDirectory(prefix="baton-cursor-") as root:
+        project = Path(root, "project")
+        _permission_files(Path(root, "config"), project, allow, deny, env)
+        yield ["cursor-agent", "-p", "--mode", "ask", *tail], project
+
+
 def run(req):
     head = git(req.cwd, "rev-parse", "HEAD") if req.readonly else None
     env = child_env(GH_TOKEN="no-github-for-cursor", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
                     GIT_TERMINAL_PROMPT="0")
-    rc = run_cli(["cursor-agent", "-p", "--force", "--trust", "--model", req.model,
-                  "--output-format", "stream-json", req.prompt],
-                 req.log, req.minutes, env, cwd=req.cwd)
+    with _invocation(req, env) as (command, cwd):
+        rc = run_cli(command, req.log, req.minutes, env, cwd=cwd)
     text = read(req.log)
     result = last_result(text)
     reply = final_message(text)
@@ -248,6 +289,10 @@ def run(req):
     if head and changed(req.cwd, head):
         restore(req.cwd, head)
         outcome = f"RESULT: failed Cursor changed files in a read-only {req.role}"
+    if req.role == "screenshot_review" and req.output and outcome.startswith("REVIEW:"):
+        # The runner posts this file: the whole review, without its verdict line.
+        Path(req.output).write_text("".join(f"{line}\n" for line in reply.split("\n")
+                                            if not line.startswith("REVIEW: ")))
     # cursor-agent names no model, so the request does (ADR 0004 exception).
     model = req.model if req.model and req.model.lower() != "auto" else "unknown"
     return Run(rc, outcome, reply, used, summary, model=model)
@@ -272,20 +317,8 @@ def analyst_effort(model, default):
 
 def analyst_command(settings, analyst, workspace, env):
     # Cursor's existing subscription supplies Grok. Never use Auto or --force.
-    directory = workspace / "cursor-config"
-    directory.mkdir(mode=0o700)
     denied = ["Shell(*)", "Read(**)", "Read(/**)", "Write(**)", "Write(/**)", "WebFetch(*)", "Mcp(*:*)"]
-    (directory / "cli-config.json").write_text(json.dumps(dict(
-        version=1, editor={"vimMode": False}, permissions={"allow": [], "deny": denied})))
-    (directory / "mcp.json").write_text('{"mcpServers":{}}')
-    auth = Path(os.environ.get("CURSOR_CONFIG_DIR") or Path.home() / ".config/cursor") / "auth.json"
-    if auth.is_file():
-        (directory / "auth.json").symlink_to(auth)
-    env["CURSOR_CONFIG_DIR"] = str(directory)
-    # Project permissions are an additional deny layer even on older config resolvers.
-    project = workspace / ".cursor"
-    project.mkdir(mode=0o700)
-    (project / "cli.json").write_text(json.dumps({"permissions": {"allow": [], "deny": denied}}))
+    _permission_files(workspace / "cursor-config", workspace, [], denied, env)
     return ["cursor-agent", "-p", "--mode", "ask", "--trust", "--model", analyst.model,
             "--output-format", "stream-json"]
 

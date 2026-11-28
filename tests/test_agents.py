@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from baton import agents, claude_cli, config, prompts, scratch, session
+from baton import agents, claude_cli, config, cursor_cli, prompts, scratch, session
 from baton.common import Request
 from conftest import FULL as FULL_CONFIG
 
@@ -556,3 +556,58 @@ def test_codex_fix_can_write_the_screenshots_dir(env):
     env.plan(stream=CODEX_STREAM, last="RESULT: fixed")
     env.run("codex", "fix", prompt="fix it", shots_dir="/shots")
     assert "/shots" in env.args()
+
+
+@pytest.mark.parametrize("reply, written", [
+    ("## Must fix\nnone\n" + "x" * 70000 + "\n## Screenshots\n- a.png — ok\nREVIEW: changes",
+     "## Must fix\nnone\n" + "x" * 70000 + "\n## Screenshots\n- a.png — ok\n"),
+    ("REVIEW: pass", ""),
+], ids=["long", "empty"])
+def test_cursor_screenshot_run_is_read_only_by_its_invocation(env, monkeypatch, reply, written):
+    """#383: ask mode, deny by default, no --force, and nothing runner-made in the worktree."""
+    shots, context = env.root / "ctx" / "pr-1-shots", env.root / "ctx" / "pr-1-context.md"
+    out = env.root / "shots-review.md"
+    seen = {}
+
+    def cli(args, log, minutes, child, cwd=None):
+        config_dir, project = Path(child["CURSOR_CONFIG_DIR"]), Path(cwd)
+        seen.update(args=args, config_dir=config_dir, project=project, dirty=env.dirty(),
+                    cli_config=json.loads((config_dir / "cli-config.json").read_text()),
+                    mcp=json.loads((config_dir / "mcp.json").read_text()),
+                    project_config=json.loads((project / ".cursor" / "cli.json").read_text()),
+                    project_files=sorted(str(p.relative_to(project)) for p in project.rglob("*")))
+        log.write_text(cursor_stream(reply))
+        return 0
+
+    monkeypatch.setattr(cursor_cli, "run_cli", cli)
+    r = env.run("cursor", "screenshot_review", model="grok-4.7-high", shots_dir=str(shots),
+                context_file=str(context), output=str(out))
+    assert r.outcome == reply.split("\n")[-1]
+    assert seen["args"] == ["cursor-agent", "-p", "--mode", "ask", "--trust", "--model", "grok-4.7-high",
+                            "--output-format", "stream-json", "do it"]
+    permissions = {"allow": [f"Read({env.worktree}/**)", f"Read({shots}/**)", f"Read({context})"],
+                   "deny": ["Shell(*)", "Write(**)", "Write(/**)", "WebFetch(*)", "Mcp(*:*)"]}
+    assert seen["cli_config"]["permissions"] == seen["project_config"]["permissions"] == permissions
+    assert seen["mcp"] == {"mcpServers": {}}
+    assert seen["project_files"] == [".cursor", ".cursor/cli.json"]
+    config_dir, project = seen["config_dir"], seen["project"]
+    assert config_dir != project and config_dir.parent == project.parent
+    for outside in (env.worktree, env.root / "ctx"):
+        assert not project.is_relative_to(outside) and not config_dir.is_relative_to(outside)
+    assert seen["dirty"] == env.dirty() == ""
+    assert not project.parent.exists()
+    assert out.read_text() == written
+
+
+def test_a_cursor_screenshot_run_that_changed_the_worktree_writes_no_review(env, monkeypatch):
+    out, head = env.root / "shots-review.md", env.head()
+
+    def cli(args, log, minutes, child, cwd=None):
+        (env.worktree / "stray.txt").write_text("written by a read-only run")
+        log.write_text(cursor_stream("findings\nREVIEW: pass"))
+        return 0
+
+    monkeypatch.setattr(cursor_cli, "run_cli", cli)
+    r = env.run("cursor", "screenshot_review", model="grok-4.7-high", output=str(out))
+    assert r.outcome == "RESULT: failed Cursor changed files in a read-only screenshot_review"
+    assert not out.exists() and env.dirty() == "" and env.head() == head

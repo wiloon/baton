@@ -3387,3 +3387,79 @@ def test_cursor_reviews_its_own_pr_when_nobody_else_can(loop, monkeypatch, write
     assert dispatched(calls[0]) == requested
     assert review_modes(loop) == [f"Review mode: {mode} (cursor/{labelled})."]
     assert not loop.labelled("ready-for-human")
+
+
+# --- Cursor as screenshot reviewer (#383) ---------------------------------------------------
+
+@pytest.mark.parametrize("writer, models, down, expected", [
+    ("claude", (), ("claude", "codex"), "cursor"),
+    ("cursor", ("unknown",), (), "not cursor"),
+    ("cursor", ("unknown",), ("claude", "codex"), "deferred"),
+    ("cursor", ("composer-9",), ("claude", "codex"), "cursor"),
+])
+def test_cursor_joins_the_screenshot_pool_by_the_existing_rules(loop, writer, models, down, expected):
+    wrote(loop, writer, *models)
+    for vendor in down:
+        Path(loop.env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
+    sess = session.resolve(loop.env)
+
+    def choose():
+        return review.pick.choose(sess, "screenshot_reviewer", "", "review", ["claude", "codex", "cursor"],
+                                  pr=str(PR), issue="297")
+
+    if expected == "deferred":
+        with pytest.raises(Deferred):
+            choose()
+    elif expected == "not cursor":
+        assert choose() in ("claude", "codex")
+    else:
+        assert choose() == expected
+
+
+@pytest.mark.parametrize("body", ["## Must fix\nnone\n" + "x" * 61000 + "\n## Screenshots\n- a.png — ok", ""],
+                         ids=["long", "empty"])
+def test_a_cursor_screenshot_review_posts_its_final_message(loop, monkeypatch, body):
+    from baton import cursor_cli, dispatch, scratch
+
+    calls = []
+
+    def cli(args, log, minutes, child, cwd=None):
+        calls.append(args)
+        reply = f"{body}\nREVIEW: pass" if body else "REVIEW: pass"
+        log.write_text(json.dumps({"type": "assistant", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": reply}]}}) + "\n"
+            + json.dumps({"type": "result", "subtype": "success", "result": reply}) + "\n")
+        return 0
+
+    monkeypatch.setattr(cursor_cli, "run_cli", cli)
+    monkeypatch.setattr(dispatch.agents, "preflight", lambda *_: "")
+    agent = review.dispatch.dispatch
+
+    def dispatch_at_cli_boundary(vendor, role, *args, **kwargs):
+        return (dispatch_run if role == "screenshot_review" else agent)(vendor, role, *args, **kwargs)
+
+    monkeypatch.setattr(review.dispatch, "dispatch", dispatch_at_cli_boundary)
+    handoffs = []
+    monkeypatch.setattr(review.Review, "failed",
+                        lambda self, reason, outcome, *a, **k: handoffs.append((reason, outcome)) or outcome)
+    loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
+    Path(loop.env["STATE"], f"pr-{PR}-authors").write_text("claude\n")
+    loop.after["review"] = lambda: [rest(loop, vendor, 86400) for vendor in ("claude", "codex")]
+    shots = shoot(loop, "01-a.png")
+    loop.reviews = ["pass"]
+    screen_run(loop)
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--model") + 1] == "grok-4.7-high"
+    prompt = calls[0][-1]
+    assert str(shots / "01-a.png") in prompt and "(your file-read tool on each path)" in prompt
+    assert "Include the full review in your final message" in prompt
+    written = scratch.path(session.resolve(loop.env).dirs, "screenshot-review", PR, 1)
+    if body:
+        assert written.read_text() == body + "\n"
+        [comment] = screenshot_comments(loop)
+        header, posted = comment.split("\n", 1)
+        assert "by=" "cursor" in header and posted == body
+        assert not handoffs
+    else:
+        assert not screenshot_comments(loop)
+        assert ("screenshot_run_failed", "RESULT: failed no screenshot review artifact") in handoffs
