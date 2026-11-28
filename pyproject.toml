@@ -8,7 +8,7 @@ requires-python = ">=3.15"
 dependencies = []
 
 [dependency-groups]
-dev = ["pytest>=9"]
+dev = ["pytest>=9", "pytest-xdist>=3"]
 
 [tool.uv]
 package = false
@@ -16,3 +16,5 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# In parallel by default; a run that needs one process (--pdb) passes -n 0.
+addopts = "-n auto"

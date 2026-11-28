@@ -261,12 +261,13 @@ def test_evidence_changed_during_analysis_is_not_committed_as_current(host):
     assert len(host.calls())==2
 
 
-@pytest.mark.parametrize('plan,expected', [({'reply':'not json'},'malformed'),
-    ({'reply':json.dumps({'summary':'x','hypotheses':[{'evidence_refs':['invented']} ]})},'malformed'),
-    ({'sleep':2},'timeout'), ({'flood':200000},'output_limit'), ({'rc':1},'vendor_failure')])
-def test_analyst_failure_preserves_evidence_and_usage(host, plan, expected):
+@pytest.mark.parametrize('plan,limits,expected', [({'reply':'not json'},{},'malformed'),
+    ({'reply':json.dumps({'summary':'x','hypotheses':[{'evidence_refs':['invented']} ]})},{},'malformed'),
+    ({'sleep':2},{'timeout_seconds':1},'timeout'), ({'flood':200000},{},'output_limit'),
+    ({'rc':1},{},'vendor_failure')])
+def test_analyst_failure_preserves_evidence_and_usage(host, plan, limits, expected):
     pipe=seed(host.state)
-    host.config=replace(host.config, retrospectives=replace(host.config.retrospectives, timeout_seconds=1))
+    host.config=replace(host.config, retrospectives=replace(host.config.retrospectives, **limits))
     host.plan(**plan)
     result=host.run()[0]
     assert result['state']=='failed' and result['reason']==expected
