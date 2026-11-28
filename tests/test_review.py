@@ -3418,19 +3418,23 @@ def test_cursor_joins_the_screenshot_pool_by_the_existing_rules(loop, writer, mo
         assert choose() == expected
 
 
-@pytest.mark.parametrize("body", ["## Must fix\nnone\n" + "x" * 61000 + "\n## Screenshots\n- a.png — ok", ""],
-                         ids=["long", "empty"])
-def test_a_cursor_screenshot_review_posts_its_final_message(loop, monkeypatch, body):
+@pytest.mark.parametrize("body, reply", [
+    ("## Must fix\nnone\n" + "x" * 61000 + "\n## Screenshots\n- a.png — ok", None),
+    ("", "REVIEW: pass"),
+    ("", "REVIEW: pass\n"),
+    ("", "\nREVIEW: pass"),
+], ids=["long", "empty", "trailing-newline", "leading-newline"])
+def test_a_cursor_screenshot_review_posts_its_final_message(loop, monkeypatch, body, reply):
     from baton import cursor_cli, dispatch, scratch
 
     calls = []
 
     def cli(args, log, minutes, child, cwd=None):
         calls.append(args)
-        reply = f"{body}\nREVIEW: pass" if body else "REVIEW: pass"
+        text = reply or f"{body}\nREVIEW: pass"
         log.write_text(json.dumps({"type": "assistant", "message": {
-            "role": "assistant", "content": [{"type": "text", "text": reply}]}}) + "\n"
-            + json.dumps({"type": "result", "subtype": "success", "result": reply}) + "\n")
+            "role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n"
+            + json.dumps({"type": "result", "subtype": "success", "result": text}) + "\n")
         return 0
 
     monkeypatch.setattr(cursor_cli, "run_cli", cli)

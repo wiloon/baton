@@ -561,8 +561,10 @@ def test_codex_fix_can_write_the_screenshots_dir(env):
 @pytest.mark.parametrize("reply, written", [
     ("## Must fix\nnone\n" + "x" * 70000 + "\n## Screenshots\n- a.png — ok\nREVIEW: changes",
      "## Must fix\nnone\n" + "x" * 70000 + "\n## Screenshots\n- a.png — ok\n"),
-    ("REVIEW: pass", ""),
-], ids=["long", "empty"])
+    ("REVIEW: pass", None),
+    ("REVIEW: pass\n", None),
+    ("\nREVIEW: pass", None),
+], ids=["long", "empty", "trailing-newline", "leading-newline"])
 def test_cursor_screenshot_run_is_read_only_by_its_invocation(env, monkeypatch, reply, written):
     """#383: ask mode, deny by default, no --force, and nothing runner-made in the worktree."""
     shots, context = env.root / "ctx" / "pr-1-shots", env.root / "ctx" / "pr-1-context.md"
@@ -582,7 +584,7 @@ def test_cursor_screenshot_run_is_read_only_by_its_invocation(env, monkeypatch, 
     monkeypatch.setattr(cursor_cli, "run_cli", cli)
     r = env.run("cursor", "screenshot_review", model="grok-4.7-high", shots_dir=str(shots),
                 context_file=str(context), output=str(out))
-    assert r.outcome == reply.split("\n")[-1]
+    assert r.outcome == reply.strip().split("\n")[-1]
     assert seen["args"] == ["cursor-agent", "-p", "--mode", "ask", "--trust", "--model", "grok-4.7-high",
                             "--output-format", "stream-json", "do it"]
     permissions = {"allow": [f"Read({env.worktree}/**)", f"Read({shots}/**)", f"Read({context})"],
@@ -596,7 +598,7 @@ def test_cursor_screenshot_run_is_read_only_by_its_invocation(env, monkeypatch, 
         assert not project.is_relative_to(outside) and not config_dir.is_relative_to(outside)
     assert seen["dirty"] == env.dirty() == ""
     assert not project.parent.exists()
-    assert out.read_text() == written
+    assert (out.read_text() if out.exists() else None) == written
 
 
 def test_a_cursor_screenshot_run_that_changed_the_worktree_writes_no_review(env, monkeypatch):

@@ -291,8 +291,11 @@ def run(req):
         outcome = f"RESULT: failed Cursor changed files in a read-only {req.role}"
     if req.role == "screenshot_review" and req.output and outcome.startswith("REVIEW:"):
         # The runner posts this file: the whole review, without its verdict line.
-        Path(req.output).write_text("".join(f"{line}\n" for line in reply.split("\n")
-                                            if not line.startswith("REVIEW: ")))
+        body = "\n".join(line for line in reply.split("\n") if not line.startswith("REVIEW: ")).strip("\n")
+        if body:
+            Path(req.output).write_text(f"{body}\n")
+        else:
+            Path(req.output).unlink(missing_ok=True)
     # cursor-agent names no model, so the request does (ADR 0004 exception).
     model = req.model if req.model and req.model.lower() != "auto" else "unknown"
     return Run(rc, outcome, reply, used, summary, model=model)
