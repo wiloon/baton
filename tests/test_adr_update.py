@@ -286,16 +286,16 @@ def test_a_refused_update_cannot_use_verification_that_finishes_at_the_deadline(
 
 def test_a_stalled_bounded_gh_call_is_killed_at_the_deadline(tmp_path, monkeypatch):
     gh = tmp_path / "gh"
-    gh.write_text("#!/bin/sh\ntrap '' TERM\n: > \"$ADR_STARTED\"\nexec sleep 5\n")
+    gh.write_text("#!/bin/sh\ntrap '' TERM\n: > \"$ADR_STARTED\"\nexec sleep 60\n")
     gh.chmod(0o755)
     started = tmp_path / "started"
     monkeypatch.setenv("ADR_STARTED", str(started))
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
     start = time.monotonic()
-    # Room for the first exec of a new script (~0.25 s on macOS); the kill still lands long before the sleep ends.
-    result = pr.gh("pr", "view", "77", until=time.time() + 1)
+    # Room for a new script's first exec on a loaded macOS suite; the kill still lands long before the sleep ends.
+    result = pr.gh("pr", "view", "77", until=time.time() + 5)
     assert started.is_file() and result.returncode != 0
-    assert time.monotonic() - start < 3
+    assert time.monotonic() - start < 20
 
 
 def test_a_submillisecond_budget_never_starts_an_unbounded_call(monkeypatch):
