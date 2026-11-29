@@ -632,10 +632,14 @@ def _check_adapter_models(vendors, routes):
     adapter with DISTINCT_REVIEW_MODEL needs its review routes' models to differ from its write routes'."""
     for vendor in vendors:
         adapter = agents.ADAPTERS[vendor.adapter]
+        for name, provider, route in routes:
+            if (provider == vendor.id and name in getattr(adapter, "PINNED_ROUTES", ())
+                    and route.model.lower() == "auto"):
+                raise ConfigError(f"models.routes.{name}.{vendor.id}.model: must be a pinned model, not auto (got {route.model})")
         valid = getattr(adapter, "valid_model", None)
         if valid is None:
             continue
-        own = [(f"models.routes.{name}.{vendor.id}.model", route.model)
+        own =[(f"models.routes.{name}.{vendor.id}.model", route.model)
                for name, provider, route in routes if provider == vendor.id]
         own += [(f"vendors.{vendor.id}.fallback_models", model) for model in vendor.fallback_models]
         own += [(f"vendors.{vendor.id}.quota_probe_model", vendor.quota_probe_model)] if vendor.quota_probe_model else []

@@ -22,8 +22,8 @@ def write_config(tmp_path, text):
 
 def cursor_without_fixer(text):
     text = text.replace(
-        'roles = ["dev", "fixer", "reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
-        'roles = ["dev", "reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"', 1)
+        'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
+        'roles = ["dev", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"', 1)
     return text.replace(
         '[models.routes.fix]\nclaude = { model = "claude_fast", effort = "medium" }\n'
         'codex = { model = "codex_fast", effort = "medium" }\ncursor = { model = "cursor_auto" }\n',
@@ -130,6 +130,10 @@ def test_review_pick_returns_exhausted_when_all_eligible_are_authors(pool_env, t
 ])
 def test_preference_inheritance_filters_to_destination_role(tmp_path, order, expected):
     text = full_text().replace('reviewer = ["claude", "codex"]', f'reviewer = [{order}]')
+    # Cursor may review code here, but not screenshots.
+    text = text.replace('"screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
+                        '"spec_reviewer", "retrospective"]\nquota = "extra"')
+    text = text.replace('cursor = { model = "cursor_review" }\n', "")
     cfg = config.load(write_config(tmp_path, text), home=tmp_path)
     sess = session.create(cfg, repo=cfg.repos[0])
     assert vendors.preference("screenshot_reviewer", env=sess)[0] == expected
@@ -206,8 +210,8 @@ def test_review_loop_hands_off_without_review_on_exhaustion(gh, worktree, tmp_pa
 
 def test_saved_reviewer_is_reselected_after_losing_role(gh, worktree, tmp_path, monkeypatch):
     text = full_text().replace(
-        'roles = ["dev", "fixer", "reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
-        'roles = ["dev", "fixer", "spec_reviewer", "retrospective"]\nquota = "extra"', 1)
+        'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
+        'roles = ["dev", "fixer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"', 1)
     text = text.replace(
         '[models.routes.review]\nclaude = { model = "claude_strong", subagent_model = "claude_fast", effort = "high" }\n'
         'codex = { model = "codex_strong", effort = "high" }\ncursor = { model = "cursor_auto" }\n',

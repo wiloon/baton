@@ -102,7 +102,9 @@ from the vendors' CLIs, refreshed by a one-turn probe run when older than `quota
 
 **Guard rails.** Claude Code uses a PreToolUse hook (`bin/guard.sh`) and permission settings
 (`bin/*settings.json`) to reject known dangerous operations. Codex uses its CLI sandbox;
-Cursor runs with `--force --trust` and checks for changes after a read-only run. Antigravity (`agy`) runs
+Cursor runs with `--force --trust` and checks for changes after a read-only run; its screenshot review instead
+runs in `--mode ask` without `--force`, outside the worktree, with permissions that allow reading only the
+worktree, the screenshots and the context file. Antigravity (`agy`) runs
 in `--sandbox` with an exact command allowlist and is reset after a failed or read-only run. These controls
 have different coverage. Shell filters and post-run checks do not provide host isolation:
 an allowed program or a repository's tests can perform other operations with the runner's access.
@@ -146,7 +148,7 @@ existing alternatives, replacement criteria and the proposed boundary for model-
 ## Requirements
 
 - Linux with systemd user units (`loginctl enable-linger` so they run without a login session)
-- git, bash, jq, GNU coreutils (`timeout` and `realpath -m`),
+- git, bash, jq, GNU coreutils (`timeout`),
   [uv](https://docs.astral.sh/uv/) (it installs Python 3.15 for you)
 - [gh](https://cli.github.com/), logged in as an account that can push branches, open PRs and
   edit labels in the watched repositories
@@ -412,11 +414,12 @@ vendor's whole base entry. If the vendor is omitted, its base entry carries over
 `<role>_heavy` entries ([route tiers](docs/adr/0009-task-profile-selects-route-tier.md)); `<role>` is the standard
 tier, and follow-up runs ignore the tier.
 Screenshot review is base-only. Every round uses `[models.routes.screenshot_review]`.
-Set `[preferences].screenshot_reviewer` to order Claude and Codex for that run. The picker
+Set `[preferences].screenshot_reviewer` to order the vendors for that run. The picker
 checks `screenshot_reviewer_<area>`, `screenshot_reviewer`, `reviewer_<area>`, and
 `reviewer` in that order.
 
-Codex accepts `model = ""` for its CLI default. Cursor's shipped routes use the alias for `auto`.
+Codex accepts `model = ""` for its CLI default. Cursor's shipped routes use the alias for `auto`,
+except screenshot review, which is pinned (`cursor_review`) and rejects `auto`.
 Fallback lists, the Claude quota probe and retrospective model settings also use aliases.
 Migrate legacy flat model keys before validating a host config. Run records distinguish
 the requested model from the actual model when the CLI reports it.

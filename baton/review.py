@@ -1003,10 +1003,9 @@ class Review:
         return self.post_review_comment(round, reviewer, binding)
 
     # --- the screenshot review (#67): its own run after a successful code review ---
-    def screenshot_enabled(self, reviewer):
-        """Whether to check the PR body for screenshot review after this code review."""
+    def screenshot_enabled(self):
+        """Whether to check the PR body for screenshot review after a successful code review."""
         return (self.env.repo.screenshot_review
-                and not agents.ADAPTERS[reviewer].SKIP_SCREENSHOT_AFTER_REVIEW
                 and "owner" not in vendors.review_excluded(self.state, self.pr))
 
     def screenshot_vendor(self):
@@ -1060,7 +1059,8 @@ class Review:
             WORKTREE=str(wt), ROUND=str(round), MAX_ROUNDS=str(self.max_rounds), CONTEXT_FILE=str(context),
             OPEN_DESIGN=open_design,
             MANUAL_CHECKS=cut(check_verdicts.numbered(checks), limit), SHOTS_STEP=self.shots_step(notify.shots(pr, self.ctx), vendor), DELIVERY=delivery),
-            f"pr-{pr}-screenshot-review-{round}", str(self.self_dir / "review-settings.json"), str(review_file), self.env)
+            f"pr-{pr}-screenshot-review-{round}", str(self.self_dir / "review-settings.json"), str(review_file),
+            self.env.with_runtime(shots_dir=str(Path(self.ctx, f"pr-{pr}-shots")), context_file=str(context)))
         outcome, model = out["outcome"], out["model"] or ""
         if not vendors.screenshot_allowed(self.state, pr, vendor, model, self.fixed_by):
             return self.failed("screenshot_independence_denied",
@@ -1321,7 +1321,7 @@ class Review:
                     verdict = "pass" if outcome.startswith("REVIEW: pass") else "changes"
                     self.binding_fields["post_outcome"] = self.values["post_outcome"] = ""
                 data = None
-                if not screenshot_post and (step == "screenshot" or self.screenshot_enabled(reviewer)):
+                if not screenshot_post and (step == "screenshot" or self.screenshot_enabled()):
                     data, status = self.read_post_inputs()
                     if status == "paused":
                         self.values.update(step="screenshot", code_verdict=verdict)

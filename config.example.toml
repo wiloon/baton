@@ -126,10 +126,10 @@ gate_option = ""
 # true when the repository requires a Signed-off-by on every commit (a DCO check): before each
 # push the runner adds one for the author to the agent's unpushed commits that lack it.
 signoff = false
-# true: after a successful pool code review of an agent PR with manual checks, a separate
+# true: after a successful code review of an agent PR with manual checks, a separate
 # screenshot review run (models.routes.screenshot_review, preferences.screenshot_reviewer) looks
 # at the manual-check screenshots: Must fix for anything a user would see as broken, or for
-# missing screenshots. Every fixer re-shoots them. Owner PRs and Cursor reviews skip it.
+# missing screenshots. Every fixer re-shoots them. Owner PRs skip it.
 # It also gives each manual check a verdict (ADR 0006): verified, broken or owner. When the last
 # round verified them all, the PR merges like one with no manual checks (the screenshots still
 # go to Telegram); otherwise only the checks left for the owner are handed over.
@@ -200,6 +200,7 @@ codex_prev = "gpt-6.1-sol"
 codex_terra = "gpt-6.1-terra"
 cursor_auto = "auto"
 cursor_analyst = "grok-4.7-high"
+cursor_review = "grok-4.7-high"
 
 # A follow-up entry replaces its vendor's base entry. Omitted vendors inherit the base.
 # Optional effort goes to Codex or Claude (Cursor model IDs carry their own). A first round
@@ -224,6 +225,8 @@ cursor = { model = "cursor_auto" }
 [models.routes.screenshot_review]
 claude = { model = "claude_strong", effort = "low" }
 codex = { model = "codex_terra", effort = "low" }
+# Pinned: an `auto` Cursor screenshot route is rejected.
+cursor = { model = "cursor_review" }
 
 [models.routes.spec_review]
 claude = { model = "claude_strong", effort = "high" }
@@ -291,7 +294,7 @@ cache_dirs = ["~/.local/share/pnpm", "~/.local/state/pnpm", "~/.cache/pnpm", "~/
 
 [vendors.cursor]
 adapter = "cursor"
-roles = ["dev", "fixer", "reviewer", "spec_reviewer", "retrospective"]
+roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]
 quota = "extra"
 cap = 0.95
 max_minutes = 60
@@ -315,7 +318,7 @@ same_vendor_wait_max_minutes = 360
 [preferences]
 # Vendor order by role, used only to break ties between vendors that may run (cooldowns, quota
 # caps and "the reviewer is not the author" filter first). Roles: dev, reviewer, fixer,
-# screenshot_reviewer (claude or codex only; omitted: the reviewer order), spec_reviewer, reviser;
+# screenshot_reviewer (omitted: the reviewer order), spec_reviewer, reviser;
 # ROLE_AREA (dev_ui) for one of the repos.areas. Vendors not listed can still be picked. An empty
 # table keeps the plain quota order.
 dev = ["cursor", "codex", "claude"]

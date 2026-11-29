@@ -152,9 +152,9 @@ class VendorTests(unittest.TestCase):
                 self.snap("codex", 0.10)
                 self.assertEqual(self.pick("contrib", candidates=POOL)[0]["vendor"], "codex")
 
-    # --- the screenshot reviewer: Claude or Codex, with the code review's exclusions ---
-    def shots(self, **kwargs):
-        candidates = vendors.all_vendors(POOL, extra=["cursor"])
+    # --- the screenshot reviewer: the code review's exclusions, among Claude and Codex unless extra says so ---
+    def shots(self, extra=(), **kwargs):
+        candidates = vendors.all_vendors(POOL, extra=list(extra))
         return vendors.pick(self.state, POOL, "screenshot_reviewer", candidates, "", "7", (), "contrib", now=NOW,
                             review=True, **kwargs)
 
@@ -173,9 +173,10 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(vendors.preference(role, "ui", omitted), (["codex", "claude"], "reviewer/ui"))
         self.assertEqual(vendors.preference(role, "api", omitted), (["claude", "codex"], "reviewer"))
 
-    def test_screenshot_preference_breaks_ties_and_never_picks_cursor(self):
+    def test_screenshot_preference_breaks_ties_and_may_name_cursor(self):
         with patch.dict(os.environ, {"PREFER_SCREENSHOT_REVIEWER": "cursor codex claude",
                                     "PREFER_SCREENSHOT_REVIEWER_OTHER": "cursor claude codex"}):
+            self.assertEqual(self.shots(extra=["cursor"])[0]["vendor"], "cursor")
             self.assertEqual(self.shots()[0]["vendor"], "codex")
             result, rc = self.shots(area="other")
             self.assertEqual((result["vendor"], rc), ("claude", 0))

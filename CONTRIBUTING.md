@@ -41,8 +41,8 @@ only reviews eligible same-repository PRs from its configured trusted accounts; 
 
 ## Development checks
 
-The production runner targets Linux with systemd, Bash, jq and GNU coreutils. macOS can run most
-offline tests; GNU sed comparisons are skipped when GNU sed is unavailable. `uv` installs the
+The production runner targets Linux with systemd, Bash, jq and GNU coreutils. The offline suite
+passes on macOS; GNU sed comparisons are skipped when GNU sed is unavailable. `uv` installs the
 Python version pinned in `.python-version`.
 
 ```sh
@@ -50,6 +50,10 @@ uv run --frozen pytest -q
 uv run --frozen python -m baton --config config.example.toml --validate
 gitleaks git --log-opts=--all --redact
 ```
+
+The suite runs in parallel by default (pytest-xdist, `-n auto`). Run it through `uv run --frozen`,
+which supplies the plugin from the dev dependencies. Use `-n 0` for targeted or debugging runs,
+for example `uv run --frozen pytest -n 0 --pdb tests/test_review.py`.
 
 The real telemetry integration tests run when `alloy` is on PATH (or `ALLOY_BIN` names it);
 otherwise they are skipped. They use ephemeral loopback listeners and need permission to start
