@@ -2244,6 +2244,27 @@ def test_pending_adr_acceptance_records_observation_and_runs_the_existing_rule(
     assert "ready-for-human" in fixture.labels
 
 
+def test_a_conflicting_adr_pr_is_handed_off_without_a_conflict_fix(loop, monkeypatch):
+    # The conflict fix is for implementation PRs only (#364); the ADR PR's is #402.
+    handoffs, real = [], spec.owner_handoff.perform
+
+    def perform(env, reason, **kwargs):
+        handoffs.append(reason)
+        return real(env, reason, **kwargs)
+    monkeypatch.setattr(spec.owner_handoff, "perform", perform)
+    fixture = loop.gh
+    fixture.comments = [{"author": {"login": "owner"},
+                         "body": f"<!-- baton-spec-accept-pending pr=77 head={'a' * 40} -->\n{VERDICT_BODY}"}]
+    fixture.adr_pr, fixture.pr_state, fixture.merge_state = "77", "OPEN", "DIRTY"
+    monkeypatch.setattr(merge.Merger, "ci_green", lambda self, minutes: True)
+    accepts = fixture.posted("<!-- baton-spec-accept")   # the saved pending acceptance
+    assert loop.run() is False
+    assert handoffs == ["spec_adr_merge_failed"] and loop.runs == []
+    assert not any(c[:2] == ["pr", "merge"] or is_update(c) for c in fixture.calls)
+    assert fixture.posted("<!-- baton-spec-accept") == accepts and not fixture.posted("<!-- baton-verdict: accept")
+    assert "ready-for-human" in fixture.labels
+
+
 def test_the_advisor_grants_one_more_spec_round_that_ends_in_accept(advised):
     advised.script = [CHANGES, reviser(), CHANGES, reviser(), CHANGES, reviser(), ACCEPT]
     advised.advice = [{"action": "extra_round", "reason": "one wording point left", "evidence": []}]

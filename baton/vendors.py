@@ -88,6 +88,20 @@ def record_contrib(state, pr, vendor, wt, base, end="HEAD", *, once=False):
                 file.write(row + "\n")
 
 
+def record_resolution(state, pr, vendor, wt, merge, model):
+    """Who resolved a conflict merge (#364): only the lines of its remerge diff count as VENDOR's
+    contribution, not what the base branch brought in. OSError when the records can't be made."""
+    result = _git(wt, "show", "--remerge-diff", "--numstat", "--format=", merge)
+    if result.returncode:
+        raise OSError("git show --remerge-diff failed")
+    if agents.ADAPTERS[vendor].RECORDS_AUTHOR_MODEL:
+        record_author_model(state, pr, vendor, model)
+    record_author(state, pr, vendor)
+    if lines := _changed_lines(result.stdout):
+        with state_path(state, pr, "contrib").open("a") as file:
+            file.write(f"{vendor} {lines}\n")
+
+
 def seed_contrib(state, pr, wt):
     path = state_path(state, pr, "contrib")
     if path.exists():

@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, design_findings, fix, hooks as telemetry, names, notify, pick, pr as pr_helpers, pr_contract, statefile
+from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, conflict_fix, design_findings, fix, hooks as telemetry, names, notify, pick, pr as pr_helpers, pr_contract, statefile
 from .common import Deferred, MAINTENANCE_PREFIX, git
 
 
@@ -66,6 +66,9 @@ class Merger:
         self.last_ci = ("", 0, 0)
         self.merge_head = ""
         self.approved_head = ""
+        # What a conflict fix needs from the passing review (#364): its round, the last round that
+        # may still be fixed, and the vendor that must stay free to review the result.
+        self.review_round, self.round_limit, self.fix_exclude = 0, 0, ""
 
     def label(self, *options):
         pr_helpers.gh("pr", "edit", str(self.pr), "-R", self.repo, *options)
@@ -558,6 +561,8 @@ class Merger:
             if self.approved_head and self.merge_head != self.approved_head:
                 return {"ok": False, "reason": "head_changed", "detail": " The approved head changed."}
             status = (data or {}).get("mergeStateStatus")
+            if status == "DIRTY":
+                return {"ok": False, "reason": "dirty", "detail": " The branch conflicts with its base branch."}
             if status == "BEHIND":
                 if updates >= 3:
                     return {"ok": False, "reason": "behind_exhausted", "detail": ""}
@@ -605,6 +610,12 @@ class Merger:
                 # a lost answer on the pinned ADR path goes to the saved retry budget, not a re-poll
                 return {"ok": False, "reason": "merge_failed", "detail": pr_helpers.why(merged), "transient": True}
             data = self.pr_merge_state()   # carried into the next iteration, never re-read
+            if ((data or {}).get("mergeStateStatus") == "DIRTY"
+                    or "the merge commit cannot be cleanly created" in f"{merged.stderr}{merged.stdout}"):
+                self.merge_head = (data or {}).get("headRefOid") or self.merge_head
+                if self.approved_head and self.merge_head != self.approved_head:
+                    return {"ok": False, "reason": "head_changed", "detail": " The approved head changed."}
+                return {"ok": False, "reason": "dirty", "detail": pr_helpers.why(merged)}
             if (data or {}).get("mergeStateStatus") != "BEHIND":
                 return {"ok": False, "reason": "merge_failed", "detail": pr_helpers.why(merged),
                         "transient": pr_helpers.transient(merged)}
@@ -630,7 +641,8 @@ class Merger:
         """Merge when auto-merge is on for the runner and for this repository, CI is green and
         the checks section is none or the screenshot review verified every check (SCREENSHOT:
         the reviewed checks and the round's screenshot review comment, #92); otherwise label it
-        ready-for-human."""
+        ready-for-human. A PR that conflicts with its base gets a conflict fix (#364), which
+        returns conflict_fix.ReviewAgain when the pushed merge commit must be reviewed first."""
         pr, url = self.pr, self.url
         if self.env.config.scheduling.auto_merge is not True or self.env.repo.auto_merge is not True:
             where = "" if self.env.config.scheduling.auto_merge is not True else f" for {self.repo}"
@@ -709,6 +721,8 @@ class Merger:
         result = self.merge_with_updates(45, before_merge=recheck)
         if not result.get("ok"):
             reason = result.get("reason")
+            if reason == "dirty":   # a rule step, ahead of the merge_failed decision point (ADR 0008)
+                return conflict_fix.run(self, wt)
             if reason == "ci_after_update_not_green":
                 self.handoff("ci_after_update_not_green", f"PR #{pr}: CI not green",
                              f"Review passed but CI failed or timed out after updating the branch. {url}",

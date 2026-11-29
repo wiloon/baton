@@ -246,7 +246,7 @@ def gh_timeline(repo, pr):
 
 
 # Task events are deliberately bounded metadata, never agent prose.
-EVENTS = ('started', 'run_completed', 'review', 'screenshot_review', 'spec_review', 'fix', 'ci', 'verify', 'ci_fix', 'handoff', 'merged', 'attempt_completed')
+EVENTS = ('started', 'run_completed', 'review', 'screenshot_review', 'spec_review', 'fix', 'ci', 'verify', 'ci_fix', 'conflict_fix', 'handoff', 'merged', 'attempt_completed')
 REASONS = ('none',
            'review_limit', 'spec_limit',
            'review_run_failed', 'screenshot_run_failed', 'spec_review_run_failed', 'spec_revision_run_failed',
@@ -361,8 +361,11 @@ class Tasks:
     def event(self, pipeline, kind, key, **attrs):
         if kind not in EVENTS or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,180}', key):
             raise ValueError('invalid task event')
+        # A conflict fix reports its bounded outcome as the verdict (#364); every other kind a review verdict.
+        verdicts = (('clean', 'resolved', 'failed', 'owner_path', 'push_failed') if kind == 'conflict_fix'
+                    else ('pass', 'changes', 'accept', 'reject'))
         validators = {
-            'verdict': lambda v: v in ('pass', 'changes', 'accept', 'reject'),
+            'verdict': lambda v: v in verdicts,
             'reason': lambda v: v in REASONS,
             'ci_result': lambda v: v in CI_RESULTS,
             'head_sha': lambda v: bool(re.fullmatch(r'[a-f0-9]{40,64}', v)),
