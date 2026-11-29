@@ -468,6 +468,7 @@ class Review:
         self.checkpoint = Path(self.state, f"review-pending-{pr}")
         self.values = {}
         self.binding_fields = {}
+        self.queued_conflict_review = False
         self.fail_reason = ""   # the handoff reason of the last failed run; ALREADY when it handed off itself
 
     def failed(self, reason, outcome):
@@ -1090,6 +1091,14 @@ class Review:
     def finish_review(self, saved):
         pr, wt = self.pr, self.wt
         approved = saved.get("merge_head", "")
+        merger = merge.Merger(self.env, self.hooks, pr, self.issue)
+        try:
+            again = conflict_fix.resume_publish(merger, wt, approved)
+        except Deferred:
+            return 75
+        if again is not None:
+            self.review_again(again)
+            return 0
         runner = fix.Runner(self.env, self.hooks, pr, "ci")
         waiting = runner.waiting_push(pr)
         if waiting == "unreadable":
@@ -1120,7 +1129,6 @@ class Review:
         shots = ({"checks": saved.get("screenshot_checks", ""), "comment": saved.get("screenshot_comment", ""),
                   "design": design, "design_unusable": saved.get("design_unusable") == "1"}
                  if saved.get("screenshot") or design else None)
-        merger = merge.Merger(self.env, self.hooks, pr, self.issue)
         merger.approved_head = approved
         passed = str(saved.get("round") or "")
         merger.review_round = int(passed) if passed.isdecimal() else 0
@@ -1151,6 +1159,8 @@ class Review:
             **saved, **dict.fromkeys(cleared, ""), "step": "review", "round": int(saved["round"]) + 1,
             "conflict_head": again.pre_head, "conflict_merge": again.merge_head,
             "fixed_by": again.fixer or saved.get("fixed_by", "")})   # a clean merge records no author
+        self.queued_conflict_review = True
+        conflict_fix.publish_state(self.state, self.pr).unlink(missing_ok=True)
         self.label("--add-label", "agent-review")
         notify.log(f"PR #{self.pr}: conflict merge {again.merge_head} pushed; reviewing it again")
 

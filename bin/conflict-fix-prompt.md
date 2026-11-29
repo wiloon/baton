@@ -2,7 +2,7 @@ You are the {{VENDOR}} coding agent, running unattended: no human is watching. R
 
 {{READING_GUIDANCE}}
 
-The runner is merging `{{BASE}}` into the PR branch in the worktree `{{WORKTREE}}`, and git stopped on conflicts. The merge is in progress: the PR head is `{{PRE_HEAD}}`, the base head is `{{BASE_HEAD}}`.
+The runner is merging the base commit `{{BASE}}` into the PR branch at `{{PRE_HEAD}}` in the worktree `{{WORKTREE}}`. Git stopped on conflicts.
 
 Conflicting files:
 {{CONFLICT_FILES}}

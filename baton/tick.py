@@ -278,7 +278,11 @@ class Tick:
         """The review rounds, then the merge or handoff (baton.review)."""
         self.active["review"] = self.active["cursor_fix"] = self.active["pr"] = str(pr)
         loop = review.Review(self.env.with_runtime(issue=issue), self.hooks(issue, pr), pr, wt, issue, fixed_by)
-        return loop.loop(note, fixer, reviewer)
+        try:
+            return loop.loop(note, fixer, reviewer)
+        finally:
+            if loop.queued_conflict_review:
+                self.active["review"] = ""
 
     def fix_pr(self, pr, wt, fixer, source, feedback, issue="", head="", *, owner_triggered=False, env=None):
         self.active["cursor_fix"] = str(pr)

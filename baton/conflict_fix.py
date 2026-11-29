@@ -4,9 +4,10 @@ validated head and goes back to review; everything else hands the PR to the owne
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 import json
+from os import fsdecode, fsencode
 from pathlib import Path
 
-from . import fix, notify, pick, pr as pr_helpers, session, vendors
+from . import fix, notify, pick, pr as pr_helpers, session, statefile, vendors
 from .common import Deferred, Exhausted, MAINTENANCE_PREFIX, git, push, restore
 
 SIDE_CHARS = 12000   # per side of the conflict in the fixer's prompt
@@ -22,11 +23,17 @@ class ReviewAgain:
 
 def listed(wt, *args):
     """The NUL-separated names `git ARGS` prints; None when git fails."""
-    out = git(wt, *args)
-    return None if out is None else sorted({name.strip("\n") for name in out.split("\0") if name.strip("\n")})
+    done = session.run_process(["git", "-C", str(wt), *args], capture_output=True)
+    return None if done.returncode else sorted({fsdecode(name) for name in done.stdout.split(b"\0") if name})
+
+
+def display_path(name):
+    return fsencode(name).decode("utf-8", "backslashreplace").replace("\n", "\\n").replace("\r", "\\r")
 
 
 def parents(wt, commit):
+    if not commit:
+        return []
     return (git(wt, "rev-list", "--parents", "-n1", commit) or "").split()[1:]
 
 
@@ -51,6 +58,27 @@ def run(merger, wt):
     pushed; None once the PR is handed off. A maintenance or handoff-retry Deferred passes through,
     with the worktree restored and no marker."""
     return ConflictFix(merger, wt).run()
+
+
+def publish_state(state, pr):
+    return Path(state, f"conflict-publish-{pr}")
+
+
+def resume_publish(merger, wt, approved):
+    """Recover a landed merge before the merge step checks for the old approved head."""
+    attempt = ConflictFix(merger, wt)
+    try:
+        saved = json.loads(publish_state(merger.state, attempt.pr).read_text())
+    except FileNotFoundError:
+        return None
+    if saved["head"] != approved or saved["wt"] != attempt.wt:
+        return None
+    attempt.head, attempt.base_head = approved, saved["base_head"]
+    attempt.branch, attempt.fixer = saved["branch"], saved["fixer"]
+    if attempt.remote_head() != saved["merge"]:
+        publish_state(merger.state, attempt.pr).unlink(missing_ok=True)
+        return None
+    return attempt.landed(saved["merge"], saved["model"])
 
 
 class ConflictFix:
@@ -84,6 +112,26 @@ class ConflictFix:
     def marker(self):
         return Path(self.merger.state, f"conflict-fix-{self.pr}-{self.head}-{self.base_head}")
 
+    @property
+    def merge_state(self):
+        return Path(self.merger.state, f"conflict-merge-{self.pr}")
+
+    @property
+    def merge_subject(self):
+        return f"Merge origin/{self.base} into {self.branch} (Baton conflict fix)"
+
+    def owns_merge(self, merging):
+        message = git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_MSG")
+        if not message:
+            return False
+        try:
+            saved = json.loads(self.merge_state.read_text())
+            subject = Path(message).read_bytes().partition(b"\n")[0]
+        except (OSError, ValueError):
+            return False
+        return (saved == dict(wt=self.wt, head=self.head, base_head=merging)
+                and subject == fsencode(self.merge_subject))
+
     def restore(self):
         if git(self.wt, "symbolic-ref", "--short", "-q", "HEAD") != self.branch:
             git(self.wt, "checkout", "-qf", self.branch)
@@ -108,8 +156,11 @@ class ConflictFix:
         if (not self.head or git(wt, "rev-parse", "HEAD") != self.head
                 or git(wt, "symbolic-ref", "--short", "-q", "HEAD") != self.branch):
             return self.fail("the worktree is not on the PR branch at the approved head")
-        if git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
-            git(wt, "merge", "--abort")   # left by a run killed mid-fix, before it could mark the pair
+        if merging := git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+            if not self.owns_merge(merging):
+                return self.fail("a merge is already in progress in the worktree")
+            if git(wt, "merge", "--abort") is None:
+                return self.fail("the interrupted runner merge could not be aborted")
         if git(wt, "status", "--porcelain") != "":
             return self.fail("the worktree has uncommitted changes")
         if git(wt, "fetch", "-q", "origin", f"+refs/heads/{self.base}:refs/remotes/origin/{self.base}") is None:
@@ -119,13 +170,28 @@ class ConflictFix:
             return self.fail(f"the head of {self.base} could not be read")
         if self.marker.exists():
             return self.fail("this PR head and base head were already conflict-fixed once")
-        vendors.seed_contrib(merger.state, self.pr, wt)   # the PR's own lines, before the merge
-        merged = git(wt, "merge", "--no-ff", "--no-edit", f"origin/{self.base}")
-        if merged is None:
+        statefile.replace(self.merge_state, json.dumps(dict(wt=wt, head=self.head, base_head=self.base_head)))
+        try:
+            return self.merge_base()
+        finally:
+            if not git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+                self.merge_state.unlink(missing_ok=True)
+
+    def merge_base(self):
+        merger, wt = self.merger, self.wt
+        merged = session.run_process(["git", "-C", wt, "merge", "--no-ff", "--no-edit",
+                                      "-m", self.merge_subject, self.base_head], capture_output=True)
+        if merged.returncode:
             return self.resolve()
-        if parents(wt, "HEAD") != [self.head, self.base_head]:
+        merge_head = git(wt, "rev-parse", "HEAD")
+        if parents(wt, merge_head) != [self.head, self.base_head]:
             self.restore()
             return self.fail("git made no merge commit")
+        runner = fix.Runner(self.env, merger.hooks, self.pr, str(merger.review_round))
+        if self.verify(runner, repairs=0) is None:
+            return
+        if git(wt, "rev-parse", "HEAD") != merge_head:
+            return self.abandon("verification changed the clean merge commit")
         return self.publish()
 
     def resolve(self):
@@ -135,6 +201,8 @@ class ConflictFix:
         if not files:
             self.restore()
             return self.fail("git merge failed without a conflict")
+        if what := self.owner_paths(files):
+            return self.owner_hit(what)
         try:
             prompt_inputs = self.prompt_inputs(files)
         except ValueError as error:
@@ -144,7 +212,7 @@ class ConflictFix:
         try:
             fixer = pick.choose(runner.env, "fixer", "agent", "contrib", pick.all_vendors(self.env),
                                 pr=self.pr, exclude=merger.fix_exclude, issue=merger.issue)
-            notify.log(f"PR #{self.pr}: conflict with {self.base} in {', '.join(files)}; fix by {fixer}")
+            notify.log(f"PR #{self.pr}: conflict with {self.base} in {', '.join(map(display_path, files))}; fix by {fixer}")
             prompt = runner.render("conflict-fix-prompt.md", VENDOR=fixer, **prompt_inputs)
             out = runner.agent(fixer, "fix", prompt, f"pr-{self.pr}-conflict-fix", wt)
         except (Deferred, Exhausted) as deferred:
@@ -158,10 +226,19 @@ class ConflictFix:
             return self.abandon(f"{fixer} did not resolve it: {out['outcome'] or 'no result'}")
         if not self.finished():
             return self.abandon(f"{fixer} did not leave a committed merge of {self.base} on a clean tree")
-        if what := self.owner_paths(files):
+        if what := self.resolution_owner_paths():
             return self.owner_hit(what)
+        rounds = self.verify(runner)
+        if rounds is None:
+            return
+        if not self.finished():
+            return self.abandon("verification did not leave a committed merge on a clean tree")
+        model = (out["model"] or "unknown") if rounds == 0 else "unknown"
+        return self.publish(model)
+
+    def verify(self, runner, *, repairs=None):
         try:
-            rc, failure, rounds = runner.verify(wt, f"origin/{self.base}", fixer, "pr", self.pr)
+            rc, failure, rounds = runner.verify(self.wt, self.base_head, self.fixer, "pr", self.pr, repairs=repairs)
         except Deferred as deferred:
             if deferred.vendor == "handoff-retry" or deferred.reason.startswith(MAINTENANCE_PREFIX):
                 self.restore()
@@ -170,10 +247,7 @@ class ConflictFix:
         if rc != 0:
             runner.verify_failed(self.pr, failure, rounds)
             return self.abandon("local CI verification failed")
-        if not self.finished():
-            return self.abandon("verification did not leave a committed merge on a clean tree")
-        model = (out["model"] or "unknown") if rounds == 0 else "unknown"
-        return self.publish(files, model)
+        return rounds
 
     def finished(self):
         """True once HEAD is one merge commit of the old PR head and the base head on a clean tree.
@@ -183,25 +257,28 @@ class ConflictFix:
         if (git(wt, "symbolic-ref", "--short", "-q", "HEAD") != self.branch
                 or git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD") or git(wt, "status", "--porcelain") != ""):
             return False
-        for commit in (self.head, self.base_head):
-            if git(wt, "merge-base", "--is-ancestor", commit, "HEAD") is None:
-                return False
-        if parents(wt, "HEAD") == [self.head, self.base_head]:
+        commits = (git(wt, "rev-list", "--reverse", "--first-parent", f"{self.head}..HEAD") or "").splitlines()
+        if not commits or parents(wt, commits[0]) != [self.head, self.base_head]:
+            return False
+        if len(commits) == 1:
             return True
         folded = git(wt, "commit-tree", "HEAD^{tree}", "-p", self.head, "-p", self.base_head,
-                     "-m", f"Merge origin/{self.base} into {self.branch}")
+                     "-m", self.merge_subject)
         return bool(folded) and git(wt, "reset", "-q", "--hard", folded) is not None
 
-    def owner_paths(self, conflicting):
-        """Why the merge at HEAD may not be pushed under owner_review_paths; "" when it may."""
+    def owner_paths(self, files):
+        """Describe any paths reserved for the owner."""
         globs = self.env.repo.owner_review_paths
-        if not globs:
+        hits = [display_path(p) for p in files if any(fnmatchcase(p, g) for g in globs)]
+        return "the conflict touches owner-review paths: " + ", ".join(hits) if hits else ""
+
+    def resolution_owner_paths(self):
+        if not self.env.repo.owner_review_paths:
             return ""
         changed = listed(self.wt, "show", "--remerge-diff", "--no-renames", "--name-only", "-z", "--format=", "HEAD")
         if changed is None:
             return "the resolution's files could not be read"
-        hits = [p for p in sorted({*conflicting, *changed}) if any(fnmatchcase(p, g) for g in globs)]
-        return "the conflict touches owner-review paths: " + ", ".join(hits) if hits else ""
+        return self.owner_paths(changed)
 
     def owner_hit(self, what):
         self.mark()
@@ -209,25 +286,38 @@ class ConflictFix:
         self.restore()
         self.owner(what)
 
-    def publish(self, files=(), model=""):
+    def publish(self, model=""):
         """Check, record and push the merge commit at HEAD."""
         merger, wt = self.merger, self.wt
-        if what := self.owner_paths(files):
+        if what := self.resolution_owner_paths():
             return self.owner_hit(what)
         merge_head = git(wt, "rev-parse", "HEAD")
         if parents(wt, merge_head) != [self.head, self.base_head]:
             return self.abandon("the merge commit's first parent is not the validated head")
-        if self.fixer:
-            try:
-                vendors.record_resolution(merger.state, self.pr, self.fixer, wt, merge_head, model)
-            except OSError:
-                return self.abandon("recording the resolution's authorship failed")
         self.mark()
+        pending = publish_state(merger.state, self.pr)
+        statefile.replace(pending, json.dumps(dict(wt=wt, head=self.head, base_head=self.base_head,
+                                                   branch=self.branch, merge=merge_head, fixer=self.fixer, model=model)))
         pushed = push(wt, f"{merge_head}:refs/heads/{self.branch}", lease=self.head)
-        if not pushed:
+        if not pushed and self.remote_head() != merge_head:
+            pending.unlink(missing_ok=True)
             self.record_outcome("push_failed")
             self.restore()
             return self.fail(f"push failed: {pushed.detail}")
+        return self.landed(merge_head, model)
+
+    def remote_head(self):
+        ref = git(self.wt, "ls-remote", "--refs", "origin", f"refs/heads/{self.branch}")
+        if ref is None:
+            raise Deferred("conflict-push", "the remote head could not be confirmed")
+        return ref.partition("\t")[0]
+
+    def landed(self, merge_head, model):
+        if self.fixer:
+            try:
+                vendors.record_resolution(self.merger.state, self.pr, self.fixer, self.wt, merge_head, model)
+            except OSError as error:
+                raise Deferred("conflict-push", f"recording the resolution's authorship failed: {error}") from error
         self.record_outcome("resolved" if self.fixer else "clean")
         return ReviewAgain(self.head, merge_head, self.fixer)
 
@@ -249,10 +339,10 @@ class ConflictFix:
         fork = git(self.wt, "merge-base", self.head, self.base_head)
         if not fork:
             raise ValueError("the merge base could not be read")
-        conflicting = "\n".join(f"- {name}" for name in files)
+        conflicting = "\n".join(f"- {display_path(name)}" for name in files)
         # Untrusted text last, so a placeholder inside it is never filled.
         return dict(PR=self.pr, GH_REPO=merger.repo, ISSUE=str(merger.issue or "none"), WORKTREE=self.wt,
-                    BASE=f"origin/{self.base}", PRE_HEAD=self.head, BASE_HEAD=self.base_head,
+                    BASE=self.base_head, PRE_HEAD=self.head, BASE_HEAD=self.base_head,
                     CONFLICT_FILES=conflicting,
                     ISSUE_TEXT=issue, PR_DESCRIPTION=body,
                     PR_SIDE=side(self.wt, fork, self.head, files),

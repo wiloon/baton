@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from baton import checkpoint, fix, merge, review
+from baton import checkpoint, conflict_fix, fix, merge, review, tick, vendors
 from baton.common import Deferred, MAINTENANCE_PREFIX
 from conftest import sh
 from test_merge import CLEAN, PR as MERGE_PR, run  # noqa: F401 (fixture)
@@ -80,11 +80,15 @@ def dirty(run, monkeypatch):
         checkpoint.write(s.pending, {"pr": str(MERGE_PR), "wt": str(s.wt), "note": "n", "fixer": "agent",
                                      "reviewer": "codex", "round": round, "step": "merge", "fix_head": "",
                                      "ISSUE": "297", "merge_head": s.head, "code_verdict": "pass", **saved})
+        return resume()
+
+    def resume():
         env = {**s.env, "MAX_REVIEW_ROUNDS": "2"}
         hooks = merge.telemetry.from_env(env, issue=297, pr=MERGE_PR)
         hooks.task = lambda *args: s.tasks.append(args)
         return review.Review(env, hooks, str(MERGE_PR), str(s.wt), "297", "").finish_review(checkpoint.read(s.pending))
     s.finish = finish
+    s.resume = resume
     s.events_of = lambda: [dict(zip(a[2::2], a[3::2])) for a in s.tasks if a[0] == "conflict_fix"]
     s.authors = lambda name: Path(s.env["STATE"], f"pr-{MERGE_PR}-{name}")
     return s
@@ -113,10 +117,22 @@ def test_a_clean_merge_is_pushed_and_goes_back_to_review(dirty):
     for cleared in ("merge_head", "code_verdict", "screenshot", "screenshot_checks"):
         assert not saved.get(cleared), cleared
     assert dirty.labelled("agent-review") and not dirty.labelled("ready-for-human")
-    assert not dirty.handoffs and not dirty.merged() and not dirty.agents and not dirty.verified
+    assert not dirty.handoffs and not dirty.merged() and not dirty.agents
+    assert dirty.verified == [(base, "", "pr", str(MERGE_PR))]
     assert not dirty.authors("authors").exists()
     assert dirty.marker(base).exists()
     assert dirty.events_of() == [{"--head-sha": dirty.head, "--verdict": "clean"}]
+
+
+def test_a_clean_merge_that_fails_verification_leaves_the_remote_head_untouched(dirty):
+    base = advance_main(dirty.repo)
+    dirty.verify_rc = 1
+    assert dirty.finish() == 0
+    assert_handed_off_without_push(dirty)
+    assert "local CI verification failed" in dirty.handoffs[0][1]
+    assert dirty.verified == [(base, "", "pr", str(MERGE_PR))]
+    assert dirty.marker(base).exists()
+    assert not dirty.agents and not dirty.authors("authors").exists()
 
 
 def test_a_real_conflict_is_resolved_by_the_fixer_and_pushed_as_a_merge_commit(dirty):
@@ -127,7 +143,7 @@ def test_a_real_conflict_is_resolved_by_the_fixer_and_pushed_as_a_merge_commit(d
     for expected in ("b.txt", "Issue title 297", "Issue body 297", "Closes #297", "pr work", "main: b.txt",
                      "+b", "+main", "must not change behaviour", "Never rebase"):
         assert expected in prompt, expected
-    assert dirty.verified == [("origin/main", "claude", "pr", str(MERGE_PR))]
+    assert dirty.verified == [(base, "claude", "pr", str(MERGE_PR))]
     pushed = remote_head(dirty.repo)
     assert parents(dirty.wt, pushed) == [dirty.head, base]
     assert checkpoint.read(dirty.pending)["fixed_by"] == "claude"
@@ -137,7 +153,7 @@ def test_a_real_conflict_is_resolved_by_the_fixer_and_pushed_as_a_merge_commit(d
     numstat = sh(dirty.wt, "git", "show", "--remerge-diff", "--numstat", "--format=", pushed).split()
     resolution = int(numstat[0]) + int(numstat[1])
     rows = [row for row in dirty.authors("contrib").read_text().splitlines() if row.startswith("claude ")]
-    assert rows == [f"claude {resolution}"]
+    assert len(rows) == 1 and vendors.contrib_of(dirty.env["STATE"], MERGE_PR, "claude") == resolution
     assert dirty.events_of() == [{"--agent": "claude", "--head-sha": dirty.head, "--verdict": "resolved"}]
     assert not dirty.handoffs
 
@@ -175,6 +191,16 @@ def test_a_resolution_touching_an_owner_path_is_never_pushed(dirty, glob, edits)
     assert dirty.events_of()[0]["--verdict"] == "owner_path"
 
 
+@pytest.mark.parametrize("name", ["protected\n", "protected\udcff"])
+def test_a_resolution_filename_matches_owner_globs_without_normalization(dirty, name):
+    advance_main(dirty.repo, "b.txt", "main\n")
+    dirty.env["OWNER_REVIEW_PATHS"] = "protected?"
+    dirty.fixer(edits=(name,))
+    assert dirty.finish() == 0
+    assert_handed_off_without_push(dirty, "owner_review_paths")
+    assert "protected" in dirty.handoffs[0][1]
+
+
 def test_a_pr_already_touching_an_owner_path_is_handed_off_before_any_conflict_step(dirty):
     base = advance_main(dirty.repo, "b.txt", "main\n")
     dirty.env["OWNER_REVIEW_PATHS"] = "b.txt"
@@ -182,6 +208,26 @@ def test_a_pr_already_touching_an_owner_path_is_handed_off_before_any_conflict_s
     dirty.finish()
     assert_handed_off_without_push(dirty, "owner_review_paths")
     assert not dirty.agents and not dirty.marker(base).exists() and not dirty.events_of()
+
+
+@pytest.mark.parametrize("name,glob", [("protected.txt", "protected.txt"), ("protected\udcff", "protected?")])
+def test_a_base_rename_into_an_owner_path_hands_off_before_selecting_a_fixer(dirty, monkeypatch, name, glob):
+    sh(dirty.wt, "git", "rm", "a.txt")
+    sh(dirty.wt, "git", "commit", "-qm", "remove a")
+    sh(dirty.wt, "git", "push", "-q", "origin", BRANCH)
+    dirty.head = remote_head(dirty.repo)
+    dirty.gh.set(headRefOid=dirty.head, files_api=[{"filename": "a.txt"}, {"filename": "b.txt"}])
+    sh(dirty.repo, "git", "mv", "a.txt", name)
+    advance_main(dirty.repo)
+    dirty.env["OWNER_REVIEW_PATHS"] = glob
+
+    def unexpected_fixer(*args, **kwargs):
+        pytest.fail("selected a fixer for an owner path")
+
+    monkeypatch.setattr(merge.pick, "choose", unexpected_fixer)
+    assert dirty.finish() == 0
+    assert_handed_off_without_push(dirty, "owner_review_paths")
+    assert "protected" in dirty.handoffs[0][1]
 
 
 @pytest.mark.parametrize("failure", ["fixer", "unfinished", "verification"])
@@ -203,6 +249,9 @@ def test_a_failed_conflict_fix_hands_off_and_marks_the_pair(dirty, failure):
 def test_a_moved_remote_branch_rejects_the_push_and_the_pair_is_not_fixed_twice(dirty, tmp_path):
     base = advance_main(dirty.repo, "b.txt", "main\n")
     other = tmp_path / "other"
+    prior = {"authors": "codex\n", "author-models": "codex gpt-test\n", "contrib": "codex 7\n"}
+    for name, value in prior.items():
+        dirty.authors(name).write_text(value)
 
     def someone_pushes():
         sh(tmp_path, "git", "clone", "-q", "-b", BRANCH, str(tmp_path / "origin.git"), str(other))
@@ -216,10 +265,36 @@ def test_a_moved_remote_branch_rejects_the_push_and_the_pair_is_not_fixed_twice(
     assert remote_head(dirty.repo) == sh(other, "git", "rev-parse", "HEAD")
     assert dirty.events_of()[0]["--verdict"] == "push_failed" and dirty.marker(base).exists()
     assert sh(dirty.wt, "git", "rev-parse", "HEAD") == dirty.head
+    assert {name: dirty.authors(name).read_text() for name in prior} == prior
 
     dirty.handoffs.clear()
     dirty.finish()
     assert reasons(dirty) == ["merge_failed"] and "already" in dirty.handoffs[0][1]
+    assert len(dirty.agents) == 1
+
+
+def test_a_landed_resolution_resumes_attribution_once_after_an_interruption(dirty, monkeypatch):
+    base = advance_main(dirty.repo, "b.txt", "main\n")
+    record = vendors.record_resolution
+
+    def interrupted(*args, **kwargs):
+        record(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(vendors, "record_resolution", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        dirty.finish()
+    pushed = remote_head(dirty.repo)
+    assert parents(dirty.wt, pushed) == [dirty.head, base]
+    assert checkpoint.read(dirty.pending)["step"] == "merge"
+    prior = {name: dirty.authors(name).read_text() for name in ("authors", "author-models", "contrib")}
+
+    monkeypatch.setattr(vendors, "record_resolution", record)
+    dirty.gh.set(headRefOid=pushed)
+    assert dirty.resume() == 0
+    saved = checkpoint.read(dirty.pending)
+    assert (saved["round"], saved["conflict_merge"], saved["fixed_by"]) == ("2", pushed, "claude")
+    assert {name: dirty.authors(name).read_text() for name in prior} == prior
     assert len(dirty.agents) == 1
 
 
@@ -244,7 +319,7 @@ def test_a_pass_beyond_the_round_limit_hands_off_and_a_granted_round_counts(dirt
 
 
 def test_the_conflict_fix_never_rebases_and_pushes_on_the_validated_head(dirty, monkeypatch):
-    advance_main(dirty.repo, "b.txt", "main\n")
+    base = advance_main(dirty.repo, "b.txt", "main\n")
     commands, real = [], subprocess.run   # every git call of the runner ends here
 
     def traced(args, *rest, **kwargs):
@@ -254,10 +329,46 @@ def test_the_conflict_fix_never_rebases_and_pushes_on_the_validated_head(dirty, 
     monkeypatch.setattr(subprocess, "run", traced)
     dirty.finish()
     assert not any("rebase" in word or "pull" == word for c in commands for word in c)
-    assert any(c[0] == "merge" and "origin/main" in c for c in commands)
+    assert any(c[0] == "merge" and base in c for c in commands)
     pushes = [c for c in commands if c[0] == "push"]
     assert len(pushes) == 1 and f"--force-with-lease=refs/heads/{BRANCH}:{dirty.head}" in pushes[0]
     assert "--force" not in pushes[0] and "-f" not in pushes[0]
+
+
+def test_a_fetch_after_base_capture_does_not_change_the_merge_or_verification(dirty, monkeypatch):
+    base = advance_main(dirty.repo, "b.txt", "main\n")
+    dirty.env["CI_COMMAND"] = "git diff --check {base}"
+    git = conflict_fix.git
+
+    def concurrent_fetch(wt, *args):
+        result = git(wt, *args)
+        if args == ("rev-parse", "refs/remotes/origin/main"):
+            assert result == base
+            advance_main(dirty.repo, "later.txt")
+        return result
+
+    monkeypatch.setattr(conflict_fix, "git", concurrent_fetch)
+    assert dirty.finish() == 0
+    pushed = remote_head(dirty.repo)
+    assert parents(dirty.wt, pushed) == [dirty.head, base]
+    assert sh(dirty.wt, "git", "ls-tree", pushed, "--", "later.txt") == ""
+    assert dirty.verified == [(base, "claude", "pr", str(MERGE_PR))]
+    assert f"git diff --check {base}" in dirty.agents[0]["prompt"]
+
+
+def test_a_fixer_commit_with_the_wrong_base_parent_is_not_folded_or_pushed(dirty):
+    advance_main(dirty.repo, "b.txt", "main\n")
+
+    def replace_merge():
+        later = advance_main(dirty.repo, "later.txt")
+        replacement = sh(dirty.wt, "git", "commit-tree", "HEAD^{tree}", "-p", dirty.head, "-p", later,
+                         "-m", "wrong base")
+        sh(dirty.wt, "git", "reset", "-q", "--hard", replacement)
+
+    dirty.fixer(hook=replace_merge)
+    assert dirty.finish() == 0
+    assert_handed_off_without_push(dirty)
+    assert not dirty.verified
 
 
 def test_a_worktree_not_at_the_approved_head_is_not_merged(dirty):
@@ -269,6 +380,38 @@ def test_a_worktree_not_at_the_approved_head_is_not_merged(dirty):
     merger.merge_or_handoff(str(dirty.wt))
     assert reasons(dirty) == ["merge_failed"] and remote_head(dirty.repo) == dirty.head
 
+
+def test_an_owner_merge_with_a_staged_resolution_is_left_intact(dirty):
+    base = advance_main(dirty.repo, "b.txt", "main\n")
+    merge_result = subprocess.run(["git", "-C", str(dirty.wt), "merge", "--no-edit", base],
+                                  capture_output=True)
+    assert merge_result.returncode == 1
+    filename = Path(dirty.wt, "b.txt")
+    filename.write_text("owner resolution\n")
+    sh(dirty.wt, "git", "add", "b.txt")
+    index = sh(dirty.wt, "git", "write-tree")
+
+    assert dirty.finish() == 0
+    assert reasons(dirty) == ["merge_failed"] and not dirty.agents
+    assert remote_head(dirty.repo) == dirty.head
+    assert sh(dirty.wt, "git", "rev-parse", "MERGE_HEAD") == base
+    assert sh(dirty.wt, "git", "write-tree") == index
+    assert filename.read_text() == "owner resolution\n"
+
+
+def test_an_interrupted_runner_merge_is_recovered_on_the_next_attempt(dirty, monkeypatch):
+    base = advance_main(dirty.repo, "b.txt", "main\n")
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fix.Runner, "agent", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            dirty.finish()
+    assert sh(dirty.wt, "git", "rev-parse", "MERGE_HEAD") == base
+    assert dirty.finish() == 0
+    assert parents(dirty.wt, remote_head(dirty.repo)) == [dirty.head, base]
 
 def test_a_vendor_deferral_hands_off_without_a_marker(dirty):
     base = advance_main(dirty.repo, "b.txt", "main\n")
@@ -330,7 +473,9 @@ def test_the_resolution_is_reviewed_by_another_vendor_and_then_ci_gated_and_merg
     loop.gh.set(body=CLEAN, mergeStateStatus="DIRTY",
                 issues={"297": {"state": "OPEN", "title": "T", "body": "B"}})
     loop.reviews[:] = ["pass", "pass"]
-    assert loop.run() == 0
+    first_tick = tick.Tick(loop.env, (), run_sh="python -m baton")
+    assert first_tick.item(lambda: first_tick.review_loop(
+        LOOP_PR, str(loop.wt), "note", issue="297")) == 0
     pushed = remote_head(loop.repo)
     assert parents(loop.wt, pushed)[1] == base and len(resolutions) == 1
     assert loop.checkpoint()["round"] == "2" and loop.labelled("agent-review")
@@ -338,10 +483,12 @@ def test_the_resolution_is_reviewed_by_another_vendor_and_then_ci_gated_and_merg
 
     loop.gh.set(headRefOid=pushed, mergeStateStatus="CLEAN")
     greens.clear()
-    assert loop.run() == 0
+    next_tick = tick.Tick(loop.env, (), run_sh="python -m baton")
+    assert next_tick.pending_reviews() == 0
     second = loop.agents[-1]
     assert second["vendor"] != fixer and second["role"] == "review"
-    assert "conflict merge" in second["prompt"] and f"git show --remerge-diff {pushed}" in second["prompt"]
+    assert "Round 2: this is a conflict merge" in second["prompt"]
+    assert f"git show --remerge-diff {pushed}" in second["prompt"]
     assert "remerge CONFLICT" in second["prompt"] and "-<<<<<<<" in second["prompt"]
     assert "the last one: only check" not in second["prompt"]
     assert any(c[:4] == ["pr", "edit", str(LOOP_PR), "-R"] and "--remove-label" in c and "agent-review" in c

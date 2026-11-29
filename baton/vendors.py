@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-from . import agents, pr as pr_helpers, quota, vendor_policy
+from . import agents, pr as pr_helpers, quota, statefile, vendor_policy
 from .common import PROFILE_MARKER
 from .config import ROLES, ROUTE_ROLE
 
@@ -98,8 +98,11 @@ def record_resolution(state, pr, vendor, wt, merge, model):
         record_author_model(state, pr, vendor, model)
     record_author(state, pr, vendor)
     if lines := _changed_lines(result.stdout):
-        with state_path(state, pr, "contrib").open("a") as file:
-            file.write(f"{vendor} {lines}\n")
+        path = state_path(state, pr, "contrib")
+        identity = f" {merge}^1 {merge}"
+        rows = _lines(path)
+        if not any(row.endswith(identity) for row in rows):
+            statefile.replace(path, "".join(f"{row}\n" for row in rows) + f"{vendor} {lines}{identity}\n")
 
 
 def seed_contrib(state, pr, wt):
