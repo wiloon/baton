@@ -428,13 +428,13 @@ def selection_details(state, pool, candidates, chosen, role, *, area="", now=Non
     for vendor in dict.fromkeys(candidates):
         snap = quota.load(state, vendor)
         cap = config.cap_of(vendor)
-        score, blocked = quota.assess(snap, cap, config.five_hour_max_of(vendor), now)
+        rate, blocked = quota.assess(snap, cap, config.five_hour_max_of(vendor), now)
         week, reset = quota._used(snap, 'seven_day', now)
         week_text = f'{week:.1%}' if week is not None else 'unknown'
         reset_text = f'{max(0, reset - now)}s' if reset is not None else 'unknown'
-        pace = f'{score:.4f}' if score is not None and week is not None else 'unknown'
+        rate_text = f'{rate * 86400:.2%}/d' if rate is not None and week is not None else 'unknown'
         parts.append(f"{vendor}[{'pool' if vendor in pool else 'extra'}] week={week_text} cap={cap:.1%} "
-                     f"reset_in={reset_text} pace={pace} gate={vendor_blocked(state, vendor, now) or blocked or 'open'}")
+                     f"reset_in={reset_text} rate={rate_text} gate={vendor_blocked(state, vendor, now) or blocked or 'open'}")
     return '; '.join(parts)
 
 

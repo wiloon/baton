@@ -43,6 +43,8 @@ def snapshot(five=None, week=None, week_resets_in=3 * 24 * HOUR, observed=NOW):
 
 CAPS = {"claude": 0.70, "codex": 0.95}
 FIVE = {"claude": 0.90, "codex": 0.90}
+EQUAL = {"claude": 0.95, "codex": 0.95}
+DAY = 24 * HOUR
 
 
 class ParseTests(unittest.TestCase):
@@ -174,9 +176,32 @@ class RecordTests(unittest.TestCase):
 
 
 class PickTests(unittest.TestCase):
-    def pick(self, snapshots, order=("claude", "codex"), current=None, prefer=()):
-        return quota.pick(list(order), snapshots, CAPS, FIVE, now=NOW, current=current,
+    def pick(self, snapshots, order=("claude", "codex"), current=None, prefer=(), caps=CAPS):
+        return quota.pick(list(order), snapshots, caps, FIVE, now=NOW, current=current,
                           prefer=prefer)[0]
+
+    def full_caps(self, snapshots, order=("a", "b")):
+        """(chosen, summary) for vendors whose cap is 1.0."""
+        return quota.pick(list(order), snapshots, dict.fromkeys(order, 1.0),
+                          dict.fromkeys(order, 0.99), now=NOW)
+
+    def test_quota_about_to_reset_is_used_first(self):
+        snapshots = {"A": snapshot(week=0.90, week_resets_in=4 * HOUR),   # 60%/d
+                     "B": snapshot(week=0.30, week_resets_in=4 * DAY)}    # 17.5%/d
+        self.assertEqual(self.full_caps(snapshots, order=("B", "A"))[0], "A")
+
+    def test_a_sooner_reset_wins_outside_the_margin(self):
+        snapshots = {"a": snapshot(week=0.90, week_resets_in=2 * HOUR),
+                     "b": snapshot(week=0.90, week_resets_in=HOUR)}
+        self.assertEqual(self.full_caps(snapshots)[0], "b")
+
+    def test_a_reset_closer_than_the_floor_counts_as_the_floor(self):
+        snapshots = {"a": snapshot(week=0.90, week_resets_in=60),
+                     "b": snapshot(week=0.90, week_resets_in=240)}
+        chosen, summary = self.full_caps(snapshots)
+        self.assertEqual(summary, "a=2880.0%/d b=2880.0%/d")   # 0.10 / 300 s, not / 60 s
+        self.assertEqual(chosen, "a")
+        self.assertEqual(self.full_caps(snapshots, order=("b", "a"))[0], "b")
 
     def test_the_vendor_behind_its_weekly_pace_wins(self):
         # 4 of 7 days left: 3/7 of the week has passed.
@@ -191,17 +216,37 @@ class PickTests(unittest.TestCase):
     def test_a_nearly_full_five_hour_window_is_skipped(self):
         self.assertEqual(self.pick({"claude": snapshot(five=0.91, week=0.0), "codex": snapshot(week=0.5)}), "codex")
 
-    def test_a_filling_five_hour_window_weighs_against_the_vendor(self):
-        snapshots = {"claude": snapshot(five=0.85, week=0.35), "codex": snapshot(five=0.10, week=0.475)}
-        self.assertEqual(self.pick(snapshots), "codex")
+    def test_five_hour_pressure_weighs_against_the_vendor(self):
+        snapshots = {"a": snapshot(five=0.70, week=0.50), "b": snapshot(five=0.10, week=0.50)}
+        self.assertEqual(self.full_caps(snapshots)[0], "a")
+        snapshots["a"] = snapshot(five=0.85, week=0.50)
+        self.assertEqual(self.full_caps(snapshots)[0], "b")
 
     def test_a_window_past_its_reset_counts_as_empty(self):
         old = {"observed_at": NOW - WEEK, "windows": {"seven_day": {"used": 0.99, "resets_at": NOW - 60}}}
-        self.assertEqual(self.pick({"claude": old, "codex": snapshot(week=0.5)}), "claude")
+        chosen, summary = quota.pick(["claude", "codex"],
+                                     {"claude": old, "codex": snapshot(week=0.90)}, CAPS, FIVE, now=NOW)
+        self.assertEqual(chosen, "claude")
+        self.assertIn("claude=10.0%/d", summary)
+
+    def test_a_vendor_without_a_live_weekly_reading_is_on_pace_with_its_own_cap(self):
+        resetting_now = snapshot(week=0.99, week_resets_in=0)
+        for snap in (None, snapshot(five=0.10), resetting_now):
+            summary = quota.pick(["claude", "codex"], {"claude": snap}, CAPS, FIVE, now=NOW)[1]
+            self.assertEqual(summary, "claude=10.0%/d codex=13.6%/d", snap)
+
+    def test_a_five_hour_only_snapshot_still_blocks_and_weighs(self):
+        summary = quota.pick(["claude"], {"claude": snapshot(five=0.80)}, CAPS, FIVE, now=NOW)[1]
+        self.assertEqual(summary, "claude=9.0%/d")
+        self.assertEqual(quota.pick(["claude"], {"claude": snapshot(five=0.90)}, CAPS, FIVE, now=NOW),
+                         (None, "claude=blocked(5h 90% >= 90%)"))
 
     def test_unknown_vendors_are_neutral_and_ties_keep_pool_order(self):
-        self.assertEqual(self.pick({}), "claude")
-        self.assertEqual(self.pick({}, order=("codex", "claude")), "codex")
+        self.assertEqual(self.pick({}, caps=EQUAL), "claude")
+        self.assertEqual(self.pick({}, order=("codex", "claude"), caps=EQUAL), "codex")
+
+    def test_unknown_vendors_with_a_higher_cap_win_outside_the_margin(self):
+        self.assertEqual(self.pick({}, caps={"claude": 0.90, "codex": 0.95}), "codex")
 
     def test_the_current_vendor_stays_while_within_its_limits(self):
         snapshots = {"claude": snapshot(week=0.60), "codex": snapshot(week=0.10)}
@@ -210,16 +255,17 @@ class PickTests(unittest.TestCase):
         self.assertEqual(self.pick(snapshots, current="claude"), "codex")
 
     def test_preference_wins_within_tolerance(self):
-        # Half the week gone: claude +0.00, codex -0.03. Inside TIE, so order decides.
-        snapshots = {"claude": snapshot(week=0.35, week_resets_in=WEEK // 2),
-                     "codex": snapshot(week=0.45, week_resets_in=WEEK // 2)}
-        self.assertEqual(self.pick(snapshots), "claude")
-        self.assertEqual(self.pick(snapshots, prefer=["codex", "claude"]), "codex")
+        # codex's rate is 0.96 of claude's: inside the margin, so order decides.
+        snapshots = {"claude": snapshot(week=0.50), "codex": snapshot(week=0.52)}
+        caps = {"claude": 1.0, "codex": 1.0}
+        self.assertEqual(self.pick(snapshots, caps=caps), "claude")
+        self.assertEqual(self.pick(snapshots, prefer=["codex", "claude"], caps=caps), "codex")
 
     def test_headroom_wins_outside_tolerance(self):
-        snapshots = {"claude": snapshot(week=0.10, week_resets_in=WEEK // 2),
-                     "codex": snapshot(week=0.60, week_resets_in=WEEK // 2)}
-        self.assertEqual(self.pick(snapshots, prefer=["codex", "claude"]), "claude")
+        # codex's rate is 0.94 of claude's: outside the margin.
+        snapshots = {"claude": snapshot(week=0.50), "codex": snapshot(week=0.53)}
+        caps = {"claude": 1.0, "codex": 1.0}
+        self.assertEqual(self.pick(snapshots, prefer=["codex", "claude"], caps=caps), "claude")
 
     def test_caps_still_block_a_preferred_vendor(self):
         snapshots = {"claude": snapshot(week=0.50), "codex": snapshot(five=0.95, week=0.10)}
@@ -227,17 +273,17 @@ class PickTests(unittest.TestCase):
         self.assertIsNone(self.pick({"codex": snapshot(week=0.96)}, order=("codex",), prefer=["codex"]))
 
     def test_no_preference_is_todays_order_and_unknown_names_are_ignored(self):
-        self.assertEqual(self.pick({}, prefer=()), "claude")
-        self.assertEqual(self.pick({}, prefer=["cursor"]), "claude")
-        self.assertEqual(self.pick({}, prefer=["cursor", "codex"]), "codex")
-        self.assertEqual(self.pick({}, current="claude", prefer=["codex"]), "claude")
+        self.assertEqual(self.pick({}, prefer=(), caps=EQUAL), "claude")
+        self.assertEqual(self.pick({}, prefer=["cursor"], caps=EQUAL), "claude")
+        self.assertEqual(self.pick({}, prefer=["cursor", "codex"], caps=EQUAL), "codex")
+        self.assertEqual(self.pick({}, current="claude", prefer=["codex"], caps=EQUAL), "claude")
 
     def test_the_summary_explains_the_choice(self):
         chosen, summary = quota.pick(["claude", "codex"], {"claude": snapshot(week=0.71)}, CAPS,
                                      FIVE, now=NOW, current=None)
         self.assertEqual(chosen, "codex")
         self.assertIn("claude=blocked(week 71% >= cap 70%)", summary)
-        self.assertIn("codex=+0.00", summary)
+        self.assertIn("codex=13.6%/d", summary)
 
 
 if __name__ == "__main__":

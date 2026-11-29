@@ -35,14 +35,14 @@ def log(env):
 def test_a_pool_pick_probes_stale_quota_and_logs_the_change(env):
     assert pick.choose(env, "v", "pool", "pool", ["claude", "codex"]) == "claude"
     assert env["probes"] == ["claude", "codex"]
-    assert log(env)[-1] == "pool: v -> claude (was pool; claude=+0.00 codex=+0.00)"
+    assert log(env)[-1] == "pool: v -> claude (was pool; claude=13.6%/d codex=13.6%/d)"
     assert log(env)[0].startswith("selection: chosen=claude role=v")
 
 
 def test_a_cooling_vendor_gives_way_to_the_next(env):
     Path(env["STATE"], "claude-cooldown-until").write_text("1999999999\n")
     assert pick.choose(env, "v", "claude", "pool", ["claude", "codex"]) == "codex"
-    assert log(env)[-1] == "pool: v -> codex (was claude; codex=+0.00)"
+    assert log(env)[-1] == "pool: v -> codex (was claude; codex=13.6%/d)"
     assert "gate=cooldown until epoch 1999999999" in log(env)[0]
 
 

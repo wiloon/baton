@@ -97,7 +97,8 @@ different model). That same-vendor fallback waits
 while another vendor is only briefly blocked, such as a full 5-hour window, and runs only when
 the others are out for the week, logged out, or resting past `same_vendor_wait_max_minutes`
 ([ADR 0002](docs/adr/0002-same-vendor-review-waits-for-short-blocks.md)). From the rest it takes the one
-furthest behind its weekly pace. `[preferences]` only breaks ties. Quota readings come
+with the highest required burn rate (the headroom under its cap divided by the time to its
+weekly reset), so quota about to reset is used first. `[preferences]` only breaks ties. Quota readings come
 from the vendors' CLIs, refreshed by a one-turn probe run when older than `quota_stale_minutes`.
 
 **Guard rails.** Claude Code uses a PreToolUse hook (`bin/guard.sh`) and permission settings
@@ -424,13 +425,16 @@ Fallback lists, the Claude quota probe and retrospective model settings also use
 Migrate legacy flat model keys before validating a host config. Run records distinguish
 the requested model from the actual model when the CLI reports it.
 
-Each vendor choice logs its preference order, weekly usage/cap, time to reset, pace score and
-quota/cooldown gate. Lower pace scores mean further behind the weekly spending pace. Extra
-vendors such as Cursor are outside pool balancing. Review-style picks among equal candidates
-choose in three steps: a vendor named by the preference wins, in its order (an extra whatever
-its pace, a pool vendor only when pool pace selects it); otherwise the best eligible pool vendor
-by pace; otherwise, among extras only, the best by pace. Pace scores within the tie margin
-keep candidate order. This policy remains subject to quota limits and independent-review
+Each vendor choice logs its preference order, weekly usage/cap, time to reset, burn rate and
+quota/cooldown gate. The burn rate is the share of quota per day that would use up the headroom
+under the cap by the weekly reset (a reset under 5 minutes away counts as 5 minutes), reduced
+while the 5-hour window is over 70% used; higher goes first. A vendor without a weekly reading
+is ranked at its cap spread over 7 days. Extra vendors such as Cursor are outside pool
+balancing. Review-style picks among equal candidates choose in three steps: a vendor named by
+the preference wins, in its order (an extra whatever its rate, a pool vendor only when the pool
+burn rate selects it); otherwise the best eligible pool vendor by burn rate; otherwise, among
+extras only, the best by burn rate. Rates within 5% of the best count as equal: preference, then
+candidate order decides. This policy remains subject to quota limits and independent-review
 eligibility.
 
 ## Telemetry

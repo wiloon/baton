@@ -43,8 +43,9 @@ class VendorTests(unittest.TestCase):
                             current, pr, exclude, by, now=NOW)
 
     def test_pool_keep_switch_cooldown_and_quota_limits(self):
-        self.assertEqual(self.pick()[0]["vendor"], "claude")
-        self.assertEqual(self.pick(current="codex")[0]["vendor"], "codex")
+        # No readings: codex's higher cap gives it the higher rate, yet the current vendor stays.
+        self.assertEqual(self.pick()[0]["vendor"], "codex")
+        self.assertEqual(self.pick(current="claude")[0]["vendor"], "claude")
         Path(self.state, "codex-cooldown-until").write_text(str(NOW + 3600))
         self.assertEqual(self.pick(current="codex")[0]["vendor"], "claude")
         Path(self.state, "claude-cooldown-until").write_text(str(NOW + 3600))
@@ -174,6 +175,7 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(vendors.preference(role, "api", omitted), (["claude", "codex"], "reviewer"))
 
     def test_screenshot_preference_breaks_ties_and_may_name_cursor(self):
+        os.environ["QUOTA_CAP_CLAUDE"] = "0.95"   # equal caps: claude and codex tie (setUp restores)
         with patch.dict(os.environ, {"PREFER_SCREENSHOT_REVIEWER": "cursor codex claude",
                                     "PREFER_SCREENSHOT_REVIEWER_OTHER": "cursor claude codex"}):
             self.assertEqual(self.shots(extra=["cursor"])[0]["vendor"], "cursor")

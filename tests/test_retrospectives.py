@@ -550,7 +550,7 @@ def enable_vendors(host,vendors=('claude', 'codex', 'cursor')):
     kept = tuple(v for v in baseline.vendors if v.id in vendors)
     pool = tuple(v.id for v in kept if v.quota == 'pool')
     extra = tuple(v.id for v in kept if v.quota == 'extra')
-    caps = tuple((v.id, v.cap) for v in kept)
+    caps = tuple((v.id, 0.95) for v in kept)   # equal caps: equal readings tie, preference decides
     host.config = replace(host.config, vendors=kept,
                           quota=replace(baseline.quota, vendor_pool=pool, vendor_extra=extra, caps=caps))
     now=time.time()

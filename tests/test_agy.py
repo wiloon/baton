@@ -939,8 +939,8 @@ def test_selection_reads_the_agy_snapshot(agy_runner):
     details = vendors.selection_details(state, ["claude", "codex"], ["agy"], "agy", "dev", now=NOW)
     agy_part = details.split("agy[extra] ")[1]
     assert "week=57.9%" in agy_part and f"reset_in={epoch('2026-12-01T03:23:36Z') - NOW}s" in agy_part
-    pace = agy_part.split("pace=")[1].split()[0]
-    assert pace != "unknown" and math.isfinite(float(pace)) and "gate=open" in agy_part
+    rate = agy_part.split("rate=")[1].split()[0]
+    assert rate.endswith("%/d") and math.isfinite(float(rate.removesuffix("%/d"))) and "gate=open" in agy_part
     assert "5h=" not in details
 
 
