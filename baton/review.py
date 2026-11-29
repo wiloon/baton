@@ -1097,8 +1097,7 @@ class Review:
         except Deferred:
             return 75
         if again is not None:
-            self.review_again(again)
-            return 0
+            return self.finish_merge(again)
         runner = fix.Runner(self.env, self.hooks, pr, "ci")
         waiting = runner.waiting_push(pr)
         if waiting == "unreadable":
@@ -1138,10 +1137,15 @@ class Review:
             again = merger.merge_or_handoff(wt, shots)
         except Deferred:
             return 75
-        if isinstance(again, conflict_fix.ReviewAgain):
-            self.review_again(again)
+        return self.finish_merge(again)
+
+    def finish_merge(self, result):
+        if isinstance(result, conflict_fix.ReviewAgain):
+            self.review_again(result)
             return 0
         self.drop()
+        if result is conflict_fix.PUBLISH_FAILED:
+            conflict_fix.publish_state(self.state, self.pr).unlink(missing_ok=True)
         return 0
 
     def fix_exclusion(self, reviewer):

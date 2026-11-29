@@ -11,6 +11,7 @@ from . import fix, notify, pick, pr as pr_helpers, session, statefile, vendors
 from .common import Deferred, Exhausted, MAINTENANCE_PREFIX, git, push, restore
 
 SIDE_CHARS = 12000   # per side of the conflict in the fixer's prompt
+PUBLISH_FAILED = object()   # the publish was handed off; finish the merge checkpoint
 
 
 @dataclass(frozen=True)
@@ -55,8 +56,7 @@ def side(wt, start, end, files):
 
 def run(merger, wt):
     """One conflict fix for MERGER's DIRTY PR in worktree WT. ReviewAgain when a merge commit was
-    pushed; None once the PR is handed off. A maintenance or handoff-retry Deferred passes through,
-    with the worktree restored and no marker."""
+    pushed, PUBLISH_FAILED when the publish was handed off, and None for other handoffs."""
     return ConflictFix(merger, wt).run()
 
 
@@ -65,7 +65,7 @@ def publish_state(state, pr):
 
 
 def resume_publish(merger, wt, approved):
-    """Recover a landed merge before the merge step checks for the old approved head."""
+    """Resolve a saved publish before the merge step checks for the old approved head."""
     attempt = ConflictFix(merger, wt)
     try:
         saved = json.loads(publish_state(merger.state, attempt.pr).read_text())
@@ -74,11 +74,23 @@ def resume_publish(merger, wt, approved):
     if saved["head"] != approved or saved["wt"] != attempt.wt:
         return None
     attempt.head, attempt.base_head = approved, saved["base_head"]
+    merger.merge_head = approved
     attempt.branch, attempt.fixer = saved["branch"], saved["fixer"]
-    if attempt.remote_head() != saved["merge"]:
-        publish_state(merger.state, attempt.pr).unlink(missing_ok=True)
-        return None
-    return attempt.landed(saved["merge"], saved["model"])
+    merge_head = saved["merge"]
+    remote = attempt.remote_head()
+    local = git(wt, "rev-parse", "HEAD")
+    if remote != merge_head:
+        # A restart can find owner work. Only roll back the clean merge that we recorded.
+        if (local == merge_head
+                and git(wt, "symbolic-ref", "--short", "-q", "HEAD") == attempt.branch
+                and git(wt, "status", "--porcelain") == ""):
+            attempt.restore()
+        return attempt.push_failed("the saved merge is not at the remote head")
+    # An inconclusive push can have rolled back the local merge before we confirmed it landed.
+    if local == approved and git(wt, "symbolic-ref", "--short", "-q", "HEAD") == attempt.branch:
+        if git(wt, "reset", "-q", "--keep", merge_head) is None:
+            raise Deferred("conflict-push", "the worktree could not be moved to the published merge")
+    return attempt.landed(merge_head, saved["model"])
 
 
 class ConflictFix:
@@ -299,12 +311,21 @@ class ConflictFix:
         statefile.replace(pending, json.dumps(dict(wt=wt, head=self.head, base_head=self.base_head,
                                                    branch=self.branch, merge=merge_head, fixer=self.fixer, model=model)))
         pushed = push(wt, f"{merge_head}:refs/heads/{self.branch}", lease=self.head)
-        if not pushed and self.remote_head() != merge_head:
-            pending.unlink(missing_ok=True)
-            self.record_outcome("push_failed")
-            self.restore()
-            return self.fail(f"push failed: {pushed.detail}")
+        if not pushed:
+            try:
+                remote = self.remote_head()
+            except Deferred:
+                self.restore()
+                raise
+            if remote != merge_head:
+                self.restore()
+                return self.push_failed(pushed.detail)
         return self.landed(merge_head, model)
+
+    def push_failed(self, detail):
+        self.record_outcome("push_failed")
+        self.fail(f"push failed: {detail}")
+        return PUBLISH_FAILED
 
     def remote_head(self):
         ref = git(self.wt, "ls-remote", "--refs", "origin", f"refs/heads/{self.branch}")

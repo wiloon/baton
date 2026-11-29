@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from baton import checkpoint, conflict_fix, fix, merge, review, tick, vendors
-from baton.common import Deferred, MAINTENANCE_PREFIX
+from baton.common import Deferred, MAINTENANCE_PREFIX, PushResult
 from conftest import sh
 from test_merge import CLEAN, PR as MERGE_PR, run  # noqa: F401 (fixture)
 from test_review import DEFERRED, PR as LOOP_PR, REAL_MERGE, loop  # noqa: F401 (fixture)
@@ -296,6 +296,66 @@ def test_a_landed_resolution_resumes_attribution_once_after_an_interruption(dirt
     assert (saved["round"], saved["conflict_merge"], saved["fixed_by"]) == ("2", pushed, "claude")
     assert {name: dirty.authors(name).read_text() for name in prior} == prior
     assert len(dirty.agents) == 1
+
+
+def test_an_interrupted_publish_that_never_landed_restores_the_approved_head(dirty, monkeypatch):
+    base = advance_main(dirty.repo, "b.txt", "main\n")
+    publish_record = Path(dirty.env["STATE"], f"conflict-publish-{MERGE_PR}")
+
+    def interrupted(*args, **kwargs):
+        assert publish_record.exists()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conflict_fix, "push", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            dirty.finish()
+    local = sh(dirty.wt, "git", "rev-parse", "HEAD")
+    assert parents(dirty.wt, local) == [dirty.head, base]
+    assert remote_head(dirty.repo) == dirty.head
+
+    assert dirty.resume() == 0
+    assert_handed_off_without_push(dirty)
+    assert dirty.events_of() == [{"--agent": "claude", "--head-sha": dirty.head, "--verdict": "push_failed"}]
+    assert len(dirty.agents) == 1 and len(dirty.verified) == 1
+    assert not publish_record.exists()
+
+
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_push_with_an_unavailable_remote_head_restores_then_reconciles(dirty, monkeypatch, landed):
+    base = advance_main(dirty.repo, "b.txt", "main\n")
+    real_push, real_git = conflict_fix.push, conflict_fix.git
+
+    def failed_push(*args, **kwargs):
+        if landed:
+            assert real_push(*args, **kwargs)
+        return PushResult(False, detail="connection lost")
+
+    def unavailable(wt, *args):
+        return None if args[0] == "ls-remote" else real_git(wt, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conflict_fix, "push", failed_push)
+        patch.setattr(conflict_fix, "git", unavailable)
+        assert dirty.finish() == 75
+    assert sh(dirty.wt, "git", "rev-parse", "HEAD") == dirty.head
+    assert sh(dirty.wt, "git", "status", "--porcelain") == ""
+    assert checkpoint.read(dirty.pending)["step"] == "merge"
+    assert not dirty.events_of() and not dirty.handoffs
+
+    pushed = remote_head(dirty.repo)
+    assert dirty.resume() == 0
+    assert len(dirty.agents) == 1 and len(dirty.verified) == 1
+    if landed:
+        assert parents(dirty.wt, pushed) == [dirty.head, base]
+        assert sh(dirty.wt, "git", "rev-parse", "HEAD") == pushed
+        saved = checkpoint.read(dirty.pending)
+        assert (saved["step"], saved["conflict_merge"]) == ("review", pushed)
+        assert not dirty.handoffs
+    else:
+        assert_handed_off_without_push(dirty)
+    verdict = "resolved" if landed else "push_failed"
+    assert dirty.events_of() == [{"--agent": "claude", "--head-sha": dirty.head, "--verdict": verdict}]
 
 
 def test_a_run_finding_the_marker_does_not_merge_again(dirty):
