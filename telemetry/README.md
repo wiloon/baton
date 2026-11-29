@@ -174,6 +174,10 @@ started halfway through a task holds only what it observed.
 **Events:** hooks emit these:
 - spec and code review verdicts, with round and Git head;
 - CI observations, with PR and head SHA;
+- `conflict_fix`, a merge of the base branch into a conflicting PR: the pre-fix
+  head SHA, the fixer (`agent`, absent when git merged on its own) and the
+  outcome as `verdict`: `clean`, `resolved`, `failed`, `owner_path` or
+  `push_failed`;
 - hand-offs and merges.
 
 **CI snapshots:** a snapshot separates pass, failure, `no_checks`, pending,
