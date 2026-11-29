@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-from . import agents, pr as pr_helpers, quota, vendor_policy
+from . import agents, pr as pr_helpers, quota, statefile, vendor_policy
 from .common import PROFILE_MARKER
 from .config import ROLES, ROUTE_ROLE
 
@@ -86,6 +86,23 @@ def record_contrib(state, pr, vendor, wt, base, end="HEAD", *, once=False):
         if not once or row not in _lines(path):
             with path.open("a") as file:
                 file.write(row + "\n")
+
+
+def record_resolution(state, pr, vendor, wt, merge, model):
+    """Who resolved a conflict merge (#364): only the lines of its remerge diff count as VENDOR's
+    contribution, not what the base branch brought in. OSError when the records can't be made."""
+    result = _git(wt, "show", "--remerge-diff", "--numstat", "--format=", merge)
+    if result.returncode:
+        raise OSError("git show --remerge-diff failed")
+    if agents.ADAPTERS[vendor].RECORDS_AUTHOR_MODEL:
+        record_author_model(state, pr, vendor, model)
+    record_author(state, pr, vendor)
+    if lines := _changed_lines(result.stdout):
+        path = state_path(state, pr, "contrib")
+        identity = f" {merge}^1 {merge}"
+        rows = _lines(path)
+        if not any(row.endswith(identity) for row in rows):
+            statefile.replace(path, "".join(f"{row}\n" for row in rows) + f"{vendor} {lines}{identity}\n")
 
 
 def seed_contrib(state, pr, wt):

@@ -223,6 +223,30 @@ class TaskTests(unittest.TestCase):
             self.store.event(pipeline, 'verify', 'bad-duration', duration_ms=-1)
 
 
+    def test_a_conflict_fix_event_keeps_its_own_verdicts(self):
+        pipeline = self.store.ensure(123, 456, repo='test/repo')['pipeline_id']
+        outcomes = ('clean', 'resolved', 'failed', 'owner_path', 'push_failed')
+        for outcome in outcomes:
+            self.store.event(pipeline, 'conflict_fix', f'pr:456:{outcome}', agent='codex', head_sha='a'*40,
+                             verdict=outcome)
+        records = [t.read(p) for p in (self.store.root/'events').glob('*.json')]
+        stored = sorted(r['attrs']['verdict'] for r in records if r['event_kind'] == 'conflict_fix')
+        self.assertEqual(stored, sorted(outcomes))
+        for kind, verdict in [('review', outcome) for outcome in outcomes] + [('conflict_fix', 'pass')]:
+            with self.assertRaises(ValueError, msg=f'{kind} {verdict}'):
+                self.store.event(pipeline, kind, f'bad:{verdict}', verdict=verdict)
+
+    def test_the_collector_keeps_conflict_fix_events_and_their_verdicts(self):
+        alloy = (Path(__file__).resolve().parents[2] / 'telemetry/runner.alloy').read_text()
+        for attribute, values in (('event_kind', t.EVENTS), ('verdict', ('pass', 'changes', 'accept', 'reject',
+                'clean', 'resolved', 'failed', 'owner_path', 'push_failed'))):
+            allowed = re.findall(rf'IsMatch\(attributes\["{attribute}"\], "\^\(([^)]*)\)\$"\)', alloy)
+            self.assertEqual(len(allowed), 2, attribute)
+            for pattern in allowed:
+                self.assertEqual(set(pattern.split('|')), set(values), attribute)
+        self.assertIn('conflict_fix', t.EVENTS)
+
+
 @unittest.skipUnless(__import__('shutil').which(__import__('os').environ.get('ALLOY_BIN','alloy')), 'Alloy required')
 class TaskAlloyTests(unittest.TestCase):
     def test_probe_models_and_attempt_timing_survive_real_collector(self):
