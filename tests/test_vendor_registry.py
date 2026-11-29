@@ -21,7 +21,7 @@ def three_vendor_text():
 
 
 def test_load_declares_three_vendors_pool_extra_caps_and_vendor_fields(tmp_path):
-    c = config.load(write(tmp_path, three_vendor_text()), home=tmp_path)
+    c = config.load(write(tmp_path, full_text(equal_caps=False)), home=tmp_path)
     assert c.declared() == ("claude", "codex", "cursor")
     assert c.pool() == ("claude", "codex")
     assert c.extra() == ("cursor",)

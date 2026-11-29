@@ -74,10 +74,10 @@ apply even when analysis is disabled.
 The `quota` field in each vendor table assigns its lane. The
 `preferences.retrospective` order overrides `preferences.reviewer`; when absent the reviewer
 order is reused. The shared `baton.vendor_policy` module supplies cooldown/capacity checks,
-quota pacing, close-tie preferences and the review policy for extras: a vendor named by the
-preference wins, in its order (an extra whatever its pace, a pool vendor only when pool pace
-selects it); otherwise the best eligible pool vendor by pace; otherwise, among extras only, the
-best by pace. Workload review retains its own author/contribution constraints; retrospectives
+burn-rate ranking, close-tie preferences and the review policy for extras: a vendor named by the
+preference wins, in its order (an extra whatever its rate, a pool vendor only when the pool burn
+rate selects it); otherwise the best eligible pool vendor by burn rate; otherwise, among extras
+only, the best by burn rate. Workload review retains its own author/contribution constraints; retrospectives
 assess all eligible candidates without contribution weighting. Quota caps and unavailable
 credentials always take precedence over preferences. A vendor with a workload running is blocked
 with `vendor_capacity`, and another available vendor is chosen without waiting for the runner.

@@ -86,13 +86,13 @@ def availability(state, settings, vendor, now, *, strict=False):
 
 
 def choose(state, settings, pool, candidates, now, *, prefer=(), current='', extras=False):
-    """Quota pace within the pool; preferences break close ties. With extras=True
+    """Required burn rate within the pool; preferences break close ties. With extras=True
     (review-style selection):
 
-    1. A vendor named by PREFER wins, in its order: an extra whatever its pace, a pool
-       vendor only when quota pace over the pool candidates selects it.
-    2. Otherwise the best eligible pool vendor by quota pace.
-    3. Otherwise quota pace over the eligible extras.
+    1. A vendor named by PREFER wins, in its order: an extra whatever its rate, a pool
+       vendor only when the burn rate over the pool candidates selects it.
+    2. Otherwise the best eligible pool vendor by burn rate.
+    3. Otherwise burn rate over the eligible extras.
 
     Candidates must already pass role-specific eligibility and availability checks.
     """

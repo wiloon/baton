@@ -98,9 +98,13 @@ def test_selection_explains_extra_policy_and_quota_pace(tmp_path):
     try:
         vendors.quota.record(str(tmp_path), 'codex', {'seven_day': {'used': .15, 'resets_at': 1000 + 6 * 86400}}, 1000)
         result = vendors.selection_details(str(tmp_path), ['codex'], ['codex', 'cursor'], 'cursor', 'dev', now=1000)
+        vendors.quota.record(str(tmp_path), 'codex', {'seven_day': {'used': .96, 'resets_at': 1000 + 6 * 86400}}, 1001)
+        full = vendors.selection_details(str(tmp_path), ['codex'], ['codex'], 'codex', 'dev', now=1001)
     finally:
         session._active.reset(token)
     assert 'extra_policy=preference-then-pool-then-extra-pace' in result
-    assert 'codex[pool] week=15.0%' in result and 'reset_in=518400s' in result and 'pace=' in result
+    assert 'codex[pool] week=15.0%' in result and 'reset_in=518400s' in result and 'rate=13.33%/d' in result
     extra = result.split('cursor[extra] ')[1]
-    assert extra.startswith('week=unknown') and 'pace=unknown' in extra and 'gate=open' in extra
+    assert extra.startswith('week=unknown') and 'rate=unknown' in extra and 'gate=open' in extra
+    blocked = full.split('codex[pool] ')[1]
+    assert blocked.startswith('week=96.0%') and 'rate=unknown gate=week 96% >= cap 95%' in blocked

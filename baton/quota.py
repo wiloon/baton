@@ -23,7 +23,8 @@ import sys
 import time
 
 WINDOW_SECONDS = {"five_hour": 5 * 3600, "seven_day": 7 * 24 * 3600}
-TIE = 0.05   # scores this close count as equal: preference, then pool order decides
+TIE = 0.05   # rates within this fraction of the best count as equal: preference, then pool order decides
+RESET_FLOOR = 300   # seconds; a reset closer than this does not raise the rate further
 
 
 def json_lines(lines):
@@ -155,21 +156,22 @@ def _used(snap, name, now):
 
 
 def assess(snap, cap, five_hour_max, now):
-    """(score, reason): lower score = more headroom; reason set when the vendor must not run."""
+    """(rate, reason): the required burn rate, the fraction of quota per second that would use up
+    the headroom under CAP by the weekly reset (higher goes first); reason set, and no rate, when
+    the vendor must not run."""
     five, _ = _used(snap, "five_hour", now)
     week, week_reset = _used(snap, "seven_day", now)
     if five is not None and five >= five_hour_max:
         return None, f"5h {five:.0%} >= {five_hour_max:.0%}"
     if week is not None and week >= cap:
         return None, f"week {week:.0%} >= cap {cap:.0%}"
-    score = 0.0
     if week is not None:
-        # Share of the runner's cap used, minus the share of the week gone: > 0 runs ahead of pace.
-        elapsed = min(1.0, max(0.0, 1 - (week_reset - now) / WINDOW_SECONDS["seven_day"]))
-        score = week / cap - elapsed
+        rate = (cap - week) / max(week_reset - now, RESET_FLOOR)
+    else:
+        rate = cap / WINDOW_SECONDS["seven_day"]   # unmeasured: exactly on linear pace
     if five is not None:
-        score += max(0.0, five - 0.7)
-    return score, None
+        rate *= 1 - max(0.0, five - 0.7)
+    return rate, None
 
 
 def horizon(snap, cap, five_hour_max, now):
@@ -191,23 +193,23 @@ def preference_order(vendors, prefer=()):
 
 
 def pick(vendors, snapshots, caps, five_hour_maxes, now, current=None, prefer=()):
-    scored, parts = {}, []
+    rates, parts = {}, []
     for vendor in vendors:
-        score, reason = assess(snapshots.get(vendor), caps.get(vendor, 0.95),
-                               five_hour_maxes[vendor], now)
+        rate, reason = assess(snapshots.get(vendor), caps.get(vendor, 0.95),
+                              five_hour_maxes[vendor], now)
         if reason:
             parts.append(f"{vendor}=blocked({reason})")
         else:
-            scored[vendor] = score
-            parts.append(f"{vendor}={score:+.2f}")
+            rates[vendor] = rate
+            parts.append(f"{vendor}={rate * 86400:.1%}/d")
     summary = " ".join(parts)
-    if not scored:
+    if not rates:
         return None, summary
-    if current in scored:
+    if current in rates:
         return current, summary
-    best = min(scored.values())
+    best = max(rates.values())
     return next(v for v in preference_order(vendors, prefer)
-                if v in scored and scored[v] <= best + TIE), summary
+                if v in rates and rates[v] >= best * (1 - TIE)), summary
 
 
 def main(argv):

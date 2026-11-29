@@ -67,10 +67,15 @@ for _key in [k for k in os.environ if k in INHERITED or k.startswith(INHERITED_P
     del os.environ[_key]
 
 
-def full_text(baseline=None):
+def full_text(baseline=None, equal_caps=True):
     """The baseline config.example.toml with tests/fixtures/repo.toml as its one repository, so a test sees
-    every [[repos]] feature; the baseline's own entry is only an example."""
+    every [[repos]] feature; the baseline's own entry is only an example.
+
+    EQUAL_CAPS gives Claude codex's cap (the example's is lower): without quota readings the higher
+    cap wins, and most tests mean such vendors to tie, so that preference and pool order decide."""
     baseline = baseline if baseline is not None else (ROOT / 'config.example.toml').read_text()
+    if equal_caps:
+        baseline = baseline.replace('cap = 0.90\n', 'cap = 0.95\n', 1)
     head, rest = baseline.split('[[repos]]\n', 1)
     tail = rest[rest.index('\n[models]\n') + 1:]
     entry = (ROOT / 'tests/fixtures/repo.toml').read_text().split('[[repos]]\n', 1)[1]
