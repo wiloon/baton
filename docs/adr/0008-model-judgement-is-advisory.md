@@ -57,17 +57,16 @@ otherwise hands off. One deadline, saved before the update is sent, bounds the r
 and every call in it. A restart doesn't extend the deadline, and an answer that arrives after it
 validates nothing. Other merge recovery keeps its decision point.
 
-A **conflict fix** is also a rule, and the one rule recovery that runs an agent. When a merge step
-finds that the PR conflicts with its base branch, the runner merges the base branch into the PR,
-never rebasing, and has a fixer resolve what git can't. This happens before the `merge_failed` or
-`spec_adr_merge_failed` decision point, which is reached only when the conflict fix fails or is not
-allowed. The push is conditional on the validated head. The result is reviewed and CI-gated again.
-It is bounded: one attempt for a pair of PR head and base head; for an implementation PR, none once
-the passing review round is past the round limit (including a granted extra round); for an ADR PR,
-at most one fixer resolution. A conflict or resolution touching `owner_review_paths` goes to the
-owner. An ADR PR's spec accept survives only a head verified as a clean merge, as above. A head the
-fixer resolved voids the accept, and the spec is reviewed again by a reviewer independent of that
-fixer.
+A **conflict fix** is also a rule, and the one rule recovery that runs an agent. When the merge step
+of an implementation PR finds that the PR conflicts with its base branch, the runner merges the
+base branch into the PR, never rebasing, and has a fixer resolve what git can't. This happens
+before the `merge_failed` decision point, which is reached only when the conflict fix fails or is
+not allowed. The push is conditional on the validated head. The result is reviewed and CI-gated
+again. It is bounded: one attempt for a pair of PR head and base head, and none once the passing
+review round is past the round limit (including a granted extra round). A conflict or resolution
+touching `owner_review_paths` goes to the owner. An ADR PR that conflicts still goes to the
+`spec_adr_merge_failed` decision point with no conflict fix; how a fixer's resolution would
+interact with the spec accept is deferred to #402.
 
 After a fix, a rejected or failed PR description request is a recoverable runner outcome. A
 failed request that can be resumed may first use the safe retry budget. If it still can't be
@@ -177,3 +176,6 @@ advisor action per reason and task episode, and a recurrence after that action g
 - Issue #364 (spec round 1): add the conflict fix as a bounded rule step ahead of the merge
   failure decision points, because every such hand-off made the owner do the same merge by hand.
   An ADR accept does not survive a fixer's resolution, since the reviewer never saw that text.
+- Issue #364 (spec round 4): limit the conflict fix to implementation PRs and drop the ADR-PR
+  accept-void rule (owner, 2026-11-28), because three review rounds kept finding problems in that
+  path while ADR PRs rarely conflict. A conflicting ADR PR hands off as before; #402 covers it.
