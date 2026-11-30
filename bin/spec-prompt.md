@@ -19,7 +19,8 @@ The worktree {{WORKTREE}} is on branch `{{BRANCH}}` (`main` plus ADR revisions f
    - **Runner sections:** `## E2E gate` is exactly one line (targets and options, or `none`) with nothing after it. The runner refuses an accept of a body that breaks it, and the point comes back to you.
    {{> checks-rules}}
    {{> checks-keep}}
-   - **ADRs:** edit them in the worktree, then commit (`docs(adr): …`, one commit is fine). Changing a decision's substance: add a line to the ADR's revision record (add one if it has none) naming issue #{{ISSUE}} and the reason. Match the ADR's language.
+   - **ADRs:** edit them in the worktree, then commit (`docs(adr): …`, one commit is fine). Match the ADR's language. Every ADR you add or edit follows these rules:
+     {{> adr-rules}}
    - Don't touch code, tests or the owner's principles, and leave no uncommitted changes.
 4. Write your reply to `{{OUT}}.comment` (English): one line per point, `N. adopted | declined | escalated — what you did, and why (the principle, ADR or code it rests on)`. If you escalate anything, end with a `### Questions for the owner` list: each question self-contained, with the options and your recommendation.
 5. Shell commands: keep them simple, one command per call. A denied command blocks only that command, not the shell: `git add`, `git commit`, `git log`, `ls`, `grep` and `find` stay allowed, and Read, Edit and Write work anywhere you need. Use one of them instead; a denied command is never a reason for `RESULT: failed`.

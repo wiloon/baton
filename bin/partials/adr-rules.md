@@ -1,0 +1,3 @@
+- Short: a few sentences of context, decision and why. A rejected option appears only where a reader would ask "why not X?".
+- Implementation detail (module split, interfaces, steps, acceptance) lives in the issue body, not the ADR.
+- An ADR that this issue's ADR PR adds is a draft and can change freely. An ADR already on the base branch is accepted: only its wording, facts and links change. A changed decision is a new ADR that names the ADR it supersedes and why; the old ADR's status becomes `Superseded by ADR-NNNN`.
