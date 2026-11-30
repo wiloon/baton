@@ -23,6 +23,15 @@ Recovering an interrupted run is a second such rule, for this one reason only:
    failing the same way points to the system (network, host), and further rotation only burns
    quota.
 
-It is bounded the way ADR 0008 requires of a rule: at most two more agent attempts, then the
-existing handoff. A run that does write its own result line, success or failure, keeps today's
-path, including its decision point and the one advisor action per reason and episode (ADR 0014).
+An interruption is a run whose CLI actually ran and ended without a result line, not a
+deferral, a login or quota stop, or the runner's own time or budget limit. If the saved patch,
+the reset or the clean check fails, the runner hands off instead of redoing, so no agent ever
+starts on a tree the runner could not verify. If the redo has to wait for a vendor, the item
+keeps its place in this sequence across ticks; waiting never starts it over.
+
+The bound is this ADR's own, approved by the owner on 2026-11-30: one same-session resume and
+one run by another vendor per interruption, then the existing handoff. It is a rule, not an
+advisor decision point, so ADR 0008's terms for enabling a decision point live do not apply.
+A run that does write its own result line, success or failure, keeps today's path, including
+its decision point and the existing advisor policy: one advisor action per reason and episode
+(ADR 0014).
