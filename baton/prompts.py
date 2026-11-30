@@ -4,7 +4,8 @@
 
 The templates name no repository (#326). Shared rules live in `partials/NAME.md` next to the
 templates; a `{{> NAME}}` line of the selected template (and only of it) is replaced by that
-file first, its lines indented like the marker. The watched repository fills in first, from its
+file first, its lines indented like the marker. A writer or reviewer run passes BASE_FACTS and gets
+`partials/base-note.md` even when its template has no line for it. The watched repository fills in first, from its
 configuration: a same-named template in `repo.prompt_dir` replaces the shipped one,
 {{REPO_NOTES}} takes `repo.prompt_notes` for this template (its line goes when there are none),
 then {{OWNER}}, {{GH_REPO}}, {{CI_COMMAND}} and {{E2E_HOOK}}. The caller's keys follow, one after another in
@@ -47,10 +48,13 @@ def render(template, pairs, env=None):
     shipped = (template.parent / "partials", template.resolve().parent / "partials")   # a symlinked template finds them
     if repo.prompt_dir is not None and (repo.prompt_dir / template.name).is_file():
         template = repo.prompt_dir / template.name
-    text = expand_partials(template.read_text().rstrip("\n"), shipped, repo)
+    given = dict(pairs)
+    text = template.read_text().rstrip("\n")
+    if "BASE_FACTS" in given and not any(match[2] == "base-note" for match in PARTIAL_LINE.finditer(text)):
+        text += "\n\n{{> base-note}}"   # an override without the line still gets the rule and the facts
+    text = expand_partials(text, shipped, repo)
     notes = dict(repo.prompt_notes).get(name_of(template), "").strip()
     text = text.replace("{{REPO_NOTES}}", notes) if notes else NOTES_LINE.sub("", text)
-    given = dict(pairs)
     base = given.get("BASE", "origin/main")
     for key, value in (("OWNER", repo.owner), ("GH_REPO", given.get("GH_REPO", repo.gh_repo)),
                        ("READING_GUIDANCE", READING_GUIDANCE.strip()),
