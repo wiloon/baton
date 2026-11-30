@@ -19,7 +19,7 @@ The worktree {{WORKTREE}} is on branch `{{BRANCH}}` (`main` plus ADR revisions f
    - **Runner sections:** `## E2E gate` is exactly one line (targets and options, or `none`) with nothing after it. The runner refuses an accept of a body that breaks it, and the point comes back to you.
    {{> checks-rules}}
    {{> checks-keep}}
-   - **ADRs:** edit them in the worktree, then commit (`docs(adr): …`, one commit is fine). Changing a decision's substance: add a line to the ADR's revision record (add one if it has none) naming issue #{{ISSUE}} and the reason. Match the ADR's language.
+   - **ADRs:** edit them in the worktree, then commit (`docs(adr): …`, one commit is fine). Keep each ADR to a few sentences: the context, the decision and why; name a rejected option only where a reader would ask "why not X?". Implementation detail (module split, interfaces, steps, acceptance) goes in the issue body, not the ADR. An ADR that this issue's ADR PR adds is still a draft: edit it freely. An ADR already on the base branch is accepted: fix only its wording, facts and links. To change its decision, add a new ADR that names the ADR it supersedes and why, and set the old ADR's status to `Superseded by ADR-NNNN`. Match the ADR's language.
    - Don't touch code, tests or the owner's principles, and leave no uncommitted changes.
 4. Write your reply to `{{OUT}}.comment` (English): one line per point, `N. adopted | declined | escalated — what you did, and why (the principle, ADR or code it rests on)`. If you escalate anything, end with a `### Questions for the owner` list: each question self-contained, with the options and your recommendation.
 5. Shell commands: keep them simple, one command per call.
