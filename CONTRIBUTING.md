@@ -12,7 +12,7 @@ paths and prompt content from configuration and log excerpts.
 Maintainers triage reports. Only the configured repository `owner` can authorize the unattended
 queue by applying `ready-for-agent`; baton checks the label event's actor. Another maintainer's
 label does not authorize a run. The owner must remove and reapply such a label. If the event
-history cannot be read, the issue waits. The configured milestone and handoff labels still apply.
+history cannot be read, the issue waits. The handoff labels still apply.
 Opening an issue does not authorize a run. Agents use the issue body and trusted account feedback;
 maintainers relay any needed clarifications from contributors. Vulnerabilities follow
 [SECURITY.md](SECURITY.md).

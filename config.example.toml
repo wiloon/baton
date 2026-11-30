@@ -85,8 +85,6 @@ gh_repo = "acme/app"
 # label event; other accounts' labels do not authorize work. Only this owner's comments count
 # as human answers and fix feedback. The configured Cursor accounts can also supply agent context.
 owner = "acme-owner"
-# Issues the runner takes need this milestone ("" for any); claude-found ones need none.
-agent_milestone = ""
 # CI check names an agent may try to fix when they fail on its PR.
 ci_fixable_checks = ["test", "lint"]
 # What the code scan (scheduling.scan) reviews, one area per run: space-separated directories.

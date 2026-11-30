@@ -169,10 +169,10 @@ def cap_allows(priority, pending, deferred, cap):
     return len(pending) - len(deferred) < cap and len(pending) < cap + 1
 
 
-def ready_candidates(gh_json, repo, *, milestone, owner, only=None, cache=None, log=None):
+def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
     """Ready-for-agent issues the child would accept, ordered by (priority, number)."""
     listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--label", "ready-for-agent",
-                     "--limit", "1000", "--json", "number,author,labels,milestone,blockedBy,updatedAt")
+                     "--limit", "1000", "--json", "number,author,labels,blockedBy,updatedAt")
     if not isinstance(listed, list):
         return None
     found = {}
@@ -181,9 +181,6 @@ def ready_candidates(gh_json, repo, *, milestone, owner, only=None, cache=None, 
         if only is not None and str(number) not in only:
             continue
         label_names = [label["name"] for label in item["labels"]]
-        if milestone and not ((item.get("milestone") or {}).get("title") == milestone
-                              or "claude-found" in label_names):
-            continue
         if any(x in label_names for x in ("ready-for-human", "needs-info", "agent-wip")):
             continue
         if blockers := open_blockers(item):
@@ -230,9 +227,9 @@ def list_wip_numbers(gh_json, repo):
     return [str(item["number"]) for item in listed]
 
 
-def eligible_candidates(gh_json, repo, state: Path, *, milestone, owner, cap, only=None, cache=None, log=None):
+def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None):
     """Candidates that may start now (no open agent PR, no pending spec, under the cap; P0 uncapped)."""
-    ready = ready_candidates(gh_json, repo, milestone=milestone, owner=owner, only=only, cache=cache, log=log)
+    ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log)
     if ready is None:
         return None
     prs = list_open_prs(gh_json, repo)
@@ -255,12 +252,11 @@ def eligible_candidates(gh_json, repo, state: Path, *, milestone, owner, cap, on
     return out, github_in_flight(prs)
 
 
-def list_repository(gh_json, repo, state: Path, *, milestone, owner, cap, cache=None, log=None):
+def list_repository(gh_json, repo, state: Path, *, owner, cap, cache=None, log=None):
     """One repository's read-only listing for the supervisor."""
     local = local_in_flight(state)
     try:
-        result = eligible_candidates(gh_json, repo, state, milestone=milestone, owner=owner, cap=cap,
-                                     cache=cache, log=log)
+        result = eligible_candidates(gh_json, repo, state, owner=owner, cap=cap, cache=cache, log=log)
     except Exception:
         return RepoListing(name=repo, in_flight=local, failed=True)
     if result is None:
@@ -357,8 +353,7 @@ def list_due(config, names, *, gh_json=None, clock=None, stop=None, cache=None, 
         from .config import repo_dirs
         repo = config.repo(name)
         state = repo_dirs(config.paths, repo).state
-        listing = list_repository(bounded, name, state, milestone=repo.agent_milestone, owner=repo.owner,
-                                  cap=cap, cache=cache, log=log)
+        listing = list_repository(bounded, name, state, owner=repo.owner, cap=cap, cache=cache, log=log)
         found[name] = listing
         if listing.failed and log:
             log(f'{name}: listing failed')
