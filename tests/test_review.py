@@ -1604,8 +1604,9 @@ def test_a_lowered_repository_cap_hands_off_and_reports_the_grants_spent(advised
 def test_a_restart_after_reserving_a_grant_resumes_that_round_without_asking(advised, monkeypatch, grant):
     from baton import advisor, session
 
-    allow(monkeypatch, 3)
+    allow(monkeypatch, 2)
     advised.reviews[:] = ["changes"] * (grant + 1)
+    advised.review_texts = [advised.review_text] * grant + ["## Must fix\n1. Still open after the interruption"]
     advised.advice = [GRANT] * grant
     real, seen = review.Review.handoff, []
 
@@ -1620,10 +1621,26 @@ def test_a_restart_after_reserving_a_grant_resumes_that_round_without_asking(adv
         stopped.setattr(review.Review, "handoff", interrupted)
         with pytest.raises(InterruptedError):
             advised.run(fixer="cursor")
+    completed_round = str(grant + 1)
+    saved = advised.checkpoint()
+    assert (saved["step"], saved["round"]) == ("review", completed_round)
+    assert saved["post_outcome"].startswith("REVIEW: changes")
     assert spent(advised) == grant
+    # Resume replays the saved changes verdict. Only the next round needs a new review.
     advised.reviews[:] = ["pass"]
-    resume_split_review(advised)
-    assert advised.merged == [str(PR)] and len(advised.advice_calls) == grant and not advised.reviews
+    fixes_before_resume = len(advised.fixes)
+
+    def before_pass():
+        [granted_fix] = advised.fixes[fixes_before_resume:]
+        assert granted_fix["round"] == completed_round
+        assert "Still open after the interruption" in granted_fix["feedback"]
+        assert spent(advised) == grant
+
+    advised.after["review"] = before_pass
+    assert resume_split_review(advised) == 80
+    assert len(advised.advice_calls) == grant
+    assert advised.merged == [str(PR)] and not advised.reviews
+    assert not advised.labelled("ready-for-human")
     advisor.finish_episode(session.resolve(advised.env), "pr", PR, "merged")
     assert spent(advised) == 0
 
