@@ -209,6 +209,25 @@ def test_without_a_preemptible_item_the_labels_are_not_listed(tmp_path):
     assert listing.rank == eligibility.NEVER and label_calls(gh) == []
 
 
+def test_list_repository_ignores_an_unpublished_review_checkpoint(tmp_path):
+    temporary = tmp_path / "review-pending-11.1234.tmp"
+    checkpoint.write(temporary, {"pr": "11"})
+    gh = flight_gh({11: ("agent/issue-5",)}, {5: ["P2"]})
+
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
+
+    assert not listing.failed and not listing.in_flight
+    assert listing.items == []
+    assert label_calls(gh) == []
+
+    temporary.rename(tmp_path / "review-pending-11")
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
+
+    assert not listing.failed and listing.in_flight
+    assert [(item.kind, item.number, item.issue, item.rank) for item in listing.items] == [("pr", "11", "5", 2)]
+    assert len(label_calls(gh)) == 1
+
+
 def test_a_failed_labels_call_is_a_failed_listing(tmp_path):
     gh = flight_gh({13: ("agent/issue-7", "agent-fix")}, {})
     gh.answers["issue list"] = lambda args: [] if "--label" in args else None
