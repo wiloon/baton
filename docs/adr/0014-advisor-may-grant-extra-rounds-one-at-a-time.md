@@ -64,8 +64,10 @@ whole episode is `max_extra_rounds` more rounds, each reviewed and CI-gated as b
   them. The limit applies as `used >= max_extra_rounds`, so a lowered override never reopens it.
 - Grants spent in an episode bound further advisor calls; only grants applied to the current loop
   extend its round limit. A fresh review loop after a requeue starts with the normal allowance; a
-  conflict re-review keeps its applied grants. A restart restores the episode's base limit instead
-  of raising it.
+  conflict re-review keeps its applied grants. A spec restart with no grant keeps today's
+  one-more-round allowance. A spec restart after a grant restores the ceiling that grant set
+  (the episode base plus the grant count) and does not raise it. A spec re-review of a moved head
+  is a new loop with its own allowance: spent grants stay spent but do not extend it.
 - The snapshot lists each round's open points newest first and bounds each round, so truncation
   drops the oldest rounds. When it cannot show enough to compare rounds, the advisor hands off.
 - A higher `max_extra_rounds` adds at most one advisor call and one round per grant. A spec or review
@@ -77,3 +79,5 @@ whole episode is `max_extra_rounds` more rounds, each reviewed and CI-gated as b
 - Issue #416 (spec round 1): add counting rules (one grant per completed round across interruptions,
   spent versus applied grants, `>=` cap, restarts keep the base limit) and a newest-first bounded
   snapshot, so no restart, crash or truncation adds a round without a decision.
+- Issue #416 (spec round 2): a spec restart without a grant keeps its one-more-round allowance, and a
+  moved-head spec re-review gets its own allowance without applying spent grants.
