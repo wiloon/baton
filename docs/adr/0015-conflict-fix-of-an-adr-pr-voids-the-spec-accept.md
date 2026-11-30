@@ -23,9 +23,13 @@ differences:
 - **The re-review is an ordinary spec round.** The fixer counts as the author of the void reply, so
   the next reviewer follows the usual spec-review independence, including its same-vendor,
   different-model fallback (owner rule, 2026-11-24: never stall on independence). Like any
-  moved-head re-review (ADR 0014), it is a new loop with its own round allowance.
+  moved-head re-review (ADR 0014), it is a new loop with its own round allowance: spent grants stay
+  recorded but don't set its ceiling, in this process or a later one. Only an owner-account void
+  reply counts, the same comments that set the spec state.
 - **Safe-retry rules hold.** The fix is a saved operation that takes precedence over the saved
-  accept post and ADR merge, so a restart never repeats a landed push or comment.
+  accept post and ADR merge, so a restart never repeats a landed push or comment. A clean merge
+  has its own saved continuation, which resumes verification, CI and the merge and never voids the
+  accept.
 
 ## Considered options
 
@@ -38,3 +42,6 @@ differences:
 ## Revision record
 
 - Issue #402 (spec round 1): decide the conflict fix for ADR PRs that ADR 0008 deferred.
+- Issue #402 (spec round 2): give the clean merge its own saved continuation, because a crash
+  after its push could otherwise void a kept accept; keep spent grants out of the re-review's
+  ceiling in later processes; honor only owner-account voids, matching how the spec state is read.

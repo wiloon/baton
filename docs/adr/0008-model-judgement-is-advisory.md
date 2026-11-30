@@ -64,9 +64,8 @@ before the `merge_failed` decision point, which is reached only when the conflic
 not allowed. The push is conditional on the validated head. The result is reviewed and CI-gated
 again. It is bounded: one attempt for a pair of PR head and base head, and none once the passing
 review round is past the round limit (including a granted extra round). A conflict or resolution
-touching `owner_review_paths` goes to the owner. An ADR PR that conflicts still goes to the
-`spec_adr_merge_failed` decision point with no conflict fix; how a fixer's resolution would
-interact with the spec accept is deferred to #402 and decided in ADR 0015.
+touching `owner_review_paths` goes to the owner. A conflicting ADR PR follows ADR 0015, which
+gives it a conflict fix and decides how a fixer's resolution affects the spec accept.
 
 After a fix, a rejected or failed PR description request is a recoverable runner outcome. A
 failed request that can be resumed may first use the safe retry budget. If it still can't be
@@ -179,3 +178,5 @@ advisor action per reason and task episode, and a recurrence after that action g
 - Issue #364 (spec round 4): limit the conflict fix to implementation PRs and drop the ADR-PR
   accept-void rule (owner, 2026-11-28), because three review rounds kept finding problems in that
   path while ADR PRs rarely conflict. A conflicting ADR PR hands off as before; #402 covers it.
+- Issue #402 (spec round 2): replace the "no conflict fix for ADR PRs" rule with a pointer to
+  ADR 0015, so the two ADRs no longer disagree.
