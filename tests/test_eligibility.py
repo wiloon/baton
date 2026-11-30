@@ -56,9 +56,24 @@ def test_ready_candidates_order_by_priority_and_skip_blocked_and_non_owner(tmp_p
     gh.answers["api repos/acme/app/issues/2/events?per_page=100"] = events[2]
     gh.answers["api repos/acme/app/issues/3/events?per_page=100"] = events[3]
     logs = []
-    ready = eligibility.ready_candidates(gh, "acme/app", milestone="Now", owner="alice", log=logs.append)
+    ready = eligibility.ready_candidates(gh, "acme/app", owner="alice", log=logs.append)
     assert [(c.number, c.priority) for c in ready] == [(2, 0), (1, 3)]
     assert any("blocked" in line for line in logs)
+
+
+def test_a_milestone_has_no_effect_on_the_ready_candidates():
+    gh = FakeGH()
+    gh.answers["issue list"] = [
+        issue(5, ("ready-for-agent", "P2"), milestone="Now"),
+        issue(6, ("ready-for-agent", "P2"), milestone=None),
+        issue(7, ("ready-for-agent", "P1"), milestone="Later"),
+    ]
+    for n in (5, 6, 7):
+        gh.answers[f"api repos/acme/app/issues/{n}/events?per_page=100"] = labelled_by_owner(n)
+    ready = eligibility.ready_candidates(gh, "acme/app", owner="alice")
+    assert [(c.number, c.priority) for c in ready] == [(7, 1), (5, 2), (6, 2)]
+    listing = next(call for call in gh.calls if call[:2] == ["issue", "list"])
+    assert "milestone" not in listing[listing.index("--json") + 1].split(",")
 
 
 def test_owner_ready_is_cached_per_repository_issue_and_updated_at():
@@ -84,7 +99,7 @@ def test_eligible_candidates_respect_the_cap_but_not_for_p0(tmp_path):
     for n in (10, 11):
         gh.answers[f"api repos/acme/app/issues/{n}/events?per_page=100"] = [[
             {"event": "labeled", "id": n, "label": {"name": "ready-for-agent"}, "actor": {"login": "alice"}}]]
-    result = eligibility.eligible_candidates(gh, "acme/app", state, milestone="Now", owner="alice", cap=1)
+    result = eligibility.eligible_candidates(gh, "acme/app", state, owner="alice", cap=1)
     candidates, _ = result
     assert [(c.number, c.priority) for c in candidates] == [(11, 0)]
 
@@ -102,7 +117,7 @@ def test_eligible_candidates_skip_open_agent_prs_and_pending_specs(tmp_path):
         gh.answers[f"api repos/acme/app/issues/{n}/events?per_page=100"] = [[
             {"event": "labeled", "id": n, "label": {"name": "ready-for-agent"}, "actor": {"login": "alice"}}]]
     candidates, flight = eligibility.eligible_candidates(
-        gh, "acme/app", state, milestone="Now", owner="alice", cap=3)
+        gh, "acme/app", state, owner="alice", cap=3)
     assert candidates == []
     assert flight is False
 
@@ -116,7 +131,7 @@ def test_list_repository_detects_in_flight_from_github_labels(tmp_path, label, b
     gh = FakeGH()
     gh.answers["issue list"] = []
     gh.answers["pr list"] = [{"number": 1, "headRefName": branch, "labels": [{"name": label}]}]
-    listing = eligibility.list_repository(gh, "acme/app", tmp_path, milestone="Now", owner="alice", cap=1)
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
     assert listing.in_flight is expected and not listing.failed
 
 
@@ -125,14 +140,14 @@ def test_list_repository_detects_in_flight_from_local_state_alone(tmp_path):
     gh = FakeGH()
     gh.answers["issue list"] = []
     gh.answers["pr list"] = []
-    listing = eligibility.list_repository(gh, "acme/app", tmp_path, milestone="Now", owner="alice", cap=1)
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
     assert listing.in_flight and not listing.failed
 
 
 def test_list_repository_marks_a_failed_listing(tmp_path):
     gh = FakeGH()
     gh.answers["issue list"] = None
-    listing = eligibility.list_repository(gh, "acme/app", tmp_path, milestone="Now", owner="alice", cap=1)
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
     assert listing.failed and listing.candidates == []
 
 
@@ -159,7 +174,7 @@ def test_the_listing_reads_every_page_of_prs_and_wip_issues_past_100(tmp_path):
          {"number": 102, "head": {"ref": "agent/issue-600"}, "labels": []}]]
     gh.answers["api repos/acme/app/issues?state=open&labels=agent-wip&per_page=100"] = [
         [{"number": n} for n in range(1000, 1100)], [{"number": 600}]]
-    listing = eligibility.list_repository(gh, "acme/app", tmp_path, milestone="Now", owner="alice", cap=1)
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
     # #7 has a PR on page 2; #600 (page 2 of both) holds the only slot, so #500 is capped.
     assert listing.in_flight and listing.candidates == [] and not listing.failed
 
@@ -185,7 +200,7 @@ class PassGH:
         if args[0] == "api":
             return labelled_by_owner(1, "acme-owner" if "acme/app" in args[1] else "alice")
         if args[:2] == ("issue", "list") and "ready-for-agent" in args:
-            return [issue(1, ("ready-for-agent", "claude-found"))]   # wanted at any milestone
+            return [issue(1, ("ready-for-agent", "claude-found"))]
         return []
 
 

@@ -1050,8 +1050,8 @@ class Tick:
 
     def pick_issue(self):
         """Start the next issue: a pending spec step first, then a candidates() one. A tick takes
-        only ready-for-agent issues; python -m baton N takes one of any milestone, and also a
-        claude-found one without that label. A serve assignment (--issue N / --no-new-issue) keeps
+        only ready-for-agent issues; python -m baton N also takes a claude-found one without that
+        label. A serve assignment (--issue N / --no-new-issue) keeps
         scheduled semantics and may only start N (or nothing); p0_pass still may start a P0."""
         if self.force_pr or self.force_review:
             return None
@@ -1117,8 +1117,7 @@ class Tick:
         cap = int(self.env.config.scheduling.max_pending_prs or 1)
         result = eligibility.eligible_candidates(
             self.gh_json, self.gh_repo, self.state,
-            milestone=self.env.repo.agent_milestone, owner=self.owner, cap=cap, only={issue},
-            log=self.log)
+            owner=self.owner, cap=cap, only={issue}, log=self.log)
         if result is None:
             return False
         candidates, _ = result
@@ -1344,13 +1343,11 @@ class Tick:
         return stalled
 
     def candidates(self, only=None):
-        """The owner's ready-for-agent is what makes an issue a candidate, whoever opened it;
-        AGENT_MILESTONE says "wanted now" ("" for any milestone), which the scan's claude-found
-        issues do not need. Priority labels only order the candidates (ADR 0010). ONLY restricts
-        them to these issue numbers. Shared with the serve supervisor (eligibility.ready_candidates)."""
+        """The owner's ready-for-agent is what makes an issue a candidate, whoever opened it.
+        Priority labels only order the candidates (ADR 0010). ONLY restricts them to these issue
+        numbers. Shared with the serve supervisor (eligibility.ready_candidates)."""
         ready = eligibility.ready_candidates(
-            self.gh_json, self.gh_repo, milestone=self.env.repo.agent_milestone, owner=self.owner,
-            only=only, log=self.log)
+            self.gh_json, self.gh_repo, owner=self.owner, only=only, log=self.log)
         if ready is None:
             return []
         for candidate in ready:

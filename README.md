@@ -44,7 +44,7 @@ first thing it finds, in this order:
 **Priority.** The labels `P0`, `P1`, `P2` and `P3` (any letter case) on an issue order its
 repository's queue: `P0` first, then by issue number within one priority. An issue with none ranks
 after `P3`; with several, the highest counts. Create the labels in each repository you want to use them
-in. Priority never makes an issue a candidate: `ready-for-agent`, the milestone, the excluded
+in. Priority never makes an issue a candidate: `ready-for-agent`, the excluded
 labels, open blockers and owner authorization still decide that. Work already on a PR goes before a
 new issue, and `max_pending_prs` limits new issues, with one exception: `P0`, for urgent bugs. A
 `P0` issue goes before the resumed work of lower-priority issues and is not limited by
@@ -132,7 +132,7 @@ Create these labels in each watched repository (see the quick start).
 
 The unattended queue accepts issues opened by `owner` or the configured Cursor accounts.
 It also accepts external issues after the configured `owner` applies `ready-for-agent`; the
-configured milestone and handoff labels still apply. baton checks the label's latest event across
+handoff labels still apply. baton checks the label's latest event across
 all pages: another account's label, a removal, or unreadable history does not authorize work.
 This applies to scheduled and manual issue runs. If another account applied the label, the owner
 must remove and reapply it. GitHub cannot restrict a single label to one user, so baton enforces

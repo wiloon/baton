@@ -106,7 +106,7 @@ def other_repo(tmp_path, **extra):
     """A Session for another project, built from the shipped config with a different [[repos]] entry."""
     source = full_text()
     body = '\n'.join([
-        '[[repos]]', 'gh_repo = "acme/shop"', 'owner = "alice"', 'agent_milestone = ""', 'ci_fixable_checks = []',
+        '[[repos]]', 'gh_repo = "acme/shop"', 'owner = "alice"', 'ci_fixable_checks = []',
         'scan_areas = []', 'env_files = "~/e"', 'secret_env_file = "~/e/s"', 'secret_env_keys = []', 'tmp_prefixes = []',
         'ci_command = "make check BASE={base}"', f'prompt_dir = "{extra.get("prompt_dir", "")}"',
         'verify_hook = ""', 'e2e_hook = ""', 'gate_hook = ""', 'nightly_hook = ""', 'gate_target = ""', 'gate_option = ""', '',

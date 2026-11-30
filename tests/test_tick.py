@@ -68,7 +68,7 @@ def env(worktree, tmp_path, monkeypatch):
               "GH_REPO": "owner/app", "OWNER": "owner", "SELF_DIR": str(BIN), "VENDOR_POOL": "claude codex",
               "CURSOR_BRANCH_RE": "^cursor/", "CURSOR_LOGIN_RE": LOGIN, "WT_ROOT": str(tmp_path / "worktrees"),
               "REPO_DIR": str(worktree.repo), "HOME": str(tmp_path / "home"), "CROSS_REVIEW": "1", "SCAN": "1",
-              "SCAN_INTERVAL_HOURS": "6", "SCAN_MAX_WAITING": "2", "AGENT_MILESTONE": "Beta", "CHAIN_MAX": "2",
+              "SCAN_INTERVAL_HOURS": "6", "SCAN_MAX_WAITING": "2", "CHAIN_MAX": "2",
               "SCAN_AREAS_TEXT": "api/billing\nweb/src/lib"}
     monkeypatch.setenv("HOME", values["HOME"])   # no telegram.env: no network
     monkeypatch.setenv("LOGS", values["LOGS"])
@@ -578,6 +578,11 @@ def test_the_lowest_eligible_issue_is_picked(ctx, monkeypatch):
                        issue(16, labels=["needs-info"])])
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "plan")
     assert ctx.make().next_issue() == "12"
+
+
+def test_a_milestone_has_no_effect_on_the_tick_candidates(ctx):
+    issues(ctx, ready=[issue(30), issue(13, milestone="Later"), issue(12, milestone=None)])
+    assert ctx.make().candidates() == [12, 13, 30]
 
 
 def test_a_maintainer_label_admits_an_external_issue(ctx, monkeypatch):
