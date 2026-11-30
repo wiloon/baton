@@ -432,8 +432,9 @@ def test_a_mode_change_after_a_grant_still_explains_the_earlier_recovery(adv, mo
     assert advisor.advise(adv.env, "review_limit", 46, "s", ("extra_round",), revalidate=lambda: True).extra_round
     adv.mode = "off"
     monkeypatch.setattr(handoff, "label_ready", lambda *a, **k: type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(handoff, "_post_reason", lambda *a, **k: None)   # no real gh; test_handoff_comment.py
     hooks = type("H", (), {"task": lambda self, *a: None})()
-    result = handoff.perform(adv.env, "review_limit", kind="pr", number=46, title="t", text="limit.", hooks=hooks)
+    result = handoff.perform(adv.env, "review_limit", kind="pr", number=46,title="t", text="limit.", hooks=hooks)
     assert result.action == "handoff" and len(adv.calls) == 1   # only the original grant's call
     assert adv.notes[-1][1].endswith(
         " Advisor was not consulted: a recovery was already used in this episode."
@@ -447,6 +448,7 @@ def run_failed(adv, monkeypatch):
     from baton import handoff
 
     monkeypatch.setattr(handoff, "label_ready", lambda *a, **k: type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(handoff, "_post_reason", lambda *a, **k: None)   # no real gh; test_handoff_comment.py
     hooks = type("H", (), {"task": lambda self, *a: None})()
     return lambda snapshot: handoff.perform(adv.env, "review_run_failed", kind="pr", number=47, title="t",
                                             text="run failed.", hooks=hooks, snapshot=snapshot,

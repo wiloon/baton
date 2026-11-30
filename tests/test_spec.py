@@ -177,6 +177,8 @@ class FakeGH:
                 out = str(data.get(args[args.index("--jq") + 1].lstrip("."), "") or "")
             else:
                 out = json.dumps({k: data[k] for k in fields.split(",") if k in data})
+        elif head == f"api repos/owner/app/issues/{N}/comments":
+            out = json.dumps([[{"body": c["body"], "user": c.get("author")} for c in self.comments]])
         elif head == "pr update-branch":
             if self.update_heads:
                 self.head_oid = self.update_heads.pop(0)
@@ -1088,6 +1090,11 @@ def test_a_reject_is_a_note_and_a_handoff(loop, spec_handoffs):
     spec_handoffs("spec_rejected")
     [note] = loop.gh.posted("<!-- baton-note by=")
     assert note.endswith("round 1: reject\n\nno") and "ready-for-human" in loop.gh.labels
+    writes = [c[:2] for c in loop.gh.calls
+              if c[:2] == ["issue", "comment"] and "<!-- baton-note" in c[c.index("--body") + 1]
+              or c[:2] == ["issue", "edit"] and ("--add-label", "ready-for-human") in zip(c, c[1:])]
+    assert writes == [["issue", "comment"], ["issue", "edit"]]
+    assert not loop.gh.posted("<!-- baton-handoff")   # the note explains it already
 
 
 def test_a_live_spec_reject_makes_no_provider_call_and_one_handoff(loop, spec_handoffs, monkeypatch):
@@ -2832,6 +2839,8 @@ def test_tick_exhausts_one_comment_read_budget_after_a_spec_post(loop, monkeypat
         tick.Tick(loop.env, argv=(N,)).run()
         if now in (1_060, 1_360):
             expected.extend([now] * 4)
+        if now == 1_360:
+            expected.extend([now] * 4)   # the handoff reads the history before it comments (#391)
         assert reads == expected
         assert [run["role"] for run in loop.runs] == ["spec_review" if kind == "review" else "spec"]
     spec_handoffs("spec_comments_read_failed")

@@ -184,6 +184,8 @@ elif args[:1] == ["api"] and any(a.endswith("/files") for a in args):
             print(f["previous_filename"])
 elif args[:1] == ["api"] and "--slurp" in args and args[1].endswith(("/comments", "/reviews")):
     field = "reviews" if args[1].endswith("/reviews") else "comments" if "/issues/" in args[1] else "inline"
+    if field == "comments" and fails("comments"):
+        sys.exit(1)
     rows = pr.get(field, [])
     comments = [{**row, "id": row.get("id", i + 1), "user": row.get("user", row.get("author"))}
                 for i, row in enumerate(rows)]

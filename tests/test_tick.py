@@ -1916,6 +1916,20 @@ def advised_dev(devrun, monkeypatch):
     return devrun
 
 
+def test_a_dev_verify_retry_still_red_comments_only_its_explanation(advised_dev, monkeypatch):
+    advised_dev.action = "retry_step"
+    advised_dev.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
+    monkeypatch.setattr(fix.Runner, "verify", lambda self, *a, **k: (1, "lint broke", 2))
+    advised_dev.script = [implements(), implements(commit=False)]
+    seen = _watch_handoffs(monkeypatch)
+    advised_dev.go()
+    assert _reasons(seen) == ["dev_verify_failed"] and len(advised_dev.advice_calls) == 1
+    writes = [c for c in advised_dev.gh.calls
+              if c[:2] == ["issue", "comment"] or c[:2] == ["issue", "edit"] and "ready-for-human" in c]
+    assert [c[1] for c in writes] == ["comment", "edit"]
+    assert "baton-handoff" not in body_of(writes[0])
+
+
 def test_dev_retry_does_not_publish_the_previous_description(advised_dev, monkeypatch):
     def failed(cwd, output):
         implements()(cwd, output)

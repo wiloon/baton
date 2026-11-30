@@ -813,6 +813,64 @@ def retry_ready_labels(env):
             _write_ready_pending(env, number, attempts)
 
 
+COMMENT_CAP = 1500   # for the why text and for the advisor note, each
+PATH_PLACEHOLDER = "[runner path]"   # not in angle brackets: markdown would hide it
+OWNER_ACTION = {
+    "issue": "Check the reason above; remove `ready-for-human` when baton should pick this up again.",
+    "pr": "Check the reason above; to have baton take this PR again, add `agent-review` (review) "
+          "or `agent-fix` (fix).",
+}
+REASON_ACTION = {SPEC_ADR_MERGE: "resolve and merge the ADR PR, then remove `ready-for-human`."}
+
+
+def _sanitize(env, text):
+    """TEXT fit for a public comment: no secrets, no runner-host paths, bounded length."""
+    text = advisor.redact(text, advisor.redaction_values(env)).strip()
+    roots = {str(root) for group in (env.dirs, env.config.paths) for root in vars(group).values() if root}
+    roots.add(str(env.home))
+    roots |= {str(Path(root).resolve()) for root in roots}
+    # Longest first, so the most specific directory is replaced whole.
+    found = "|".join(re.escape(root) for root in sorted(roots, key=len, reverse=True) if len(root) > 1)
+    text = re.sub(rf"(?:{found})(?![\w-])", PATH_PLACEHOLDER, text)
+    if len(text) > COMMENT_CAP:
+        text = text[:COMMENT_CAP] + " … [truncated]"
+    return text
+
+
+def _last_comment(env, number):
+    """(read, comment): the newest comment on issue or PR NUMBER across every page, or None for no comments."""
+    result = pr_helpers.gh("api", f"repos/{env.repo.gh_repo}/issues/{number}/comments", "--paginate", "--slurp")
+    if result.returncode == 0:
+        try:
+            comments = [comment for page in json.loads(result.stdout) for comment in page]
+            if not comments:
+                return True, None
+            last = comments[-1]
+            return True, ((last.get("user") or {}).get("login"), last.get("body") or "")
+        except (ValueError, TypeError, AttributeError):
+            pass
+    notify.log(f"#{number}: could not read the comments, so no hand-off comment was posted{pr_helpers.why(result)}")
+    return False, None
+
+
+def _post_reason(env, reason, entry, *, kind, number, why, decision):
+    """Comment why NUMBER is handed to the owner (#391). Never blocks the handoff."""
+    parts = [f"Handed to the owner: `{reason}` (category {entry.category}).", _sanitize(env, why)]
+    if decision:
+        parts.append(_sanitize(env, advisor.handoff_note(decision)))
+    parts.append(f"Next: {REASON_ACTION.get(reason, OWNER_ACTION[kind])}")
+    body = "\n\n".join([f"<!-- baton-handoff reason={reason} -->\n{parts[0]}", *filter(None, parts[1:])])
+    read, last = _last_comment(env, number)
+    if not read:
+        return
+    # A replay: this very comment is still the newest one, and the runner wrote it.
+    if last and last[0] == env.repo.owner and last[1].replace("\r\n", "\n").rstrip() == body.rstrip():
+        return
+    result = pr_helpers.gh(kind, "comment", str(number), "-R", env.repo.gh_repo, "--body", body)
+    if result.returncode != 0:
+        notify.log(f"#{number}: could not post the hand-off comment{pr_helpers.why(result)}")
+
+
 def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, item, episode,
             after_labels, decision=None, before_labels=None):
     """The one terminal handoff: outcomes, labels, telemetry, notify, log."""
@@ -828,8 +886,12 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
             Path(env.dirs.state, f"fix-push-waiting-{number}").unlink(missing_ok=True)
         clear_episode(env, episode, item or number)
         recovery.clear_episode(env, episode)
+    # The comment that explains the handoff goes up before the label; a caller's own replaces ours.
     if before_labels:
-        before_labels()   # the comment that explains the failure goes up before the label
+        before_labels()
+    else:
+        _post_reason(env, reason, entry, kind=kind, number=number, why=text() if callable(text) else text,
+                     decision=decision)
     result = label_ready(env, kind, number, remove=remove)
     if kind == "pr" and result.returncode == 0:
         ready_pending_path(env, number).unlink(missing_ok=True)
@@ -850,7 +912,7 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
 
 
 def _category1(env, reason, entry, *, kind, number, title, text, hooks, remove, item, episode,
-               after_labels, transient, continuation, resume, open_finish=False):
+               after_labels, transient, continuation, resume, open_finish=False, before_labels=None):
     """Rule-decided recovery: schedule, consume a due attempt, or hand off (#151).
 
     OPEN_FINISH: return None instead of handing off, so the caller applies the reason's usual handling."""
@@ -863,7 +925,7 @@ def _category1(env, reason, entry, *, kind, number, title, text, hooks, remove, 
             return None
         return _finish(env, reason, entry, kind=kind, number=number, title=title, text=text, hooks=hooks,
                        remove=remove, item=item, episode=episode,
-                       after_labels=after_labels)
+                       after_labels=after_labels, before_labels=before_labels)
 
     try:
         pending = load_retry(env, episode, reason, item)
@@ -908,8 +970,9 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     than handoff are returned for the caller to execute; handoff side effects have already run.
     For eligible category-1 reads, TRANSIENT schedules a deferred attempt and RESUME consumes
     a due attempt (RETRY) or waits (DEFER). Review lookup also accepts a missing expected comment.
-    FALLBACK lets the caller apply its normal rule when no grant is made. BEFORE_LABELS runs
-    just before the terminal handoff labels the item (the explaining comment goes first).
+    FALLBACK lets the caller apply its normal rule when no grant is made. A terminal handoff comments
+    its reason before it labels the item. A caller that explains it itself posts from BEFORE_LABELS,
+    which runs there instead.
     GRANT_ROUND names the completed round at a round limit: it never gets a second grant (ADR 0014).
     Raises UnknownReason before any side effect when REASON is not in the table.
     """
@@ -931,7 +994,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
                                hooks=hooks, remove=remove, item=item, episode=episode,
                                after_labels=after_labels, transient=transient,
                                continuation=continuation, resume=resume,
-                               open_finish=reason == SPEC_ADR_MERGE)
+                               open_finish=reason == SPEC_ADR_MERGE, before_labels=before_labels)
         if scheduled is not None:
             return scheduled
 

@@ -761,8 +761,7 @@ def run(tick, issue):
             finally:
                 note_attempt(dev_vendor, "unknown", end)
         if rc:
-            explain(rounds)
-            return stop(tick, issue, reason, title, url)
+            return stop(tick, issue, reason, title, url, before_labels=lambda: explain(rounds))
     lines = Path(body).read_text().split("\n")
     try:
         text = pr_body(check_section.canonicalize(Path(body).read_text()), issue)
