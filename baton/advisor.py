@@ -36,6 +36,8 @@ QUESTIONS_PROMPT_VERSION = "6"
 KEY = "DEEPSEEK_API_KEY"
 HANDOFF = "handoff"
 LIMIT_POINTS = ("review_limit", "spec_limit")   # extra rounds, one at a time (ADR 0014)
+USED = "recovery already attempted in this episode"
+GRANTED = "recovery already granted in this episode"
 DIGEST_SECONDS = 24 * 3600
 QUESTIONS_HEADING = re.compile(r"^### Questions for the owner\s*$", re.M)
 QUESTION_ITEM = re.compile(r"^[-*]\s+(\S.*)$")
@@ -444,10 +446,10 @@ def previous_attempt(env, item, point, pending):
     for record in reversed(pending):
         if record["point"] == point and record["executed"] != record["rule"]:
             return Decision(HANDOFF, record["reason"], advised=record["executed"],
-                            failure="recovery already attempted in this episode", previous=True,
+                            failure=USED, previous=True,
                             backend=record.get("backend") or "deepseek")
     if granted(env, point, item):
-        return Decision(HANDOFF, failure="recovery already granted in this episode", previous=True)
+        return Decision(HANDOFF, failure=GRANTED, previous=True)
     return None
 
 
@@ -954,7 +956,7 @@ def finish_episode(env, task_kind, item, result):
 
 
 def handoff_note(decision):
-    """One line for the handoff text: what the advisor chose and why."""
+    """One line for the handoff text: what the advisor chose and why, or why it was not asked."""
     if not (decision.called or decision.previous):
         return ""
     label = LABELS.get(decision.backend)
@@ -963,6 +965,12 @@ def handoff_note(decision):
         note = (" Advisor was not consulted: the extra-round limit is reached "
                 f"(extra rounds granted: {decision.grants}, max_extra_rounds {decision.cap}).")
         return note + (f" Earlier grant, {who}: {decision.reason}." if decision.grants and decision.reason else "")
+    if decision.failure == GRANTED:
+        return " Advisor was not consulted: a recovery was already granted in this episode."
+    if decision.failure == USED:
+        earlier = f"{decision.advised}: {decision.reason}" if decision.reason else decision.advised
+        return (" Advisor was not consulted: a recovery was already used in this episode."
+                f" Earlier decision, {who}: {earlier}.")
     if decision.failure and not decision.advised:
         return f" {who}: no decision ({decision.failure})."
     if decision.advised not in ("", HANDOFF) and not decision.failure:
