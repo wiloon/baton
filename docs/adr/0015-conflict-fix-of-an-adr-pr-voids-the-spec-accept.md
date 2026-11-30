@@ -28,8 +28,10 @@ differences:
   reply counts, the same comments that set the spec state.
 - **Safe-retry rules hold.** The fix is a saved operation that takes precedence over the saved
   accept post and ADR merge, so a restart never repeats a landed push or comment. A clean merge
-  has its own saved continuation, which resumes verification, CI and the merge and never voids the
-  accept.
+  has its own saved continuation, which verifies the pushed merge against the head it was built on,
+  resumes CI and the merge, and never voids the accept. If the base moves again and that merge
+  conflicts, the continuation hands over to a new fix attempt built on the pushed head in one save;
+  only a fixer's resolution in that attempt voids the accept.
 
 ## Considered options
 
@@ -45,3 +47,6 @@ differences:
 - Issue #402 (spec round 2): give the clean merge its own saved continuation, because a crash
   after its push could otherwise void a kept accept; keep spent grants out of the re-review's
   ceiling in later processes; honor only owner-account voids, matching how the spec state is read.
+- Issue #402 (spec round 3): verify a resumed clean merge against its first parent, which may be a
+  runner update rather than the accepted head; a conflict during a clean merge's own merge starts a
+  new fix attempt without dropping the saved continuation.
