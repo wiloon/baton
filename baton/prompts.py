@@ -2,10 +2,13 @@
 
     python -m baton.prompts TEMPLATE KEY VALUE [KEY VALUE ...]
 
+The CLI fills adapter wording for the existing spec reviser template names.
+
 The templates name no repository (#326). Shared rules live in `partials/NAME.md` next to the
 templates; a `{{> NAME}}` line of the selected template (and only of it) is replaced by that
 file first, its lines indented like the marker. The watched repository fills in first, from its
-configuration: a same-named template in `repo.prompt_dir` replaces the shipped one,
+configuration: a same-named template in `repo.prompt_dir` replaces the shipped one (the spec
+revisers share one shipped template but keep their own names; see render_reviser),
 {{REPO_NOTES}} takes `repo.prompt_notes` for this template (its line goes when there are none),
 then {{OWNER}}, {{GH_REPO}}, {{CI_COMMAND}} and {{E2E_HOOK}}. The caller's keys follow, one after another in
 the order given, as the bash render did. Configuration is trusted and goes first, so text the
@@ -15,9 +18,10 @@ import re
 import sys
 from pathlib import Path
 
-from . import checks, session
+from . import agents, checks, session
 
 PARTIAL_LINE = re.compile(r"^([ \t]*)\{\{>[ \t]*([A-Za-z0-9_-]+)[ \t]*\}\}[ \t]*$", re.M)
+SPEC_REVISER_TEMPLATE = "spec-prompt.md"
 NOTES_LINE = re.compile(r"^[ \t]*\{\{REPO_NOTES\}\}[ \t]*\n?", re.M)
 READING_GUIDANCE = """\nRead narrowly: locate symbols with rg -n or git grep, then read the relevant line ranges and callers. Use rg -l when only filenames are needed. Keep exploratory output to about 100 lines per call; narrow a query that exceeds it and inspect every relevant match. Expand to a whole file or repository-wide search when needed to establish correctness. In follow-up rounds, start with the changed points and diff; reuse facts in the supplied context after checking they still hold.\n"""
 
@@ -41,13 +45,16 @@ def expand_partials(text, shipped, repo):
     return PARTIAL_LINE.sub(partial, text)
 
 
-def render(template, pairs, env=None):
+def render(template, pairs, env=None, shipped_name=None):
+    """TEMPLATE's name picks the repository override and notes. Without an override the file
+    SHIPPED_NAME next to TEMPLATE is read, when given, instead of TEMPLATE itself."""
     repo = session.resolve(env).repo
     template = Path(template)
-    shipped = (template.parent / "partials", template.resolve().parent / "partials")   # a symlinked template finds them
+    source = template.with_name(shipped_name) if shipped_name else template
+    shipped = (source.parent / "partials", source.resolve().parent / "partials")
     if repo.prompt_dir is not None and (repo.prompt_dir / template.name).is_file():
-        template = repo.prompt_dir / template.name
-    text = expand_partials(template.read_text().rstrip("\n"), shipped, repo)
+        source = repo.prompt_dir / template.name
+    text = expand_partials(source.read_text().rstrip("\n"), shipped, repo)
     notes = dict(repo.prompt_notes).get(name_of(template), "").strip()
     text = text.replace("{{REPO_NOTES}}", notes) if notes else NOTES_LINE.sub("", text)
     given = dict(pairs)
@@ -63,13 +70,28 @@ def render(template, pairs, env=None):
     return text
 
 
+def render_reviser(adapter, self_dir, pairs, env=None):
+    """The spec reviser prompt for ADAPTER (an adapter module): one shipped template for all of
+    them, filled with the adapter's SPEC_TEXT; its SPEC_TEMPLATE names the override and notes."""
+    return render(Path(self_dir) / adapter.SPEC_TEMPLATE, [*adapter.SPEC_TEXT.items(), *pairs], env,
+                  shipped_name=SPEC_REVISER_TEMPLATE)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         print("usage: python -m baton.prompts TEMPLATE [KEY VALUE ...]", file=sys.stderr)
         return 2
+    template = Path(argv[0])
     rest = argv[1:]
-    sys.stdout.write(render(argv[0], list(zip(rest[::2], rest[1::2]))))
+    pairs = list(zip(rest[::2], rest[1::2]))
+    # Adapters that share a lookup name also share its wording.
+    adapter = next((adapter for adapter in agents.ADAPTERS.values() if adapter.SPEC_TEMPLATE == template.name), None)
+    if adapter is None:
+        output = render(template, pairs)
+    else:
+        output = render_reviser(adapter, template.parent, pairs)
+    sys.stdout.write(output)
     return 0
 
 

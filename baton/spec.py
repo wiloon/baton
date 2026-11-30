@@ -2570,10 +2570,10 @@ class Spec:
         restored = denied_spent  # a saved, already-spent denied retry: the first dispatch repeats its note
         human = ""
         while True:
-            template = self.self_dir / agents.ADAPTERS[reviser].SPEC_TEMPLATE
-            prompt = self.render(
-                template, VENDOR=reviser, ISSUE=n, GH_REPO=self.repo, WORKTREE=str(wt), BRANCH=self.branch,
-                ROUND=str(round), CONTEXT_FILE=str(context), OUT=out_base, AUTHOR_NOTE=prompt_author)
+            prompt = prompts.render_reviser(agents.ADAPTERS[reviser], self.self_dir, [
+                ("VENDOR", reviser), ("ISSUE", n), ("GH_REPO", self.repo), ("WORKTREE", str(wt)),
+                ("BRANCH", self.branch), ("ROUND", str(round)), ("CONTEXT_FILE", str(context)), ("OUT", out_base),
+                ("AUTHOR_NOTE", prompt_author)], env=self.env)
             followup = bool(alternating) and reviser == alternating and alt_followup
             for suffix in (".body", ".comment"):
                 Path(f"{out_base}{suffix}").unlink(missing_ok=True)

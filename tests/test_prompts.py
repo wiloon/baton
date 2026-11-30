@@ -1,14 +1,23 @@
 """Unattended runs cannot answer a skill's confirmation step; the prompts say who does."""
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from conftest import full_text
-from baton import checks, config, initialization, prompts, session
+from baton import agents, checks, config, initialization, prompts, session
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "spec-reviser"
+
+
+def reviser_prompt(vendor, pairs=(), env=None):
+    """The spec reviser prompt as the revision loop renders it for VENDOR."""
+    return prompts.render_reviser(agents.ADAPTERS[vendor], BIN, list(pairs), env=env)
 
 
 def text(name):
@@ -30,14 +39,14 @@ def test_fix_prompts_answer_the_tdd_seam_confirmation():
 
 def test_spec_reviewer_asks_for_test_seams_and_authors_add_them_as_decidable():
     assert "**Test seams:**" in text("spec-review-prompt.md")
-    for name in ("spec-prompt.md", "codex-spec-prompt.md", "agy-spec-prompt.md"):
-        assert "**Test seams** point is `decidable`" in text(name), name
+    for vendor in agents.ADAPTERS:
+        assert "**Test seams** point is `decidable`" in reviser_prompt(vendor), vendor
 
 
-@pytest.mark.parametrize("name", ["spec-prompt.md", "codex-spec-prompt.md", "agy-spec-prompt.md"])
+@pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
 @pytest.mark.parametrize("note", ["The issue was last drafted by claude (opus).", "The drafting agent is unknown."])
-def test_spec_revisers_are_told_who_drafted_the_issue(name, note):
-    prompt = prompts.render(BIN / name, [("VENDOR", "agy"), ("OWNER", "alice"), ("AUTHOR_NOTE", note)])
+def test_spec_revisers_are_told_who_drafted_the_issue(vendor, note):
+    prompt = reviser_prompt(vendor, [("VENDOR", "agy"), ("OWNER", "alice"), ("AUTHOR_NOTE", note)])
     opening = prompt.splitlines()[0]
     assert opening.startswith("You are the agy agent") and note in opening
     assert "wrote GitHub issue" not in prompt
@@ -121,7 +130,7 @@ def other_repo(tmp_path, **extra):
 
 def test_render_fills_the_repository_owner_repo_and_ci_command(tmp_path):
     env = other_repo(tmp_path)
-    spec = prompts.render(BIN / "spec-prompt.md", [("ISSUE", "7")], env=env)
+    spec = reviser_prompt("claude", [("ISSUE", "7")], env=env)
     fix = prompts.render(BIN / "verify-fix-prompt.md", [("BASE", "abc123")], env=env)
     assert "(`alice`)" in spec and "{{OWNER}}" not in spec and "acme/shop" in spec
     assert "`make check BASE=abc123`" in fix
@@ -166,10 +175,9 @@ def test_reviewers_flag_an_unproven_limitation(name):
     assert UNPROVEN in text(name)
 
 
-@pytest.mark.parametrize("name", ["spec-prompt.md", "codex-spec-prompt.md", "agy-spec-prompt.md",
-                                  "spec-review-prompt.md"])
+@pytest.mark.parametrize("name", [*sorted(agents.ADAPTERS), "spec-review-prompt.md"])
 def test_spec_prompts_keep_the_gate_line_and_the_owners_manual_checks(name):
-    prompt = text(name)
+    prompt = reviser_prompt(name) if name in agents.ADAPTERS else text(name)
     assert "`## E2E gate` is exactly one line" in prompt or "`## E2E gate` must be exactly one line" in prompt
     assert "`## Checks to verify`" in prompt and "The runner refuses an accept" in prompt
 
@@ -187,9 +195,10 @@ def test_the_verify_fix_prompt_gives_the_shell_rules_and_the_retry_on_denial():
 
 def test_the_spec_author_is_told_a_denied_command_is_no_reason_to_fail():
     """#53: one denied `wc` and the reviser ended the round with RESULT: failed."""
-    text = (BIN / "spec-prompt.md").read_text()
-    assert "A denied command blocks only that command" in text
-    assert "never a reason for `RESULT: failed`" in text
+    prompt = reviser_prompt("claude")
+    assert "one command per call" in prompt    # dontAsk denies a compound command (guard.sh)
+    assert "A denied command blocks only that command" in prompt
+    assert "never a reason for `RESULT: failed`" in prompt
 
 
 # --- shared partials (#94) ---------------------------------------------------------------
@@ -204,11 +213,13 @@ def first_line(name):
     ("stub-fix-prompt.md", "fix-reply"),
     ("review-prompt.md", "checks-review"), ("codex-review-prompt.md", "checks-review"),
     ("cursor-review-prompt.md", "checks-review"),
-    ("spec-prompt.md", "checks-keep"), ("codex-spec-prompt.md", "checks-keep"),
-    ("agy-spec-prompt.md", "checks-keep"),
+    *((vendor, "checks-keep") for vendor in sorted(agents.ADAPTERS)),
 ])
 def test_every_vendors_prompt_carries_the_shared_rules_under_the_new_heading(tmp_path, name, role_partial):
-    out = prompts.render(BIN / name, [], env=other_repo(tmp_path))
+    def rendered(env):
+        return reviser_prompt(name, env=env) if name in agents.ADAPTERS else prompts.render(BIN / name, [], env=env)
+
+    out = rendered(other_repo(tmp_path))
     assert "{{>" not in out and "{{CHECKS_HEADING}}" not in out and "Manual checks" not in out
     assert first_line("checks-rules") in out
     if role_partial:
@@ -217,7 +228,7 @@ def test_every_vendors_prompt_carries_the_shared_rules_under_the_new_heading(tmp
     custom = tmp_path / "custom"
     (custom / "partials").mkdir(parents=True)
     (custom / "partials" / "checks-rules.md").write_text("Our own rules for ## {{CHECKS_HEADING}}.\n")
-    overridden = prompts.render(BIN / name, [], env=other_repo(custom, prompt_dir=str(custom)))
+    overridden = rendered(other_repo(custom, prompt_dir=str(custom)))
     assert "Our own rules for ## Checks to verify." in overridden and first_line("checks-rules") not in overridden
     if role_partial:
         assert first_line(role_partial) in overridden
@@ -234,3 +245,76 @@ def test_an_unknown_partial_is_an_error(tmp_path):
     (custom / "scan-prompt.md").write_text("Scan.\n{{> nope}}\n")
     with pytest.raises(ValueError, match="unknown prompt partial"):
         prompts.render(BIN / "scan-prompt.md", [], env=other_repo(tmp_path, prompt_dir=str(custom)))
+
+
+# --- #426: one spec reviser template; each adapter declares its own words ------------------
+
+PARITY_PAIRS = [("VENDOR", "somevendor"), ("ISSUE", "7"), ("GH_REPO", "acme/shop"), ("WORKTREE", "/wt"),
+                ("BRANCH", "spec/issue-7"), ("ROUND", "2"), ("CONTEXT_FILE", "/ctx/issue-7.md"),
+                ("OUT", "/scratch/spec-7-2"), ("AUTHOR_NOTE", "The drafting agent is unknown.")]
+# The fixtures are the renders of the three templates this one replaced.
+PARITY = {"claude": "claude", "cursor": "claude", "stub": "claude", "codex": "codex", "agy": "agy"}
+
+
+@pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
+def test_each_adapters_reviser_prompt_is_what_its_own_template_rendered(tmp_path, vendor):
+    out = reviser_prompt(vendor, PARITY_PAIRS, env=other_repo(tmp_path))
+    assert out == (FIXTURES / f"{PARITY[vendor]}.md").read_text()
+
+
+@pytest.mark.parametrize("vendor", ["codex", "agy"])
+def test_reviser_finds_partials_beside_shared_template_symlink_target(tmp_path, vendor):
+    self_dir = tmp_path / "linked-templates"
+    self_dir.mkdir()
+    (self_dir / "spec-prompt.md").symlink_to(BIN / "spec-prompt.md")
+
+    out = prompts.render_reviser(agents.ADAPTERS[vendor], self_dir, PARITY_PAIRS, env=other_repo(tmp_path))
+    assert out == (FIXTURES / f"{vendor}.md").read_text()
+
+
+@pytest.mark.parametrize(("name", "vendor"), [
+    ("spec-prompt.md", "claude"),
+    ("codex-spec-prompt.md", "codex"),
+    ("agy-spec-prompt.md", "agy"),
+])
+def test_prompt_cli_renders_each_reviser_lookup_name(tmp_path, name, vendor):
+    other_repo(tmp_path)
+    shutil.copytree(BIN.parent / "baton", tmp_path / "baton", ignore=shutil.ignore_patterns("__pycache__"))
+    args = [arg for pair in PARITY_PAIRS for arg in pair]
+
+    result = subprocess.run([sys.executable, "-m", "baton.prompts", f"bin/{name}", *args],
+                            cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (FIXTURES / f"{vendor}.md").read_text()
+
+
+def test_one_shipped_spec_reviser_template():
+    assert sorted(p.name for p in BIN.glob("*spec-prompt.md")) == ["spec-prompt.md"]
+
+
+@pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
+def test_reviser_prompts_carry_no_project_conventions(vendor):
+    assert not PROJECT_WORDS.findall(reviser_prompt(vendor, PARITY_PAIRS))
+
+
+def test_an_override_of_spec_prompt_reaches_only_the_adapters_that_look_it_up(tmp_path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / "spec-prompt.md").write_text("Our reviser.\n")
+    env = other_repo(tmp_path, prompt_dir=str(custom))
+    assert reviser_prompt("claude", PARITY_PAIRS, env=env) == "Our reviser."
+    for vendor in ("codex", "agy"):
+        shipped = (FIXTURES / f"{vendor}.md").read_text()
+        assert reviser_prompt(vendor, PARITY_PAIRS, env=env) == shipped, vendor
+
+
+def test_each_adapter_takes_its_own_override_and_notes(tmp_path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    names = {"claude": "spec", "codex": "codex-spec", "agy": "agy-spec"}
+    for vendor, name in names.items():
+        (custom / f"{name}-prompt.md").write_text(f"Override for {vendor}.\n{{{{REPO_NOTES}}}}\n")
+    env = other_repo(tmp_path, prompt_dir=str(custom),
+                     notes=[f'{name} = "Notes for {vendor}."' for vendor, name in names.items()])
+    for vendor in names:
+        assert reviser_prompt(vendor, env=env) == f"Override for {vendor}.\nNotes for {vendor}.", vendor

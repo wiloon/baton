@@ -174,9 +174,10 @@ existing alternatives, replacement criteria and the proposed boundary for model-
 
 Each CLI is an adapter registered in `baton/agents.py` (`ADAPTERS`). An adapter module declares
 the capabilities and policies of its CLI as constants: the roles it can run, its quota source,
-its review and fix protocol, and, for retrospectives, its analyst command, approved model family,
-environment and budget enforcement. Config only enables a vendor (`[vendors.<id>]`) and grants it
-roles from the adapter's supported set; a grant for a role the adapter lacks is a config error.
+its review and fix protocol, its spec reviser wording (all revisers share `bin/spec-prompt.md`; a
+repository override and `prompt_notes` still go by the adapter's `SPEC_TEMPLATE` name), and, for
+retrospectives, its analyst command, approved model family, environment and budget enforcement.
+Config only enables a vendor (`[vendors.<id>]`) and grants it roles from the adapter's supported set; a grant for a role the adapter lacks is a config error.
 `reviser` may be granted to an extra vendor the same way as to a pool vendor. Preferences order
 the vendors that are eligible for a role and never widen the grant. The retrospective model comes
 from `retrospectives.model_<id>` for Claude, Codex and Cursor; any other adapter uses its built-in
