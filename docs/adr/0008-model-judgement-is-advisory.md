@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0014)
 ---
 
 # Model judgement is advisory; the runner keeps authority
