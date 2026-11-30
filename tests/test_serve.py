@@ -46,6 +46,7 @@ class World:
         self.state = self.config.paths.state
         self.t, self.until, self.plan, self.events = 0.0, 0, {}, []
         self.starts, self.spawned, self.children = [], [], []
+        self.bars = []   # the resume_rank of each spawn
         self.listings = {}   # repo -> eligibility.RepoListing for the injected lister
         self.supervisor = serve.Supervisor(
             self.path, spawn=self.spawn, clock=lambda: self.t, sleep=self.sleep, list_repos=self.list_repos)
@@ -54,7 +55,8 @@ class World:
         from baton.eligibility import RepoListing
         return {name: self.listings.get(name, RepoListing(name=name, failed=True)) for name in names}
 
-    def spawn(self, path, name, *, issue=None, no_new_issue=False):
+    def spawn(self, path, name, *, issue=None, no_new_issue=False, resume_rank=None):
+        self.bars.append(resume_rank)
         assert path == self.path
         assert not [c for c in self.live() if c.name == name], f'two children of {name}'
         self.starts.append((self.t, name))
@@ -236,12 +238,16 @@ def test_a_child_is_the_same_interpreter_with_the_same_config(monkeypatch):
     calls.clear()
     serve.spawn_child(Path('/etc/baton.toml'), APP, no_new_issue=True)
     assert calls[0][0][-1] == '--no-new-issue'
+    calls.clear()
+    serve.spawn_child(Path('/etc/baton.toml'), APP, issue='12', resume_rank=0)
+    assert calls[0][0][-4:] == ['--issue', '12', '--resume-rank', '0']
 
 
 @pytest.mark.parametrize('argv', [['serve', 'now'], ['--repo', APP, 'serve'], ['--serve-child'],
                                   ['--repo', APP, '--serve-child', '7'], ['--serve-child', 'serve'],
                                   ['--issue', '1'], ['--repo', APP, '--serve-child', '--issue', 'x'],
-                                  ['--repo', APP, '--serve-child', '--issue', '1', '--no-new-issue']])
+                                  ['--repo', APP, '--serve-child', '--issue', '1', '--no-new-issue'],
+                                  ['--resume-rank', '1'], ['--repo', APP, '--serve-child', '--resume-rank', '5']])
 def test_serve_usage_errors_exit_2(tmp_path, monkeypatch, capsys, argv):
     path = tmp_path / 'config.toml'
     path.write_text(TWO.replace('~/', f'{tmp_path}/home/'))
@@ -430,6 +436,209 @@ def test_the_owner_check_is_cached_across_passes_and_a_failed_read_is_retried(tm
             child.poll = lambda: 0
         world.supervisor.reap()
     assert seen == [1, 2, 2]
+
+
+# --- waiting steps yield to higher priority (#301, ADR 0012) ---------------------------------------
+def _flying(name, rank, waiting, *, priority_issue=None, priority=4):
+    listing = _listing(name, priority_issue=priority_issue, priority=priority, in_flight=True)
+    listing.rank, listing.waiting = rank, waiting
+    return listing
+
+
+class RepoGH:
+    """GitHub, read-only, for the real listing: per repository its open PRS, its open ISSUES
+    {number: labels} and the READY numbers."""
+    def __init__(self, repos):
+        self.repos, self.calls = repos, []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        name = args[3] if args[0] != 'api' else '/'.join(args[1].split('/')[1:3])
+        data = self.repos[name]
+        issues = data.get('issues', {})
+        if args[0] == 'api':
+            return [[{'event': 'labeled', 'id': 1, 'label': {'name': 'ready-for-agent'},
+                      'actor': {'login': data['owner']}}]]
+        if args[0] == 'pr':
+            return data.get('prs', [])
+        if 'agent-wip' in args:
+            return []
+        numbers = data.get('ready', []) if 'ready-for-agent' in args else list(issues)
+        return [{'number': n, 'labels': [{'name': x} for x in issues[n]], 'updatedAt': 't'} for n in numbers]
+
+
+def _listed_world(tmp_path, gh):
+    """A one-slot supervisor whose passes run the real listing over GH. No hourly turn is due."""
+    from functools import partial
+    from baton import eligibility
+    from baton.config import repo_dirs
+    world = World(tmp_path, TWO, max_parallel=1)
+    world.supervisor.list_repos = partial(eligibility.list_due, gh_json=gh)
+    world.repo_state = {}
+    for repo in world.config.repos:
+        gh.repos[repo.gh_repo]['owner'] = repo.owner
+        world.repo_state[repo.gh_repo] = repo_dirs(world.config.paths, repo).state
+        world.repo_state[repo.gh_repo].mkdir(parents=True, exist_ok=True)
+    return world
+
+
+def _pr(number, branch, *labels, body=''):
+    return {'number': number, 'headRefName': branch, 'labels': [{'name': x} for x in labels], 'body': body}
+
+
+def _pass(world):
+    """One scheduling pass with every repository due and every earlier child gone."""
+    world.supervisor.children.clear()
+    world.children.clear()
+    world.supervisor.eligible.clear()
+    world.supervisor.step()
+
+
+def test_a_new_p0_elsewhere_starts_before_a_waiting_p3_review_which_runs_next(tmp_path):
+    gh = RepoGH({APP: {'prs': [_pr(11, 'agent/issue-5')], 'issues': {5: ['P3']}},
+                 SHOP_: {'ready': [9], 'issues': {9: ['ready-for-agent', 'P0']}}})
+    world = _listed_world(tmp_path, gh)
+    checkpoint = world.repo_state[APP] / 'review-pending-11'
+    checkpoint.write_text('')
+    world.supervisor.step()
+    assert world.spawned == [(0, SHOP_, '9', False)] and world.bars == [None]
+    assert checkpoint.read_text() == ''
+    for call in gh.calls:
+        assert call[:2] in (('issue', 'list'), ('pr', 'list')) or call[0] == 'api'
+        assert not {'-X', '--method', '-f', '-F', '--field', '--raw-field', '--input'} & set(call)
+    world.t = 10   # SHOP's child ends: SHOP waits its poll, the slot is free and nothing higher waits
+    world.supervisor.step()
+    assert world.spawned[1:] == [(10, APP, None, False)] and world.bars[1] is None
+
+
+@pytest.mark.parametrize('body', ['', 'Fixes #5'])
+def test_an_owner_pr_without_an_agent_branch_is_never_preempted(tmp_path, body):
+    prs = [_pr(12, 'feature/x', 'agent-review', body=body), _pr(11, 'agent/issue-5', 'agent-fix')]
+    gh = RepoGH({APP: {'prs': prs, 'issues': {5: ['P3']}},
+                 SHOP_: {'ready': [9], 'issues': {9: ['ready-for-agent', 'P0']}}})
+    world = _listed_world(tmp_path, gh)
+    world.supervisor.step()
+    assert world.spawned == [(0, APP, None, True)]
+    assert world.bars == [0]   # SHOP's P0 waits: this child does not resume APP's P3 fix
+
+
+def test_at_equal_priority_in_flight_goes_first_even_before_a_heavier_repository(tmp_path):
+    text = TWO.replace('gh_repo = "acme/shop"\n', 'gh_repo = "acme/shop"\nweight = 5\n', 1)
+    world = World(tmp_path, text, max_parallel=1)
+    world.listings = {APP: _flying(APP, 1, '5'), SHOP_: _listing(SHOP_, priority_issue=7, priority=1)}
+    world.supervisor.step()
+    assert world.spawned == [(0, APP, None, True)] and world.bars == [1]
+
+
+def test_between_new_issues_of_one_priority_the_heavier_repository_still_starts_first(tmp_path):
+    text = THREE.replace('gh_repo = "acme/shop"\n', 'gh_repo = "acme/shop"\nweight = 5\n', 1)
+    world = World(tmp_path, text, max_parallel=1)
+    world.listings = {APP: _listing(APP, priority_issue=3, priority=1),
+                      SHOP_: _listing(SHOP_, priority_issue=7, priority=1),
+                      SITE_: _flying(SITE_, 3, '2')}
+    world.supervisor.step()
+    assert world.spawned == [(0, SHOP_, '7', False)]
+
+
+def test_a_running_child_is_never_signalled_for_a_higher_priority(tmp_path):
+    signals = []
+
+    class Recorded:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            signals.append('terminate')
+
+        def kill(self):
+            signals.append('kill')
+
+        def send_signal(self, number):
+            signals.append(number)
+
+    running = Recorded()
+    world = World(tmp_path, TWO, max_parallel=1)
+    world.supervisor.spawn = lambda *args, **kwargs: running
+    world.listings = {APP: _flying(APP, 3, '5'), SHOP_: _listing(SHOP_)}
+    world.supervisor.step()
+    assert world.supervisor.children == {APP: running}
+    world.listings[SHOP_] = _listing(SHOP_, priority_issue=9, priority=0)
+    world.t = 100
+    world.supervisor.step()
+    assert world.supervisor.children == {APP: running} and signals == []
+
+
+def test_the_hourly_turn_of_a_yielded_repository_carries_the_bar(tmp_path):
+    world = World(tmp_path, TWO, max_parallel=1)
+    world.listings = {APP: _flying(APP, 3, '5'), SHOP_: _listing(SHOP_, priority_issue=9, priority=0)}
+    world.supervisor.born = 0
+    world.supervisor.last_child = {SHOP_: 3600}
+    world.t = 3600
+    world.supervisor.step()
+    assert world.spawned == [(3600, APP, None, True)] and world.bars == [0]
+
+
+def test_a_barred_turn_that_ran_nothing_is_suppressed_only_under_that_bar(tmp_path):
+    world = World(tmp_path, THREE, max_parallel=1)
+    world.listings = {APP: _flying(APP, 1, '5'), SHOP_: _listing(SHOP_, priority_issue=9, priority=2),
+                      SITE_: _listing(SITE_)}
+    world.plan = {APP: [(5, 81)]}
+    world.supervisor.step()
+    assert world.spawned == [(0, APP, None, True)] and world.bars == [2]
+    world.t = 5
+    world.supervisor.step()   # APP: the same turn under the same bar is left out
+    assert world.spawned[1] == (5, SHOP_, '9', False)
+    world.listings[SHOP_] = _listing(SHOP_)   # no candidate waits: no bar, another assignment
+    _pass(world)
+    assert world.spawned[2] == (5, APP, None, True) and world.bars[2] is None
+
+
+def test_yielded_work_gets_no_plain_turn_beside_a_waiting_higher_candidate():
+    from baton import eligibility
+    listings = {APP: _flying(APP, 3, '5'), SHOP_: _listing(SHOP_, priority_issue=9, priority=0),
+                SITE_: _listing(SITE_, priority_issue=2, priority=0)}
+    order = [SITE_, SHOP_, APP]
+    got = eligibility.rank(order, listings, order=order, last_child={}, born=0, now=0, free=1)
+    assert got == [(SITE_, '2', False), (SHOP_, '9', False), (APP, None, True)]
+    got = eligibility.rank(order, listings, order=order, last_child={}, born=0, now=0, free=1,
+                           suppress={(APP, 'no-new', '', 0)})
+    assert got == [(SITE_, '2', False), (SHOP_, '9', False)]
+
+
+def test_a_repository_with_in_flight_work_competes_only_with_its_new_p0(tmp_path):
+    world = World(tmp_path, TWO, max_parallel=1)
+    world.listings = {APP: _flying(APP, 3, '5', priority_issue=6, priority=1),
+                      SHOP_: _listing(SHOP_, priority_issue=9, priority=2)}
+    world.supervisor.step()
+    assert world.spawned == [(0, SHOP_, '9', False)]
+    world.listings[APP] = _flying(APP, 3, '5', priority_issue=6, priority=0)
+    _pass(world)
+    assert world.spawned[1] == (0, APP, '6', False)
+
+
+def test_a_yield_is_logged_once_and_again_when_it_changes(tmp_path):
+    world = World(tmp_path, TWO, max_parallel=1)
+    world.listings = {APP: _flying(APP, 3, '5'), SHOP_: _listing(SHOP_, priority_issue=9, priority=0)}
+
+    def yields():
+        return [line.split('serve: ')[1] for line in world.log().splitlines() if 'waits for' in line]
+
+    for _ in range(3):
+        _pass(world)
+    first = f'{APP} #5 waits for {SHOP_} #9, P3 behind P0'
+    assert yields() == [first]
+    world.listings[SHOP_] = _listing(SHOP_, priority_issue=10, priority=1)
+    _pass(world)
+    _pass(world)
+    assert yields() == [first, f'{APP} #5 waits for {SHOP_} #10, P3 behind P1']
+    world.listings[APP] = _flying(APP, 4, '6')
+    _pass(world)
+    assert yields()[2:] == [f'{APP} #6 waits for {SHOP_} #10, no priority behind P1']
+    world.listings[SHOP_] = _listing(SHOP_)   # the yield ends, then starts anew
+    _pass(world)
+    world.listings[SHOP_] = _listing(SHOP_, priority_issue=10, priority=1)
+    _pass(world)
+    assert len(yields()) == 4
 
 
 CHILD = '''import pathlib, signal, sys, time

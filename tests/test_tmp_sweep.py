@@ -16,7 +16,6 @@ def test_the_shell_tests_pass():
 def test_the_timer_sweeps_every_repositorys_prefixes(tmp_path):
     text = FULL.read_text() + '\n[[repos]]\n' + '''gh_repo = "acme/shop"
 owner = "acme-owner"
-agent_milestone = ""
 ci_fixable_checks = []
 scan_areas = []
 env_files = "~/env"
@@ -60,7 +59,6 @@ SECOND_REPO = '''
 [[repos]]
 gh_repo = "acme/shop"
 owner = "acme-owner"
-agent_milestone = ""
 ci_fixable_checks = []
 scan_areas = []
 env_files = "~/env"

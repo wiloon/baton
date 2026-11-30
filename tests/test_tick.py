@@ -68,7 +68,7 @@ def env(worktree, tmp_path, monkeypatch):
               "GH_REPO": "owner/app", "OWNER": "owner", "SELF_DIR": str(BIN), "VENDOR_POOL": "claude codex",
               "CURSOR_BRANCH_RE": "^cursor/", "CURSOR_LOGIN_RE": LOGIN, "WT_ROOT": str(tmp_path / "worktrees"),
               "REPO_DIR": str(worktree.repo), "HOME": str(tmp_path / "home"), "CROSS_REVIEW": "1", "SCAN": "1",
-              "SCAN_INTERVAL_HOURS": "6", "SCAN_MAX_WAITING": "2", "AGENT_MILESTONE": "Beta", "CHAIN_MAX": "2",
+              "SCAN_INTERVAL_HOURS": "6", "SCAN_MAX_WAITING": "2", "CHAIN_MAX": "2",
               "SCAN_AREAS_TEXT": "api/billing\nweb/src/lib"}
     monkeypatch.setenv("HOME", values["HOME"])   # no telegram.env: no network
     monkeypatch.setenv("LOGS", values["LOGS"])
@@ -578,6 +578,11 @@ def test_the_lowest_eligible_issue_is_picked(ctx, monkeypatch):
                        issue(16, labels=["needs-info"])])
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "plan")
     assert ctx.make().next_issue() == "12"
+
+
+def test_a_milestone_has_no_effect_on_the_tick_candidates(ctx):
+    issues(ctx, ready=[issue(30), issue(13, milestone="Later"), issue(12, milestone=None)])
+    assert ctx.make().candidates() == [12, 13, 30]
 
 
 def test_a_maintainer_label_admits_an_external_issue(ctx, monkeypatch):
@@ -3571,6 +3576,75 @@ def test_an_ineligible_serve_assignment_starts_nothing(ctx, queue):
     t.env.runtime.serve_child = True
     assert t.work() is None
     assert queue.ran == []
+
+
+# --- the serve resume bar (#301, ADR 0012) -------------------------------------------------------------
+def barred(ctx, queue, monkeypatch, bar, prs=(), specs=(), priorities=None):
+    """A --resume-rank BAR child. PRS: {number: (issue, *labels)}; PRIORITIES: {open issue: label},
+    None when their labels cannot be listed."""
+    queue.setup()
+    rows = [{"number": pr, "headRefName": f"agent/issue-{n}", "labels": [{"name": x} for x in labels]}
+            for pr, (n, *labels) in dict(prs).items()]
+    ctx.gh.answers["pr list"] = lambda args: ([] if "merged" in args else
+                                              [r for r in rows if "--label" not in args
+                                               or {"name": args[args.index("--label") + 1]} in r["labels"]])
+    listed = ctx.gh.answers["issue list"]
+
+    def issue_list(args):
+        if "--label" in args or "number,labels" not in args:
+            return listed(args)
+        if priorities is None:
+            return "broken"
+        return [{"number": n, "labels": [{"name": p}] if p else []} for n, p in priorities.items()]
+    ctx.gh.answers["issue list"] = issue_list
+    for n in specs:
+        queue.spec(n)
+    monkeypatch.setattr(tick.Tick, "review_item", lambda self, pr: queue.ran.append(f"owner review {pr}") or 80)
+    t = ctx.make()
+    t.env.runtime.serve_child = t.env.runtime.no_new_issue = True
+    t.env.runtime.resume_rank = bar
+    return t
+
+
+@pytest.mark.parametrize("kind, ran", [
+    ("review-pending", "review 12"), ("agent-review", "owner review 12"), ("agent-fix", "fix 12"),
+    ("spec", "dev 6")])
+def test_a_barred_child_resumes_only_items_at_the_bar_or_better(ctx, queue, monkeypatch, kind, ran):
+    labels = (kind,) if kind.startswith("agent-") else ()
+    prs = {} if kind == "spec" else {11: (5, *labels), 12: (6, *labels)}
+    t = barred(ctx, queue, monkeypatch, 1, prs, specs=(5, 6) if kind == "spec" else (),
+               priorities={5: "P3", 6: "P1"})
+    if kind == "review-pending":
+        queue.checkpoint(11, 5)
+        queue.checkpoint(12, 6)
+    t.work()
+    assert queue.ran == [ran]
+    if kind == "review-pending":
+        assert ctx.path("review-pending-11").exists()
+
+
+@pytest.mark.parametrize("priorities", [{5: "P3"}, None])
+def test_a_barred_child_with_nothing_allowed_exits_81_without_a_scan(ctx, queue, monkeypatch, priorities):
+    t = barred(ctx, queue, monkeypatch, 1, {11: (5,), 13: (5, "agent-review"), 14: (5, "agent-fix")},
+               specs=(5,), priorities=priorities)
+    queue.checkpoint(11, 5)
+    t.env.runtime.no_new_issue = False   # the bar alone makes the child assigned
+    assert t.pass_() == 81
+    assert queue.ran == [] and ctx.scans == []
+    assert not ctx.gh.ran("pr", "edit")
+
+
+@pytest.mark.parametrize("never, ran", [("push", "push 11"), ("opening", "opening"), ("post", "review 11")])
+def test_a_barred_child_still_runs_never_preempted_items(ctx, queue, monkeypatch, never, ran):
+    t = barred(ctx, queue, monkeypatch, 0, {11: (5,)}, priorities={5: "P3"})
+    if never == "push":
+        queue.push(11, 5)
+    elif never == "opening":
+        ctx.path("pr-opening-5.json").write_text("{}")
+    else:
+        checkpoint(ctx, pr="11", ISSUE="5", post_waiting="1")
+    t.work()
+    assert queue.ran == [ran]
 
 
 def test_tick_resumes_a_saved_review_in_a_detached_worktree_and_pushes_to_head_branch(

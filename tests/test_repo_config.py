@@ -13,7 +13,6 @@ TEXT = (ROOT / 'config.example.toml').read_text()
 OTHER = re.sub(r'(?ms)^\[\[repos\]\]\n.*?(?=^\[)', '''[[repos]]
 gh_repo = "acme/shop"
 owner = "alice"
-agent_milestone = ""
 ci_fixable_checks = []
 scan_areas = []
 env_files = "~/shop-env"
@@ -76,6 +75,15 @@ def test_preference_areas_come_from_the_repository(tmp_path):
 def test_invalid_repository_settings_are_refused(tmp_path, old, new):
     with pytest.raises(config.ConfigError):
         load_other(tmp_path, OTHER.replace(old, new))
+
+
+@pytest.mark.parametrize('value', ['', 'Secret sprint'])
+def test_the_removed_milestone_field_is_refused_by_name_without_its_value(tmp_path, value):
+    text = OTHER.replace('owner = "alice"\n', f'owner = "alice"\nagent_milestone = "{value}"\n')
+    assert text.count('agent_milestone') == 1
+    with pytest.raises(config.ConfigError, match=r'^repos\.agent_milestone was removed') as refused:
+        load_other(tmp_path, text)
+    assert 'Secret sprint' not in str(refused.value)
 
 
 def test_scan_areas_are_required_only_when_scanning(tmp_path):

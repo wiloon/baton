@@ -66,7 +66,6 @@ class Repo:
     """A watched repository, one `[[repos]]` entry. Nothing about it is built into the runner (#326)."""
     gh_repo: str
     owner: str
-    agent_milestone: str
     ci_fixable_checks: tuple[str, ...]
     scan_areas: tuple[str, ...]
     env_files: Path
@@ -494,6 +493,10 @@ def _reject_moved(data):
         for key, hint in MOVED_MODELS.items():
             if key in models:
                 raise ConfigError(f"models.{key} moved to {hint}")
+    repos = data.get("repos")
+    if isinstance(repos, list) and any(isinstance(r, dict) and "agent_milestone" in r for r in repos):
+        raise ConfigError("repos.agent_milestone was removed: delete it; ready-for-agent and P0-P3 decide "
+                          "which issues run")
 
 
 def _load_vendors(raw, directory, home, aliases):

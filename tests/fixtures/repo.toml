@@ -3,7 +3,6 @@
 [[repos]]
 gh_repo = "acme/app"
 owner = "acme-owner"
-agent_milestone = "Beta"
 ci_fixable_checks = ["golangci-lint", "go test", "Typecheck, lint and test", "Lint, test and build"]
 scan_areas = ["api/billing", "api/account api/entitlement", "web/src/lib web/src/services", "extension/src/background extension/src/content"]
 env_files = "~/.config/baton/env-files"

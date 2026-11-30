@@ -12,7 +12,7 @@ import re
 import time
 from typing import NamedTuple
 
-from . import handoff, names
+from . import checkpoint, handoff, names
 
 CALL_LIMIT = 20          # seconds per GitHub call
 PASS_BUDGET = 60         # seconds for one listing pass
@@ -22,9 +22,9 @@ SPEC_PENDING = (
     "spec_comments_read_failed", "spec_pending_adr_read_failed",
     *handoff.SPEC_WRITE_POSTS, *handoff.ISSUE_PUSHES, handoff.SPEC_ADR_MERGE,
 )
-IN_FLIGHT_LOCAL = (
-    *handoff.COMMENT_POSTS, handoff.FIX_PUSH, *handoff.FIX_META_WRITES, *SPEC_PENDING,
-)
+# Held PR writes: a PR with one of these is never preempted.
+HELD_PR = (*handoff.COMMENT_POSTS, handoff.FIX_PUSH, *handoff.FIX_META_WRITES)
+NEVER = -1               # the rank of in-flight work that is never preempted; ahead of P0
 
 
 @dataclass
@@ -33,12 +33,23 @@ class Candidate:
     priority: int
 
 
+class InFlight(NamedTuple):
+    """One item of work already in progress (ADR 0012, "Waiting steps yield to higher priority")."""
+    kind: str            # "pr", "spec" (an issue number) or "opening" (an issue number)
+    number: str
+    issue: str           # the linked issue of a preemptible item, else ""
+    rank: int | None     # NEVER, 0 to 4, or None when the issue's labels cannot be read
+
+
 @dataclass
 class RepoListing:
     name: str
     in_flight: bool = False
     candidates: list[Candidate] = field(default_factory=list)
     failed: bool = False
+    rank: int = NEVER    # the best rank of the items
+    waiting: str = ""    # the issue behind that rank
+    items: list[InFlight] = field(default_factory=list)
 
 
 def open_blockers(item):
@@ -102,27 +113,6 @@ def pending_specs(state: Path):
     return found
 
 
-def local_in_flight(state: Path) -> bool:
-    if any(state.glob("pr-opening-*.json")) or any(state.glob("review-pending-*")):
-        return True
-    if any(state.glob("fix-push-waiting-*")):
-        return True
-    for reason in IN_FLIGHT_LOCAL:
-        if any(state.glob(f"handoff-*-{reason}.json")):
-            return True
-    return False
-
-
-def github_in_flight(prs) -> bool:
-    for pr in prs or []:
-        labels = {label.get("name") for label in pr.get("labels") or []}
-        if "agent-review" in labels:
-            return True
-        if "agent-fix" in labels and names.issue_of(pr.get("headRefName") or ""):
-            return True
-    return False
-
-
 def slot_markers(state: Path, unreadable=None):
     """{PR number: "vendor reason"} of the PRs that lend their slots. UNREADABLE gets each marker
     that cannot be read: only the child, which writes the state, removes it."""
@@ -169,10 +159,10 @@ def cap_allows(priority, pending, deferred, cap):
     return len(pending) - len(deferred) < cap and len(pending) < cap + 1
 
 
-def ready_candidates(gh_json, repo, *, milestone, owner, only=None, cache=None, log=None):
+def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
     """Ready-for-agent issues the child would accept, ordered by (priority, number)."""
     listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--label", "ready-for-agent",
-                     "--limit", "1000", "--json", "number,author,labels,milestone,blockedBy,updatedAt")
+                     "--limit", "1000", "--json", "number,author,labels,blockedBy,updatedAt")
     if not isinstance(listed, list):
         return None
     found = {}
@@ -181,9 +171,6 @@ def ready_candidates(gh_json, repo, *, milestone, owner, only=None, cache=None, 
         if only is not None and str(number) not in only:
             continue
         label_names = [label["name"] for label in item["labels"]]
-        if milestone and not ((item.get("milestone") or {}).get("title") == milestone
-                              or "claude-found" in label_names):
-            continue
         if any(x in label_names for x in ("ready-for-human", "needs-info", "agent-wip")):
             continue
         if blockers := open_blockers(item):
@@ -230,9 +217,72 @@ def list_wip_numbers(gh_json, repo):
     return [str(item["number"]) for item in listed]
 
 
-def eligible_candidates(gh_json, repo, state: Path, *, milestone, owner, cap, only=None, cache=None, log=None):
+def list_open_issue_labels(gh_json, repo):
+    """{number: label names} of every open issue, or None when they cannot be listed."""
+    listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", "number,labels")
+    if isinstance(listed, list) and len(listed) == 100:
+        issues = every_page(gh_json, repo, "issues?state=open")
+        listed = None if issues is None else [item for item in issues if "pull_request" not in item]
+    if not isinstance(listed, list):
+        return None
+    return {str(item["number"]): [label["name"] for label in item.get("labels") or []] for item in listed}
+
+
+def in_flight_items(gh_json, repo, state: Path, prs):
+    """The in-flight work of one repository, for the supervisor and the child. PRS is
+    list_open_prs(); without it, what needs it has rank None, as has what needs unreadable labels."""
+    found = [InFlight("opening", p.name.removeprefix("pr-opening-").removesuffix(".json"), "", NEVER)
+             for p in state.glob("pr-opening-*.json")]
+    held = set(handoff.episodes_in(state, HELD_PR))
+    held.update(p.name.removeprefix("fix-push-waiting-") for p in state.glob("fix-push-waiting-*"))
+    open_prs = {str(pr.get("number")): pr for pr in prs or []}
+    linked = []          # (kind, number, issue): preemptible while that issue is open
+
+    def link(number):
+        issue = names.issue_of(open_prs[number].get("headRefName") or "")
+        if issue:
+            linked.append(("pr", number, issue))
+        else:
+            found.append(InFlight("pr", number, "", NEVER))
+
+    for path in state.glob("review-pending-*"):
+        number = path.name.removeprefix("review-pending-")
+        if not number.isdecimal():
+            continue
+        try:
+            saved = checkpoint.read(path) or {}
+        except (OSError, ValueError):
+            held.add(number)
+            continue
+        if saved.get("post_waiting") or saved.get("post_outcome"):
+            held.add(number)
+        elif prs is None:
+            found.append(InFlight("pr", number, "", None))
+        elif number in open_prs:
+            link(number)
+        else:
+            found.append(InFlight("pr", number, "", NEVER))
+    for number, pr in open_prs.items():
+        labels = {label.get("name") for label in pr.get("labels") or []}
+        if "agent-review" in labels or "agent-fix" in labels and names.issue_of(pr.get("headRefName") or ""):
+            link(number)
+    found += [InFlight("pr", number, "", NEVER) for number in held]
+    linked += [("spec", issue, issue) for issue in pending_specs(state)]
+    if linked:
+        labels = list_open_issue_labels(gh_json, repo)
+        for kind, number, issue in linked:
+            if labels is None:
+                found.append(InFlight(kind, number, issue, None))
+            elif issue in labels:
+                found.append(InFlight(kind, number, issue, priority_of(labels[issue])))
+            else:
+                found.append(InFlight(kind, number, "", NEVER))
+    return found
+
+
+def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None):
     """Candidates that may start now (no open agent PR, no pending spec, under the cap; P0 uncapped)."""
-    ready = ready_candidates(gh_json, repo, milestone=milestone, owner=owner, only=only, cache=cache, log=log)
+    ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log)
     if ready is None:
         return None
     prs = list_open_prs(gh_json, repo)
@@ -252,66 +302,104 @@ def eligible_candidates(gh_json, repo, state: Path, *, milestone, owner, cap, on
         if not cap_allows(candidate.priority, slots.pending, slots.deferred, cap):
             continue
         out.append(candidate)
-    return out, github_in_flight(prs)
+    return out, prs
 
 
-def list_repository(gh_json, repo, state: Path, *, milestone, owner, cap, cache=None, log=None):
+def list_repository(gh_json, repo, state: Path, *, owner, cap, cache=None, log=None):
     """One repository's read-only listing for the supervisor."""
-    local = local_in_flight(state)
     try:
-        result = eligible_candidates(gh_json, repo, state, milestone=milestone, owner=owner, cap=cap,
-                                     cache=cache, log=log)
+        result = eligible_candidates(gh_json, repo, state, owner=owner, cap=cap, cache=cache, log=log)
+        items = None if result is None else in_flight_items(gh_json, repo, state, result[1])
     except Exception:
-        return RepoListing(name=repo, in_flight=local, failed=True)
-    if result is None:
-        return RepoListing(name=repo, in_flight=local, failed=True)
-    candidates, remote_flight = result
-    return RepoListing(name=repo, in_flight=local or remote_flight, candidates=candidates)
+        return RepoListing(name=repo, failed=True)
+    if items is None or any(item.rank is None for item in items):
+        return RepoListing(name=repo, failed=True)
+    best = min(items, key=lambda item: (item.rank, int(item.issue or 0)), default=None)
+    return RepoListing(name=repo, in_flight=bool(items), candidates=result[0], items=items,
+                       rank=best.rank if best else NEVER, waiting=best.issue if best else "")
 
 
-def rank(due, listings, *, order, last_child, born, now, suppress=(), hour=HOUR, weight=None):
+def turn_key(name, issue=None, no_new=False, bar=None):
+    """The suppression key of one assignment under resume bar BAR."""
+    kind = ("issue", str(issue)) if issue else ("no-new" if no_new else "plain", "")
+    return (name, *kind) if bar is None else (name, *kind, bar)
+
+
+def assignable(listing, candidate):
+    """Whether CANDIDATE may be assigned: in-flight work lets only a new P0 through (ADR 0010)."""
+    return not listing.failed and (not listing.in_flight or candidate.priority == 0)
+
+
+def resume_bar(chosen, due, listings, *, suppress=(), free=None):
+    """(priority, repository, issue) of the best new issue that gets none of the FREE slots CHOSEN
+    fills, or None. Its priority is the resume bar of this pass's children."""
+    served = {turn[0] for turn in chosen[:free]}
+    refused = {key[:3] for key in suppress}
+    waiting = [(candidate.priority, i, candidate.number, name)
+               for i, name in enumerate(due) if name not in served
+               for candidate in listings[name].candidates
+               if assignable(listings[name], candidate) and turn_key(name, candidate.number) not in refused]
+    if not waiting:
+        return None
+    priority, _, number, name = min(waiting)
+    return priority, name, str(number)
+
+
+def rank(due, listings, *, order, last_child, born, now, suppress=(), hour=HOUR, weight=None, free=None):
     """Assignments that fill free slots: (repo, issue|None, no_new_issue). ORDER is rotation order.
 
-    WEIGHT(name) -> int (≥ 1) breaks ties among equal-priority candidates (group 3); default 1.
+    WEIGHT(name) -> int (≥ 1) breaks ties among new issues of one priority; default 1. FREE is the
+    number of slots they fill (default: all), which decides the resume bar.
     """
-    suppress = set(suppress)
+    suppress, dropped = set(suppress), set()
+    while True:
+        chosen = _turns(due, listings, order=order, last_child=last_child, born=born, now=now,
+                        dropped=dropped, hour=hour, weight=weight or (lambda name: 1))
+        waiting = resume_bar(chosen, due, listings, suppress=suppress, free=free)
+        bar = waiting[0] if waiting else None
+        if bar is not None:      # yielded work gets no plain turn either
+            chosen = [turn for turn in chosen
+                      if turn[1] or turn[2] or not listings[turn[0]].in_flight or listings[turn[0]].rank <= bar]
+        # Only the exact assignment is suppressed: a plain turn is its own, and so is each bar.
+        refused = next((turn for turn in chosen
+                        if turn_key(*turn, None if listings[turn[0]].failed else bar) in suppress), None)
+        if refused is None:
+            return chosen
+        dropped.add(turn_key(*refused))
+
+
+def _turns(due, listings, *, order, last_child, born, now, dropped, hour, weight):
+    """rank() without the assignments in DROPPED."""
     used, chosen = set(), []
     index = {name: i for i, name in enumerate(order)}
-    if weight is None:
-        weight = lambda name: 1
 
     def take(name, issue=None, no_new=False):
-        if name in used:
-            return
-        # Only the exact assignment is suppressed: a plain turn is its own.
-        key = (name, "issue", str(issue)) if issue else (name, "no-new" if no_new else "plain", "")
-        if key in suppress:
+        if name in used or turn_key(name, issue, no_new) in dropped:
             return
         chosen.append((name, str(issue) if issue else None, no_new))
         used.add(name)
 
-    for name in order:
-        if name in due and not listings[name].failed and listings[name].in_flight:
+    listed = [name for name in order if name in due and not listings[name].failed]
+    for name in listed:                  # work that is never preempted
+        if listings[name].in_flight and listings[name].rank == NEVER:
             take(name, no_new=True)
-    for name in order:
-        if name in due and name not in used and not listings[name].failed \
-                and now - last_child.get(name, born) >= hour:
+    for name in listed:                  # the hourly housekeeping turn
+        if now - last_child.get(name, born) >= hour:
             take(name, no_new=True)
     pool = []
     for name in due:
         listing = listings[name]
-        if name in used or listing.failed:
-            continue
+        # (rank, in-flight before new, −weight of a new issue, rotation, issue number, repository)
+        if not listing.failed and listing.in_flight and listing.rank != NEVER:
+            pool.append((listing.rank, 0, 0, index.get(name, 0), 0, name, None))
         for candidate in listing.candidates:
-            if (name, "issue", str(candidate.number)) in suppress:
-                continue
-            # (priority, −weight, rotation, issue number, repository name)
-            pool.append((candidate.priority, -weight(name), index.get(name, 0), candidate.number, name))
-    for _, _, _, number, name in sorted(pool):
-        if name not in used:
-            take(name, issue=number)
+            if assignable(listing, candidate):
+                pool.append((candidate.priority, 1, -weight(name), index.get(name, 0), candidate.number,
+                             name, candidate.number))
+    for *_, name, number in sorted(pool, key=lambda entry: entry[:6]):
+        take(name, issue=number, no_new=number is None)
     for name in order:
-        if name in due and name not in used:
+        if name in due:
             take(name)
     return chosen
 
@@ -357,8 +445,7 @@ def list_due(config, names, *, gh_json=None, clock=None, stop=None, cache=None, 
         from .config import repo_dirs
         repo = config.repo(name)
         state = repo_dirs(config.paths, repo).state
-        listing = list_repository(bounded, name, state, milestone=repo.agent_milestone, owner=repo.owner,
-                                  cap=cap, cache=cache, log=log)
+        listing = list_repository(bounded, name, state, owner=repo.owner, cap=cap, cache=cache, log=log)
         found[name] = listing
         if listing.failed and log:
             log(f'{name}: listing failed')
