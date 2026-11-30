@@ -240,6 +240,12 @@ def must_fix_first(text):
     return "\n".join([head, *section]), "".join(f"\n{line}" for line in kept), findings
 
 
+def applied_grants(saved):
+    """The extra rounds the checkpoint's review loop was granted (ADR 0014)."""
+    value = saved.get("extra") or ""
+    return int(value) if value.isdecimal() else 0
+
+
 class DesignOverflow(Exception):
     """The design records alone do not fit review_context_max_chars (#96)."""
 
@@ -481,13 +487,14 @@ class Review:
         pr_helpers.gh("pr", "edit", str(self.pr), "-R", self.repo, *options)
 
     def handoff(self, reason, title, text, *, snapshot="", revalidate=None, transient=False,
-                continuation=None, resume=False, observed_actions=None, fallback=False):
+                continuation=None, resume=False, observed_actions=None, fallback=False, grant_round=""):
         """Owner handoff or category-1 retry through the shared entry (#125, #151)."""
         return owner_handoff.perform(
             self.env, reason, kind="pr", number=self.pr,
             title=title, text=text, hooks=self.hooks, item=self.pr, episode=self.issue or self.pr,
             snapshot=snapshot, revalidate=revalidate, observed_actions=observed_actions,
-            transient=transient, continuation=continuation, resume=resume, fallback=fallback)
+            transient=transient, continuation=continuation, resume=resume, fallback=fallback,
+            grant_round=grant_round)
 
     def retry_binding(self, role):
         evidence = None
@@ -1131,7 +1138,7 @@ class Review:
         merger.approved_head = approved
         passed = str(saved.get("round") or "")
         merger.review_round = int(passed) if passed.isdecimal() else 0
-        merger.round_limit = self.max_rounds + (1 if saved.get("extra") == "1" else 0)
+        merger.round_limit = self.max_rounds + applied_grants(saved)
         merger.fix_exclude = self.fix_exclusion(saved.get("reviewer") or "")
         try:
             again = merger.merge_or_handoff(wt, shots)
@@ -1197,15 +1204,19 @@ class Review:
         numstat = git(wt, "diff", "--numstat", "origin/main...HEAD") or ""
         files = len(numstat.splitlines())
         lines = sum(int(f) for row in numstat.splitlines() for f in row.split()[:2] if f.isdecimal())
-        reviews = "\n\n".join(f'<review round="{r}">\n{agent_review(self.repo, self.owner, pr, r)}\n</review>'
-                              for r in range(1, round + 1))
+        found = {}
+        for r in range(1, round + 1):
+            code = "".join(must_fix_first(agent_review(self.repo, self.owner, pr, r))[:2])
+            shot = must_fix_first(agent_comment(self.repo, self.owner, pr, "baton-screenshot-review", r))[2]
+            found[r] = f"Screenshot review must fix:\n{shot}\n\n{code}" if shot else code
         baseline = (f"Decision point: review round limit. PR #{pr} of {self.repo} used all {round} review rounds "
                     f"(max_review_rounds = {self.max_rounds}) and the last review still has must-fix items.\n"
                     f"Last reviewer: {reviewer}; last fixer: {self.fixed_by or fixer or 'none'}. "
                     f"Diff: {files} files, {lines} lines changed.\n"
                     "Actions: extra_round = one more fix by a fixer the vendor rules pick, then one more review; "
-                    "handoff = the owner takes the PR.\n\n"
-                    f"{reviews}\n\n{review_context(self.env, pr, self.issue)}")
+                    "handoff = the owner takes the PR.\n"
+                    f"{advisor.grant_status(self.env, 'review_limit', pr)}\n\n"
+                    f"{advisor.round_excerpts(self.env, found)}\n\n{review_context(self.env, pr, self.issue)}")
         diff_excerpt = ""
         if self.env.repo.advisor_diff_excerpts:
             diff_excerpt = (git(wt, "diff", "origin/main...HEAD") or "")[:4000]
@@ -1229,7 +1240,7 @@ class Review:
         code_verdict = screenshot = ""   # the round's code verdict, and "1" when it had a screenshot review
         checks = ""
         conflict_head = conflict_merge = ""   # set for the round that reviews a conflict merge (#364)
-        extra = 0   # the advisor's one extra round (#17), kept in the checkpoint of the episode it was granted for
+        extra = 0   # extra rounds granted to this loop (ADR 0014), kept in its checkpoint
         saved = checkpoint.read(self.checkpoint)
         if saved:
             note, fixer, reviewer = saved.get("note", ""), saved.get("fixer", ""), saved.get("reviewer", "")
@@ -1238,7 +1249,7 @@ class Review:
             code_verdict, screenshot = saved.get("code_verdict", ""), saved.get("screenshot", "")
             checks = saved.get("screenshot_checks", "")
             conflict_head, conflict_merge = saved.get("conflict_head", ""), saved.get("conflict_merge", "")
-            extra = 1 if saved.get("extra") == "1" else 0
+            extra = applied_grants(saved)
             self.design = design_findings.load(saved.get("design_open", ""))
             self.design_unusable = saved.get("design_unusable") == "1"
             self.shot_round = int(saved["design_shot_round"]) if saved.get("design_shot_round", "").isdecimal() else 0
@@ -1332,7 +1343,7 @@ class Review:
                             if fix_head else ""))
             self.values = dict(note=note, fixer=fixer, reviewer=reviewer, round=round, step=step, fix_head=fix_head,
                                code_verdict=code_verdict, screenshot=screenshot, screenshot_checks=checks,
-                               extra="1" if extra else "", conflict_head=conflict_head,
+                               extra=str(extra) if extra else "", conflict_head=conflict_head,
                                conflict_merge=conflict_merge, **self.design_fields(), **self.binding_fields)
             self.save()
             if step in ("review", "screenshot") or pending_post:
@@ -1487,10 +1498,10 @@ class Review:
                     result = self.handoff(
                         "review_limit", f"PR #{pr} needs you",
                         f"Still has must-fix items after {round} review rounds. {self.url}",
-                        snapshot=snap, revalidate=check)
+                        snapshot=snap, revalidate=check, grant_round=f"{self.loop_id}:{round}")
                     if result.action == "extra_round":
-                        extra = 1
-                        self.values["extra"] = "1"
+                        extra += 1
+                        self.values["extra"] = str(extra)
                         notify.log(f"PR #{pr}: advisor granted one more round: {result.decision.reason}")
                     else:
                         self.drop()

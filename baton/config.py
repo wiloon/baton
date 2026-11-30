@@ -107,6 +107,7 @@ class Repo:
     advisor_ci_log_excerpts: bool = False
     advisor_local_documents: bool = False
     advisor_commit_subjects: bool = False   # intake (#238): main's commit subjects for named paths
+    advisor_max_extra_rounds: int | None = None   # overrides [advisor] max_extra_rounds (ADR 0014)
 
 
 @dataclass(frozen=True)
@@ -265,6 +266,7 @@ class Advisor:
     base_url: str = "https://api.deepseek.com"
     timeout_seconds: int = 60
     snapshot_chars: int = 24000
+    max_extra_rounds: int = 1   # extra rounds the advisor may grant at one round limit; 0 never asks
     backend_order: tuple[str, ...] = ADVISOR_BACKENDS   # tried in order; "claude" is the owner's grant
     claude: ModelRoute = ModelRoute("opus", "medium")   # resolved from [advisor] claude (`_advisor_claude`)
 
@@ -438,7 +440,10 @@ def _section(name, cls, data, directory, home):
     result = {}
     for key, typ in hints.items():
         value, label = data.get(key, defaults.get(key)), f"{name}.{key}"
-        if typ in (tuple[str, ...], tuple[Path, ...]):
+        if key.endswith("max_extra_rounds"):   # 0 is meaningful; None is no repository override
+            if value is not None and (type(value) is not int or value < 0):
+                raise ConfigError(f"{label}: expected a non-negative integer")
+        elif typ in (tuple[str, ...], tuple[Path, ...]):
             if not isinstance(value, (list, tuple)) or any(type(v) is not str for v in value):
                 raise ConfigError(f"{label}: expected an array of strings")
             if any(not v.strip() for v in value):
@@ -466,7 +471,7 @@ def _section(name, cls, data, directory, home):
             value = float(value)
         elif type(value) is not typ:
             raise ConfigError(f"{label}: expected {typ.__name__}")
-        if typ is int and value <= 0:
+        if typ is int and value <= 0 and not key.endswith("max_extra_rounds"):
             raise ConfigError(f"{label}: expected a positive integer")
         result[key] = value
     return cls(**result)

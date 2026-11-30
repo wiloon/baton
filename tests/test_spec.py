@@ -2328,6 +2328,76 @@ def test_a_second_spec_limit_hands_off_without_asking_again(advised):
     assert len(advised.advice_calls) == 1
 
 
+# --- repeated spec grants (ADR 0014, #416) ------------------------------------------------------
+
+GRANT = {"action": "extra_round", "reason": "fixable", "evidence": []}
+DEFERRED_REVIEW = {**CHANGES, "rc": 75, "defer": "usage limit"}
+
+
+@pytest.fixture
+def allowed(advised, monkeypatch):
+    from dataclasses import replace
+    from baton import advisor
+    from baton.config import Advisor
+
+    def allow(rounds, **options):
+        monkeypatch.setattr(advisor, "settings", lambda env: Advisor(
+            env_file=None, backend_order=("deepseek",), mode="live", max_extra_rounds=rounds, **options))
+    advised.allow, advised.notes = allow, []
+    monkeypatch.setattr(spec.owner_handoff.notify, "notify", lambda title, text="": advised.notes.append(text))
+    return advised
+
+
+def rounds(count):
+    """COUNT spec reviews asking for changes, with a revision between each two."""
+    return [CHANGES] + [step for _ in range(count - 1) for step in (reviser(), CHANGES)]
+
+
+def reviews(loop):
+    return len(loop.gh.posted("<!-- baton-spec-review"))
+
+
+def test_each_recurring_spec_limit_asks_again_until_the_cap(allowed):
+    allowed.allow(3)
+    allowed.script, allowed.advice = rounds(6), [GRANT] * 3
+    assert allowed.run() is False
+    assert len(allowed.advice_calls) == 3 and reviews(allowed) == 6 and "ready-for-human" in allowed.gh.labels
+    assert "Extra rounds at this limit: 1 granted, 2 remaining." in allowed.advice_calls[1]
+    assert any("Advisor was not consulted" in n and "extra rounds granted: 3" in n for n in allowed.notes)
+
+
+@pytest.mark.parametrize("granted", [1, 2])
+def test_a_restart_after_spec_grants_does_not_add_them_to_a_new_ceiling(allowed, granted):
+    allowed.allow(granted)
+    allowed.script = rounds(2 + granted) + [reviser(), DEFERRED_REVIEW]
+    allowed.advice = [GRANT] * granted
+    with pytest.raises(spec.Deferred):
+        allowed.run()
+    assert reviews(allowed) == 2 + granted and len(allowed.advice_calls) == granted
+    allowed.script = [CHANGES]
+    assert allowed.run() is False
+    # The deferred round runs again and is the last one: the cap hands off after it.
+    assert reviews(allowed) == 3 + granted and "ready-for-human" in allowed.gh.labels
+    assert len(allowed.advice_calls) == granted
+    assert any(f"extra rounds granted: {granted}" in n for n in allowed.notes)
+
+
+def test_an_oversized_early_spec_review_cannot_push_the_latest_points_out(allowed):
+    allowed.allow(3, snapshot_chars=4000)
+    first = {**CHANGES, "reply": "x" * 30000 + "\nSPEC: changes"}
+    previous = {**CHANGES, "reply": "PREVIOUS-POINT\nSPEC: changes"}
+    current = {**CHANGES, "reply": "CURRENT-POINT\nSPEC: changes"}
+    allowed.script = [first, reviser(), CHANGES, reviser(), previous, reviser(), current]
+    allowed.advice = [GRANT, {"action": "handoff", "reason": "needs the owner", "evidence": []}]
+    assert allowed.run() is False
+    sent = allowed.advice_calls[1][:4000]
+    assert sent.index('<round-review round="4">') < sent.index("CURRENT-POINT") < sent.index(
+        '<round-review round="3">') < sent.index("PREVIOUS-POINT") < sent.index('<round-review round="2">')
+    assert sent.index('<round-review round="2">') < sent.index('<round-review round="1">')
+
+
+
+
 def test_a_failed_extra_review_does_not_extend_the_next_spec_episode(advised):
     failed = {**CHANGES, "rc": 1, "status": "failure", "outcome": "RESULT: failed reviewer crashed"}
     advised.script = [CHANGES, reviser(), CHANGES, reviser(), CHANGES, reviser(), failed]

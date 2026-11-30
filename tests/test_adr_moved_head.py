@@ -363,3 +363,21 @@ def test_a_later_round_supersedes_a_pending_accept(later, author, superseded):
     listed = [{"author": {"login": "owner"}, "body": f"{PENDING} -->\n{verdict(1)}"},
               {"author": {"login": author}, "body": later}]
     assert (spec.pending_accept_in(listed, "owner") is None) is superseded
+
+
+def test_a_moved_head_re_review_gets_no_extra_round_from_a_spent_grant(loop, moved, monkeypatch):
+    from baton import advisor
+    from baton.config import Advisor
+
+    monkeypatch.setattr(advisor, "settings", lambda env: Advisor(env_file=None, backend_order=("deepseek",), mode="live"))
+    moved(round=4)
+    path = advisor.grant_path(session.resolve(loop.env), "spec_limit", N)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("earlier 4\n")
+    notes = []
+    monkeypatch.setattr(spec.owner_handoff.notify, "notify", lambda title, text="": notes.append(text))
+    loop.script = [CHANGES, reviser(), CHANGES]
+    assert loop.run() is False
+    # Rounds 5 and 6 (max(3, 5 + 1)), then the spent grant fills the default cap of 1.
+    assert len(loop.runs) == 3 and "ready-for-human" in loop.gh.labels
+    assert any("extra rounds granted: 1" in note for note in notes)

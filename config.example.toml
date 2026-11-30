@@ -160,6 +160,8 @@ advisor_local_documents = false
 # Intake task profiles (ADR 0009): subject lines of main's newest commits for the paths an issue
 # names, redacted and capped. Never authors, committers, message bodies or trailers.
 advisor_commit_subjects = false
+# Overrides [advisor] max_extra_rounds for this repository.
+# advisor_max_extra_rounds = 1
 
 [repos.areas]
 # Top-level directory -> area, for per-area vendor preferences (`dev_ui = [...]`). Anything else is "other".
@@ -409,3 +411,6 @@ model = "deepseek-flash"                      # the DeepSeek model
 base_url = "https://api.deepseek.com"
 timeout_seconds = 60
 snapshot_chars = 24000
+# Extra rounds the advisor may grant, one at a time, at a PR's review limit or an issue's spec
+# limit (ADR 0014). An integer of at least 0; 0 never asks the advisor at a round limit.
+max_extra_rounds = 1
