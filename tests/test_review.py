@@ -1642,6 +1642,18 @@ def test_a_requeue_runs_the_normal_rounds_and_counts_the_earlier_grant(advised, 
     assert any("extra rounds granted: 2" in line for line in advised.log())
 
 
+def test_the_limit_snapshot_labels_the_screenshot_must_fix_with_its_round(advised):
+    advised.reviews[:] = ["pass", "pass"]
+    advised.screens[:] = ["changes", "changes"]
+    advised.screen_text = "## Must fix\n1. a.png: SHOT-POINT\n## Screenshots\n- a.png — overflow"
+    advised.advice = [{"action": "handoff", "reason": "needs the owner", "evidence": []}]
+    shoot(advised, "a.png")
+    screen_run(advised)
+    [snapshot] = advised.advice_calls
+    current = snapshot.split('<round-review round="2">')[1].split("</round-review>")[0]
+    assert "Screenshot review must fix:\n1. a.png: SHOT-POINT" in current
+
+
 def test_an_oversized_early_review_cannot_push_the_latest_points_out_of_the_snapshot(advised, monkeypatch):
     allow(monkeypatch, 3, snapshot_chars=4000)
     advised.reviews[:] = ["changes"] * 3
