@@ -2,6 +2,8 @@
 
     python -m baton.prompts TEMPLATE KEY VALUE [KEY VALUE ...]
 
+The CLI fills adapter wording for the existing spec reviser template names.
+
 The templates name no repository (#326). Shared rules live in `partials/NAME.md` next to the
 templates; a `{{> NAME}}` line of the selected template (and only of it) is replaced by that
 file first, its lines indented like the marker. The watched repository fills in first, from its
@@ -16,7 +18,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import checks, session
+from . import agents, checks, session
 
 PARTIAL_LINE = re.compile(r"^([ \t]*)\{\{>[ \t]*([A-Za-z0-9_-]+)[ \t]*\}\}[ \t]*$", re.M)
 SPEC_REVISER_TEMPLATE = "spec-prompt.md"
@@ -48,8 +50,8 @@ def render(template, pairs, env=None, shipped_name=None):
     SHIPPED_NAME next to TEMPLATE is read, when given, instead of TEMPLATE itself."""
     repo = session.resolve(env).repo
     template = Path(template)
-    shipped = (template.parent / "partials", template.resolve().parent / "partials")   # a symlinked template finds them
     source = template.with_name(shipped_name) if shipped_name else template
+    shipped = (source.parent / "partials", source.resolve().parent / "partials")
     if repo.prompt_dir is not None and (repo.prompt_dir / template.name).is_file():
         source = repo.prompt_dir / template.name
     text = expand_partials(source.read_text().rstrip("\n"), shipped, repo)
@@ -80,8 +82,16 @@ def main(argv=None):
     if not argv:
         print("usage: python -m baton.prompts TEMPLATE [KEY VALUE ...]", file=sys.stderr)
         return 2
+    template = Path(argv[0])
     rest = argv[1:]
-    sys.stdout.write(render(argv[0], list(zip(rest[::2], rest[1::2]))))
+    pairs = list(zip(rest[::2], rest[1::2]))
+    # Adapters that share a lookup name also share its wording.
+    adapter = next((adapter for adapter in agents.ADAPTERS.values() if adapter.SPEC_TEMPLATE == template.name), None)
+    if adapter is None:
+        output = render(template, pairs)
+    else:
+        output = render_reviser(adapter, template.parent, pairs)
+    sys.stdout.write(output)
     return 0
 
 

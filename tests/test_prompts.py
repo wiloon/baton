@@ -1,6 +1,9 @@
 """Unattended runs cannot answer a skill's confirmation step; the prompts say who does."""
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -257,6 +260,32 @@ PARITY = {"claude": "claude", "cursor": "claude", "stub": "claude", "codex": "co
 def test_each_adapters_reviser_prompt_is_what_its_own_template_rendered(tmp_path, vendor):
     out = reviser_prompt(vendor, PARITY_PAIRS, env=other_repo(tmp_path))
     assert out == (FIXTURES / f"{PARITY[vendor]}.md").read_text()
+
+
+@pytest.mark.parametrize("vendor", ["codex", "agy"])
+def test_reviser_finds_partials_beside_shared_template_symlink_target(tmp_path, vendor):
+    self_dir = tmp_path / "linked-templates"
+    self_dir.mkdir()
+    (self_dir / "spec-prompt.md").symlink_to(BIN / "spec-prompt.md")
+
+    out = prompts.render_reviser(agents.ADAPTERS[vendor], self_dir, PARITY_PAIRS, env=other_repo(tmp_path))
+    assert out == (FIXTURES / f"{vendor}.md").read_text()
+
+
+@pytest.mark.parametrize(("name", "vendor"), [
+    ("spec-prompt.md", "claude"),
+    ("codex-spec-prompt.md", "codex"),
+    ("agy-spec-prompt.md", "agy"),
+])
+def test_prompt_cli_renders_each_reviser_lookup_name(tmp_path, name, vendor):
+    other_repo(tmp_path)
+    shutil.copytree(BIN.parent / "baton", tmp_path / "baton", ignore=shutil.ignore_patterns("__pycache__"))
+    args = [arg for pair in PARITY_PAIRS for arg in pair]
+
+    result = subprocess.run([sys.executable, "-m", "baton.prompts", f"bin/{name}", *args],
+                            cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (FIXTURES / f"{vendor}.md").read_text()
 
 
 def test_one_shipped_spec_reviser_template():
