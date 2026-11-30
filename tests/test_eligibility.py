@@ -5,7 +5,7 @@ import time
 import pytest
 from test_repos import TWO
 
-from baton import config, eligibility, notify
+from baton import checkpoint, config, eligibility, notify
 from baton import pr as pr_helpers
 from baton.eligibility import Candidate, RepoListing
 
@@ -116,10 +116,10 @@ def test_eligible_candidates_skip_open_agent_prs_and_pending_specs(tmp_path):
     for n in (7, 8):
         gh.answers[f"api repos/acme/app/issues/{n}/events?per_page=100"] = [[
             {"event": "labeled", "id": n, "label": {"name": "ready-for-agent"}, "actor": {"login": "alice"}}]]
-    candidates, flight = eligibility.eligible_candidates(
+    candidates, prs = eligibility.eligible_candidates(
         gh, "acme/app", state, owner="alice", cap=3)
     assert candidates == []
-    assert flight is False
+    assert prs == gh.answers["pr list"]   # the listing reads its in-flight work from these
 
 
 @pytest.mark.parametrize("label, branch, expected", [
@@ -151,6 +151,71 @@ def test_list_repository_marks_a_failed_listing(tmp_path):
     assert listing.failed and listing.candidates == []
 
 
+def flight_gh(prs, open_issues):
+    """A listing with nothing ready: PRS {number: (branch, *labels)}, OPEN_ISSUES {number: labels}."""
+    gh = FakeGH()
+    gh.answers["pr list"] = [
+        {"number": n, "headRefName": branch, "labels": [{"name": x} for x in labels], "body": "Fixes #5"}
+        for n, (branch, *labels) in prs.items()]
+    gh.answers["issue list"] = lambda args: (
+        [] if "--label" in args else
+        [{"number": n, "labels": [{"name": x} for x in labels]} for n, labels in open_issues.items()])
+    return gh
+
+
+def label_calls(gh):
+    return [c for c in gh.calls if c[:2] == ["issue", "list"] and "--label" not in c]
+
+
+def test_each_in_flight_kind_gets_its_linked_issue_and_rank(tmp_path):
+    for name in ("handoff-waiting-3-spec_comments_read_failed.json",
+                 "handoff-retry-4-spec_comments_read_failed.json",     # its issue is closed
+                 "pr-opening-20.json",
+                 "handoff-retry-21-review_comment_post_failed.json",
+                 "fix-push-waiting-22",
+                 "handoff-waiting-23-fix_push_failed.json"):
+        (tmp_path / name).write_text("{}")
+    for pr, values in {11: {}, 12: {}, 15: {"ISSUE": "5"}, 17: {}, 19: {"post_waiting": "1"}}.items():
+        checkpoint.write(tmp_path / f"review-pending-{pr}", {"pr": str(pr), **values})
+    gh = flight_gh(
+        {11: ("agent/issue-5",), 12: ("cursor/issue-6",), 13: ("agent/issue-7", "agent-fix"),
+         14: ("agent/issue-8", "agent-review"), 15: ("feature/x",), 16: ("feature/y", "agent-review"),
+         18: ("agent/issue-99", "agent-review"), 19: ("agent/issue-5",), 22: ("agent/issue-5",)},
+        {3: ["P1"], 5: ["P3"], 6: [], 7: ["p0"], 8: ["P2", "P3"]})
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
+    never = eligibility.NEVER
+    assert not listing.failed and listing.in_flight
+    assert {(i.kind, i.number): (i.issue, i.rank) for i in listing.items} == {
+        ("spec", "3"): ("3", 1), ("spec", "4"): ("", never),
+        ("pr", "11"): ("5", 3), ("pr", "12"): ("6", 4),
+        ("pr", "13"): ("7", 0), ("pr", "14"): ("8", 2),
+        ("pr", "15"): ("", never), ("pr", "16"): ("", never),
+        ("pr", "17"): ("", never), ("pr", "18"): ("", never), ("pr", "19"): ("", never),
+        ("opening", "20"): ("", never), ("pr", "21"): ("", never),
+        ("pr", "22"): ("", never), ("pr", "23"): ("", never)}
+    assert listing.rank == never and len(label_calls(gh)) == 1
+
+
+def test_a_repository_competes_at_the_best_rank_of_its_items(tmp_path):
+    gh = flight_gh({13: ("agent/issue-7", "agent-fix"), 14: ("agent/issue-8", "agent-review")},
+                   {7: ["P3"], 8: ["P1"]})
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
+    assert (listing.rank, listing.waiting) == (1, "8")
+
+
+def test_without_a_preemptible_item_the_labels_are_not_listed(tmp_path):
+    gh = flight_gh({16: ("feature/y", "agent-review")}, {})
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
+    assert listing.rank == eligibility.NEVER and label_calls(gh) == []
+
+
+def test_a_failed_labels_call_is_a_failed_listing(tmp_path):
+    gh = flight_gh({13: ("agent/issue-7", "agent-fix")}, {})
+    gh.answers["issue list"] = lambda args: [] if "--label" in args else None
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
+    assert listing.failed
+
+
 def test_an_unreadable_owner_check_is_not_cached():
     gh = FakeGH()
     cache = {}
@@ -174,7 +239,11 @@ def test_the_listing_reads_every_page_of_prs_and_wip_issues_past_100(tmp_path):
          {"number": 102, "head": {"ref": "agent/issue-600"}, "labels": []}]]
     gh.answers["api repos/acme/app/issues?state=open&labels=agent-wip&per_page=100"] = [
         [{"number": n} for n in range(1000, 1100)], [{"number": 600}]]
+    gh.answers["api repos/acme/app/issues?state=open&per_page=100"] = [
+        [{"number": n, "labels": []} for n in range(1000, 1100)],
+        [{"number": 7, "labels": [{"name": "P2"}]}, {"number": 101, "labels": [], "pull_request": {}}]]
     listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
+    assert (listing.rank, listing.waiting) == (2, "7")   # #7 is labelled on page 2 of the issues
     # #7 has a PR on page 2; #600 (page 2 of both) holds the only slot, so #500 is capped.
     assert listing.in_flight and listing.candidates == [] and not listing.failed
 

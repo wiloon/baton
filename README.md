@@ -52,12 +52,19 @@ new issue, and `max_pending_prs` limits new issues, with one exception: `P0`, fo
 running step is never interrupted, and a `P0` that cannot run now does not hold up other work.
 Under `baton serve`, priority is global across repositories: when free slots are contended the
 supervisor lists each due repository and starts the best ready work first (`P0` anywhere before
-`P1`, and so on). Equal priority is broken by each repository's `weight` (an integer ≥ 1 in
-`[[repos]]`, default 1; higher first), then by rotation. Priority always beats weight: a `P1` in a
+`P1`, and so on). Work already in progress competes there too, at the priority of the issue behind
+it (read from its `agent/issue-N` branch or saved spec step; no label ranks after `P3`): a strictly
+higher-priority new issue in another repository starts before that waiting step, and at equal
+priority the in-flight work goes first. Between new issues of equal priority, each repository's
+`weight` (an integer ≥ 1 in `[[repos]]`, default 1; higher first) decides, then rotation; it comes
+after "in-flight before new", so a heavier repository's new issue does not pass equal-priority work
+in progress. Priority always beats weight: a `P1` in a
 weight-1 repository goes before a `P2` in a weight-5 one. Weight does not expire, does not change
 quota spend or vendor choice, and has no effect when free slots are not contended, on the legacy
-timer path, or inside a child's own `next_issue()`. In-flight work of a repository keeps its slot
-ahead of any new issue elsewhere
+timer path, or inside a child's own `next_issue()`. Nothing running is interrupted: yielded work is
+left as it is and resumes when a slot frees. A PR with no agent branch (such as one you labelled
+`agent-review`), a PR being opened, a held comment post or fix push, and work whose PR or issue is
+not open never yield. Within one repository existing work still goes before new issues below `P0`
 ([ADR 0012](docs/adr/0012-supervisor-orders-work-by-priority-across-repositories.md)). The legacy
 timer path still turns per repository. A run by hand on one issue or PR has no `P0` step
 ([ADR 0010](docs/adr/0010-priority-labels-order-the-queue-and-p0-preempts.md)).
@@ -259,9 +266,12 @@ calls an agent CLI. Each tick is a child process for one repository, which honou
 (an assigned `--issue` / `--no-new-issue` child does not scan).
 
 - **`[scheduling] max_parallel`** (default 1): children running at once, across all repositories,
-  never two for one repository. Under contention the supervisor prefers in-flight work, then an
-  hour-idle housekeeping turn, then the best candidate by priority (equal priority: higher
-  `[[repos]] weight`, then rotation), then plain rotation.
+  never two for one repository. Under contention the supervisor starts, in order: repositories with
+  work that never yields; an hour-idle housekeeping turn; in-flight work and new issues together by
+  priority (equal priority: in-flight before new, then between new issues higher `[[repos]] weight`,
+  then rotation); plain rotation. While a new issue still waits, children get `--resume-rank R` (its
+  priority) and resume only work that never yields or ranks `R` or better; such a child counts as
+  assigned, and the log says which work waits for which.
 - **`[serve] poll_seconds`** (default 60, at least 10): how often it looks, and how long a
   repository waits after its tick exits. After a merged partial slice the next tick starts at once,
   at most `chain_max` times in a row. An assigned child that ran no item exits 81: due at once, and

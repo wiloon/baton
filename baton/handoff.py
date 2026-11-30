@@ -675,9 +675,14 @@ def comment_post_episodes(env, reason=None):
 
 
 def operation_episodes(env, reasons):
+    return episodes_in(env.dirs.state, reasons)
+
+
+def episodes_in(state, reasons):
+    """operation_episodes() from the state directory alone."""
     found = {}
     for name in reasons:
-        for path in Path(env.dirs.state).glob(f"handoff-*-{name}.json"):
+        for path in Path(state).glob(f"handoff-*-{name}.json"):
             match = re.fullmatch(rf"handoff-(?:waiting|retry)-([0-9]+)(?:-([0-9]+))?-{re.escape(name)}\.json",
                                  path.name)
             if match:

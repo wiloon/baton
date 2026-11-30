@@ -29,6 +29,7 @@ class Runtime:
     serve_child: bool = False
     assign_issue: str = ""       # serve child: --issue N (scheduled, not manual)
     no_new_issue: bool = False   # serve child: --no-new-issue
+    resume_rank: int | None = None   # serve child: --resume-rank R, the worst rank it resumes
     spec_followup: bool = False
     review_followup: bool = False
     review_model: str = ""       # a same-vendor review's model, over its route's
