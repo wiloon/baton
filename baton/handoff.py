@@ -895,7 +895,7 @@ def _category1(env, reason, entry, *, kind, number, title, text, hooks, remove, 
 
 def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item="", episode="",
             snapshot="", revalidate=None, after_labels=None, observed_actions=None,
-            transient=False, continuation=None, resume=False, fallback=False, before_labels=None):
+            transient=False, continuation=None, resume=False, fallback=False, before_labels=None, grant_round=""):
     """Validate REASON, apply its rule or advisor action, and on handoff run labels/telemetry/notify.
 
     KIND is "pr" or "issue". REMOVE is labels to drop before adding ready-for-human. AFTER_LABELS
@@ -905,6 +905,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     a due attempt (RETRY) or waits (DEFER). Review lookup also accepts a missing expected comment.
     FALLBACK lets the caller apply its normal rule when no grant is made. BEFORE_LABELS runs
     just before the terminal handoff labels the item (the explaining comment goes first).
+    GRANT_ROUND names the completed round at a round limit: it never gets a second grant (ADR 0014).
     Raises UnknownReason before any side effect when REASON is not in the table.
     """
     entry = REASONS.get(reason)
@@ -950,7 +951,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     typed = entry.mode == "observe" or any(action != "extra_round" for action in offered)
     decision = advisor.advise(env, reason, number, snapshot, offered, task_kind=kind,
                              revalidate=revalidate, rule=HANDOFF, mode=mode,
-                             category=entry.category if typed else None)
+                             category=entry.category if typed else None, grant_round=grant_round)
     if decision.action == HANDOFF:
         return finish(decision)
     return Result(decision.action, decision, False)

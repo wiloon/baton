@@ -398,8 +398,14 @@ class Spec:
         self.branch = f"docs/spec-issue-{issue}"
         self.pr, self.base, self.adr_head = "", "origin/main", ""
         self.adr_read, self.adr_round = None, None
-        self.extra = int(advisor.granted(self.env, "spec_limit", self.issue)
-                         and not advisor.granted(self.env, "spec_questions", self.issue))
+        # Grants applied to this loop (ADR 0014): the round the latest one allows, or, for a grant
+        # saved without its round, that many rounds on top of the saved budget.
+        self.extra, self.granted_to = 0, 0
+        if not advisor.granted(self.env, "spec_questions", self.issue):
+            keys = advisor.reservations(self.env, "spec_limit", self.issue).values()
+            self.granted_to = max((int(key) + 1 for key in keys if key.isdecimal()), default=0)
+            if not self.granted_to:
+                self.extra = advisor.spent_grants(self.env, "spec_limit", self.issue)
         self.fresh_payload = None
         self.answer_intent: dict | None = None
         # The owner's merge under re-review, and whether a moved-head update record was already dropped (#376).
@@ -522,7 +528,7 @@ class Spec:
 
     # --- small steps ---
     def handoff(self, why, reason="spec_review_run_failed", *, snapshot="", revalidate=None, observed_actions=None,
-                transient=False, continuation=None, resume=False):
+                transient=False, continuation=None, resume=False, grant_round=""):
         """The owner takes over, or a category-1 read defers (#125, #151)."""
         if reason == owner_handoff.SPEC_ADR_MERGE:
             why += (" To continue, resolve and merge the ADR PR, then remove ready-for-human: that is enough, "
@@ -542,7 +548,7 @@ class Spec:
             text=lambda: f"{message[0]} {self.url}",
             hooks=self.hooks, item=self.issue, episode=self.issue,
             snapshot=snapshot, revalidate=revalidate, observed_actions=observed_actions,
-            after_labels=after_labels, transient=transient, continuation=continuation, resume=resume)
+            after_labels=after_labels, grant_round=grant_round, transient=transient, continuation=continuation, resume=resume)
 
     def spec_binding(self, round_s, issue_body, listed):
         login_re = self.env.config.scheduling.cursor_login_re
@@ -1029,7 +1035,7 @@ class Spec:
         intent = {
             "body": body,
             "questions": binding["digest"], "question_id": binding["question_id"], "round": binding["round"],
-            "max_rounds": binding["max_rounds"] + self.extra, "reviewer": binding["reviewer"],
+            "max_rounds": self.ceiling(binding["max_rounds"]), "reviewer": binding["reviewer"],
             "issue_body": binding["issue_body"], "feedback": binding["feedback"],
             "adr_head": binding.get("adr_head") or "", "pr": binding.get("pr") or "",
             "document_head": binding["document_head"],
@@ -1136,7 +1142,7 @@ class Spec:
             self.handoff(why, "spec_questions")
             return "stop"
         # A revision plus an independent review must still fit in the remaining budget.
-        if binding["round"] >= binding["max_rounds"] + self.extra:
+        if binding["round"] >= self.ceiling(binding["max_rounds"]):
             self.handoff(why + " No remaining round for an advisor answer and review.", "spec_questions")
             return "stop"
         payload = self.issue_payload()
@@ -1232,7 +1238,7 @@ class Spec:
                 saved = owner_handoff.load_retry(self.env, n, reason)
                 owner_handoff.restore_retry(self.env, n, reason, n, {**saved, "confirmed": True})
             if reason == owner_handoff.SPEC_REVIEW_POST:
-                if binding["round"] >= binding["max_rounds"] + self.extra:
+                if binding["round"] >= self.ceiling(binding["max_rounds"]):
                     if context is not None:
                         path = Path(context)
                     else:
@@ -1433,11 +1439,15 @@ class Spec:
         except OSError:
             issue_text = ""
         diff = git(self.wt, "diff", "--stat", "origin/main...HEAD") or "no ADR changes"
+        comments = (read_issue(env, n, once=True)[0] or {}).get("comments") or ()
+        found = {r: review.marked_comment(comments, env.owner, "baton-spec-review", r) for r in range(1, round)}
+        found = {**{r: text for r, text in found.items() if text}, round: reply}
         baseline = (f"Decision point: spec round limit. Issue #{n} of {self.repo} used {round} spec review rounds "
                     f"and the last reviewer ({reviewer}) still asks for changes.\n"
                     "Actions: extra_round = one more revision of the issue by an agent, then one more review; "
-                    "handoff = the owner takes the spec.\n\n"
-                    f'<last-review round="{round}" by="{reviewer}">\n{reply}\n</last-review>\n\n'
+                    "handoff = the owner takes the spec.\n"
+                    f"{advisor.grant_status(env, 'spec_limit', n)}\n\n"
+                    f"{advisor.round_excerpts(env, found)}\n\n"
                     f"<adr-changes>\n{diff}\n</adr-changes>\n\n{issue_text}")
         diff_excerpt = ""
         if env.repo.advisor_diff_excerpts:
@@ -1451,17 +1461,21 @@ class Spec:
                                             document_excerpts=tuple(docs))
         return snapshot, (lambda: spec_state(env, n) == state)
 
+    def ceiling(self, max_rounds):
+        """The last round of this loop: its budget, plus what the advisor's grants allow."""
+        return max(max_rounds + self.extra, self.granted_to)
+
     def at_limit(self, round, max_rounds, reviewer, reply, context, why):
         """True when the spec goes on for one advisor-granted round; otherwise hands off."""
-        if round < max_rounds + self.extra:
+        if round < self.ceiling(max_rounds):
             return True
         if advisor.granted(self.env, "spec_questions", self.issue):
             self.handoff(why, "spec_limit", observed_actions=())
             return False
         snap, check = self.limit_snapshot(round, reviewer, reply, context)
-        result = self.handoff(why, "spec_limit", snapshot=snap, revalidate=check)
+        result = self.handoff(why, "spec_limit", snapshot=snap, revalidate=check, grant_round=str(round))
         if result.action == "extra_round":
-            self.extra = 1
+            self.granted_to = round + 1
             notify.log(f"#{self.issue}: advisor granted one more spec round: {result.decision.reason}")
             return True
         return False
@@ -1752,6 +1766,7 @@ class Spec:
         self.pr, self.adr_head, self.moved = "", "", info
         round = int(round_m[1]) + 1
         max_rounds = max(int(env.config.scheduling.max_spec_rounds or 3), round + 1)
+        self.extra, self.granted_to = 0, 0   # a new loop: spent grants add no rounds to it
         return self.run_steps(inputs, "review", round, max_rounds, adr={})
 
     def merge_adr_and_publish(self, binding):
@@ -2876,8 +2891,10 @@ class Spec:
                 else:
                     step, round = "review", 1
                     self.keep_owner_body(issue_payload["body"])
-                # An owner answer earns another round.
-                max_rounds = max(int(env.config.scheduling.max_spec_rounds or 3), round + 1)
+                # An owner answer earns another round. A granted loop keeps its base budget instead.
+                max_rounds = int(env.config.scheduling.max_spec_rounds or 3)
+                if not (self.extra or self.granted_to):
+                    max_rounds = max(max_rounds, round + 1)
             if git(self.repo_dir, "rev-parse", "-q", "--verify", f"origin/{self.branch}") is not None:
                 self.base = f"origin/{self.branch}"
             recovering_worker = recovery.path(env, n, n).exists()
@@ -2905,7 +2922,7 @@ class Spec:
                 if issue_payload is None:
                     return False
                 self.pr, self.adr_head = answer_intent["pr"], answer_intent["adr_head"]
-                max_rounds, self.extra = answer_intent["max_rounds"], 0
+                max_rounds, self.extra, self.granted_to = answer_intent["max_rounds"], 0, 0
             else:
                 if issue_payload is None:
                     return False

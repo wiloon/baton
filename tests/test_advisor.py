@@ -67,6 +67,18 @@ def test_live_extra_round_is_executed_recorded_and_granted_once(adv):
     assert not again.extra_round and not again.called and len(adv.calls) == 1
 
 
+def test_a_competing_attempt_for_the_same_round_spends_no_second_grant(adv, monkeypatch):
+    def compete(cfg, key, snapshot, actions, **_):   # the other attempt reserves while this one waits
+        path = advisor.grant_path(adv.env, "review_limit", 12)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("other loop:2\n")
+        return EXTRA, {}
+    monkeypatch.setattr(advisor, "call_deepseek", compete)
+    d = advisor.advise(adv.env, "review_limit", 12, "s", ("extra_round",), grant_round="loop:2")
+    assert d.extra_round and adv.records()[0]["executed"] == "handoff"
+    assert advisor.spent_grants(adv.env, "review_limit", 12) == 1
+
+
 def test_observe_records_the_advice_and_runs_the_rule(adv):
     adv.mode = "observe"
     adv.replies = [EXTRA]

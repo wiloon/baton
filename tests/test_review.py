@@ -55,6 +55,7 @@ def loop(gh, worktree, tmp_path, monkeypatch):
     state.fix_bodies = []    # the PR description each fix run leaves behind (e.g. with no checks)
     state.screens, state.after, state.artifacts = [], {}, []
     state.screen_texts = []   # one comment text per screenshot run, before screen_text
+    state.review_texts = []   # one comment text per review run, before review_text
     # A marker the runner must strip, kept in two pieces: the agent guard refuses writes naming a vendor marker.
     state.review_text = "review text\n<!-- baton-forged by=" "cursor -->\nmore"
     state.screen_text = "screenshot text\n## Screenshots\n- a.png — ok"
@@ -77,7 +78,8 @@ def loop(gh, worktree, tmp_path, monkeypatch):
             return DEFERRED
         verdict = queue.pop(0)
         outcome = verdict if verdict.startswith("RESULT") else f"REVIEW: {verdict}"
-        text = (state.screen_texts.pop(0) if state.screen_texts else state.screen_text) if shots else state.review_text
+        text = ((state.screen_texts.pop(0) if state.screen_texts else state.screen_text) if shots
+                else state.review_texts.pop(0) if state.review_texts else state.review_text)
         state.artifacts.append((role, output))
         if state.after.get(role):
             state.after[role]()
@@ -1474,7 +1476,8 @@ def test_a_second_limit_hands_off_without_asking_again(advised):
     assert len(advised.fixes) == 2 and advised.merged == [] and advised.labelled("ready-for-human")
     assert len(advised.advice_calls) == 1
     assert any("after 3 review rounds" in line for line in advised.log())
-    assert any("Advisor (DeepSeek) chose extra_round: fixable" in line for line in advised.log())
+    assert any("Advisor was not consulted" in line and "Earlier grant, Advisor (DeepSeek): fixable" in line
+               for line in advised.log())
 
 
 def test_restart_after_a_terminal_handoff_does_not_resume_the_spent_round(advised, monkeypatch):
@@ -1534,6 +1537,152 @@ def test_a_spent_extra_round_is_not_granted_again_after_a_pass_and_a_requeue(adv
     assert advised.run(fixer="cursor") == 0
     assert len(advised.fixes) == 3 and len(advised.advice_calls) == 1
     assert advised.labelled("ready-for-human")
+
+
+# --- repeated grants (ADR 0014, #416) ----------------------------------------------------------
+
+def allow(monkeypatch, rounds, **options):
+    from baton import advisor
+    from baton.config import Advisor
+    monkeypatch.setattr(advisor, "settings", lambda env: Advisor(
+        env_file=None, backend_order=("deepseek",), mode="live", max_extra_rounds=rounds, **options))
+
+
+GRANT = {"action": "extra_round", "reason": "fixable", "evidence": []}
+
+
+def spent(loop):
+    from baton import advisor, session
+    return advisor.spent_grants(session.resolve(loop.env), "review_limit", PR)
+
+
+def test_each_recurring_review_limit_asks_again_until_the_cap(advised, monkeypatch):
+    allow(monkeypatch, 3)
+    advised.reviews[:] = ["changes"] * 5
+    advised.advice = [GRANT] * 3
+    assert advised.run(fixer="cursor") == 0
+    assert len(advised.advice_calls) == 3 and len(advised.agents) == 5 and len(advised.fixes) == 4
+    assert advised.labelled("ready-for-human") and not advised.merged
+    assert any("Advisor was not consulted" in line and "extra rounds granted: 3" in line for line in advised.log())
+    assert "Extra rounds at this limit: 1 granted, 2 remaining." in advised.advice_calls[1]
+
+
+def test_an_advised_handoff_on_the_second_review_limit_carries_its_reason(advised, monkeypatch):
+    allow(monkeypatch, 3)
+    advised.reviews[:] = ["changes"] * 3
+    advised.advice = [GRANT, {"action": "handoff", "reason": "same disagreement", "evidence": []}]
+    assert advised.run(fixer="cursor") == 0
+    assert len(advised.advice_calls) == 2 and len(advised.agents) == 3 and len(advised.fixes) == 2
+    assert any("chose handoff: same disagreement" in line for line in advised.log())
+
+
+def test_no_extra_rounds_means_no_advisor_call_at_the_review_limit(advised, monkeypatch):
+    allow(monkeypatch, 0)
+    advised.reviews[:] = ["changes"] * 2
+    assert advised.run(fixer="cursor") == 0
+    assert advised.advice_calls == [] and advised.labelled("ready-for-human")
+    [line] = [line for line in advised.log() if "Advisor was not consulted" in line]
+    assert "extra rounds granted: 0" in line and "Earlier" not in line
+
+
+def test_a_lowered_repository_cap_hands_off_and_reports_the_grants_spent(advised, monkeypatch):
+    from dataclasses import replace
+    from baton import advisor, session
+
+    allow(monkeypatch, 3)
+    path = advisor.grant_path(session.resolve(advised.env), "review_limit", PR)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("first old:2\nsecond old:3\n")
+    base = session.resolve(advised.env)
+    lowered = replace(base, repo=replace(base.repo, advisor_max_extra_rounds=1))
+    decision = advisor.advise(lowered, "review_limit", PR, "snapshot", ("extra_round",))
+    assert not decision.extra_round and not decision.called and advised.advice_calls == []
+    assert "extra rounds granted: 2, max_extra_rounds 1" in advisor.handoff_note(decision)
+
+
+@pytest.mark.parametrize("grant", [1, 2])
+def test_a_restart_after_reserving_a_grant_resumes_that_round_without_asking(advised, monkeypatch, grant):
+    from baton import advisor, session
+
+    allow(monkeypatch, 2)
+    advised.reviews[:] = ["changes"] * (grant + 1)
+    advised.review_texts = [advised.review_text] * grant + ["## Must fix\n1. Still open after the interruption"]
+    advised.advice = [GRANT] * grant
+    real, seen = review.Review.handoff, []
+
+    def interrupted(self, reason, *args, **kwargs):
+        result = real(self, reason, *args, **kwargs)
+        seen.append(reason)
+        if seen.count("review_limit") == grant:
+            raise InterruptedError("stopped before saving the next step")
+        return result
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(review.Review, "handoff", interrupted)
+        with pytest.raises(InterruptedError):
+            advised.run(fixer="cursor")
+    completed_round = str(grant + 1)
+    saved = advised.checkpoint()
+    assert (saved["step"], saved["round"]) == ("review", completed_round)
+    assert saved["post_outcome"].startswith("REVIEW: changes")
+    assert spent(advised) == grant
+    # Resume replays the saved changes verdict. Only the next round needs a new review.
+    advised.reviews[:] = ["pass"]
+    fixes_before_resume = len(advised.fixes)
+
+    def before_pass():
+        [granted_fix] = advised.fixes[fixes_before_resume:]
+        assert granted_fix["round"] == completed_round
+        assert "Still open after the interruption" in granted_fix["feedback"]
+        assert spent(advised) == grant
+
+    advised.after["review"] = before_pass
+    assert resume_split_review(advised) == 80
+    assert len(advised.advice_calls) == grant
+    assert advised.merged == [str(PR)] and not advised.reviews
+    assert not advised.labelled("ready-for-human")
+    advisor.finish_episode(session.resolve(advised.env), "pr", PR, "merged")
+    assert spent(advised) == 0
+
+
+def test_a_requeue_runs_the_normal_rounds_and_counts_the_earlier_grant(advised, monkeypatch):
+    allow(monkeypatch, 2)
+    advised.reviews[:] = ["changes", "changes", "pass"]
+    advised.advice = [GRANT]
+    assert advised.run(fixer="cursor") == 0
+    advised.reviews[:] = ["changes"] * 3
+    advised.advice = [GRANT]
+    assert advised.run(fixer="cursor") == 0
+    # The fresh loop: rounds 1 and 2, the second (and last) grant, round 3, then the cap.
+    assert not advised.reviews and len(advised.advice_calls) == 2 and advised.labelled("ready-for-human")
+    assert "Extra rounds at this limit: 1 granted, 1 remaining." in advised.advice_calls[1]
+    assert any("extra rounds granted: 2" in line for line in advised.log())
+
+
+def test_the_limit_snapshot_labels_the_screenshot_must_fix_with_its_round(advised):
+    advised.reviews[:] = ["pass", "pass"]
+    advised.screens[:] = ["changes", "changes"]
+    advised.screen_text = "## Must fix\n1. a.png: SHOT-POINT\n## Screenshots\n- a.png — overflow"
+    advised.advice = [{"action": "handoff", "reason": "needs the owner", "evidence": []}]
+    shoot(advised, "a.png")
+    screen_run(advised)
+    [snapshot] = advised.advice_calls
+    current = snapshot.split('<round-review round="2">')[1].split("</round-review>")[0]
+    assert "Screenshot review must fix:\n1. a.png: SHOT-POINT" in current
+
+
+def test_an_oversized_early_review_cannot_push_the_latest_points_out_of_the_snapshot(advised, monkeypatch):
+    allow(monkeypatch, 3, snapshot_chars=4000)
+    advised.reviews[:] = ["changes"] * 3
+    advised.review_texts = ["## Must fix\n" + "x" * 30000, "## Must fix\nPREVIOUS-POINT",
+                            "## Must fix\nCURRENT-POINT"]
+    advised.advice = [GRANT, {"action": "handoff", "reason": "needs the owner", "evidence": []}]
+    assert advised.run(fixer="cursor") == 0
+    sent = advised.advice_calls[1][:4000]
+    assert sent.index('<round-review round="3">') < sent.index("CURRENT-POINT") < sent.index(
+        '<round-review round="2">') < sent.index("PREVIOUS-POINT") < sent.index('<round-review round="1">')
+
+
 
 
 @pytest.mark.parametrize("failure", ["fix", "review"])

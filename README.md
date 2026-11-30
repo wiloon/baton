@@ -310,7 +310,11 @@ outcome. Records, handoff notes and answer comments name the backend that answer
 quote must be in the sent snapshot (runs of whitespace aside): mismatching quotes are dropped while
 at least one matches, and the record and `runner.log` keep the first one, redacted and cut, as
 `evidence_miss` (except for a snapshot with opted-in excerpts). In `mode = "live"` the
-runner revalidates the state and grants at most one extra round per task episode. Failed
+runner revalidates the state and grants extra rounds one at a time
+([ADR 0014](docs/adr/0014-advisor-may-grant-extra-rounds-one-at-a-time.md)): each recurring limit
+asks again with a fresh snapshot of every round's open points, until `[advisor] max_extra_rounds`
+grants (default 1; `[[repos]] advisor_max_extra_rounds` overrides it) are spent in the task
+episode. Then, or at once with 0, the task is handed off without a call. Failed
 review, fix, spec, implementation, local verification and worktree steps can also send a
 redacted step snapshot. Where the role and task allow it, `retry_step` repeats the failed step
 and `retry_step_other_vendor` switches to an eligible alternate. Live mode grants at most one
