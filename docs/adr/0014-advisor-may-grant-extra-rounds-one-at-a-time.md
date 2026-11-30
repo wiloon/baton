@@ -58,6 +58,22 @@ whole episode is `max_extra_rounds` more rounds, each reviewed and CI-gated as b
 ## Consequences
 
 - Decision records and `granted()` count grants per decision point and task episode instead of
-  testing for one. Records written before this change count as one grant.
+  testing for one. Records written before this change count as one grant. A completed round earns
+  at most one grant, also after an interruption or when attempts compete: a reserved grant and its
+  record count once, a reservation without a record stays spent, and closing the episode releases
+  them. The limit applies as `used >= max_extra_rounds`, so a lowered override never reopens it.
+- Grants spent in an episode bound further advisor calls; only grants applied to the current loop
+  extend its round limit. A fresh review loop after a requeue starts with the normal allowance; a
+  conflict re-review keeps its applied grants. A restart restores the episode's base limit instead
+  of raising it.
+- The snapshot lists each round's open points newest first and bounds each round, so truncation
+  drops the oldest rounds. When it cannot show enough to compare rounds, the advisor hands off.
 - A higher `max_extra_rounds` adds at most one advisor call and one round per grant. A spec or review
   round costs far more than the advisor call.
+
+## Revision record
+
+- Issue #414: allow repeated one-round grants up to `[advisor] max_extra_rounds`.
+- Issue #416 (spec round 1): add counting rules (one grant per completed round across interruptions,
+  spent versus applied grants, `>=` cap, restarts keep the base limit) and a newest-first bounded
+  snapshot, so no restart, crash or truncation adds a round without a decision.
