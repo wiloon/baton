@@ -6,7 +6,7 @@ reset and no image support. Production hosts leave it undeclared; tests admit it
 """
 import json
 
-from .common import MODEL_CODE, analyst_result, analyst_rows, analyst_tool_use
+from .common import MODEL_CODE, TOOL_SPEC_TEXT, analyst_result, analyst_rows, analyst_tool_use
 from .common import Run, changed, child_env, events, git, last_result, outcome_line, read, restore, run_cli
 
 ID = "stub"
@@ -61,6 +61,7 @@ USAGE_CACHE_IN_INPUT = False
 SPEC_STAGE = "spec-reply"
 SPEC_SAME_VENDOR = ""
 SPEC_TEMPLATE = "spec-prompt.md"
+SPEC_TEXT = TOOL_SPEC_TEXT
 SPEC_UNMARKED_REVIEWER = False
 PROBE_PROMPT = "Reply with the word ok."
 

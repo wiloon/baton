@@ -129,8 +129,9 @@ settings_match deny "git -C $WT push" || fail spec-settings-git-c-push
 [[ $(guard_decision screenshot_review "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TEST_ROOT/x\",\"content\":\"a\"}}") == deny ]] || fail guard-screenshot-review-write
 [[ $(guard_decision screenshot_review "$(write_to Write "$SCRATCH/screenshot-review-1-1.md")") == none ]] || fail guard-screenshot-review-artifact
 # Claude runs in dontAsk mode: a compound command (`cd x; F=y; wc $F`) is denied
-# even when each part is allowed. Every prompt Claude can get must say so.
-for prompt in dev fix review scan spec spec-review; do
+# even when each part is allowed. Every prompt Claude can get must say so. The spec reviser's
+# line comes from the adapter, so test_prompts.py checks its rendered prompt.
+for prompt in dev fix review scan spec-review; do
   grep -q 'one command per call' "$BIN/$prompt-prompt.md" || fail "shell rule missing in $prompt-prompt.md"
 done
 # Every Claude call pays for the skills, tools and connectors it is shown. Unattended

@@ -4,8 +4,8 @@ import json
 import re
 
 from . import credentials, scratch
-from .common import (MODEL_CODE, Run, analyst_result, analyst_rows, analyst_tool_use, child_env, events,
-                     last_result, outcome_line, read, run_cli)
+from .common import (MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, child_env,
+                     events, last_result, outcome_line, read, run_cli)
 
 ID = "claude"
 DISPLAY_NAME = "Claude"
@@ -59,6 +59,7 @@ USAGE_CACHE_IN_INPUT = False
 SPEC_STAGE = "spec-reply"
 SPEC_SAME_VENDOR = "alternating-phase"
 SPEC_TEMPLATE = "spec-prompt.md"
+SPEC_TEXT = TOOL_SPEC_TEXT
 SPEC_UNMARKED_REVIEWER = True
 PROBE_PROMPT = "Reply with the word ok."
 # Retrospective analyst: approved models, its environment and how its budget is enforced.

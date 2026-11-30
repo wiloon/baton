@@ -71,6 +71,8 @@ USAGE_CACHE_IN_INPUT = True
 SPEC_STAGE = "spec-reply"
 SPEC_SAME_VENDOR = "known-distinct-model"
 SPEC_TEMPLATE = "codex-spec-prompt.md"
+SPEC_TEXT = {"SPEC_WRITE_TOOL": "", "SPEC_FILE_NOTE": "",
+             "SPEC_SHELL_RULES": "Shell commands: keep them simple, one command per call."}
 SPEC_UNMARKED_REVIEWER = False
 OTEL = "http://127.0.0.1:4318/v1/"
 OTEL_STAGE = {"spec": "spec-reply", "spec_review": "spec-review", "review": "review",
