@@ -24,9 +24,10 @@ import tempfile
 import time
 
 from . import agents, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors
-from .common import Deferred, Exhausted, child_env, git, push, strip_markers
+from .common import Deferred, Exhausted, child_env, git, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
+PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
 PUSH_SUPERSEDED = 80
 UNCONFIRMED_DESCRIPTION = "The runner could not confirm whether the description edit landed"
 # The verify output a repair run gets in its prompt: the tail, where the errors are. The whole
@@ -67,6 +68,8 @@ class Runner:
         self.prior_author = ""   # the earlier reply producer whose commits this attempt carries
         self.retry_context = {}
         self.retry_start = None
+        self.posted = []         # the comments this run posted on the PR
+        self.partial_note = ""   # the text of a run that ended without a RESULT line, for the owner
         self.required_retry_label = ""
         self.owner_triggered = False   # fix_pr sets it; dispatch_fixer keeps the owner scope on retries
         self.verification_progress = None
@@ -79,7 +82,7 @@ class Runner:
         episode = self.env.runtime.issue or str(pr)
         result = owner_handoff.perform(
             self.env, reason, kind="pr", number=pr,
-            title=title, text=text, hooks=self.hooks, item=str(pr), episode=str(episode),
+            title=title, text=text + self.partial_note, hooks=self.hooks, item=str(pr), episode=str(episode),
             resume=resume, transient=transient, continuation=continuation, **recovery_kw)
         if result.action == owner_handoff.DEFER:
             raise Deferred("handoff-retry", reason, lends_slot=False)
@@ -97,36 +100,82 @@ class Runner:
         return recovery.worker_fingerprint(wt, pr, round_s=self.round, extra=self.retry_context,
                                            required_label=self.required_retry_label)
 
+    def compare_retry(self, wt, pr, pushed):
+        """One fresh read against the retry start: (state, changed, what could not be read or compared)."""
+        state = recovery.worker_state(wt, pr, round_s=self.round, extra=self.retry_context,
+                                      required_label=self.required_retry_label)
+        start, current, changed = self.retry_start, state.current, state.changed
+        if start:
+            heads = {start["remote_head"]}
+            if pushed:
+                heads.add(current.get("local_head"))
+            # Without the local head, our own push cannot be told from another one.
+            if "remote_head" in current and (not pushed or "local_head" in current):
+                changed = changed or current["remote_head"] not in heads
+            changed = changed or any(key in current and current[key] != start[key]
+                                     for key in ("base", "head_ref", "feedback"))
+        return state, changed, state.unreadable or (() if start else ("no retry start to compare with",))
+
+    def evidence_without_late_comments(self, seen, data):
+        """The pr_evidence of DATA without the comments this run posted that SEEN, the comments of
+        an earlier read, did not show yet (#417). Each posted body leaves out at most one."""
+        def text(body):
+            return body.replace("\r\n", "\n").rstrip()
+
+        comments = list(data["comments"])
+        shown = [text(comment["body"]) for comment in seen]
+        for body in map(text, self.posted):
+            if body in shown:
+                shown.remove(body)
+                continue
+            for index, comment in enumerate(comments):
+                if text(comment["body"]) == body:
+                    del comments[index]
+                    break
+        return recovery.pr_evidence({**data, "comments": comments})
+
     def retry_picker(self, pr):
         return dict(mode="contrib", candidates=pick.all_vendors(self.env), pr=str(pr),
                     issue=self.env.runtime.issue)
 
     def recover(self, pr, reason, title, detail, vendor, *, wt, repairs_used=0, head="",
                 validation_error="", pushed=False, before_labels=None):
+        from . import advisor
         episode = self.env.runtime.issue or str(pr)
         budget = {"verify_repairs": max(0, self.max_verify - repairs_used),
                   "repairs_used": repairs_used, "authors": self.attempt_authors, "head": head,
                   "base_sha": getattr(self, "verified_base", ""),
                   "validation_error": validation_error}
         def binding():
-            current = self.retry_binding(wt, pr)
-            start = self.retry_start
-            if not start or not current:
-                return None
-            heads = {start["remote_head"]}
-            if pushed:
-                heads.add(current["local_head"])
-            if current["remote_head"] not in heads or any(
-                current[key] != start[key] for key in ("base", "head_ref", "feedback")
-            ):
-                return None
-            return current
+            state, changed, unavailable = self.compare_retry(wt, pr, pushed)
+            return None if changed or unavailable else state.current
+
+        first, changed, unavailable = self.compare_retry(wt, pr, pushed)
+        saved = None if changed or unavailable else first.current
+        seen = first.data.get("comments", [])
+
+        def revalidate():
+            """True, False for a found change, or why nothing could be compared (#417)."""
+            state, changed, unavailable = self.compare_retry(wt, pr, pushed)
+            if changed:
+                return False
+            if saved is not None:
+                current = dict(state.current)   # without the fields that could not be read
+                if state.data:
+                    current["pr_evidence"] = self.evidence_without_late_comments(seen, state.data)
+                if any(saved.get(key) != value for key, value in current.items()):
+                    return False
+                if not unavailable:
+                    saved.update(state.current)   # the grant binds what is visible now
+                    return True
+            return advisor.Unrevalidated("revalidation unavailable: "
+                                         + ", ".join(unavailable or ("no saved fingerprint to compare with",)))
 
         result = recovery.request(
-            self.env, episode, pr, reason, "fixer", vendor, detail, binding(), binding,
+            self.env, episode, pr, reason, "fixer", vendor, detail, saved, binding,
             lambda text=detail, **kw: self.handoff(
                 pr, reason, title, text, **({"before_labels": before_labels} if before_labels else {}), **kw),
-            budget=budget, local=reason == "fix_verify_failed",
+            revalidate=revalidate, budget=budget, local=reason == "fix_verify_failed",
             exclusions=getattr(self, "retry_exclusions", ()), **self.retry_picker(pr))
         return (result[0]["action"], result[1], budget["verify_repairs"]) if result else ("handoff", vendor, 0)
 
@@ -298,7 +347,7 @@ class Runner:
         start = self.retry_start
         context = {
             "source": source, "feedback": feedback, "head": head, "owner_triggered": self.owner_triggered,
-            "authors": self.attempt_authors,
+            "authors": self.attempt_authors, "partial_note": self.partial_note,
             "start": {key: start[key] for key in ("base", "head_ref", "feedback", "remote_head")} if start else None,
         }
         return self.push_with_retry(pr, wt, ref, next_step="recover", url=url, outcome=outcome,
@@ -312,6 +361,7 @@ class Runner:
         self.attempt_authors = list(context["authors"])
         self.retry_start = context["start"]
         self.owner_triggered = context["owner_triggered"]
+        self.partial_note = context.get("partial_note", "")
         self.retry_context = {"fix_feedback": recovery.feedback_digest(feedback), "fix_source": source}
         episode = self.push_episode(pr)
         try:
@@ -350,6 +400,7 @@ class Runner:
         if not initial:
             binding = pending["continuation"]
             next_step, outcome = binding["next"], binding["outcome"]
+            self.partial_note = (binding.get("recovery") or {}).get("partial_note", "")
         note = f" (worker: {outcome})" if outcome else ""
         unreadable = f"{text}: could not observe the remote ref{note}. {url}"
         if not initial:
@@ -475,7 +526,9 @@ class Runner:
 
     def comment(self, pr, body, failed=""):
         posted = pr_helpers.gh("pr", "comment", str(pr), "-R", self.repo, "--body", body)
-        if posted.returncode != 0 and failed:
+        if posted.returncode == 0:
+            self.posted.append(body)
+        elif failed:
             notify.log(f"{failed}{pr_helpers.why(posted)}")
 
     def render(self, template, **pairs):
@@ -1312,6 +1365,14 @@ class Runner:
         and the reply answers every one of them `rejected`: the next screenshot review judges it."""
         return bool(self.design_only and design_findings.rejects_all(self.design_ids, self.design_reply or ""))
 
+    def partial_reply_note(self, reply):
+        """REPLY redacted, on one line and capped, for a handoff; "" when there is none."""
+        from . import advisor
+        text = " ".join(advisor.redact(reply, advisor.redaction_values(self.env)).split())
+        if len(text) > PARTIAL_NOTE_CAP:
+            text = f"{text[:PARTIAL_NOTE_CAP]} [cut]"
+        return f" Partial reply of a run that ended without a RESULT line: {text} (end of partial reply)." if text else ""
+
     def capped_reply(self, reply):
         """REPLY under REPLY_CAP with its `## Design findings` section whole and only the rest cut;
         None when that section alone exceeds the cap."""
@@ -1510,7 +1571,11 @@ class Runner:
             if reply_raw:
                 reply = pr_helpers.split_checks(pr, reply, self.ctx).rstrip("\n")
             self.design_reply = reply
-            if reply.strip():
+            # No RESULT line: the adapter made up the outcome, and the text is cut off (#417).
+            cut_off = not outcome_line(reply_raw, ("RESULT",))
+            if cut_off:
+                self.partial_note = self.partial_reply_note(reply)
+            if reply.strip() and not cut_off:
                 loop = f" loop={self.loop_id} round={self.round}" if self.loop_id and str(self.round).isdecimal() else ""
                 marker = (f"<!-- baton-fix by={fixer}{loop} outcome=needs-info -->"
                           if outcome.startswith("RESULT: needs-info")
@@ -1750,6 +1815,7 @@ class Runner:
 
     def dispatch_fixer(self, pr, wt, fixer, source, feedback, head):
         self.last_fixer = fixer
+        self.partial_note = ""   # an earlier attempt's partial text stays in its run log
         scope = {"owner_triggered": self.owner_triggered}
         with self.dispatching(pr, wt):
             if not agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY:

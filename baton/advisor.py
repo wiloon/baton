@@ -748,11 +748,15 @@ def evidence_fields(attempt):
     return {name: value for name in ("evidence_dropped", "evidence_miss") if (value := getattr(attempt, name))}
 
 
+class Unrevalidated(str):
+    """Why a revalidate() could not confirm the state, when that is not a found change."""
+
+
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
            category=None, task=None, grant_round=""):
     """The action to execute at POINT for ITEM (a PR or issue number). ACTIONS always contains
     HANDOFF. REVALIDATE() is called before a non-handoff action executes and must return True when
-    the state still matches the snapshot. MODE overrides the configured global mode when the
+    the state still matches the snapshot, or else False or an Unrevalidated reason. MODE overrides the configured global mode when the
     caller already applied ADR 0008's ceiling (#125). TASK is a ReplyTask. At a round limit
     (ADR 0014) GRANT_ROUND names the completed round, which is granted at most once. Never raises."""
     env = session.resolve(env)
@@ -836,10 +840,12 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     if not failure and advised != rule and effective == "live":
         try:
             fresh = revalidate() if revalidate else True
-        except Exception:
-            fresh = False
+        except Exception as error:
+            fresh = Unrevalidated(f"revalidation error: {type(error).__name__}")
         if observed_only:
             pass   # ADR 0008: reversible defaults and owner decisions are observation only
+        elif isinstance(fresh, Unrevalidated):
+            failure = redact(fresh, values)
         elif fresh:
             executed = advised
         else:
