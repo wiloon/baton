@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0014)
+status: accepted (amended by ADR 0014 and ADR 0015)
 ---
 
 # Model judgement is advisory; the runner keeps authority
@@ -66,7 +66,7 @@ again. It is bounded: one attempt for a pair of PR head and base head, and none 
 review round is past the round limit (including a granted extra round). A conflict or resolution
 touching `owner_review_paths` goes to the owner. An ADR PR that conflicts still goes to the
 `spec_adr_merge_failed` decision point with no conflict fix; how a fixer's resolution would
-interact with the spec accept is deferred to #402.
+interact with the spec accept is deferred to #402 and decided in ADR 0015.
 
 After a fix, a rejected or failed PR description request is a recoverable runner outcome. A
 failed request that can be resumed may first use the safe retry budget. If it still can't be
