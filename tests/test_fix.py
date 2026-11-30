@@ -7,10 +7,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 
-from baton import fix
+from baton import fix, quota, session
+from baton.common import Deferred
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 PR = 420
@@ -1680,6 +1682,100 @@ def test_a_live_alternate_does_not_rerun_the_failed_fixer(advised_fix):
     assert advised_fix.fix("claude")["rc"] == 0
     assert [call[0] for call in advised_fix.agent_calls] == ["claude", "codex"]
     assert set((advised_fix.root / "state" / f"pr-{PR}-authors").read_text().split()) == {"claude", "codex"}
+
+
+# --- review-round retries rank by quota burn rate (#428) -------------------------------------
+
+def headroom(**spare):
+    """Record each vendor's weekly reading: SPARE left under its cap, all resetting in a day."""
+    now = int(time.time())
+    for vendor, left in spare.items():
+        cap = session.resolve(os.environ).config.quota.cap_of(vendor)
+        quota.record(os.environ["STATE"], vendor, {"seven_day": {"used": cap - left, "resets_at": now + 86400}}, now)
+
+
+def review_round_fix(run, fixer="claude"):
+    """fix.fix_pr as Review.loop runs it for a round's findings; 75 when it deferred."""
+    runner = fix.Runner(session.resolve(os.environ), pr=PR, round="1")
+    runner.review_round_fix = True
+    try:
+        return fix.fix_pr(runner, PR, str(run.worktree), fixer, "the reviewer agent (round 1)", "feedback")
+    except Deferred:
+        return 75
+
+
+def other_vendor_setup(run):
+    """Claude is to fail; contribution counts favour Codex, burn rates favour Cursor."""
+    run.advice = [{"action": "retry_step_other_vendor", "reason": "try another fixer",
+                   "evidence": ["Decision point: fix_run_failed"]}]
+    Path(os.environ["STATE"], f"pr-{PR}-contrib").write_text("claude 5\ncursor 100\n")
+    headroom(claude=0.9, codex=0.1, cursor=0.6)
+
+
+FAILED = {"outcome": "RESULT: failed boom", "commit": False}
+FIXED = {"outcome": "RESULT: fixed", "commit": True, "reply": "RESULT: fixed"}
+
+
+def vendors_run(run):
+    return [call[0] for call in run.agent_calls]
+
+
+def test_a_review_round_alternate_is_the_burn_rate_leader(advised_fix):
+    other_vendor_setup(advised_fix)
+    advised_fix.agent(FAILED, cursor_plan("RESULT: fixed", commit=True))
+    assert review_round_fix(advised_fix) == 0
+    assert vendors_run(advised_fix) == ["claude", "cursor"]
+
+
+def test_a_non_review_alternate_is_still_the_contribution_leader(advised_fix):
+    other_vendor_setup(advised_fix)
+    advised_fix.agent(FAILED, FIXED)
+    assert advised_fix.fix("claude")["rc"] == 0
+    assert vendors_run(advised_fix) == ["claude", "codex"]
+
+
+def test_a_review_round_retry_keeps_its_saved_alternate_after_rates_change(advised_fix):
+    other_vendor_setup(advised_fix)
+    advised_fix.agent(FAILED, {"rc": 75}, cursor_plan("RESULT: fixed", commit=True))
+    assert review_round_fix(advised_fix) == 75
+    headroom(codex=0.9, cursor=0.1)
+    assert review_round_fix(advised_fix) == 0
+    assert vendors_run(advised_fix) == ["claude", "cursor", "cursor"]
+    assert len(advised_fix.advice_calls) == 1
+
+
+def test_a_review_round_same_vendor_retry_keeps_the_fixer(advised_fix):
+    other_vendor_setup(advised_fix)
+    headroom(claude=0.1, codex=0.9)
+    advised_fix.advice = [{"action": "retry_step", "reason": "transient worker failure",
+                           "evidence": ["Decision point: fix_run_failed"]}]
+    advised_fix.agent(FAILED, FIXED)
+    assert review_round_fix(advised_fix) == 0
+    assert vendors_run(advised_fix) == ["claude", "claude"]
+
+
+def test_a_review_round_partial_push_replays_under_its_recorded_fixer(advised_fix, monkeypatch):
+    from baton import common, handoff
+
+    now = [1_000]
+    monkeypatch.setattr(handoff, "clock", lambda: now[0])
+
+    def flaky_push(wt, ref, **kwargs):
+        if now[0] < 1_060:
+            return common.PushResult(False, transient=True, detail="connection refused")
+        result = common.push(wt, ref, **kwargs)
+        advised_fix.fake_gh.set(headRefOid=advised_fix.remote_head())
+        return result
+
+    monkeypatch.setattr(fix, "push", flaky_push)
+    headroom(claude=0.9, codex=0.1, cursor=0.05)
+    advised_fix.advice = [{"action": "retry_step", "reason": "transient worker failure",
+                           "evidence": ["Decision point: fix_run_failed"]}]
+    advised_fix.agent({"outcome": "RESULT: failed boom"}, {})
+    assert review_round_fix(advised_fix, "codex") == 75
+    now[0] = 1_060
+    assert review_round_fix(advised_fix, "codex") == 0
+    assert vendors_run(advised_fix) == ["codex", "codex"]
 
 
 @pytest.mark.parametrize(("fixer", "action", "next_fixer"), [

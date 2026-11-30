@@ -47,6 +47,7 @@ class Runner:
     design_ids = ()     # the open design findings the fixer must answer
     design_only = False  # no Must fix in the feedback: only design findings
     design_reply = ()   # the reply's `## Design findings` lines, read by fix_pr
+    review_round_fix = False   # set by the review loop: retry alternates rank by burn rate (#428)
 
     @session.scoped
     def __init__(self, env=None, hooks=None, pr=0, round=""):
@@ -135,7 +136,8 @@ class Runner:
         return recovery.pr_evidence({**data, "comments": comments})
 
     def retry_picker(self, pr):
-        return dict(mode="contrib", candidates=pick.all_vendors(self.env), pr=str(pr),
+        return dict(mode="rate" if self.review_round_fix else "contrib",
+                    candidates=pick.all_vendors(self.env), pr=str(pr),
                     issue=self.env.runtime.issue)
 
     def recover(self, pr, reason, title, detail, vendor, *, wt, repairs_used=0, head="",

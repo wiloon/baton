@@ -108,6 +108,15 @@ with the highest required burn rate (the headroom under its cap divided by the t
 weekly reset), so quota about to reset is used first. `[preferences]` only breaks ties. Quota readings come
 from the vendors' CLIs, refreshed by a one-turn probe run when older than `quota_stale_minutes`.
 
+The fixer of a review round's findings is the vendor with the highest burn rate among all that may
+fix, pool and extra alike, even when it wrote the PR; rates within 5% follow the fixer preference,
+then candidate order. A reviewer pinned to the whole PR (such as Cursor on owner PRs) does not fix
+its own round, nor does a sole pool vendor that must stay free to review. A fix that deferred keeps
+its selected fixer in the same round while that vendor can run; a new round ranks again. An
+other-vendor retry of such a fix also ranks by burn rate, without the vendor that failed.
+Owner-requested fixes, CI repairs and merge-conflict repairs instead go to the vendor that changed
+the fewest lines of the PR.
+
 **Guard rails.** Claude Code uses a PreToolUse hook (`bin/guard.sh`) and permission settings
 (`bin/*settings.json`) to reject known dangerous operations. Codex uses its CLI sandbox;
 Cursor runs with `--force --trust` and checks for changes after a read-only run; its screenshot review instead
@@ -445,7 +454,8 @@ quota/cooldown gate. The burn rate is the share of quota per day that would use 
 under the cap by the weekly reset (a reset under 5 minutes away counts as 5 minutes), reduced
 while the 5-hour window is over 70% used; higher goes first. A vendor without a weekly reading
 is ranked at its cap spread over 7 days. Extra vendors such as Cursor are outside pool
-balancing. Review-style picks among equal candidates choose in three steps: a vendor named by
+balancing; a review round's fixer pick is the exception, ranking pool and extra vendors together by
+burn rate alone (a preference only breaks a tie). Review-style picks among equal candidates choose in three steps: a vendor named by
 the preference wins, in its order (an extra whatever its rate, a pool vendor only when the pool
 burn rate selects it); otherwise the best eligible pool vendor by burn rate; otherwise, among
 extras only, the best by burn rate. Rates within 5% of the best count as equal: preference, then

@@ -7,7 +7,8 @@ flag. This keeps probe execution and its log in bash during migration.
 Preference (#229): ``PREFER_<ROLE>_<AREA>``, else ``PREFER_<ROLE>``, lists vendors
 in the owner's order. It only breaks ties among vendors that may run: caps,
 cooldowns and exclusions still decide first, then fewest lines (contrib picks)
-or quota headroom within quota.TIE (pool picks).
+or required burn rate within quota.TIE (pool picks, and rate picks over pool and
+extra vendors alike: the review-round fixer).
 """
 
 from . import session
@@ -418,13 +419,14 @@ def _tie_choice(state, pool, tied, prefer, now):
         return quota.preference_order(tied, prefer)[0]
 
 
-def selection_details(state, pool, candidates, chosen, role, *, area="", now=None):
+def selection_details(state, pool, candidates, chosen, role, *, area="", now=None,
+                      extra_policy="preference-then-pool-then-extra-pace"):
     """Explain the existing policy using bounded quota metadata, without another probe."""
     now = int(time.time()) if now is None else now
     prefer, label = preference(role, area)
     config = session.resolve().config.quota
     parts = [f"chosen={chosen} role={role} preference={label or role}:{','.join(prefer) or 'none'}",
-             "extra_policy=preference-then-pool-then-extra-pace"]
+             f"extra_policy={extra_policy}"]
     for vendor in dict.fromkeys(candidates):
         snap = quota.load(state, vendor)
         cap = config.cap_of(vendor)
@@ -556,7 +558,7 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
             result["review_model"] = fallback_models[chosen]
         return result, 0
 
-    # Contribution picks check each pool vendor's quota independently. A quota
+    # Contribution and rate picks check each vendor's quota independently. A quota
     # command error used to leave that vendor eligible in the shell implementation.
     eligible = []
     for vendor in ready:
@@ -580,8 +582,20 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
         details = "".join(f"; {v}: {why}" for v, why in blocked.items())
         return {"vendor": "", "reason": f"no vendor can run now{details}",
                 "probe": [], "blocked": blocked, "lends_slot": bool(slot_blockers)}, 75
+    skipped = "".join(f"; {v}: {why}" for v, why in blocked.items())
+    if by == "rate":
+        # Pool and extra vendors alike (#428); CURRENT stays while it can run, so only a
+        # caller that must keep one vendor passes it.
+        try:
+            chosen, summary = _quota_pick(state, eligible, now, current, prefer)
+        except Exception:
+            return {"vendor": quota.preference_order(eligible, prefer)[0], "reason": "", "probe": [],
+                    "blocked": blocked, "quota_error": True}, 0
+        if chosen == current or len(eligible) < 2:
+            preferred = ""
+        return {"vendor": chosen, "reason": f"{preferred}{summary}{skipped}", "probe": [], "blocked": blocked}, 0
     eligible = [vendor for vendor in eligible if vendor not in fallbacks] or eligible
-    counts = {v: contrib_of(pr_state, pr, v) for v in eligible}
+    counts ={v: contrib_of(pr_state, pr, v) for v in eligible}
     minimum = min(counts.values())
     tied = [v for v in eligible if counts[v] == minimum]
     chosen = tied[0]
@@ -592,7 +606,6 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
     else:
         chosen = _tie_choice(state, pool, tied, prefer, now)
     lines = "".join(f" {v}={counts[v]}" for v in eligible)
-    skipped = "".join(f"; {v}: {why}" for v, why in blocked.items())
     model = {"review_model": fallback_models[chosen]} if chosen in fallback_models else {}
     return {"vendor": chosen, "reason": f"{preferred}lines:{lines}{skipped}",
             "review_mode": fallbacks.get(chosen, "cross-vendor"), **model,

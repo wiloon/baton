@@ -2,7 +2,7 @@
 `review_loop` and the review context of run.sh.
 
 One reviewer run reads the PR's context file and returns REVIEW: pass or REVIEW: changes;
-on changes a fixer is picked by contribution and baton.fix runs, then the next round
+on changes a fixer is picked by quota burn rate and baton.fix runs, then the next round
 reviews. A pass goes to baton.merge. The `review-pending-N` checkpoint (baton.checkpoint,
 a bash file) records the round and step after every change, so a deferred review resumes
 where it stopped, on another vendor when its own cannot run.
@@ -1230,7 +1230,8 @@ class Review:
     # --- the loop ---
     def loop(self, note, fixer="agent", reviewer="pool"):
         """Review, fix, review again, at most MAX_REVIEW_ROUNDS reviews. Each fix goes to the
-        vendor that changed the fewest lines of the PR and can run now; a fixed REVIEWER (Cursor
+        vendor with the highest quota burn rate that can run now, whoever wrote the PR (#428); a
+        round's selection is kept across deferrals while it can run. A pinned REVIEWER (Cursor
         on owner PRs) never fixes. A review after a fix excludes only the fixer (fixed_by says
         round 1 reviews such a fix). A checkpoint resumes the step, on another vendor when its
         own cannot run. Returns 0 (done or handed to the owner) or 75 (deferred; Deferred is
@@ -1241,6 +1242,7 @@ class Review:
         checks = ""
         conflict_head = conflict_merge = ""   # set for the round that reviews a conflict merge (#364)
         extra = 0   # extra rounds granted to this loop (ADR 0014), kept in its checkpoint
+        fixer_round = ""   # the round whose findings the checkpointed fixer was selected for
         saved = checkpoint.read(self.checkpoint)
         if saved:
             note, fixer, reviewer = saved.get("note", ""), saved.get("fixer", ""), saved.get("reviewer", "")
@@ -1250,7 +1252,8 @@ class Review:
             checks = saved.get("screenshot_checks", "")
             conflict_head, conflict_merge = saved.get("conflict_head", ""), saved.get("conflict_merge", "")
             extra = applied_grants(saved)
-            self.design = design_findings.load(saved.get("design_open", ""))
+            fixer_round = saved.get("fixer_round", "")
+            self.design =design_findings.load(saved.get("design_open", ""))
             self.design_unusable = saved.get("design_unusable") == "1"
             self.shot_round = int(saved["design_shot_round"]) if saved.get("design_shot_round", "").isdecimal() else 0
             self.loop_id = saved.get("loop_id") or self.new_loop_id()
@@ -1344,7 +1347,8 @@ class Review:
             self.values = dict(note=note, fixer=fixer, reviewer=reviewer, round=round, step=step, fix_head=fix_head,
                                code_verdict=code_verdict, screenshot=screenshot, screenshot_checks=checks,
                                extra=str(extra) if extra else "", conflict_head=conflict_head,
-                               conflict_merge=conflict_merge, **self.design_fields(), **self.binding_fields)
+                               conflict_merge=conflict_merge, fixer_round=fixer_round,
+                               **self.design_fields(), **self.binding_fields)
             self.save()
             if step in ("review", "screenshot") or pending_post:
                 verdict = code_verdict
@@ -1514,6 +1518,7 @@ class Review:
             self.save()
             runner = fix.Runner(self.env.with_runtime(fix_followup=round > 1), self.hooks, pr, str(round))
             runner.loop_id = self.loop_id
+            runner.review_round_fix = True
             runner.design_ids = [item["id"] for item in self.design if not item.get("disagree")]
             runner.design_only = self.design_only and bool(self.design)
             exclude = self.fix_exclusion(reviewer)
@@ -1543,8 +1548,12 @@ class Review:
                 if resuming_fix and self.seed():
                     self.seed_contrib()
                 if not task_recovery.pending_fix(self.env, self.issue or pr, pr):
-                    fixer = pick.choose(runner.env, "fixer", fixer, "contrib", self.vendors(), pr=str(pr),
+                    # Only this round's own selection may stay: switching mid-round would drop
+                    # that adapter's pending reply request. A new round ranks afresh.
+                    current = fixer if fixer_round == str(round) else ""
+                    fixer = pick.choose(runner.env, "fixer", current, "rate", self.vendors(), pr=str(pr),
                                         exclude=exclude, issue=self.issue)
+                    fixer_round = self.values["fixer_round"] = str(round)
                 self.values["fixer"] = fixer
                 self.save()
                 rc = fix.fix_pr(runner, pr, wt, fixer, f"the reviewer agent (round {round})", feedback, fix_head)
