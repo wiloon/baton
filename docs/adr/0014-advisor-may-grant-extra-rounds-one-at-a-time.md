@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # The advisor may grant extra rounds one at a time, up to a configured limit
