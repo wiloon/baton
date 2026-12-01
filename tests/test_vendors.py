@@ -34,8 +34,8 @@ class VendorTests(unittest.TestCase):
     def snap(self, vendor, week, five=0):
         Path(self.state, f"quota-{vendor}.json").write_text(json.dumps({
             "observed_at": NOW,
-            "windows": {"seven_day": {"used": week, "resets_at": NOW + 302400},
-                        "five_hour": {"used": five, "resets_at": NOW + 3600}}}))
+            "windows": {"seven_day": {"used": week, "resets_at": NOW + 302400, "observed_at": NOW},
+                        "five_hour": {"used": five, "resets_at": NOW + 3600, "observed_at": NOW}}}))
 
     def pick(self, by="pool", current="", pr="", exclude=(), candidates=None):
         return vendors.pick(self.state, POOL, "review", candidates or
@@ -63,12 +63,10 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(rc, 75)
         self.assertIn("quota limits: claude=blocked(week 70% >= cap 70%)", result["reason"])
 
-    def test_a_vendor_with_a_run_in_flight_is_still_picked_and_probed(self):
+    def test_a_vendor_with_a_run_in_flight_is_still_picked(self):
         with in_flight(self.state, 'claude'):
             result, rc = self.pick(current='claude')
             self.assertEqual((result['vendor'], rc, result['blocked']), ('claude', 0, {}))
-            result, _ = vendors.pick(self.state, POOL, 'dev', POOL, now=NOW, probe_only=True)
-            self.assertIn('claude', result['probe'])
 
     def test_a_run_in_flight_overshoots_until_the_snapshot_reaches_a_cap(self):
         # #299: admission is a check at pick time; nothing is reserved for runs in flight.
@@ -80,14 +78,7 @@ class VendorTests(unittest.TestCase):
                 result, rc = self.pick(by="contrib", candidates=["claude"])
                 self.assertEqual((rc, result["vendor"]), (75, ""))
 
-    def test_probe_candidates_skip_cooldown_and_exclusions(self):
-        Path(self.state, "claude-cooldown-until").write_text(str(NOW + 3600))
-        result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
-                                  exclude=["cursor"], by="contrib", now=NOW, probe_only=True)
-        self.assertEqual(rc, 0)
-        self.assertEqual(result["probe"], ["codex"])
-
-    def test_cli_json_exit_codes_and_quota_error_fallback(self):
+    def test_cli_json_exit_codes(self):
         with patch.dict(os.environ, {"STATE": str(self.state), "VENDOR_POOL": "claude codex"}):
             output = StringIO()
             with redirect_stdout(output):
@@ -103,9 +94,36 @@ class VendorTests(unittest.TestCase):
             self.assertEqual(json.loads(output.getvalue())["vendor"], "")
         for vendor in POOL:
             Path(self.state, f"{vendor}-cooldown-until").unlink()
-        with patch.object(vendors.quota, "pick", side_effect=RuntimeError("quota failed")):
-            result, rc = self.pick(current="codex")
-        self.assertEqual((result["vendor"], result["quota_error"], rc), ("codex", True, 0))
+
+    def test_a_malformed_vendor_file_keeps_current_ranks_on_pace_and_has_no_quota_error(self):
+        Path(self.state, "quota-claude.json").write_text(json.dumps(
+            {"windows": {"five_hour": "x", "seven_day": {"used": 0.1, "resets_at": float("nan")}}}))
+        result, rc = self.pick(current="codex")
+        self.assertEqual((result["vendor"], rc), ("codex", 0))
+        self.assertNotIn("quota_error", result)
+        result, _ = self.pick(current="claude")
+        self.assertEqual(result["vendor"], "claude")
+        self.assertIn("claude=", result["reason"])
+        self.assertNotIn("nan", result["reason"].lower())
+
+    def test_stale_and_invalid_vendors_are_ranked_not_blocked_without_a_probe(self):
+        old = NOW - 3600
+        Path(self.state, "quota-claude.json").write_text(json.dumps({"windows": {
+            "seven_day": {"used": 0.1, "resets_at": NOW + 302400, "observed_at": old},
+            "five_hour": {"used": 0.0, "resets_at": NOW + 3600, "observed_at": old}}}))
+        self.assertEqual(self.pick()[0]["vendor"], "claude")   # stale, under cap, leads
+        Path(self.state, "quota-claude.json").write_text("{broken")
+        result, rc = self.pick(current="claude")
+        self.assertEqual((result["vendor"], rc), ("claude", 0))
+        Path(self.state, "quota-claude.json").write_text(json.dumps({"windows": {
+            "seven_day": {"used": 0.99, "resets_at": NOW + 302400, "observed_at": old},
+            "five_hour": {"used": 0.0, "resets_at": NOW + 3600, "observed_at": old}}}))
+        self.assertEqual(self.pick()[0]["vendor"], "codex")   # stale, still active, over cap: blocked
+        Path(self.state, "quota-claude.json").write_text(json.dumps({"windows": {
+            "seven_day": {"used": 0.99, "resets_at": NOW - 5, "observed_at": old},
+            "five_hour": {"used": 0.0, "resets_at": NOW - 5, "observed_at": old}}}))
+        result, _ = self.pick(current="claude")
+        self.assertEqual(result["vendor"], "claude")   # the week reset: eligible again
 
     def test_contribution_ties_exclusions_and_defer(self):
         Path(self.state, "pr-7-contrib").write_text("cursor 764\ncodex 111\n")
@@ -656,12 +674,6 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertNotEqual(result["vendor"], "cursor")
         self.assertIn("cursor", result["blocked"])
-
-    def test_a_stale_cursor_snapshot_asks_for_a_probe(self):
-        self.snap("claude", 0.1)
-        self.snap("codex", 0.1)
-        result, _ = vendors.pick(self.state, POOL, "review", ["cursor"], by="contrib", now=NOW, probe_only=True)
-        self.assertEqual(result["probe"], ["cursor"])
 
 
 class SeedAuthorsTests(unittest.TestCase):

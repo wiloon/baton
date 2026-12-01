@@ -57,11 +57,9 @@ def refresh_api(state, vendor):
 
 
 def record_quota(state, vendor, log):
-    """Keep the quota the run reported."""
+    """Keep the quota the run reported. An API vendor's run reports none; the quota worker asks its API."""
     adapter = agents.ADAPTERS[vendor]
-    if adapter.QUOTA_SOURCE == "api":
-        refresh_api(state, vendor)
-    elif adapter.QUOTA_SOURCE == "probe-run" and log:
+    if adapter.QUOTA_SOURCE == "probe-run" and log:
         try:
             quota.record_log(state, vendor, log, time.time())
         except Exception:

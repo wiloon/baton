@@ -28,7 +28,6 @@ def run(gh, worktree, tmp_path, monkeypatch):
            "ISSUE": "297"}
     gh.set(headRefName="cursor/issue-297", body=CLEAN, commits=[], closingIssuesReferences=[{"number": 297}],
            issues={"297": {"state": "OPEN"}}, state="OPEN", labels=[])
-    monkeypatch.setattr(pick.settle, "probe", lambda *args: None)
 
     class State:
         pass

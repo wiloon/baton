@@ -166,7 +166,6 @@ def test_probe_run_vendor_can_use_extra_lane(tmp_path, monkeypatch):
     state = cfg.paths.state
     cfg.paths.logs.mkdir(parents=True)
     now = time.time()
-    monkeypatch.setattr(pick.settle, "probe", lambda *a: None)
     assert pick.choose(sess, "dev", "agent", "contrib", ["claude"]) == "claude"
     quota.record(state, "claude", {"seven_day": {"used": 0.95, "resets_at": now + 3600}}, now)
     with pytest.raises(pick.Deferred, match="quota"):
