@@ -1231,8 +1231,9 @@ class Review:
     def loop(self, note, fixer="agent", reviewer="pool"):
         """Review, fix, review again, at most MAX_REVIEW_ROUNDS reviews. Each fix goes to the
         vendor with the highest quota burn rate that can run now, whoever wrote the PR (#428); a
-        round's selection is kept across deferrals while it can run. A pinned REVIEWER (Cursor
-        on owner PRs) never fixes. A review after a fix excludes only the fixer (fixed_by says
+        round's selection is kept across deferrals while it can run. The round's REVIEWER fixes
+        only when no other vendor can, on another model, and never when pinned (Cursor on owner
+        PRs). A review after a fix excludes only the fixer (fixed_by says
         round 1 reviews such a fix). A checkpoint resumes the step, on another vendor when its
         own cannot run. Returns 0 (done or handed to the owner) or 75 (deferred; Deferred is
         raised when a vendor must rest)."""
@@ -1519,6 +1520,11 @@ class Review:
             runner = fix.Runner(self.env.with_runtime(fix_followup=round > 1), self.hooks, pr, str(round))
             runner.loop_id = self.loop_id
             runner.review_round_fix = True
+            if reviewer in self.env.config.declared():
+                runner.round_reviewer = reviewer
+                runner.reviewed_model = vendors.review_model(
+                    self.state, pr, reviewer, tiers.step(self.env, "review", self.issue, pr),
+                    self.review_followup(round, reviewer), self.fixed_by)[0]
             runner.design_ids = [item["id"] for item in self.design if not item.get("disagree")]
             runner.design_only = self.design_only and bool(self.design)
             exclude = self.fix_exclusion(reviewer)
@@ -1552,7 +1558,7 @@ class Review:
                     # that adapter's pending reply request. A new round ranks afresh.
                     current = fixer if fixer_round == str(round) else ""
                     fixer = pick.choose(runner.env, "fixer", current, "rate", self.vendors(), pr=str(pr),
-                                        exclude=exclude, issue=self.issue)
+                                        exclude=exclude, issue=self.issue, round_reviewer=runner.round_reviewer)
                     fixer_round = self.values["fixer_round"] = str(round)
                 self.values["fixer"] = fixer
                 self.save()

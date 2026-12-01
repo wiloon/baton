@@ -95,7 +95,8 @@ def loop(gh, worktree, tmp_path, monkeypatch):
         state.fixes.append({"fixer": fixer, "source": source, "feedback": feedback, "head": head, "round": runner.round,
                             "loop_id": runner.loop_id, "design_ids": list(runner.design_ids),
                             "design_only": runner.design_only,
-                            "retry_mode": runner.retry_picker(pr)["mode"]})
+                            "retry_mode": runner.retry_picker(pr)["mode"],
+                            "round_reviewer": getattr(runner, "round_reviewer", "")})
         if plan == 75:
             raise Deferred(fixer, "quota exhausted")
         if state.fix_replies:   # the fix comment the real fixer posts, with its marker
@@ -358,7 +359,7 @@ def test_the_vendor_with_the_highest_burn_rate_fixes_even_when_it_wrote_the_pr(l
     assert [a["vendor"] for a in loop.agents] == ["codex", "codex"]
     assert loop.fixes[0]["retry_mode"] == "rate"
     [line] = [line for line in loop.log() if "rate: fixer -> claude" in line]
-    assert "claude=60.0%/d" in line and "codex=20.0%/d" in line
+    assert "claude=60.0%/d" in line and "cursor=10.0%/d" in line
 
 
 def test_a_later_fix_round_follows_the_rates_instead_of_the_previous_fixer(loop):
@@ -367,11 +368,11 @@ def test_a_later_fix_round_follows_the_rates_instead_of_the_previous_fixer(loop)
     loop.reviews[:] = ["changes", "changes", "pass"]
     # Rates reverse while round 2 is reviewed.
     loop.after["review"] = lambda: headroom(loop, claude=0.2, codex=0.6) if len(loop.agents) == 2 else None
-    assert loop.run(fixer="agent", reviewer="pool", MAX_REVIEW_ROUNDS="3") == 0
+    assert loop.run(fixer="agent", reviewer="cursor", MAX_REVIEW_ROUNDS="3") == 0
     assert fixers(loop) == ["claude", "codex"]
 
 
-@pytest.mark.parametrize("blocked, resumed", [(False, "claude"), (True, "codex")])
+@pytest.mark.parametrize("blocked, resumed", [(False, "claude"), (True, "cursor")])
 def test_a_deferred_fix_keeps_the_fixer_selected_for_its_round_while_it_can_run(loop, blocked, resumed):
     claude_pr(loop)
     headroom(loop, claude=0.6, codex=0.2, cursor=0.1)
@@ -400,12 +401,12 @@ def test_a_round_that_deferred_before_selecting_its_fixer_ranks_by_rate_on_resum
         return feedback(self, round, *args)
 
     monkeypatch.setattr(review.Review, "fixer_feedback", defer_round_two)
-    assert loop.run(fixer="agent", reviewer="pool", MAX_REVIEW_ROUNDS="3") == 75
+    assert loop.run(fixer="agent", reviewer="cursor", MAX_REVIEW_ROUNDS="3") == 75
     saved = loop.checkpoint()
     assert (saved["round"], saved["step"], saved["fixer"]) == ("2", "fix", "claude")
     headroom(loop, claude=0.2, codex=0.6)
     loop.fix_plans[:] = [1]
-    assert loop.run(fixer="agent", reviewer="pool", MAX_REVIEW_ROUNDS="3") == 0
+    assert loop.run(fixer="agent", reviewer="cursor", MAX_REVIEW_ROUNDS="3") == 0
     assert fixers(loop) == ["claude", "codex"]
 
 
@@ -425,20 +426,65 @@ def test_a_pinned_reviewer_that_leads_on_rate_does_not_fix_its_own_round(loop):
     assert fixers(loop) == ["claude"]
 
 
-@pytest.mark.parametrize("spare, prefer, expected", [
-    ({"claude": 0.60, "codex": 0.59, "cursor": 0.2}, "codex claude", "codex"),
-    ({"claude": 0.59, "codex": 0.60, "cursor": 0.2}, "", "claude"),
-    ({"claude": 0.2, "codex": 0.59, "cursor": 0.60}, "", "codex"),
-    ({"claude": 0.2, "codex": 0.60, "cursor": 0.59}, "cursor", "cursor"),
-    ({"claude": 0.2, "codex": 0.60, "cursor": 0.4}, "cursor", "codex"),
-    ({"claude": 0.2, "codex": 0.3, "cursor": 0.6}, "", "cursor"),
+@pytest.mark.parametrize("reviewer, spare, prefer, expected", [
+    ("cursor", {"claude": 0.60, "codex": 0.59, "cursor": 0.2}, "codex claude", "codex"),
+    ("cursor", {"claude": 0.59, "codex": 0.60, "cursor": 0.2}, "", "claude"),
+    ("claude", {"claude": 0.2, "codex": 0.59, "cursor": 0.60}, "", "codex"),
+    ("claude", {"claude": 0.2, "codex": 0.60, "cursor": 0.59}, "cursor", "cursor"),
+    ("claude", {"claude": 0.2, "codex": 0.60, "cursor": 0.4}, "cursor", "codex"),
+    ("claude", {"claude": 0.2, "codex": 0.3, "cursor": 0.6}, "", "cursor"),
 ])
-def test_close_fixer_rates_follow_preference_then_candidate_order(loop, monkeypatch, spare, prefer, expected):
+def test_close_fixer_rates_follow_preference_then_candidate_order(loop, monkeypatch, reviewer, spare, prefer,
+                                                                  expected):
     monkeypatch.setenv("PREFER_FIXER", prefer)
     headroom(loop, **spare)
     loop.fix_plans[:] = [1]
-    assert loop.run(fixer="agent", reviewer="pool") == 0
+    if reviewer == "cursor":   # Cursor may only review a PR it did not write
+        loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
+    assert loop.run(fixer="agent", reviewer=reviewer) == 0
+    assert loop.agents[0]["vendor"] == reviewer
     assert fixers(loop) == [expected]
+
+
+# --- the round's reviewer does not fix its own findings (#428) -------------------------------
+
+def cool_down(loop, *names, until=1999999999):
+    """Block each vendor until UNTIL, by default for the long term."""
+    for name in names:
+        Path(loop.env["STATE"], f"{name}-cooldown-until").write_text(f"{until}\n")
+
+
+def test_the_rounds_reviewer_does_not_fix_while_another_eligible_fixer_has_quota(loop):
+    claude_pr(loop)
+    headroom(loop, claude=0.2, codex=0.9, cursor=0.1)
+    assert loop.run(fixer="agent", reviewer="codex") == 0
+    # Codex reviews, Claude fixes, and the fixer does not review the next round.
+    assert loop.agents[0]["vendor"] == "codex" and loop.agents[1]["vendor"] != "claude"
+    assert fixers(loop) == ["claude"]
+    assert loop.fixes[0]["round_reviewer"] == "codex"
+
+
+def test_the_reviewer_fixes_when_no_other_vendor_can(loop):
+    claude_pr(loop)
+    headroom(loop, codex=0.9)
+    loop.after["review"] = lambda: cool_down(loop, "claude", "cursor")
+    loop.fix_plans[:] = [1]
+    assert loop.run(fixer="agent", reviewer="codex") == 0
+    assert fixers(loop) == ["codex"]
+
+
+def test_the_reviewer_waits_for_a_fixer_blocked_only_for_a_short_while(loop):
+    claude_pr(loop)
+    headroom(loop, codex=0.9)
+
+    def block():
+        cool_down(loop, "cursor")
+        cool_down(loop, "claude", until=int(time.time()) + 600)
+
+    loop.after["review"] = block
+    with pytest.raises(Deferred, match="instead of same-vendor codex"):
+        loop.run(fixer="agent", reviewer="codex")
+    assert fixers(loop) == []
 
 
 # --- ends other than a pass -----------------------------------------------------------------
@@ -1219,6 +1265,7 @@ def test_a_short_block_on_the_other_vendor_defers_the_screenshot_fallback_and_re
     assert roles(loop) == ["review"]   # the code review is done and its comment posted
     assert loop.checkpoint()["step"] == "screenshot" and loop.checkpoint()["code_verdict"] == "changes"
     Path(loop.env["STATE"], "claude-cooldown-until").unlink()
+    loop.after.clear()   # Claude, not Codex, fixes Codex's findings, and stays available (#428)
     loop.reviews[:] = ["pass"]
     loop.screens[:] = ["pass", "pass"]
     assert loop.run(fixer="cursor", SCREENSHOT_REVIEW="1") == 0

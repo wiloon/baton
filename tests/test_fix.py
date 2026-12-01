@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from baton import fix, quota, session
+from baton import dispatch, fix, quota, session
 from baton.common import Deferred
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
@@ -1752,6 +1752,37 @@ def test_a_review_round_same_vendor_retry_keeps_the_fixer(advised_fix):
     advised_fix.agent(FAILED, FIXED)
     assert review_round_fix(advised_fix) == 0
     assert vendors_run(advised_fix) == ["claude", "claude"]
+
+
+def reviewed_by(run, vendor, reviewed_model="", fixer="claude"):
+    """review_round_fix for a round VENDOR reviewed on REVIEWED_MODEL."""
+    runner = fix.Runner(session.resolve(os.environ), pr=PR, round="1")
+    runner.review_round_fix = True
+    runner.round_reviewer, runner.reviewed_model = vendor, reviewed_model
+    return fix.fix_pr(runner, PR, str(run.worktree), fixer, "the reviewer agent (round 1)", "feedback")
+
+
+def test_a_review_round_alternate_is_not_the_rounds_reviewer(advised_fix):
+    other_vendor_setup(advised_fix)
+    advised_fix.agent(FAILED, FIXED)
+    assert reviewed_by(advised_fix, "cursor") == 0
+    assert vendors_run(advised_fix) == ["claude", "codex"]
+
+
+@pytest.mark.parametrize("reviewer, expected", [("claude", "opus"), ("codex", "sonnet")])
+def test_a_reviewer_that_fixes_its_own_round_runs_on_another_model(advised_fix, monkeypatch, reviewer, expected):
+    """Claude fixes after a Sonnet review: its own review needs another model, Codex's keeps the route."""
+    models = []
+    run_agent = fix.dispatch.dispatch
+
+    def record(vendor, role, *args, **kwargs):
+        models.append(dispatch.configure(vendor, role, args[5])[0])
+        return run_agent(vendor, role, *args, **kwargs)
+
+    monkeypatch.setattr(fix.dispatch, "dispatch", record)
+    advised_fix.agent(FIXED)
+    assert reviewed_by(advised_fix, reviewer, "sonnet") == 0
+    assert models == [expected]
 
 
 def test_a_review_round_partial_push_replays_under_its_recorded_fixer(advised_fix, monkeypatch):

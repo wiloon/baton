@@ -47,6 +47,8 @@ def configure(vendor, role, env):
     route = models.route(role, vendor, followup=followup, tier=tier)
     if role == "review" and runtime.review_model:
         route = replace(route, model=runtime.review_model)
+    if role == "fix" and runtime.fix_model:
+        route = replace(route, model=runtime.fix_model)
     settings = env.config.vendor(vendor)
     return agents.ADAPTERS[vendor].configure(role, route, settings, env)
 

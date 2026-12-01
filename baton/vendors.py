@@ -367,6 +367,27 @@ def review_model(pr_state, pr, vendor, tier="standard", followup=False, fixed_by
     return base, same_vendor_review_mode(pr_state, pr, vendor, base)
 
 
+def reviewer_fix_model(vendor, reviewed, tier="standard", followup=False, config=None):
+    """The model VENDOR fixes its own review's findings on (#428): its fix route's when that is
+    distinct from REVIEWED, else its first configured model that is. "" keeps the fix route, also
+    when none is provably distinct, so the pipeline never stalls."""
+    config = config or session.resolve().config
+
+    def known(name):
+        return name.lower() not in ("", "unknown", "auto")
+
+    if not known(reviewed):
+        return ""
+    configured = [config.models.route("fix", vendor, followup=followup, tier=tier).model]
+    for role in ("dev", "review"):
+        try:
+            configured.append(config.models.route(role, vendor, tier=tier).model)
+        except StopIteration:
+            pass   # the vendor has no such route
+    configured += config.vendor(vendor).fallback_models
+    return next((model for model in configured if known(model) and models_distinct(vendor, model, reviewed)), "")
+
+
 def review_allowed(state, pr, vendor, model="", fixed_by=""):
     if vendor not in review_excluded(state, pr, fixed_by):
         return True
@@ -442,8 +463,10 @@ def selection_details(state, pool, candidates, chosen, role, *, area="", now=Non
 
 def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool",
          now=None, probe_only=False, review=False, fixed_by="", area="", other_model="", pr_state=None,
-         spec_followup=False, pinned=False, tier="standard", avoid_author=""):
+         spec_followup=False, pinned=False, tier="standard", avoid_author="", round_reviewer=""):
     """TIER: the step's route tier, which sets the model same-vendor eligibility is judged on.
+    ROUND_REVIEWER: in a rate pick, the vendor whose findings are to be fixed; it runs only when no
+    other can, after the same wait for short blocks as a same-vendor review (ADR 0002).
     STATE: the machine's cooldowns and quota; PR_STATE (default STATE): the repository's PR
     records (authors, contributions)."""
     now = int(time.time()) if now is None else now
@@ -495,6 +518,9 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
             # ADR 0002 (#274): the issue's author vendor is a preference, never a hard exclusion.
             excluded.add(avoid_author)
             fallbacks[avoid_author] = "author-vendor"
+    if by == "rate" and round_reviewer in candidates and round_reviewer not in excluded:
+        excluded.add(round_reviewer)
+        fallbacks[round_reviewer] = "round-reviewer"
     ordered = ([current, *candidates] if by == "pool" else candidates)
     ready, blocked, probe = [], {}, []
     horizons = {}   # blocked vendor -> vendor_policy.SHORT or LONG
@@ -583,6 +609,7 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
         return {"vendor": "", "reason": f"no vendor can run now{details}",
                 "probe": [], "blocked": blocked, "lends_slot": bool(slot_blockers)}, 75
     skipped = "".join(f"; {v}: {why}" for v, why in blocked.items())
+    eligible = [vendor for vendor in eligible if vendor not in fallbacks] or eligible
     if by == "rate":
         # Pool and extra vendors alike (#428); CURRENT stays while it can run, so only a
         # caller that must keep one vendor passes it.
@@ -594,8 +621,7 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
         if chosen == current or len(eligible) < 2:
             preferred = ""
         return {"vendor": chosen, "reason": f"{preferred}{summary}{skipped}", "probe": [], "blocked": blocked}, 0
-    eligible = [vendor for vendor in eligible if vendor not in fallbacks] or eligible
-    counts ={v: contrib_of(pr_state, pr, v) for v in eligible}
+    counts = {v: contrib_of(pr_state, pr, v) for v in eligible}
     minimum = min(counts.values())
     tied = [v for v in eligible if counts[v] == minimum]
     chosen = tied[0]

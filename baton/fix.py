@@ -48,6 +48,8 @@ class Runner:
     design_only = False  # no Must fix in the feedback: only design findings
     design_reply = ()   # the reply's `## Design findings` lines, read by fix_pr
     review_round_fix = False   # set by the review loop: retry alternates rank by burn rate (#428)
+    round_reviewer = ""   # set with it: the vendor whose findings these are, the last-resort fixer
+    reviewed_model = ""   # the model that review ran on
 
     @session.scoped
     def __init__(self, env=None, hooks=None, pr=0, round=""):
@@ -138,7 +140,7 @@ class Runner:
     def retry_picker(self, pr):
         return dict(mode="rate" if self.review_round_fix else "contrib",
                     candidates=pick.all_vendors(self.env), pr=str(pr),
-                    issue=self.env.runtime.issue)
+                    issue=self.env.runtime.issue, round_reviewer=self.round_reviewer)
 
     def recover(self, pr, reason, title, detail, vendor, *, wt, repairs_used=0, head="",
                 validation_error="", pushed=False, before_labels=None):
@@ -539,8 +541,13 @@ class Runner:
     def agent(self, vendor, role, prompt, tag, wt, output="", env=None, *, continues_step=False):
         """One agent run; Deferred when the vendor cannot run now."""
         extra = {"continues_step": True} if continues_step else {}
+        env = env or self.env
+        if role == "fix" and vendor == self.round_reviewer:
+            tier = tiers.step(env, "fix", env.runtime.issue, env.runtime.pr)
+            env = env.with_runtime(fix_model=vendors.reviewer_fix_model(
+                vendor, self.reviewed_model, tier, env.runtime.fix_followup, env.config))
         out = dispatch.dispatch(vendor, role, prompt, tag, str(wt), str(self.self_dir / "settings.json"), output,
-                                env or self.env, self.hooks, **extra)
+                                env, self.hooks, **extra)
         if out["rc"] == 75:
             raise Deferred(vendor, out["defer"])
         return out

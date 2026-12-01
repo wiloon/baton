@@ -110,10 +110,13 @@ from the vendors' CLIs, refreshed by a one-turn probe run when older than `quota
 
 The fixer of a review round's findings is the vendor with the highest burn rate among all that may
 fix, pool and extra alike, even when it wrote the PR; rates within 5% follow the fixer preference,
-then candidate order. A reviewer pinned to the whole PR (such as Cursor on owner PRs) does not fix
-its own round, nor does a sole pool vendor that must stay free to review. A fix that deferred keeps
-its selected fixer in the same round while that vendor can run; a new round ranks again. An
-other-vendor retry of such a fix also ranks by burn rate, without the vendor that failed.
+then candidate order. The round's reviewer does not fix its own findings. Only when no other vendor
+can does it fix them, on another configured model when one is distinct from the review's, after the
+same wait for short blocks as a same-vendor review. A reviewer pinned to the whole PR (such as
+Cursor on owner PRs) never fixes its own round, nor does a sole pool vendor that must stay free to
+review. A fix that deferred keeps its selected fixer in the same round while that vendor can run; a
+new round ranks again. An other-vendor retry of such a fix ranks the same way, without the vendor
+that failed.
 Owner-requested fixes, CI repairs and merge-conflict repairs instead go to the vendor that changed
 the fewest lines of the PR.
 
