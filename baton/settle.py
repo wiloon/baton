@@ -108,7 +108,7 @@ def probe_command(vendor, model, directory):
 
 def probe(state, logs, vendor, model, *, needed=None, settings=None):
     """SETTINGS: the vendor's config entry (Claude's env_file); default: the bound session's
-    (pick.choose and quota_worker.run bind one)."""
+    (quota_worker.run binds one)."""
     if vendor not in agents.ADAPTERS:
         return
     if settings is None:

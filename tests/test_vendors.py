@@ -96,25 +96,29 @@ class VendorTests(unittest.TestCase):
             Path(self.state, f"{vendor}-cooldown-until").unlink()
 
     def test_a_malformed_vendor_file_keeps_current_ranks_on_pace_and_has_no_quota_error(self):
-        Path(self.state, "quota-claude.json").write_text(json.dumps(
-            {"windows": {"five_hour": "x", "seven_day": {"used": 0.1, "resets_at": float("nan")}}}))
+        Path(self.state, "quota-claude.json").write_text(json.dumps({"windows": {
+            "five_hour": {"used": 0.0, "resets_at": NOW + 3600, "observed_at": NOW},
+            "seven_day": {"used": 0.1, "resets_at": float("nan")}}}))
         result, rc = self.pick(current="codex")
         self.assertEqual((result["vendor"], rc), ("codex", 0))
         self.assertNotIn("quota_error", result)
+        self.assertIn("claude=10.0%/d", result["reason"])
         result, _ = self.pick(current="claude")
         self.assertEqual(result["vendor"], "claude")
-        self.assertIn("claude=", result["reason"])
+        self.assertIn("claude=10.0%/d", result["reason"])
         self.assertNotIn("nan", result["reason"].lower())
 
     def test_stale_and_invalid_vendors_are_ranked_not_blocked_without_a_probe(self):
         old = NOW - 3600
+        self.snap("codex", 0.90)   # claude's pace leads codex's
         Path(self.state, "quota-claude.json").write_text(json.dumps({"windows": {
             "seven_day": {"used": 0.1, "resets_at": NOW + 302400, "observed_at": old},
             "five_hour": {"used": 0.0, "resets_at": NOW + 3600, "observed_at": old}}}))
         self.assertEqual(self.pick()[0]["vendor"], "claude")   # stale, under cap, leads
-        Path(self.state, "quota-claude.json").write_text("{broken")
-        result, rc = self.pick(current="claude")
-        self.assertEqual((result["vendor"], rc), ("claude", 0))
+        for text in ("[1]", json.dumps({"observed_at": "x"})):
+            Path(self.state, "quota-claude.json").write_text(text)
+            result, rc = self.pick()
+            self.assertEqual((result["vendor"], rc), ("claude", 0))   # invalid, ranked by its cap
         Path(self.state, "quota-claude.json").write_text(json.dumps({"windows": {
             "seven_day": {"used": 0.99, "resets_at": NOW + 302400, "observed_at": old},
             "five_hour": {"used": 0.0, "resets_at": NOW + 3600, "observed_at": old}}}))
@@ -122,8 +126,7 @@ class VendorTests(unittest.TestCase):
         Path(self.state, "quota-claude.json").write_text(json.dumps({"windows": {
             "seven_day": {"used": 0.99, "resets_at": NOW - 5, "observed_at": old},
             "five_hour": {"used": 0.0, "resets_at": NOW - 5, "observed_at": old}}}))
-        result, _ = self.pick(current="claude")
-        self.assertEqual(result["vendor"], "claude")   # the week reset: eligible again
+        self.assertEqual(self.pick()[0]["vendor"], "claude")   # the week reset: eligible again
 
     def test_contribution_ties_exclusions_and_defer(self):
         Path(self.state, "pr-7-contrib").write_text("cursor 764\ncodex 111\n")

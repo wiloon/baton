@@ -1,8 +1,8 @@
 """Shared vendor availability and quota/preference policy for reviews and analysis.
 
 Role-specific author exclusions, model choices and budgets remain with the caller.
-Strict consumers require fresh authenticated capacity; workloads retain their existing
-probe-and-retry behavior when observations are missing.
+Strict consumers require fresh authenticated capacity; workloads rank stale or invalid
+readings without a synchronous probe (the quota worker refreshes them; ADR 0015).
 """
 from dataclasses import dataclass
 import json

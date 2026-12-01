@@ -794,7 +794,7 @@ def quota_metrics(state, config, emit, now):
             raw = snap.get('windows', {}).get(window)
             # Cursor reports only a weekly window, and only once its usage API answered.
             if window not in agents.ADAPTERS[vendor].QUOTA_WINDOWS:
-                status = 4
+                status, raw = 4, None   # a saved non-required window is ignored (ADR 0015)
             elif malformed:
                 status = 5
             elif raw is None:

@@ -130,6 +130,7 @@ def test_writers_replace_a_string_timestamp_and_keep_the_saved_windows(tmp_path)
     quota.mark_probed(state, "codex", NOW)
     snap = quota.load(state, "codex")
     assert (snap["probed_at"], snap["windows"]) == (NOW, GOOD)
+    _write(tmp_path, "codex", {"windows": GOOD, "observed_at": "y"})
     quota.record(state, "codex", {"five_hour": _win(used=0.5)}, NOW)
     snap = quota.load(state, "codex")
     assert snap["observed_at"] == NOW

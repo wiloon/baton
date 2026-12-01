@@ -351,7 +351,8 @@ def test_api_backoff_survives_a_failed_refresh(cursor_worker, monkeypatch):
     cw = cursor_worker
     clock = [time.time()]
     monkeypatch.setattr(quota_worker.time, "time", lambda: clock[0])
-    _cursor_snapshot(cw, probed_ago=11 * 60)
+    _cursor_snapshot(cw, probed_ago=11 * 60, windows={
+        "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0] - 11 * 60)})
     cw.outcome["fail"] = True
     assert quota_worker.run(cw.config)[0]['state'] == 'fresh'
     assert len(cw.calls) == 1
@@ -360,14 +361,14 @@ def test_api_backoff_survives_a_failed_refresh(cursor_worker, monkeypatch):
     # The interval has passed again, but the backoff has not.
     clock[0] += 60
     (cw.state / 'quota-cursor.json').write_text(json.dumps({"probed_at": clock[0] - 11 * 60, "windows": {
-        "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0])}}))
+        "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0] - 11 * 60)}}))
     assert record["next_attempt"] > clock[0]
     quota_worker.run(cw.config)
     assert len(cw.calls) == 1 and json.loads(cw.retry.read_text()) == record
     # Past the backoff, a succeeding refresh clears the record.
     clock[0] = record["next_attempt"] + 1
     (cw.state / 'quota-cursor.json').write_text(json.dumps({"probed_at": clock[0] - 11 * 60, "windows": {
-        "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0])}}))
+        "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0] - 11 * 60)}}))
     cw.outcome["fail"] = False
     quota_worker.run(cw.config)
     assert len(cw.calls) == 2
