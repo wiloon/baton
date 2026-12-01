@@ -251,7 +251,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "noValue": "Unknown",
+          "noValue": "UNKNOWN",
           "color": {
             "mode": "thresholds"
           },
@@ -273,7 +273,7 @@
               "type": "value",
               "options": {
                 "0": {
-                  "text": "Off",
+                  "text": "OFF",
                   "color": "text"
                 }
               }
@@ -330,7 +330,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "noValue": "Unknown",
+          "noValue": "UNKNOWN",
           "color": {
             "mode": "thresholds"
           },
@@ -358,7 +358,7 @@
                 "from": -1,
                 "to": -1,
                 "result": {
-                  "text": "Down",
+                  "text": "DOWN",
                   "color": "red"
                 }
               }
@@ -415,7 +415,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "noValue": "Unknown",
+          "noValue": "UNKNOWN",
           "color": {
             "mode": "thresholds"
           },
@@ -433,7 +433,7 @@
               "type": "value",
               "options": {
                 "0": {
-                  "text": "Idle",
+                  "text": "IDLE",
                   "color": "text"
                 }
               }
@@ -447,7 +447,7 @@
       "id": 134,
       "type": "stat",
       "title": "Last tick",
-      "description": "Time since the last scheduled tick started. An idle repository backs off up to an hour, so only multi-hour gaps mean the pipeline is stuck.",
+      "description": "Time since the last scheduled tick started. baton-serve starts a tick for each repository about every poll interval (60s on SER8), but only max_parallel at a time, so long agent runs can hold every slot for a while; only gaps of hours mean the pipeline is stuck.",
       "gridPos": {
         "x": 12,
         "y": 1,
@@ -489,7 +489,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "noValue": "Unknown",
+          "noValue": "UNKNOWN",
           "color": {
             "mode": "thresholds"
           },
@@ -502,11 +502,11 @@
               },
               {
                 "color": "orange",
-                "value": 7200
+                "value": 3600
               },
               {
                 "color": "red",
-                "value": 21600
+                "value": 10800
               }
             ]
           },
@@ -561,7 +561,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "noValue": "Unknown",
+          "noValue": "UNKNOWN",
           "color": {
             "mode": "thresholds"
           },
@@ -628,7 +628,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "noValue": "Unknown",
+          "noValue": "UNKNOWN",
           "color": {
             "mode": "thresholds"
           },
@@ -646,7 +646,7 @@
               "type": "value",
               "options": {
                 "0": {
-                  "text": "Failed",
+                  "text": "FAILED",
                   "color": "red"
                 },
                 "1": {
