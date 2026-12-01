@@ -50,7 +50,12 @@ def configure(vendor, role, env):
     if role == "fix" and runtime.fix_model:
         route = replace(route, model=runtime.fix_model)
     settings = env.config.vendor(vendor)
-    return agents.ADAPTERS[vendor].configure(role, route, settings, env)
+    model, minutes, suffix, options = agents.ADAPTERS[vendor].configure(role, route, settings, env)
+    if role == "fix" and runtime.fix_avoid_model and options.get("fallback_models"):
+        options["fallback_models"] = " ".join(
+            name for name in options["fallback_models"].split()
+            if vendors.models_distinct(vendor, name, runtime.fix_avoid_model))
+    return model, minutes, suffix, options
 
 
 def secret_overrides(env, role):

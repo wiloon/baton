@@ -544,8 +544,9 @@ class Runner:
         env = env or self.env
         if role == "fix" and vendor == self.round_reviewer:
             tier = tiers.step(env, "fix", env.runtime.issue, env.runtime.pr)
-            env = env.with_runtime(fix_model=vendors.reviewer_fix_model(
-                vendor, self.reviewed_model, tier, env.runtime.fix_followup, env.config))
+            model = vendors.reviewer_fix_model(vendor, self.reviewed_model, tier, env.runtime.fix_followup, env.config)
+            # With no distinct model the route and its fallbacks stay, so the fix still runs.
+            env = env.with_runtime(fix_model=model, fix_avoid_model=self.reviewed_model if model else "")
         out = dispatch.dispatch(vendor, role, prompt, tag, str(wt), str(self.self_dir / "settings.json"), output,
                                 env, self.hooks, **extra)
         if out["rc"] == 75:

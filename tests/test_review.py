@@ -96,7 +96,8 @@ def loop(gh, worktree, tmp_path, monkeypatch):
                             "loop_id": runner.loop_id, "design_ids": list(runner.design_ids),
                             "design_only": runner.design_only,
                             "retry_mode": runner.retry_picker(pr)["mode"],
-                            "round_reviewer": getattr(runner, "round_reviewer", "")})
+                            "round_reviewer": getattr(runner, "round_reviewer", ""),
+                            "reviewed_model": runner.reviewed_model})
         if plan == 75:
             raise Deferred(fixer, "quota exhausted")
         if state.fix_replies:   # the fix comment the real fixer posts, with its marker
@@ -485,6 +486,44 @@ def test_the_reviewer_waits_for_a_fixer_blocked_only_for_a_short_while(loop):
     with pytest.raises(Deferred, match="instead of same-vendor codex"):
         loop.run(fixer="agent", reviewer="codex")
     assert fixers(loop) == []
+
+
+# --- the completed round's reviewer and model outlive a deferred fix (#428) -------------------
+
+def deferred_round(loop, reviewer):
+    """Run until the round's fix defers."""
+    loop.reviews[:] = ["changes"]
+    loop.fix_plans[:] = [75]
+    with pytest.raises(Deferred):
+        loop.run(fixer="agent", reviewer=reviewer)
+
+
+def test_a_resumed_fix_still_excludes_a_reviewer_that_lost_its_reviewer_role(loop, monkeypatch):
+    claude_pr(loop)
+    headroom(loop, claude=0.6, codex=0.2, cursor=0.1)
+    deferred_round(loop, "codex")
+    headroom(loop, claude=0.2, codex=0.9)
+    cool_down(loop, "claude")
+    allows = config.Config.allows
+    monkeypatch.setattr(config.Config, "allows",
+                        lambda self, vendor, role: (vendor, role) != ("codex", "reviewer") and allows(self, vendor, role))
+    loop.fix_plans[:] = [75]
+    for _ in range(2):   # the identity survives a second deferral too
+        with pytest.raises(Deferred):
+            loop.run(fixer="agent", reviewer="codex")
+        loop.fix_plans[:] = [75]
+    assert fixers(loop) == ["claude", "cursor", "cursor"]
+    assert [f["round_reviewer"] for f in loop.fixes] == ["codex"] * 3
+
+
+def test_a_resumed_fix_knows_the_model_the_review_actually_ran_on(loop):
+    claude_pr(loop)
+    headroom(loop, claude=0.6, codex=0.2, cursor=0.1)
+    loop.reported_model = "gpt-capacity-fallback"
+    deferred_round(loop, "codex")
+    loop.fix_plans[:] = [1]
+    assert loop.run(fixer="agent", reviewer="codex") == 0
+    assert [f["reviewed_model"] for f in loop.fixes] == ["gpt-capacity-fallback"] * 2
 
 
 # --- ends other than a pass -----------------------------------------------------------------

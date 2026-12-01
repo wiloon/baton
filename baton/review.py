@@ -535,7 +535,8 @@ class Review:
             **self.retry_picker(pinned))
 
     BINDING_FIELDS = ("reviewed_head", "base_branch", "reviewed_issue", "verdict_digest",
-                      "verdict_round", "screenshot_digest", "feedback_waiting", "post_waiting", "post_outcome")
+                      "verdict_round", "screenshot_digest", "feedback_waiting", "post_waiting", "post_outcome",
+                      "findings_by", "findings_model")   # who wrote the round's findings, on which model
     REVISION_FIELDS = "headRefOid,baseRefName,headRefName,state,body,closingIssuesReferences"
 
     def read_post_inputs(self, *, once=False):
@@ -963,7 +964,7 @@ class Review:
             return self.failed("review_comment_missing", "RESULT: failed reading the PR revision for review")
         self.save_binding(reviewed_head=head, base_branch=data["baseRefName"], reviewed_issue=data["linked_issue"] or "none",
                           verdict_round=str(round), verdict_digest="", screenshot_digest="", feedback_waiting="",
-                          post_waiting="", post_outcome="")
+                          post_waiting="", post_outcome="", findings_by="", findings_model="")
         text = review_context(self.env, pr, data["linked_issue"], data=data)
         try:
             pr_helpers.preflight(pr)
@@ -1007,6 +1008,7 @@ class Review:
         else:
             return self.failed("review_run_failed", "RESULT: failed no review artifact")
         posted_body = f"<!-- baton-review round={round} by={reviewer} -->\n{review_note}{body}"
+        self.save_binding(findings_by=reviewer, findings_model=model or expected)
         binding = self.comment_post_binding(posted_body, round, outcome, reviewer, head, data)
         return self.post_review_comment(round, reviewer, binding)
 
@@ -1254,7 +1256,7 @@ class Review:
             conflict_head, conflict_merge = saved.get("conflict_head", ""), saved.get("conflict_merge", "")
             extra = applied_grants(saved)
             fixer_round = saved.get("fixer_round", "")
-            self.design =design_findings.load(saved.get("design_open", ""))
+            self.design = design_findings.load(saved.get("design_open", ""))
             self.design_unusable = saved.get("design_unusable") == "1"
             self.shot_round = int(saved["design_shot_round"]) if saved.get("design_shot_round", "").isdecimal() else 0
             self.loop_id = saved.get("loop_id") or self.new_loop_id()
@@ -1263,6 +1265,9 @@ class Review:
             self.env = self.env.with_runtime(issue=self.issue)
             self.binding_fields = {k: saved.get(k, "") for k in
                                    self.BINDING_FIELDS}
+            if step != "review" and not self.binding_fields["findings_by"]:
+                # A checkpoint from before these fields: keep its reviewer before it is reset below.
+                self.binding_fields["findings_by"] = reviewer
             if step == "review" and saved.get("push_completed"):
                 fix.Runner(self.env, self.hooks, pr, str(round)).acknowledge_push(pr)
         else:
@@ -1520,14 +1525,16 @@ class Review:
             runner = fix.Runner(self.env.with_runtime(fix_followup=round > 1), self.hooks, pr, str(round))
             runner.loop_id = self.loop_id
             runner.review_round_fix = True
-            if reviewer in self.env.config.declared():
-                runner.round_reviewer = reviewer
-                runner.reviewed_model = vendors.review_model(
-                    self.state, pr, reviewer, tiers.step(self.env, "review", self.issue, pr),
-                    self.review_followup(round, reviewer), self.fixed_by)[0]
+            # REVIEWER is who may review next; the findings' author stays whatever its roles become.
+            findings_by = self.binding_fields.get("findings_by") or reviewer
+            if findings_by in self.env.config.declared():
+                runner.round_reviewer = findings_by
+                runner.reviewed_model = self.binding_fields.get("findings_model") or vendors.review_model(
+                    self.state, pr, findings_by, tiers.step(self.env, "review", self.issue, pr),
+                    self.review_followup(round, findings_by), self.fixed_by)[0]
             runner.design_ids = [item["id"] for item in self.design if not item.get("disagree")]
             runner.design_only = self.design_only and bool(self.design)
-            exclude = self.fix_exclusion(reviewer)
+            exclude = self.fix_exclusion(findings_by)
             runner.retry_exclusions = exclude.split()
             waiting = runner.waiting_push(pr)
             waiting_meta = None

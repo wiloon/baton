@@ -1,6 +1,7 @@
 """baton.fix: fix runs against a real git worktree with a bare origin, the fake `gh`
 of conftest, and a stub for the agent run. Ported from tests/manual-checks.sh,
 tests/completion.sh and the fix half of tests/verify.sh."""
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import time
 
 import pytest
 
-from baton import dispatch, fix, quota, session
+from baton import dispatch, fix, quota, session, vendors
 from baton.common import Deferred
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
@@ -1783,6 +1784,38 @@ def test_a_reviewer_that_fixes_its_own_round_runs_on_another_model(advised_fix, 
     advised_fix.agent(FIXED)
     assert reviewed_by(advised_fix, reviewer, "sonnet") == 0
     assert models == [expected]
+
+
+@pytest.mark.parametrize("reviewed, expected", [("sonnet", "haiku"), ("opus", "sonnet haiku")])
+def test_a_reviewer_fixing_its_own_round_cannot_fall_back_to_the_review_model(advised_fix, monkeypatch, reviewed,
+                                                                              expected):
+    """A capacity retry takes a fallback model, which must also differ from the review's."""
+    fallbacks = []
+    run_agent = fix.dispatch.dispatch
+
+    def record(vendor, role, *args, **kwargs):
+        run_env = args[5]
+        claude = replace(run_env.config.vendor("claude"), fallback_models=("sonnet", "haiku"))
+        run_env.config = replace(run_env.config, vendors=tuple(
+            claude if v.id == "claude" else v for v in run_env.config.vendors))
+        fallbacks.append(dispatch.configure(vendor, role, run_env)[3]["fallback_models"])
+        return run_agent(vendor, role, *args, **kwargs)
+
+    monkeypatch.setattr(fix.dispatch, "dispatch", record)
+    advised_fix.agent(FIXED)
+    assert reviewed_by(advised_fix, "claude", reviewed) == 0
+    assert fallbacks == [expected]
+
+
+def test_another_configured_fix_route_is_used_before_the_review_model_again():
+    loaded = session.resolve(os.environ).config
+    routes = tuple((name, vendor, replace(route, model="sonnet"))
+                   for name, vendor, route in loaded.models.routes if vendor == "claude" and name != "fix_followup")
+    routes += (("fix_followup", "claude", replace(loaded.models.route("fix", "claude"), model="opus")),)
+    claude = replace(loaded.vendor("claude"), fallback_models=())
+    configured = replace(loaded, models=replace(loaded.models, routes=routes),
+                         vendors=tuple(claude if v.id == "claude" else v for v in loaded.vendors))
+    assert vendors.reviewer_fix_model("claude", "sonnet", config=configured) == "opus"
 
 
 def test_a_review_round_partial_push_replays_under_its_recorded_fixer(advised_fix, monkeypatch):

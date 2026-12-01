@@ -369,8 +369,8 @@ def review_model(pr_state, pr, vendor, tier="standard", followup=False, fixed_by
 
 def reviewer_fix_model(vendor, reviewed, tier="standard", followup=False, config=None):
     """The model VENDOR fixes its own review's findings on (#428): its fix route's when that is
-    distinct from REVIEWED, else its first configured model that is. "" keeps the fix route, also
-    when none is provably distinct, so the pipeline never stalls."""
+    distinct from REVIEWED, else its first configured model that is, other fix routes first. ""
+    keeps the fix route, also when none is provably distinct, so the pipeline never stalls."""
     config = config or session.resolve().config
 
     def known(name):
@@ -379,6 +379,8 @@ def reviewer_fix_model(vendor, reviewed, tier="standard", followup=False, config
     if not known(reviewed):
         return ""
     configured = [config.models.route("fix", vendor, followup=followup, tier=tier).model]
+    configured += [route.model for name, provider, route in config.models.routes
+                   if provider == vendor and (name == "fix" or name.startswith("fix_"))]
     for role in ("dev", "review"):
         try:
             configured.append(config.models.route(role, vendor, tier=tier).model)
