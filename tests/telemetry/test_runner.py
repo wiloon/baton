@@ -143,6 +143,30 @@ class RunnerTests(unittest.TestCase):
         records = [json.loads(path.read_text()) for path in (self.state / 'telemetry' / 'runs').glob('*.json')]
         self.assertEqual(sorted((r['repo'], r['issue']) for r in records), [('acme/app', 1), ('acme/shop', 2)])
 
+    def test_maintenance_flag_is_reported_until_it_expires(self):
+        config = self.state / 'config.toml'
+        config.write_text((Path(__file__).resolve().parents[2] / 'config.example.toml').read_text())
+        output = self.state / 'metrics.prom'
+        flag = self.state / 'maintenance'
+
+        def collect():
+            with patch.object(t, 'unit_state', return_value=(1, 1, 0)):
+                t.collect(self.ledger, config, output)
+            return output.read_text()
+
+        self.assertIn('baton_maintenance_active 0\n', collect())
+        expires = t.time.time() + 3600
+        flag.write_text(json.dumps({'expires': expires, 'reason': 'deploy', 'id': 'x'}))
+        metrics = collect()
+        self.assertIn('baton_maintenance_active 1\n', metrics)
+        self.assertIn(f'baton_maintenance_expires_seconds {float(expires)}\n', metrics)
+        flag.write_text(json.dumps({'expires': t.time.time() - 1, 'reason': 'deploy', 'id': 'x'}))
+        metrics = collect()
+        self.assertIn('baton_maintenance_active 0\n', metrics)
+        self.assertTrue(flag.exists(), 'telemetry must not remove the flag')
+        flag.write_text('not json')
+        self.assertIn('baton_maintenance_active 1\n', collect())
+
     def test_settings_runtime_caps_no_cap_and_invalid_reads(self):
         config = self.state / 'config.toml'
         config.write_text((Path(__file__).resolve().parents[2] / 'config.example.toml').read_text())

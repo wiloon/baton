@@ -1140,6 +1140,17 @@ def collect(ledger, config, output):
                             for name in maintenance.repositories(ledger.state)]))
     held = attempt(lock_held, math.nan)
     emit('lock_held', held)
+    # Read-only: the flag is replaced atomically, and the tick, not telemetry, removes an expired one.
+    flag = attempt(lambda: maintenance.read_flag(ledger.state), math.nan)
+    if flag is None or (isinstance(flag, tuple) and flag[0] <= now):
+        emit('maintenance_active', 0)
+        emit('maintenance_expires_seconds', 0)
+    elif isinstance(flag, tuple):
+        emit('maintenance_active', 1)
+        emit('maintenance_expires_seconds', flag[0])
+    else:
+        emit('maintenance_active', math.nan)
+        emit('maintenance_expires_seconds', math.nan)
     tick_path = ledger.root / 'last-scheduled-tick.json'
     tick = attempt(lambda: read(tick_path)['started'], math.nan) if tick_path.exists() else math.nan
     # A never-created timestamp is unknown; collection itself can still succeed.
