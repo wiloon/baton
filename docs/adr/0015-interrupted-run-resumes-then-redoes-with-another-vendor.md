@@ -25,13 +25,18 @@ Recovering an interrupted run is a second such rule, for this one reason only:
 
 An interruption is a run whose CLI actually ran and ended without a result line, not a
 deferral, a login or quota stop, or the runner's own time or budget limit. The resume runs on
-the model the interrupted CLI ran, as exactly one CLI run with no model fallback. An
+the model the interrupted CLI ran, as exactly one CLI run with no model fallback. The permission
+denial retry and this resume share one same-vendor second attempt per step: a resume, or any
+run classified as interrupted, gets no denial retry. The interrupted vendor is ineligible for
+the redo on every path, including a same-vendor, different-model fallback. An
 interrupted run that left no uncommitted edits has nothing to save; it goes on to the redo.
 If saving the patch, the reset or the clean check fails, the runner hands off instead of
 redoing, so no agent ever starts on a tree the runner could not verify. If no other vendor is
 eligible for the step at all, the runner hands off; if one is eligible but not free right now,
 the item waits for it and keeps its place in this sequence across ticks; waiting never starts
-it over.
+it over. A redo that stops on quota, busy or login is not an interruption and does not spend
+the redo, but its uncommitted edits are saved and reset as in step 2 before the item waits, so
+no tick starts on a tree it did not leave clean.
 
 The bound is this ADR's own, approved by the owner on 2026-11-30: one same-session resume and
 one run by another vendor per interruption, then the existing handoff. It is a rule, not an
