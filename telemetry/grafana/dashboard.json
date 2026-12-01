@@ -208,8 +208,8 @@
     {
       "id": 131,
       "type": "stat",
-      "title": "Maintenance",
-      "description": "Off, or the time left until the maintenance flag expires. While it is on, ticks, the nightly run and retrospectives start no new work; running work finishes.",
+      "title": "Baton",
+      "description": "UP: baton-serve is active. MAINTENANCE: the pipeline is in maintenance mode; ticks, the nightly run and retrospectives start no new work. It turns red after an hour: a deploy takes minutes, so an hour means one broke off. DOWN: baton-serve is not active. The For tile shows how long this state has lasted.",
       "gridPos": {
         "x": 0,
         "y": 1,
@@ -227,7 +227,97 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "max(baton_maintenance_active{hostname=\"$host\"}) * clamp_min(max(baton_maintenance_expires_seconds{hostname=\"$host\"}) - time(), 0)",
+          "expr": "((2 + (time() - max(baton_maintenance_since_seconds{hostname=\"$host\"}) > bool 3600)) and on() (max(baton_maintenance_active{hostname=\"$host\"}) == 1)) or on() max(baton_serve_active{hostname=\"$host\"})",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "last"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "UNKNOWN",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green",
+                  "index": 1
+                },
+                "2": {
+                  "text": "MAINTENANCE",
+                  "color": "orange",
+                  "index": 2
+                },
+                "3": {
+                  "text": "MAINTENANCE",
+                  "color": "red",
+                  "index": 3
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 140,
+      "type": "stat",
+      "title": "For",
+      "description": "How long the Baton state has lasted: since baton-serve started (UP; every deploy restarts it), since maintenance mode began (MAINTENANCE; to the minute), or since baton-serve stopped (DOWN).",
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "(time() - max(baton_maintenance_since_seconds{hostname=\"$host\"})) and on() (max(baton_maintenance_active{hostname=\"$host\"}) == 1) or on() (time() - max(baton_serve_active_since_seconds{hostname=\"$host\"})) and on() (max(baton_serve_active{hostname=\"$host\"}) == 1) or on() (time() - max(baton_serve_inactive_since_seconds{hostname=\"$host\"})) and on() (max(baton_serve_active{hostname=\"$host\"}) == 0)",
           "legendFormat": "",
           "instant": true,
           "range": false,
@@ -251,9 +341,11 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "decimals": 1,
           "noValue": "UNKNOWN",
           "color": {
-            "mode": "thresholds"
+            "mode": "fixed",
+            "fixedColor": "text"
           },
           "thresholds": {
             "mode": "absolute",
@@ -261,25 +353,9 @@
               {
                 "color": "text",
                 "value": null
-              },
-              {
-                "color": "orange",
-                "value": 1
               }
             ]
-          },
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "0": {
-                  "text": "OFF",
-                  "color": "text"
-                }
-              }
-            }
-          ],
-          "decimals": 1
+          }
         },
         "overrides": []
       }
@@ -290,7 +366,7 @@
       "title": "Supervisor",
       "description": "Seconds since baton-serve last looped, or Down when the service is inactive. An idle supervisor still loops every poll interval.",
       "gridPos": {
-        "x": 4,
+        "x": 8,
         "y": 1,
         "w": 4,
         "h": 3
@@ -375,7 +451,7 @@
       "title": "Running",
       "description": "Ticks baton-serve is running now (bounded by scheduling.max_parallel).",
       "gridPos": {
-        "x": 8,
+        "x": 12,
         "y": 1,
         "w": 4,
         "h": 3
@@ -444,82 +520,10 @@
       }
     },
     {
-      "id": 134,
-      "type": "stat",
-      "title": "Last tick",
-      "description": "Time since the last scheduled tick started. baton-serve starts a tick for each repository about every poll interval (60s on SER8), but only max_parallel at a time, so long agent runs can hold every slot for a while; only gaps of hours mean the pipeline is stuck.",
-      "gridPos": {
-        "x": 12,
-        "y": 1,
-        "w": 4,
-        "h": 3
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus}"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${prometheus}"
-          },
-          "expr": "time() - max(baton_last_scheduled_tick_seconds{hostname=\"$host\"})",
-          "legendFormat": "",
-          "instant": true,
-          "range": false,
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "last"
-          ],
-          "fields": ""
-        },
-        "orientation": "auto",
-        "textMode": "value",
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "center"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "noValue": "UNKNOWN",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 3600
-              },
-              {
-                "color": "red",
-                "value": 10800
-              }
-            ]
-          },
-          "decimals": 0
-        },
-        "overrides": []
-      }
-    },
-    {
       "id": 135,
       "type": "stat",
-      "title": "Quota gated",
-      "description": "Agents (all, ignoring the filter) the quota gate currently holds back: 5h limit, weekly limit or cooldown.",
+      "title": "Version",
+      "description": "The baton release checked out on the host (git describe of the runner checkout).",
       "gridPos": {
         "x": 16,
         "y": 1,
@@ -537,8 +541,8 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "count(max by (agent) (baton_quota_gate{hostname=\"$host\"}) >= 2) or on() (0 * max(baton_vendor_info{hostname=\"$host\"}))",
-          "legendFormat": "",
+          "expr": "max by (version) (baton_build_info{hostname=\"$host\"})",
+          "legendFormat": "{{version}}",
           "instant": true,
           "range": false,
           "editorMode": "code"
@@ -553,7 +557,7 @@
           "fields": ""
         },
         "orientation": "auto",
-        "textMode": "value",
+        "textMode": "name",
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "center"
@@ -563,18 +567,15 @@
           "unit": "short",
           "noValue": "UNKNOWN",
           "color": {
-            "mode": "thresholds"
+            "mode": "fixed",
+            "fixedColor": "text"
           },
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
-              },
-              {
-                "color": "orange",
-                "value": 1
               }
             ]
           }

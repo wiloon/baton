@@ -51,6 +51,33 @@ def save(path, value):
     atomic(path, json.dumps(value, sort_keys=True) + '\n')
 
 
+def maintenance_since(path, token, now):
+    """When telemetry first saw the maintenance flag with this id. The flag keeps its id when
+    `on --wait` rewrites it after the drain, so the start survives that; to the minute."""
+    try:
+        seen = read(path)
+        if seen.get('id') == token and isinstance(seen.get('since'), (int, float)):
+            return seen['since']
+    except (OSError, ValueError, AttributeError):
+        pass
+    save(path, {'id': token, 'since': now})
+    return now
+
+
+RELEASE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')
+
+
+def release(root=Path(__file__).resolve().parents[1]):
+    """The checkout's release tag (`git describe`), or `unknown`; never fails collection."""
+    try:
+        done = subprocess.run(['git', '-C', str(root), 'describe', '--tags', '--always'],
+                              capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return 'unknown'
+    version = done.stdout.strip()
+    return version if done.returncode == 0 and RELEASE_RE.fullmatch(version) else 'unknown'
+
+
 def identity(pid, proc=Path('/proc')):
     # comm can contain spaces and parentheses. starttime is field 22.
     fields = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
@@ -699,6 +726,18 @@ def unit_state(unit='baton.timer', *, optional=False):
             int(values['ActiveState'] == 'active'), time.time() - time.monotonic() + entered if entered else 0)
 
 
+def inactive_since(unit):
+    """Wall-clock time UNIT last went inactive, or NaN. Separate from unit_state and outside
+    attempt(): an unknown value here must not fail the whole collection."""
+    try:
+        output = subprocess.run(['systemctl', '--user', 'show', unit, '-p', 'InactiveEnterTimestampMonotonic'],
+                                capture_output=True, text=True, timeout=5, check=True).stdout
+        entered = int(output.strip().partition('=')[2] or '0') / 10**6
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return math.nan
+    return time.time() - time.monotonic() + entered if entered else math.nan
+
+
 def serve_status(path):
     """(heartbeat, running children) from the supervisor's serve.json."""
     status = read(path)
@@ -1107,6 +1146,7 @@ def collect(ledger, config, output):
     emit('serve_enabled', enabled)
     emit('serve_active', active)
     emit('serve_active_since_seconds', entered)
+    emit('serve_inactive_since_seconds', inactive_since('baton-serve.service') if active == 0 else 0)
     status_path = ledger.state / 'serve.json'
     heartbeat, children = attempt(lambda: serve_status(status_path), (math.nan, math.nan)) \
         if status_path.exists() else (math.nan, math.nan)
@@ -1142,15 +1182,21 @@ def collect(ledger, config, output):
     emit('lock_held', held)
     # Read-only: the flag is replaced atomically, and the tick, not telemetry, removes an expired one.
     flag = attempt(lambda: maintenance.read_flag(ledger.state), math.nan)
+    since_path = ledger.root / 'maintenance-since.json'
     if flag is None or (isinstance(flag, tuple) and flag[0] <= now):
         emit('maintenance_active', 0)
         emit('maintenance_expires_seconds', 0)
+        emit('maintenance_since_seconds', 0)
+        since_path.unlink(missing_ok=True)
     elif isinstance(flag, tuple):
         emit('maintenance_active', 1)
         emit('maintenance_expires_seconds', flag[0])
+        emit('maintenance_since_seconds', attempt(lambda: maintenance_since(since_path, flag[2], now), math.nan))
     else:
         emit('maintenance_active', math.nan)
         emit('maintenance_expires_seconds', math.nan)
+        emit('maintenance_since_seconds', math.nan)
+    emit('build_info', 1, '{version="' + release() + '"}')
     tick_path = ledger.root / 'last-scheduled-tick.json'
     tick = attempt(lambda: read(tick_path)['started'], math.nan) if tick_path.exists() else math.nan
     # A never-created timestamp is unknown; collection itself can still succeed.
