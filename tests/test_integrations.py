@@ -276,7 +276,6 @@ def test_a_minimal_config_runs_a_tick_end_to_end(bound, monkeypatch, tmp_path):
     monkeypatch.setattr(tick.pr_helpers, "gh", fake)
     for module in (notify, after_merge):
         monkeypatch.setattr(module.urllib.request, "urlopen", no_network)
-    monkeypatch.setattr(tick.pick.settle, "probe", lambda *args: None)
     monkeypatch.setattr(fix.Runner, "verify", lambda self, *a: (0, "", 0))
     monkeypatch.setattr(tick.Tick, "sweep", lambda self, n: None)
     reviews = []

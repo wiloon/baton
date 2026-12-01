@@ -305,11 +305,16 @@ max_minutes = 60
 [quota]
 # Default 5-hour gate for vendors that report a 5-hour window and omit vendors.<id>.five_hour_max.
 quota_five_hour_max = 0.9
-# A quota snapshot older than this is refreshed (by a one-turn probe run) before a pick relies on it.
+# A quota snapshot older than this counts as stale: the quota worker refreshes it on its next tick
+# (picks never probe; they rank on the last reading).
 quota_stale_minutes = 30
 # Independent quota worker retries incomplete probes with exponential backoff.
 quota_probe_retry_minutes = 5
 quota_probe_max_retry_minutes = 60
+# Cursor and agy report no quota in their run output, so the worker asks their quota API on its
+# ticks: once the last attempt is at least this many minutes old (checked on each tick; the timer
+# sets the real gap). `python -m baton.quota refresh VENDOR` still reads it by hand.
+quota_api_probe_minutes = 10
 # Same-vendor review (of a vendor's own code, or Claude revising Claude's spec) runs only when
 # every other vendor is blocked for the long term: weekly cap, expired credential, or a cooldown ending
 # later than this. A vendor back sooner (5-hour window, short cooldown) is waited for (ADR 0002).

@@ -1,5 +1,6 @@
 """baton.pick: the vendor choice with its probes, log line and deferral (the bash
 `vendors_pick`, for the callers in Python). The decision itself: tests/test_vendors.py."""
+import json
 from pathlib import Path
 
 import re
@@ -22,9 +23,7 @@ def env(tmp_path, monkeypatch):
     state, logs = tmp_path / "state", tmp_path / "logs"
     state.mkdir(), logs.mkdir()
     monkeypatch.setenv("LOGS", str(logs))
-    probes = []
-    monkeypatch.setattr(pick.settle, "probe", lambda state, logs, vendor, model: probes.append(vendor))
-    return {"STATE": str(state), "LOGS": str(logs), "VENDOR_POOL": "claude codex", "GH_REPO": "owner/app", "probes": probes}
+    return {"STATE": str(state), "LOGS": str(logs), "VENDOR_POOL": "claude codex", "GH_REPO": "owner/app"}
 
 
 def log(env):
@@ -32,11 +31,25 @@ def log(env):
     return [unlabelled(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-def test_a_pool_pick_probes_stale_quota_and_logs_the_change(env):
+def test_a_pool_pick_never_probes_and_logs_the_change(env, monkeypatch):
+    from baton import settle
+    monkeypatch.setattr(settle, "probe", lambda *a, **k: pytest.fail("a pick must not probe"))
     assert pick.choose(env, "v", "pool", "pool", ["claude", "codex"]) == "claude"
-    assert env["probes"] == ["claude", "codex"]
     assert log(env)[-1] == "pool: v -> claude (was pool; claude=13.6%/d codex=13.6%/d)"
     assert log(env)[0].startswith("selection: chosen=claude role=v")
+
+
+def test_the_selection_line_names_each_vendors_quota_status(env):
+    import time
+    now = int(time.time())
+    old = now - 7200
+    Path(env["STATE"], "quota-claude.json").write_text(json.dumps({"windows": {
+        "five_hour": {"used": .1, "resets_at": now + 3000, "observed_at": old},
+        "seven_day": {"used": .1, "resets_at": now + 300000, "observed_at": old}}}))
+    Path(env["STATE"], "quota-codex.json").write_text("{broken")
+    pick.choose(env, "v", "pool", "pool", ["claude", "codex"])
+    selection = log(env)[0]
+    assert "claude=stale" in selection and "codex=invalid" in selection
 
 
 def test_a_cooling_vendor_gives_way_to_the_next(env):
@@ -101,7 +114,7 @@ def test_same_vendor_review_follows_the_adapter_capability(env, monkeypatch):
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_stale_cursor_uses_api_refresh_only_when_declared(tmp_path, monkeypatch, enabled):
+def test_a_pick_never_refreshes_a_stale_cursor(tmp_path, monkeypatch, enabled):
     from dataclasses import replace
     from baton import config, session
     from conftest import FULL
@@ -114,11 +127,11 @@ def test_stale_cursor_uses_api_refresh_only_when_declared(tmp_path, monkeypatch,
     cfg.paths.logs.mkdir(parents=True)
     before = sorted(cfg.paths.state.rglob("*"))
     refreshed = []
-    monkeypatch.setattr(pick.settle, "refresh_api",
-                        lambda state, vendor: refreshed.append((state, vendor)))
+    from baton import settle
+    monkeypatch.setattr(settle, "refresh_api", lambda state, vendor: refreshed.append((state, vendor)))
     if enabled:
         assert pick.choose(sess, "dev", "cursor", "contrib", ["cursor"]) == "cursor"
-        assert refreshed == [(str(cfg.paths.state), "cursor")]
+        assert refreshed == []
     else:
         with pytest.raises(Deferred, match="no vendor can run now"):
             pick.choose(sess, "dev", "cursor", "contrib", ["cursor"])

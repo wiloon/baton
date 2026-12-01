@@ -17,7 +17,7 @@ import tempfile
 import time
 import uuid
 
-from . import agents, analyst_pool, maintenance, statefile, vendor_policy, quota
+from . import analyst_pool, maintenance, statefile, vendor_policy, quota
 from .config import ConfigError, load
 from .retrospective_analyst import ANALYZER_VERSION, analyze, prompt_for
 from .retrospective_evidence import (EvidenceError, Ledger, VERSION, VOLATILE_POSTMERGE, digest, encoded, eligible,
@@ -269,10 +269,7 @@ def run(config, state, root, output, repo='', pipeline='', retry=False, held=Fal
                             windows = result.pop('quota_windows', {})
                             try:
                                 observed = time.time()
-                                adapter = agents.ADAPTERS[analyst.vendor]
-                                if adapter.QUOTA_SOURCE == 'api':
-                                    adapter.refresh_quota(state, observed)
-                                elif windows:
+                                if windows:
                                     quota.record(state, analyst.vendor, windows, observed)
                                 if result.get('rc') == 0:
                                     quota.credential(state, analyst.vendor, 'authenticated', observed)

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # The quota module owns quota probing; selection only reads status-tagged readings
