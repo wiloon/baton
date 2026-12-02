@@ -25,7 +25,8 @@ SPEC_REVISER_TEMPLATE = "spec-prompt.md"
 SHELL_SLOT = re.compile(r"^([ \t]*)\{\{SHELL_GUIDANCE\}\}[ \t]*$", re.M)
 SPEC_SHELL_LINE = re.compile(r"^([ \t]*\d+\.[ \t]+)\{\{SPEC_SHELL_RULES\}\}[ \t]*$", re.M)
 SPEC_SHELL_STANDALONE = re.compile(r"^([ \t]*)\{\{SPEC_SHELL_RULES\}\}[ \t]*$", re.M)
-PLAIN_SHELL = "Shell commands: keep them simple, one command per call."
+SPEC_SHELL_INLINE = re.compile(r"^([ \t]*)(.*?)\{\{SPEC_SHELL_RULES\}\}(.*)$", re.M)
+PLAIN_SHELL ="Shell commands: keep them simple, one command per call."
 NOTES_LINE =re.compile(r"^[ \t]*\{\{REPO_NOTES\}\}[ \t]*\n?", re.M)
 READING_GUIDANCE = """\nRead narrowly: locate symbols with rg -n or git grep, then read the relevant line ranges and callers. Use rg -l when only filenames are needed. Keep exploratory output to about 100 lines per call; narrow a query that exceeds it and inspect every relevant match. Expand to a whole file or repository-wide search when needed to establish correctness. In follow-up rounds, start with the changed points and diff; reuse facts in the supplied context after checking they still hold.\n"""
 
@@ -64,7 +65,16 @@ def shell_guidance(text, adapter):
     if claude:
         text = SPEC_SHELL_LINE.sub(lambda m: f"{m[1]}Shell commands:\n{' ' * len(m[1])}{{{{> shell-denials}}}}", text)
         text = SPEC_SHELL_STANDALONE.sub(lambda m: f"{m[1]}{{{{> shell-denials}}}}", text)
+        text = SPEC_SHELL_INLINE.sub(inline, text)
     return text
+
+
+def inline(match):
+    """A line with other text around the placeholder: that text, then the partial on its own line."""
+    indent, before, after = match[1], match[2].rstrip(), match[3].strip()
+    head = f"{indent}{before}\n" if before else ""
+    tail = f"\n{indent}{after}" if after else ""
+    return f"{head}{indent}{{{{> shell-denials}}}}{tail}"
 
 
 def render(template, pairs, env=None, shipped_name=None, adapter=None):
