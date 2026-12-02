@@ -3731,6 +3731,27 @@ def test_live_grounded_spec_answers_post_once_and_resume_revision(advised, monke
     assert any("<advisor-answer" in c and excerpt in c for c in ctxs)
 
 
+DECISIONS = ("### Decisions for the owner\n"
+             "- Should the loop record X? Proposed: yes, as a new ADR.\n")
+
+
+@pytest.mark.parametrize("reply", [DECISIONS, DECISIONS + "\n" + QUESTIONS], ids=["alone", "with-questions"])
+def test_a_decisions_heading_hands_off_without_the_advisor(advised, monkeypatch, reply):
+    advised.gh.body = f"Goal\n{EXCERPT}\n"
+    advised.script = [CHANGES, reviser(reply, outcome="SPEC: human")]
+    advised.advice = advice(grounded())
+    monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
+    notes = []
+    monkeypatch.setattr(spec.notify, "notify", lambda title, text="": notes.append(text))
+    assert advised.run() is False
+    assert "ready-for-human" in advised.gh.labels
+    assert advised.advice_calls == [] and len(advised.advice) == 1
+    assert not advised.gh.posted("<!-- baton-advisor-answer")
+    assert [r["role"] for r in advised.runs] == ["spec_review", "spec"]
+    handoff = " ".join(" ".join(notes).split())
+    assert "Merge the ADR" in handoff and "link it in a reply" in handoff
+
+
 def test_a_deferred_adr_push_resumes_revision_after_grounded_answers(advised, monkeypatch):
     from baton import common
 
