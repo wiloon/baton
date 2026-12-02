@@ -36,10 +36,7 @@ eligible for the step at all, the runner hands off; if one is eligible but not f
 the item waits for it and keeps its place in this sequence across ticks; waiting never starts
 it over. A redo that stops on quota, busy or login is not an interruption and does not spend
 the redo, but its uncommitted edits are saved and reset as in step 2 before the item waits, so
-no tick starts on a tree it did not leave clean. A resume or redo that ends without a result line
-for a reason that is not an interruption (the time or budget limit, a git-control change, a
-runner fault) ends the sequence: the step's normal failure path takes that run, and a later
-authorized retry starts fresh rather than at a stale stage.
+no tick starts on a tree it did not leave clean.
 
 The bound is this ADR's own, approved by the owner on 2026-11-30: one same-session resume and
 one run by another vendor per interruption, then the existing handoff. It is a rule, not an
