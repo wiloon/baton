@@ -428,3 +428,21 @@ def test_reviewer_prompt_marks_adr_decision_points_owner_and_blocks_accept():
     assert "even when that choice differs from the reviser's proposal" in out
     assert "supersedes the old ADR" in out
     assert "read the old ADR on `origin/main`" in out and "Superseded by ADR-NNNN" in out
+
+
+MILESTONE = "Commit locally each time a step of the work is complete and its tests pass"
+
+
+@pytest.mark.parametrize("name", ["dev-prompt.md", "fix-prompt.md", "codex-fix-prompt.md", "cursor-fix-prompt.md",
+                                  "agy-fix-prompt.md", "stub-fix-prompt.md"])
+def test_dev_and_fix_prompts_ask_for_a_commit_at_each_green_step(name):
+    prompt = text(name)
+    assert MILESTONE in prompt
+    assert "refactor in its own commit" in prompt
+
+
+@pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
+def test_spec_revision_prompt_asks_for_a_commit_at_each_green_step(vendor):
+    prompt = reviser_prompt(vendor)
+    assert MILESTONE in prompt
+    assert "refactor in its own commit" in prompt

@@ -13,6 +13,7 @@ This directory ({{WORKTREE}}) is the PR branch `{{BRANCH}}`. Edit files only ins
 3. For a PR-description fix, write the complete replacement body (without the title) to `{{PR_BODY_FILE}}`. Preserve its task relation and partial/complete status (rule 7 changes the status); the runner validates and applies it on GitHub. A description-only fix needs no commit.
 4. Shell commands are limited to an exact allowlist: `git`, `rg`, `grep`, `ls`, `cat`, `head`, `tail`, `wc`, `find`, `sort`, `uniq`, `diff`, `python3`, `mkdir` and the commands of `{{CI_COMMAND}}`. Any other command is denied and ends your run with no reply, so use only these (and your file-reading tools).
    {{> no-github}}
+   {{> milestone-commits}}
    Commit locally on this branch, run `{{CI_COMMAND}}`, fix reported failures, and leave no untracked files. The runner repeats CI checks before pushing; skipping them only costs a repair round. The runner pushes and posts your reply. Never touch `main`.
 5. The runner posts your final message on the PR. Put the checks section above the `TASK:`/`RESULT:` lines.
    {{> fix-reply}}
