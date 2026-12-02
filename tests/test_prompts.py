@@ -347,6 +347,85 @@ def test_every_vendors_prompt_carries_the_shared_rules_under_the_new_heading(tmp
         assert first_line(role_partial) in overridden
 
 
+# --- the base note and the no-GitHub sentence (#412) --------------------------------------
+
+REVIEW_TEMPLATES = [f"{prefix}review-prompt.md" for prefix in ("", "codex-", "cursor-", "agy-", "stub-")]
+ACCESS_EXCEPTION = "(fetching `origin/main` excepted: the base note governs it)"
+NOT_WRITER_OR_REVIEW = {"conflict-fix-prompt.md", "verify-fix-prompt.md", "spec-review-prompt.md",
+                        "screenshot-review-prompt.md",
+                        "stub-dev-prompt.md"}   # no run renders it: dev.py renders dev-prompt.md for every vendor
+NO_GITHUB = "You have no GitHub access, by design: no `git push`, `gh`, `git fetch` or tags; the runner does them."
+
+
+def by_role(*suffixes):
+    return {name for name in TEMPLATES if name.endswith(suffixes) and name not in NOT_WRITER_OR_REVIEW}
+
+
+def includes(name, partial):
+    return re.search(rf"(?m)^[ \t]*\{{\{{> {partial}\}}\}}$", (BIN / name).read_text())
+
+
+def test_every_writer_and_review_template_includes_the_base_note():
+    names = by_role("dev-prompt.md", "fix-prompt.md", "review-prompt.md")
+    assert set(REVIEW_TEMPLATES) < names
+    assert not [name for name in sorted(names) if not includes(name, "base-note")]
+
+
+def test_the_templates_without_github_access_share_one_sentence():
+    # The claude reviewer may fetch a cut issue or PR itself, so it is not one of them.
+    names = by_role("dev-prompt.md", "fix-prompt.md", "review-prompt.md", "spec-prompt.md") - {"review-prompt.md"}
+    names |= {"spec-review-prompt.md", "conflict-fix-prompt.md"}
+    assert not [name for name in sorted(names) if not includes(name, "no-github")]
+    for name in TEMPLATES:
+        assert "do not run `git fetch`" not in (BIN / name).read_text(), name   # only the base note says it
+        assert "You have no GitHub access" not in (BIN / name).read_text(), name
+    assert (BIN / "partials" / "no-github.md").read_text().strip() == NO_GITHUB
+
+
+EXACT_ERROR_OVERRIDE = (
+    "overrides any rule that asks for the quoted command and exact error of an access limitation, "
+    "including when a writer reports that no `origin/main` was available")
+FETCH_PREREQUISITE = (
+    "skipping the agent-side fetch, including when no `origin/main` is available, satisfies that prerequisite")
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_only_writers_are_instructed_to_run_ci_when_main_is_unavailable(tmp_path, name):
+    out = prompts.render(BIN / name, [("BASE_FACTS", "Base facts: No `origin/main` is available now.")],
+                         env=other_repo(tmp_path))
+    assert ("When the facts say no `origin/main` is available, writers should run the repository's CI "
+            "as they can and report the result.") in out
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_review_instructions_except_the_fetch_from_their_must_fix_rules(tmp_path, name):
+    facts = ("BASE_FACTS", "Base facts: the writer's base is unknown. The writer had no `origin/main` available. "
+             "No `origin/main` is available now.")
+    shipped = prompts.render(BIN / name, [facts], env=other_repo(tmp_path))
+    must_fix, = [line for line in shipped.splitlines() if "**Must fix**" in line and "without the quoted command" in line]
+    assert f"without the quoted command and its exact error is Must fix {ACCESS_EXCEPTION}" in must_fix
+    assert re.search(r"a rule in AGENTS\.md( or a principle)? broken " + re.escape(ACCESS_EXCEPTION), must_fix)
+    assert EXACT_ERROR_OVERRIDE in shipped and facts[1] in shipped
+
+    custom = tmp_path / "custom"
+    (custom / "partials").mkdir(parents=True)
+    (custom / "partials" / "base-note.md").write_text(
+        "Our base rule, also when no `origin/main` is available.\n{{BASE_FACTS}}\n")
+    overridden = prompts.render(BIN / name, [facts], env=other_repo(custom, prompt_dir=str(custom)))
+    assert "Our base rule, also when no `origin/main` is available." in overridden and facts[1] in overridden
+
+
+@pytest.mark.parametrize("name", ["dev-prompt.md", *REVIEW_TEMPLATES])
+def test_the_repository_fetch_prerequisite_is_excused_when_main_is_unavailable(tmp_path, name):
+    facts = ("BASE_FACTS", "Base facts: no `origin/main` is available.")
+    out = prompts.render(BIN / name, [facts], env=other_repo(tmp_path))
+    assert FETCH_PREREQUISITE in out
+    assert facts[1] in out
+    if name == "dev-prompt.md":
+        rule, = [line for line in out.splitlines() if line.startswith("1. Read and follow `AGENTS.md`")]
+        assert ACCESS_EXCEPTION in rule
+
+
 def test_a_caller_value_that_looks_like_a_partial_stays_data(tmp_path):
     out = prompts.render(BIN / "dev-prompt.md", [("RESUME_NOTE", "{{> checks-rules}}")], env=other_repo(tmp_path))
     assert "{{> checks-rules}}" in out.splitlines()

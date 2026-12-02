@@ -14,7 +14,9 @@ Conflicting files:
 3. Resolve every conflict. Change other files only where the merge would otherwise be broken (a renamed symbol, a moved file).
 4. Finish the merge: `git add` what you resolved, then `git commit --no-edit`, which makes one merge commit. Leave the worktree clean, with no untracked files. Never rebase, reset, amend or abort the merge, and never switch branch.
 5. The runner runs `{{CI_COMMAND}}` after you; run it first and fix what the merge broke.
-6. You have no GitHub access: no `git push`, `gh`, fetch or tags. Never run deploy tasks, kubectl or ssh. The runner pushes.
+6. Access:
+   {{> no-github}}
+   Never run deploy tasks, kubectl or ssh. The runner pushes.
 7. If you can't keep both intents without choosing one over the other, leave the merge unresolved and say why.
 
 {{SHELL_GUIDANCE}}

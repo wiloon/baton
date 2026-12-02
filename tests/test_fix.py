@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from baton import dispatch, fix, quota, session, vendors
+from baton import base_note, dispatch, fix, quota, session, vendors
 from baton.common import Deferred
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
@@ -456,15 +456,108 @@ def test_a_resumed_cursor_fix_records_the_saved_model(run, monkeypatch):
     assert (run.root / "state" / f"pr-{PR}-author-models").read_text() == "cursor grok-4.7-high\n"
 
 
-@pytest.mark.parametrize("fixer", ["codex", "cursor"])
-def test_the_fixer_sees_the_current_origin_main(run, fixer):
+def advance_main(run):
+    """Another clone moves origin's main; returns its new head."""
     other = run.root / "other"
-    sh(run.root, "git", "clone", "-q", str(run.root / "origin.git"), str(other))
+    if not other.exists():
+        sh(run.root, "git", "clone", "-q", str(run.root / "origin.git"), str(other))
     sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "main")
     sh(other, "git", "push", "-q", "origin", "HEAD:main")
+    return sh(other, "git", "rev-parse", "HEAD")
+
+
+def move_main(run):
+    """main moves and the next tick's fetch brings it into the worktree."""
+    head = advance_main(run)
+    sh(run.worktree, "git", "fetch", "-q", "origin", "main")
+    return head
+
+
+def forget_writer_record(run):
+    for path in (run.root / "state").glob("writer-base-*.json"):
+        path.unlink()
+
+
+def assert_writer_base(run, base, fetch="fetched"):
+    path, = (run.root / "state").glob("writer-base-*.json")
+    assert json.loads(path.read_text()) == {"head": run.remote_head(), "base": base, "fetch": fetch, "role": "fix"}
+
+
+BASE_RULE = "do not run `git fetch`"
+
+
+@pytest.mark.parametrize("fixer", ["codex", "cursor"])
+def test_the_fixer_sees_the_current_origin_main(run, fixer):
+    main = advance_main(run)
     run.agent({})
     run.fix(fixer)
-    assert sh(run.worktree, "git", "rev-parse", "origin/main") == sh(other, "git", "rev-parse", "HEAD")
+    assert sh(run.worktree, "git", "rev-parse", "origin/main") == main
+    assert BASE_RULE in run.prompts[0] and f"Base facts: fetched just now, at `{main}`." in run.prompts[0]
+    assert_writer_base(run, main)
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+def test_a_failed_fetch_is_told_to_the_fixer_with_the_commit_it_has(run, fixer):
+    main = move_main(run)
+    sh(run.root / "origin.git", "git", "update-ref", "-d", "refs/heads/main")   # this run's fetch fails
+    run.agent({})
+    assert run.fix(fixer)["rc"] == 0
+    assert (f"Base facts: the runner's fetch just before this run failed; `origin/main` is `{main}` "
+            "from this tick's earlier fetch.") in run.prompts[0]
+    assert_writer_base(run, main, "failed")
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+def test_a_fixer_with_no_origin_main_is_told_so_and_still_runs(run, fixer):
+    run.agent({})
+    assert run.fix(fixer)["rc"] == 0 and len(run.agent_calls) == 1
+    assert "Base facts: no `origin/main` is available." in run.prompts[0]
+    assert_writer_base(run, "", "failed")
+
+
+def test_a_long_branch_name_still_records_the_writers_base(tmp_path):
+    branch = "あ" * 30
+    sh(tmp_path, "git", "check-ref-format", "--branch", branch)
+    head, base = "a" * 40, "b" * 40
+    assert not base_note.write_record(tmp_path, branch, head, {"sha": base, "fetch": "fetched"}, "fix")
+    assert base_note.read_record(tmp_path, branch) == {
+        "head": head, "base": base, "fetch": "fetched", "role": "fix"}
+
+
+@pytest.mark.parametrize("fixer, template", [("claude", "fix-prompt.md"), ("codex", "codex-fix-prompt.md"),
+                                             ("cursor", "cursor-fix-prompt.md")])
+def test_an_overridden_fix_template_still_gets_the_base_note(run, monkeypatch, fixer, template):
+    from dataclasses import replace
+
+    custom = run.root / "custom"
+    custom.mkdir()
+    (custom / template).write_text("Our own fix prompt.\n")
+    init = fix.Runner.__init__
+
+    def with_prompt_dir(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        self.env = replace(self.env, repo=replace(self.env.repo, prompt_dir=custom))
+
+    monkeypatch.setattr(fix.Runner, "__init__", with_prompt_dir)
+    main = advance_main(run)
+    run.agent({})
+    run.fix(fixer)
+    assert run.prompts[0].startswith("Our own fix prompt.")
+    assert BASE_RULE in run.prompts[0] and f"Base facts: fetched just now, at `{main}`." in run.prompts[0]
+
+
+def test_a_replayed_reply_fix_keeps_the_base_of_its_run(run, monkeypatch):
+    main = advance_main(run)
+    run.agent(cursor_plan("RESULT: fixed", request=BODY.replace("Disabled buttons.", "Corrected description")))
+    record_author = fix.vendors.record_author
+    monkeypatch.setattr(fix.vendors, "record_author", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        run.fix("cursor")
+    monkeypatch.setattr(fix.vendors, "record_author", record_author)
+    move_main(run)
+    forget_writer_record(run)
+    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1, run.runner_log()
+    assert_writer_base(run, main)
 
 
 def reject_pushes(run):
@@ -804,6 +897,24 @@ def test_a_codex_failure_still_pushes_the_commits_it_made(run):
 
 NEW_DESCRIPTION = "## What changed\nCorrected text.\n\n## Checks to verify\nnone\n"
 CHECKED = {"file": "## Must fix\n1. adopted\n\n## Checks to verify\n- /billing: colour\n\nRESULT: fixed\n"}
+
+
+def test_a_noop_push_keeps_the_writers_original_base(run):
+    original_head = run.remote_head()
+    run.agent({"outcome": "RESULT: failed ran out of time"})
+    main = advance_main(run)
+    assert run.fix(head=original_head)["rc"] == 1 and run.pushed()
+    assert_writer_base(run, main)
+    partial_head = run.remote_head()
+    assert partial_head != original_head
+
+    # Retry against the same review head, keeping the partial commit.
+    run.agent({"commit": False})
+    new_main = advance_main(run)
+    assert run.fix(head=original_head)["rc"] == 0
+    assert len(run.agent_calls) == 2 and run.remote_head() == partial_head
+    assert f"Base facts: fetched just now, at `{new_main}`." in run.prompts[-1]
+    assert_writer_base(run, main)
 
 
 def test_a_claude_fixer_can_submit_a_description_only_replacement(run):
@@ -1584,8 +1695,9 @@ def test_cursor_partial_commits_use_the_saved_push(run, monkeypatch, outcome, re
     assert len(run.agent_calls) == len(notices) == 1 and outcome in notices[0]
 
 
+@pytest.mark.parametrize("saved", [True, False])
 @pytest.mark.parametrize("partial", [False, True])
-def test_a_restart_during_a_landed_fix_continuation_skips_the_worker_and_push(run, monkeypatch, partial):
+def test_a_restart_during_a_landed_fix_continuation_skips_the_worker_and_push(run, monkeypatch, partial, saved):
     from baton import common
 
     pushes = []
@@ -1595,6 +1707,7 @@ def test_a_restart_during_a_landed_fix_continuation_skips_the_worker_and_push(ru
         return common.push(*args, **kwargs)
 
     monkeypatch.setattr(fix, "push", push)
+    main = advance_main(run)
     run.agent({"outcome": "RESULT: failed ran out of time"} if partial else {})
 
     def interrupt(*args, **kwargs):
@@ -1608,9 +1721,21 @@ def test_a_restart_during_a_landed_fix_continuation_skips_the_worker_and_push(ru
         with pytest.raises(InterruptedError, match="during continuation"):
             run.fix()
     assert run.pushed() and not run.labelled()
+    assert_writer_base(run, main)
+    forget_writer_record(run)
+    if not saved:   # a continuation saved before the runner kept the evidence
+        dropped = 0
+        for path in (run.root / "state").glob("handoff-*.json"):
+            record = json.loads(path.read_text())
+            if (record.get("continuation") or {}).pop("base_note", None) is not None:
+                path.write_text(json.dumps(record))
+                dropped += 1
+        assert dropped
+    move_main(run)
     assert run.fix()["rc"] == int(partial)
     assert len(run.agent_calls) == len(pushes) == 1
     assert run.labelled() is partial
+    assert_writer_base(run, *((main, "fetched") if saved else ("", "unknown")))
 
 
 @pytest.mark.parametrize("change", ["feedback", "paused", "closed", "issue closed", "landed plus feedback"])
@@ -1962,6 +2087,7 @@ def test_a_verification_retry_after_deferral_uses_the_saved_budget(advised_fix, 
     advised_fix.advice = [{"action": "retry_step", "reason": "flaky local check",
                            "evidence": ["Decision point: fix_verify_failed"]}]
     advised_fix.agent({"commit": True}, {"commit": True}, {"commit": True})
+    main = advance_main(advised_fix)
     verify = fix.Runner.verify
 
     def defer_retry(self, *args, **kwargs):
@@ -1973,9 +2099,11 @@ def test_a_verification_retry_after_deferral_uses_the_saved_budget(advised_fix, 
     defer_retry.used = False
     monkeypatch.setattr(fix.Runner, "verify", defer_retry)
     assert advised_fix.fix()["rc"] == 75
+    move_main(advised_fix)
     assert advised_fix.fix()["rc"] == 0
     assert len(advised_fix.agent_calls) == 3
     assert len(advised_fix.advice_calls) == 1
+    assert_writer_base(advised_fix, main)
 
 
 def test_a_landed_task_write_keeps_the_granted_verification_budget(advised_fix, monkeypatch):
@@ -2313,13 +2441,16 @@ def test_a_deferred_task_write_resumes_verify_and_push_without_a_second_worker(r
     run.verify_gate_script("")
     run.fake_gh.set(body=COMPLETE)
     run.agent(_TASK_REPLY)
+    main = advance_main(run)
     assert run.fix("claude")["rc"] == 75
     assert run.pushed_new and not run.gate_ran() and len(run.agent_calls) == 1
+    move_main(run)
     clock["now"] = 1_060
     assert run.fix("claude")["rc"] == 0
     assert run.gate_ran()
     assert len(run.agent_calls) == 1 and run.pushed() and not run.labelled()
     assert "completion=partial" in run.body()
+    assert_writer_base(run, main)
 
 
 def test_a_restart_after_the_task_edit_continues_without_another_edit_or_worker(run, monkeypatch):
@@ -2407,13 +2538,17 @@ def test_a_deferred_task_write_posts_the_discard_comment_once(run, monkeypatch, 
 def test_a_deferred_cursor_task_write_still_pushes_its_commit(run, monkeypatch):
     clock, _ = _flaky_edits(monkeypatch)
     run.fake_gh.set(body=COMPLETE, headRefName="cursor/issue-419")
+    run.verify_gate_script("")
     run.agent(cursor_plan("TASK: partial\nRESULT: fixed"))
-    assert run.fix("cursor")["rc"] == 75 and run.pushed_new
+    main = advance_main(run)
+    assert run.fix("cursor")["rc"] == 75 and run.pushed_new and not run.gate_ran()
     (run.root / "state" / f"cursor-fix-task-{PR}").unlink()
     (run.root / "state" / f"cursor-fix-base-{PR}").unlink()
+    assert move_main(run) != main
     clock["now"] = 1_060
     assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1
-    assert run.pushed() and "completion=partial" in run.body()
+    assert run.gate_ran() and run.pushed() and "completion=partial" in run.body()
+    assert_writer_base(run, main)
 
 
 @pytest.mark.parametrize("fixer", ["claude", "cursor"])

@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 
-from . import agents, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors
+from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors
 from .common import Deferred, Exhausted, child_env, git, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
@@ -76,6 +76,7 @@ class Runner:
         self.required_retry_label = ""
         self.owner_triggered = False   # fix_pr sets it; dispatch_fixer keeps the owner scope on retries
         self.verification_progress = None
+        self.base_evidence = None   # what the writer's prompt said of origin/main (base_note); None: unknown
         self.hooks = hooks or telemetry.from_env(env, issue=env.runtime.issue, pr=pr, round=round)
 
     # --- the owner handoff every gate shares ---
@@ -149,6 +150,7 @@ class Runner:
         budget = {"verify_repairs": max(0, self.max_verify - repairs_used),
                   "repairs_used": repairs_used, "authors": self.attempt_authors, "head": head,
                   "base_sha": getattr(self, "verified_base", ""),
+                  "base_note": self.base_evidence,
                   "validation_error": validation_error}
         def binding():
             state, changed, unavailable = self.compare_retry(wt, pr, pushed)
@@ -334,6 +336,12 @@ class Runner:
             ["git", "-C", binding["wt"], "fetch", "-q", "origin",
              f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
             capture_output=True, text=True)
+        self.base_evidence = binding.get("base_note")
+        error = base_note.write_landed_record(
+            self.env.dirs.state, branch, binding["commit"], self.base_evidence, "fix",
+            remote=binding["remote"])
+        if error:
+            notify.log(f"PR #{pr}: recording the writer's base failed: {error}")
         if binding["next"] == "recover":
             return self.recover_pushed_fix(pr, binding, url)
         rc = self.finish_push(pr, binding, url)
@@ -456,6 +464,7 @@ class Runner:
                 "description_reason": description_reason or "", "who": who, "fixer": fixer,
                 "clear_cursor": clear_cursor, "feedback": self.push_feedback,
                 "caller": self.push_caller, "ci_head": self.ci_failed_head,
+                "base_note": self.base_evidence,
             }
             if recovery_context is not None:
                 binding["recovery"] = recovery_context
@@ -910,9 +919,18 @@ class Runner:
         return git(wt, "rev-parse", "HEAD")
 
     def fetch_main(self, wt):
+        """Fetch origin/main right before a writer; returns the base evidence its prompt states."""
         # The fixer has no network, so its `ci:changed BASE=origin/main` would diff against a stale main.
-        if session.run_process(["git", "-C", str(wt), "fetch", "-q", "origin", "main"]).returncode:
+        failed = session.run_process(["git", "-C", str(wt), "fetch", "-q", "origin", "main"]).returncode
+        if failed:
             notify.log(f"fetching origin/main for {wt} failed; the fixer uses the local copy")
+        return base_note.evidence(wt, "failed" if failed else "fetched")
+
+    def note_dispatch(self, pr, wt):
+        """A new writer dispatch: fetch, and keep the evidence on a recovery record's budget."""
+        self.base_evidence = self.fetch_main(wt)
+        recovery.update_budget(self.env, self.env.runtime.issue or str(pr), str(pr), base_note=self.base_evidence)
+        return base_note.writer_facts(self.base_evidence)
 
     def description_discarded(self, pr, fixer, reason):
         """Log and best-effort comment a discarded description request; never fails the fix."""
@@ -1273,7 +1291,7 @@ class Runner:
         cursor_base = head if self.prior_author else ""   # the earlier reply producer's commits
         # A new adapter reads the live description and owns its own request.
         self.clear_cursor_request(pr, keep_base=True)
-        self.fetch_main(wt)
+        base_facts = self.note_dispatch(pr, wt)
         description_request = Path(f"{fix_file}.body")
         fix_file.unlink(missing_ok=True)
         pr_helpers.remove_body_request(description_request)
@@ -1294,7 +1312,7 @@ class Runner:
                           "list order: the next review looks at them. Delete the screenshot script and leave the "
                           "worktree clean.")
             env = self.env.with_runtime(shots_dir=str(shots))
-        out = self.agent(fixer, "fix", self.render(template, PR=str(pr), ISSUE=self.env.runtime.issue or "unknown",
+        out = self.agent(fixer, "fix", self.render(template, BASE_FACTS=base_facts, PR=str(pr), ISSUE=self.env.runtime.issue or "unknown",
                                                    GH_REPO=self.repo, WORKTREE=str(wt), SOURCE=source,
                                                    REPLY_FILE=str(fix_file),
                                                    FIX_SCOPE=fix_scope(fixer, owner_triggered), FEEDBACK=feedback,
@@ -1321,7 +1339,7 @@ class Runner:
             want = pr_helpers.task_wanted(out["reply"])
             has_request = description_request.exists() or description_request.is_symlink()
             resume = {"agent_head": agent_head, "head": head, "model": model, "cursor_base": cursor_base,
-                      "description_changed": False}
+                      "description_changed": False, "base_note": self.base_evidence}
             if has_request:
                 rc, description_changed, description_reason, task_changed, discarded = self.write_description(
                     pr, str(description_request), want=want or "", fixer=fixer, resume=resume,
@@ -1543,11 +1561,16 @@ class Runner:
         base_file.write_text(head + "\n")
         request = Path(self.ctx, f"pr-{pr}-body.md")
         if task_file.is_file():
-            want, _, feedback_digest = task_file.read_text().partition("\n")
+            want, feedback_digest, saved_base = (task_file.read_text().split("\n") + ["", ""])[:3]
+            try:
+                self.base_evidence = json.loads(saved_base or "null")
+            except ValueError:
+                self.base_evidence = None
             self.push_feedback = feedback_digest.strip() or self.capture_push_feedback(pr)
         elif baseline_file.is_file() and request.is_file() and fixer == agents.LEGACY_REPLY_VENDOR:
             # Legacy pending body requests have no saved TASK intent (Cursor only).
             want = ""
+            self.base_evidence = None
             self.push_feedback = self.capture_push_feedback(pr)
         else:
             branch = self.pr_head_branch(pr)
@@ -1558,7 +1581,7 @@ class Runner:
             self.push_feedback = self.capture_push_feedback(pr)
             feedback_file = Path(self.ctx, f"pr-{pr}-{fixer}-fix-{time.strftime('%Y%m%d-%H%M%S')}.md")
             feedback_file.write_text(f"{feedback}\n\n<pr-description>\n{pr_helpers.body(pr) or ''}\n</pr-description>\n")
-            self.fetch_main(wt)
+            base_facts = self.note_dispatch(pr, wt)
             shots = Path(self.ctx, f"pr-{pr}-shots")
             session.run_process(["rm", "-rf", str(shots)])
             shots.mkdir(parents=True)
@@ -1568,7 +1591,7 @@ class Runner:
             self.clear_reply_request(pr, fixer, keep_base=True)
             Path(self.ctx, f"pr-{pr}-fix-checks.json").unlink(missing_ok=True)
             out = self.agent(fixer, "fix", self.render(
-                adapter.FIX_TEMPLATE, PR=str(pr), ISSUE=self.env.runtime.issue or "unknown", GH_REPO=self.repo,
+                adapter.FIX_TEMPLATE, BASE_FACTS=base_facts, PR=str(pr), ISSUE=self.env.runtime.issue or "unknown", GH_REPO=self.repo,
                 WORKTREE=str(wt), BRANCH=branch, SOURCE=source, FEEDBACK_FILE=str(feedback_file),
                 FIX_SCOPE=fix_scope(fixer, owner_triggered),
                 SHOTS_DIR=str(shots), PR_BODY_FILE=str(request)), f"pr-{pr}-{fixer}-fix", wt,
@@ -1620,11 +1643,11 @@ class Runner:
                     design_file.write_text(json.dumps({"ids": list(self.design_ids), "reply": reply}))
                 # Publish the fixed attempt after saving its checks, before any GitHub edit.
                 temp = task_file.with_suffix(".tmp")
-                temp.write_text(f"{want}\n{self.push_feedback or ''}\n")
+                temp.write_text(f"{want}\n{self.push_feedback or ''}\n{json.dumps(self.base_evidence)}\n")
                 temp.replace(task_file)
         has_request = request.exists() or request.is_symlink()
         resume = {"head": head, "agent_head": agent_head, "description_changed": False,
-                  "model": model, "cursor_base": ""}
+                  "model": model, "cursor_base": "", "base_note": self.base_evidence}
         body_changed, description_reason, task_changed, discarded = False, "", False, False
         if has_request:
             rc, body_changed, description_reason, task_changed, discarded = self.write_description(
@@ -1668,6 +1691,7 @@ class Runner:
         fixer = binding["fixer"]
         saved = binding["resume"]
         self.last_fixer = fixer
+        self.base_evidence = saved.get("base_note")
         self.push_feedback = binding["feedback"] or None
         request = Path(self.ctx, f"pr-{pr}-body.md")
         rc, body_changed, description_reason, task_changed, discarded = self.write_description(
@@ -1729,6 +1753,7 @@ class Runner:
                 return self.handoff(pr, owner_handoff.FIX_TASK, f"Cursor PR #{pr}: task completion change failed",
                                     "The saved Cursor fix base is missing or damaged.")
             saved = {"head": head, "agent_head": self.head(wt), "description_changed": False}
+        self.base_evidence = saved.get("base_note")
         rc, task_changed, _ = self.write_task(pr, url, pending=pending, fixer=fixer)
         if rc != 0:
             return rc
@@ -1965,6 +1990,7 @@ def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered
     record, fixer = pending
     budget = record["remaining_budget"]
     head = budget.get("head") or head
+    runner.base_evidence = budget.get("base_note")   # a new dispatch below replaces it
     if record["reason"] == "fix_verify_failed":
         runner.last_fixer = task.get("fixer", fixer)
         rc, failure, rounds = runner.verify_retry(wt, budget.get("base_sha") or "origin/main", fixer, "pr", pr,

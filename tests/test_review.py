@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from baton import agents, checkpoint, handoff, merge, pick, quota, review, session, tick, vendors
+from baton import agents, base_note, checkpoint, handoff, merge, pick, quota, review, session, tick, vendors
 from baton import config
 from baton.config import load
 from baton.dispatch import dispatch as dispatch_run
@@ -128,6 +128,60 @@ def loop(gh, worktree, tmp_path, monkeypatch):
         return review.Review({**env, **env_overrides}, hooks, PR, str(worktree.wt), issue, fixed_by).loop(note, fixer, reviewer)
     state.run = run
     return state
+
+
+# --- the base note: the reviewer is told what the writer had (#412) -------------------------
+
+def review_prompt(loop, env=None):
+    env = env or loop.env
+    hooks = review.telemetry.from_env(loop.env, issue="297", pr=PR)
+    loop.reviews[:] = ["pass"]
+    assert review.Review(env, hooks, PR, str(loop.wt), "297").run_review(1, "", "claude") == "REVIEW: pass"
+    return loop.agents[-1]["prompt"]
+
+
+def write_base_record(loop, head, base):
+    assert not base_note.write_record(
+        Path(loop.env["STATE"]), "cursor/issue-297", head, {"sha": base, "fetch": "fetched"}, "dev")
+
+
+@pytest.mark.parametrize("legacy_record", [False, True], ids=["digest", "percent-encoded"])
+def test_the_reviewer_is_told_the_writers_base_and_the_current_main(loop, tmp_path, legacy_record):
+    base = sh(loop.wt, "git", "rev-parse", "origin/main")
+    head = sh(loop.wt, "git", "rev-parse", "HEAD")
+    if legacy_record:
+        Path(loop.env["STATE"], "writer-base-cursor%2Fissue-297.json").write_text(
+            json.dumps({"head": head, "base": base, "fetch": "fetched", "role": "dev"}))
+    else:
+        write_base_record(loop, head, base)
+    other = tmp_path / "other-clone"
+    sh(tmp_path, "git", "clone", "-q", sh(loop.wt, "git", "remote", "get-url", "origin"), str(other))
+    sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "m")
+    sh(other, "git", "push", "-q", "origin", "HEAD:main")
+    sh(loop.wt, "git", "fetch", "-q", "origin", "main")
+    main = sh(other, "git", "rev-parse", "HEAD")
+    prompt = review_prompt(loop)
+    assert "do not run `git fetch`" in prompt
+    assert "does not ask for a fetch, a fetch attempt, a fetch error, or CI on a newer `main`" in prompt
+    assert f"Base facts: the writer's base is `{base}`. `origin/main` is `{main}` now." in prompt
+
+
+@pytest.mark.parametrize("record", [None, "other head"])
+def test_without_a_record_for_this_head_the_writers_base_is_unknown(loop, record):
+    if record:
+        write_base_record(loop, "0" * 40, "1" * 40)
+    prompt = review_prompt(loop)
+    assert "Base facts: the writer's base is unknown." in prompt and "1" * 40 not in prompt
+
+
+def test_an_overridden_review_template_still_gets_the_base_note(loop, tmp_path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / "review-prompt.md").write_text("Our own review prompt.\n")
+    env = session.resolve(loop.env)
+    prompt = review_prompt(loop, replace(env, repo=replace(env.repo, prompt_dir=custom)))
+    assert prompt.startswith("Our own review prompt.")
+    assert "do not run `git fetch`" in prompt and "Base facts: the writer's base is unknown." in prompt
 
 
 # --- scratch files per repository (#306) ----------------------------------------------------
