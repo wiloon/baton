@@ -440,7 +440,7 @@
       "title": "Version",
       "description": "The baton release checked out on the host (git describe of the runner checkout).",
       "gridPos": {
-        "x": 12,
+        "x": 20,
         "y": 1,
         "w": 4,
         "h": 3
@@ -504,7 +504,7 @@
       "title": "Tokens · last hour",
       "description": "Non-cached input + cache write + output tokens from run summaries, for the selected Agent and Role. Cache reads are left out: they dominate the volume and weigh little on quota. Codex output already includes reasoning. A run counts when it ends. The sparkline is the rolling one-hour total.",
       "gridPos": {
-        "x": 16,
+        "x": 12,
         "y": 1,
         "w": 8,
         "h": 3

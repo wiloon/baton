@@ -13,6 +13,9 @@ Maintainers triage reports. Only the configured repository `owner` can authorize
 queue by applying `ready-for-agent`; baton checks the label event's actor. Another maintainer's
 label does not authorize a run. The owner must remove and reapply such a label. If the event
 history cannot be read, the issue waits. The handoff labels still apply.
+An issue that rests on a new ADR decision gets its ADR **merged** before `ready-for-agent`; one
+design keeps one ADR. The spec loop revises the issue body and never adds an ADR or changes a
+decision: it hands such a point to the owner under `### Decisions for the owner`.
 Opening an issue does not authorize a run. Agents use the issue body and trusted account feedback;
 maintainers relay any needed clarifications from contributors. Vulnerabilities follow
 [SECURITY.md](SECURITY.md).

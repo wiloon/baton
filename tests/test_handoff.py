@@ -29,6 +29,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("GH_REPO", "owner/app")
     monkeypatch.setenv("OWNER", "owner")
+    monkeypatch.setattr(handoff, "_post_reason", lambda *a, **k: None)   # no real gh; test_handoff_comment.py
     return session.resolve({"STATE": str(tmp_path / "state"), "LOGS": str(tmp_path / "logs"),
                             "CTX": str(tmp_path / "ctx"), "GH_REPO": "owner/app", "OWNER": "owner"})
 

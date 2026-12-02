@@ -24,7 +24,7 @@ import sys
 import time
 from typing import NamedTuple
 
-from . import advisor, agents, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, scratch, tiers, vendors
+from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, scratch, tiers, vendors
 from .common import Deferred, Exhausted, PROFILE_MARKER, changed, git, restore, strip_markers
 from . import recovery as task_recovery
 
@@ -976,7 +976,9 @@ class Review:
         review_file = None if adapter.REVIEW_DELIVERY == "reply" else scratch.path(self.env.dirs, "review", pr, round)
         # First, so the path is filled in before any untrusted value could carry the placeholder.
         path_field = {} if review_file is None else {"REVIEW_FILE": str(review_file)}
-        fields = {**path_field, "PR": str(pr),"ISSUE": self.issue or "unknown", "GH_REPO": self.repo, "WORKTREE": str(wt),
+        record = base_note.read_record(self.env.dirs.state, data["headRefName"])
+        facts = base_note.review_facts(record, head, base_note.current(wt))
+        fields = {"BASE_FACTS": facts, **path_field, "PR": str(pr),"ISSUE": self.issue or "unknown", "GH_REPO": self.repo, "WORKTREE": str(wt),
                   "ROUND": str(round), "MAX_ROUNDS": str(self.max_rounds), "ROUND_NOTE": note,
                   "CONTEXT_FILE": str(context), "NIT_RULE": nit_rule(self.repo, self.issue)}
         runtime = self.env.with_runtime(review_followup=followup, review_model=expected if same_vendor else "")

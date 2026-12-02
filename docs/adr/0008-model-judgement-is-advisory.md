@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0014 and ADR 0015)
+status: accepted (amended by ADR 0014, ADR 0015 and ADR 0016)
 ---
 
 # Model judgement is advisory; the runner keeps authority
@@ -55,7 +55,9 @@ unchanged head can't confirm that an update did not land. After an inconclusive 
 runner never resends that update. It waits for a head that passes the same verification and
 otherwise hands off. One deadline, saved before the update is sent, bounds the request, that wait
 and every call in it. A restart doesn't extend the deadline, and an answer that arrives after it
-validates nothing. Other merge recovery keeps its decision point.
+validates nothing. Other merge recovery keeps its decision point, except a merge-stage network
+error: under ADR 0016 it abandons the attempt, with no replay budget and no handoff, and a later
+tick restarts the merge step from the top (#453).
 
 A **conflict fix** is also a rule, and a rule recovery that runs an agent (the other is recovering
 an interrupted run, ADR 0015). When the merge step
