@@ -3130,12 +3130,12 @@ def _break_reads(monkeypatch, broken, how):
     from baton import pr as pr_helpers
     real = pr_helpers.gh
 
-    def gh(*args):
+    def gh(*args, **kwargs):
         if broken and args[:2] == ("pr", "view") and any("headRefOid,state" in str(arg) for arg in args):
             if how == "raise":
                 raise RuntimeError(f"token {os.environ['DEEPSEEK_API_KEY']}")
             return subprocess.CompletedProcess(args, 1 if how == "exit" else 0, "" if how == "exit" else "{oops", "")
-        return real(*args)
+        return real(*args, **kwargs)
     monkeypatch.setattr(pr_helpers, "gh", gh)
 
 

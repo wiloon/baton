@@ -1571,8 +1571,14 @@ class Spec:
                 self.save_last_marker(marker_vendor, marker_model)
                 note = (f"<!-- baton-note by={reviewer} -->\n"
                         f"## Spec review ({reviewer}), round {round}: reject\n\n{reply[:REPLY_CAP]}")
+
+                def explain_reject():
+                    posted = self.gh("issue", "comment", n, "--body", note)
+                    if posted.returncode != 0:
+                        notify.log(f"#{n}: could not post the reject note{pr_helpers.why(posted)}")
+
                 self.handoff(f"{reviewer} rejects the issue.", "spec_rejected",
-                             before_labels=lambda: self.gh("issue", "comment", n, "--body", note))
+                             before_labels=explain_reject)
                 return "stop"
             retry = self.recover_worker(
                 f"{reviewer}'s spec review failed: {outcome}", "spec_review_run_failed", reviewer, outcome,

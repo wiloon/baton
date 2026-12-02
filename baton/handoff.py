@@ -837,20 +837,34 @@ def _sanitize(env, text):
     return text
 
 
-def _last_comment(env, number):
-    """(read, comment): the newest comment on issue or PR NUMBER across every page, or None for no comments."""
+def _comment_history(env, number):
+    """Read the paginated issue or PR comment history and validate its newest comment."""
     result = pr_helpers.gh("api", f"repos/{env.repo.gh_repo}/issues/{number}/comments", "--paginate", "--slurp")
-    if result.returncode == 0:
-        try:
-            comments = [comment for page in json.loads(result.stdout) for comment in page]
-            if not comments:
-                return True, None
-            last = comments[-1]
-            return True, ((last.get("user") or {}).get("login"), last.get("body") or "")
-        except (ValueError, TypeError, AttributeError):
-            pass
-    notify.log(f"#{number}: could not read the comments, so no hand-off comment was posted{pr_helpers.why(result)}")
-    return False, None
+    if result.returncode != 0:
+        return None, result
+    try:
+        pages = json.loads(result.stdout)
+    except ValueError:
+        return None, result
+    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+        return None, result
+    comments = [comment for page in pages for comment in page]
+    if any(not isinstance(comment, dict) for comment in comments):
+        return None, result
+    if comments and _comment_author_body(comments[-1]) is None:
+        return None, result
+    return comments, result
+
+
+def _comment_author_body(comment):
+    """(login, body) when COMMENT carries both as strings; otherwise None."""
+    user = comment.get("user")
+    if not isinstance(user, dict):
+        return None
+    login, body = user.get("login"), comment.get("body")
+    if isinstance(login, str) and login and isinstance(body, str):
+        return login, body
+    return None
 
 
 def _post_reason(env, reason, entry, *, kind, number, why, decision):
@@ -860,13 +874,39 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision):
         parts.append(_sanitize(env, advisor.handoff_note(decision)))
     parts.append(f"Next: {REASON_ACTION.get(reason, OWNER_ACTION[kind])}")
     body = "\n\n".join([f"<!-- baton-handoff reason={reason} -->\n{parts[0]}", *filter(None, parts[1:])])
-    read, last = _last_comment(env, number)
-    if not read:
+    history, result = _comment_history(env, number)
+    if history is None:
+        notify.log(f"#{number}: could not read the comments, so no hand-off comment was posted{pr_helpers.why(result)}")
         return
-    # A replay: this very comment is still the newest one, and the runner wrote it.
-    if last and last[0] == env.repo.owner and last[1].replace("\r\n", "\n").rstrip() == body.rstrip():
+    expected = (env.repo.owner, body)
+    if history and _comment_author_body(history[-1]) == expected:
         return
-    result = pr_helpers.gh(kind, "comment", str(number), "-R", env.repo.gh_repo, "--body", body)
+
+    def reconcile():
+        comments, read = _comment_history(env, number)
+        if comments is None:
+            notify.log(f"#{number}: could not read the comments after a hand-off post failed{pr_helpers.why(read)}")
+            return "failed"
+        previous_ids = [comment.get("id") for comment in history]
+        if any(type(comment_id) is not int for comment_id in previous_ids):
+            return "failed"
+        previous_ids = set(previous_ids)
+        # A copy that was already present cannot confirm this attempt.
+        for comment in comments:
+            comment_id = comment.get("id")
+            if type(comment_id) is not int:
+                return "failed"
+            if comment_id in previous_ids:
+                continue
+            fields = _comment_author_body(comment)
+            if fields is None:
+                return "failed"
+            if fields == expected:
+                return "landed"
+        return "absent"
+
+    result = pr_helpers.gh(kind, "comment", str(number), "-R", env.repo.gh_repo, "--body", body,
+                           reconcile=reconcile)
     if result.returncode != 0:
         notify.log(f"#{number}: could not post the hand-off comment{pr_helpers.why(result)}")
 
@@ -911,31 +951,20 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
     return Result(HANDOFF, decision, True)
 
 
-def _category1(env, reason, entry, *, kind, number, title, text, hooks, remove, item, episode,
-               after_labels, transient, continuation, resume, open_finish=False, before_labels=None):
-    """Rule-decided recovery: schedule, consume a due attempt, or hand off (#151).
-
-    OPEN_FINISH: return None instead of handing off, so the caller applies the reason's usual handling."""
+def _category1(env, reason, *, item, episode, transient, continuation, resume):
+    """Schedule or consume a due attempt, or return None for the reason's usual handling (#151)."""
     now = int(clock())
-    item = str(item or number)
     path = retry_path(env, episode, reason, item)
-
-    def finish():
-        if open_finish:
-            return None
-        return _finish(env, reason, entry, kind=kind, number=number, title=title, text=text, hooks=hooks,
-                       remove=remove, item=item, episode=episode,
-                       after_labels=after_labels, before_labels=before_labels)
 
     try:
         pending = load_retry(env, episode, reason, item)
     except RetryUnreadable as exc:
         notify.log(f"handoff-retry {reason} unreadable episode={episode}: {exc}")
-        return finish()
+        return None
 
     if resume:
         if pending is None or pending["attempts"] >= MAX_ATTEMPTS:
-            return finish()
+            return None
         if now < pending["due"]:
             return Result(DEFER, handed_off=False, continuation=pending.get("continuation"))
         attempts = pending["attempts"] + 1
@@ -949,14 +978,14 @@ def _category1(env, reason, entry, *, kind, number, title, text, hooks, remove, 
     # A saved entry that was never resumed (its caller forgot) must not loop forever: hand off.
     if not transient or (pending is not None and pending["attempts"] == 0) or (
             pending is not None and pending["attempts"] >= MAX_ATTEMPTS):
-        return finish()
+        return None
 
     if pending is not None:
         return Result(DEFER, handed_off=False, continuation=pending["continuation"])
 
     binding = continuation if continuation is not None else {}
     if prepare_retry(env, episode, reason, item, binding) is None:
-        return finish()
+        return None
     return Result(DEFER, handed_off=False, continuation=binding)
 
 
@@ -990,11 +1019,8 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
 
     if reason in RETRY_REASONS:
         # The ADR merge replays a transport failure, then hands off with its usual observation (#151).
-        scheduled = _category1(env, reason, entry, kind=kind, number=number, title=title, text=text,
-                               hooks=hooks, remove=remove, item=item, episode=episode,
-                               after_labels=after_labels, transient=transient,
-                               continuation=continuation, resume=resume,
-                               open_finish=reason == SPEC_ADR_MERGE, before_labels=before_labels)
+        scheduled = _category1(env, reason, item=str(item or number), episode=episode,
+                               transient=transient, continuation=continuation, resume=resume)
         if scheduled is not None:
             return scheduled
 

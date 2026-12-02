@@ -1097,6 +1097,15 @@ def test_a_reject_is_a_note_and_a_handoff(loop, spec_handoffs):
     assert not loop.gh.posted("<!-- baton-handoff")   # the note explains it already
 
 
+def test_a_failed_reject_note_still_labels_and_notifies(loop, spec_handoffs):
+    loop.gh.fails.add("issue comment")
+    loop.script = [{"rc": 0, "status": "success", "outcome": "SPEC: reject", "reply": "no\nSPEC: reject", "model": "", "defer": ""}]
+    assert loop.run() is False
+    spec_handoffs("spec_rejected")
+    assert not loop.gh.posted("<!-- baton-note") and not loop.gh.posted("<!-- baton-handoff")
+    assert f"#{N}: could not post the reject note" in loop.log()
+
+
 def test_a_live_spec_reject_makes_no_provider_call_and_one_handoff(loop, spec_handoffs, monkeypatch):
     from baton import advisor
     from baton.config import Advisor

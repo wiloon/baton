@@ -1,5 +1,6 @@
 """Every terminal hand-off posts its reason on the issue or PR it labels (#391)."""
 from pathlib import Path
+from subprocess import CompletedProcess
 
 import pytest
 
@@ -103,7 +104,7 @@ def test_a_replayed_handoff_does_not_repeat_its_comment(gh, notes):
     assert len(gh.pr["comments"]) == 101 and len(notes) == 2
 
 
-@pytest.mark.parametrize("change", ["why", "author", "reason"])
+@pytest.mark.parametrize("change", ["why", "author", "reason", "whitespace"])
 def test_a_comment_that_is_not_this_handoff_does_not_suppress_it(gh, notes, change):
     perform()
     [first] = posted(gh)
@@ -111,8 +112,67 @@ def test_a_comment_that_is_not_this_handoff_does_not_suppress_it(gh, notes, chan
         gh.set(comments=[row(first, "someone")])
     elif change == "reason":
         gh.set(comments=[row(first.replace("reason=auto_merge_off", "reason=manual_checks"))])
+    elif change == "whitespace":
+        gh.set(comments=[row(first + " ")])
     perform(text="another why" if change == "why" else "auto-merge is off")
     assert len(posted(gh)) == 2
+
+
+@pytest.mark.parametrize("payload", [
+    "{}", "[{}]", "[[{}]]", '[[{"body": 42, "user": {"login": "owner"}}]]',
+    '[[{"body": "comment", "user": {}}]]',
+])
+def test_malformed_history_posts_nothing_and_still_hands_off(gh, notes, monkeypatch, payload):
+    real = handoff.pr_helpers.call
+
+    def malformed(*args, input=None, limit=None, kill=False):
+        if args[:1] == ("api",) and str(args[1]).endswith("/comments"):
+            return CompletedProcess(["gh", *args], 0, payload, "")
+        return real(*args, input=input, limit=limit, kill=kill)
+
+    monkeypatch.setattr(handoff.pr_helpers, "call", malformed)
+    assert perform().handed_off
+    assert writes(gh) == ["pr label"] and len(notes) == 1
+    assert "#7: could not read the comments, so no hand-off comment was posted" in log()
+
+
+def test_a_lost_comment_response_on_a_full_page_is_not_posted_twice(gh, notes, monkeypatch):
+    monkeypatch.setattr(handoff.pr_helpers, "sleep", lambda *_: None)
+    gh.set(comments=[row(f"earlier {i}") for i in range(100)])
+    real = handoff.pr_helpers.call
+
+    def write_then_lose(*args, input=None, limit=None, kill=False):
+        result = real(*args, input=input, limit=limit, kill=kill)
+        if args[:2] == ("pr", "comment"):
+            return CompletedProcess(["gh", *args], 1, "", "connection reset by peer")
+        return result
+
+    monkeypatch.setattr(handoff.pr_helpers, "call", write_then_lose)
+    assert perform().handed_off
+    assert writes(gh) == ["history", "pr comment", "history", "pr label"]
+    assert len(gh.pr["comments"]) == 101 and len(notes) == 1
+
+
+@pytest.mark.parametrize("existing_login", ["owner", "someone"])
+def test_an_older_copy_does_not_confirm_a_failed_comment_post(gh, notes, monkeypatch, existing_login):
+    perform()
+    [body] = posted(gh)
+    gh.set(comments=[row(body, existing_login), row("A newer comment")])
+    monkeypatch.setattr(handoff.pr_helpers, "sleep", lambda *_: None)
+    real = handoff.pr_helpers.call
+    failed = False
+
+    def lose_first_attempt(*args, input=None, limit=None, kill=False):
+        nonlocal failed
+        if args[:2] == ("pr", "comment") and not failed:
+            failed = True
+            gh.set(comments=gh.pr["comments"] + [row(body, "someone")])
+            return CompletedProcess(["gh", *args], 1, "", "connection reset by peer")
+        return real(*args, input=input, limit=limit, kill=kill)
+
+    monkeypatch.setattr(handoff.pr_helpers, "call", lose_first_attempt)
+    assert perform().handed_off
+    assert len(gh.pr["comments"]) == 4 and gh.pr["comments"][-1]["author"]["login"] == "owner"
 
 
 def test_host_paths_and_long_text_are_sanitized_under_an_unchanged_marker(gh, notes):
@@ -172,3 +232,12 @@ def test_exhaustion_runs_the_callers_comment_instead_of_its_own(gh, notes, monke
 def test_a_fallback_result_posts_nothing(gh, notes):
     result = perform("review_limit", fallback=True)
     assert not result.handed_off and gh.calls() == [] and notes == []
+
+
+def test_exhaustion_with_fallback_posts_nothing(gh, notes, monkeypatch):
+    results, final = exhaust(monkeypatch, fallback=True)
+    assert [r.action for r in results] == [handoff.DEFER, handoff.DEFER, handoff.RETRY,
+                                           handoff.DEFER, handoff.RETRY]
+    result = final()
+    assert result.action == handoff.HANDOFF and not result.handed_off
+    assert writes(gh) == [] and notes == [] and gh.calls() == []
