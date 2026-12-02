@@ -5,7 +5,8 @@ A pick only reads the quota module's status-tagged readings (ADR 0015); it never
 Preference (#229): ``PREFER_<ROLE>_<AREA>``, else ``PREFER_<ROLE>``, lists vendors
 in the owner's order. It only breaks ties among vendors that may run: caps,
 cooldowns and exclusions still decide first, then fewest lines (contrib picks)
-or quota headroom within quota.TIE (pool picks).
+or required burn rate within quota.TIE (pool picks, and rate picks over pool and
+extra vendors alike: the review-round fixer).
 """
 
 from . import session
@@ -364,6 +365,29 @@ def review_model(pr_state, pr, vendor, tier="standard", followup=False, fixed_by
     return base, same_vendor_review_mode(pr_state, pr, vendor, base)
 
 
+def reviewer_fix_model(vendor, reviewed, tier="standard", followup=False, config=None):
+    """The model VENDOR fixes its own review's findings on (#428): its fix route's when that is
+    distinct from REVIEWED, else its first configured model that is, other fix routes first. ""
+    keeps the fix route, also when none is provably distinct, so the pipeline never stalls."""
+    config = config or session.resolve().config
+
+    def known(name):
+        return name.lower() not in ("", "unknown", "auto")
+
+    if not known(reviewed):
+        return ""
+    configured = [config.models.route("fix", vendor, followup=followup, tier=tier).model]
+    configured += [route.model for name, provider, route in config.models.routes
+                   if provider == vendor and (name == "fix" or name.startswith("fix_"))]
+    for role in ("dev", "review"):
+        try:
+            configured.append(config.models.route(role, vendor, tier=tier).model)
+        except StopIteration:
+            pass   # the vendor has no such route
+    configured += config.vendor(vendor).fallback_models
+    return next((model for model in configured if known(model) and models_distinct(vendor, model, reviewed)), "")
+
+
 def review_allowed(state, pr, vendor, model="", fixed_by=""):
     if vendor not in review_excluded(state, pr, fixed_by):
         return True
@@ -414,13 +438,14 @@ def _tie_choice(state, pool, tied, prefer, now):
     return chosen or quota.preference_order(tied, prefer)[0]
 
 
-def selection_details(state, pool, candidates, chosen, role, *, area="", now=None):
+def selection_details(state, pool, candidates, chosen, role, *, area="", now=None,
+                      extra_policy="preference-then-pool-then-extra-pace"):
     """Explain the existing policy using bounded quota metadata and each vendor's quota status."""
     now = int(time.time()) if now is None else now
     prefer, label = preference(role, area)
     config = session.resolve().config.quota
     parts = [f"chosen={chosen} role={role} preference={label or role}:{','.join(prefer) or 'none'}",
-             "extra_policy=preference-then-pool-then-extra-pace"]
+             f"extra_policy={extra_policy}"]
     statuses = []
     for vendor in dict.fromkeys(candidates):
         read = quota.reading(state, vendor, now, int(config.quota_stale_minutes))
@@ -440,8 +465,10 @@ def selection_details(state, pool, candidates, chosen, role, *, area="", now=Non
 
 def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool",
          now=None, review=False, fixed_by="", area="", other_model="", pr_state=None,
-         spec_followup=False, pinned=False, tier="standard", avoid_author=""):
+         spec_followup=False, pinned=False, tier="standard", avoid_author="", round_reviewer=""):
     """TIER: the step's route tier, which sets the model same-vendor eligibility is judged on.
+    ROUND_REVIEWER: in a rate pick, the vendor whose findings are to be fixed; it runs only when no
+    other can, after the same wait for short blocks as a same-vendor review (ADR 0002).
     STATE: the machine's cooldowns and quota; PR_STATE (default STATE): the repository's PR
     records (authors, contributions)."""
     now = int(time.time()) if now is None else now
@@ -493,6 +520,9 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
             # ADR 0002 (#274): the issue's author vendor is a preference, never a hard exclusion.
             excluded.add(avoid_author)
             fallbacks[avoid_author] = "author-vendor"
+    if by == "rate" and round_reviewer in candidates and round_reviewer not in excluded:
+        excluded.add(round_reviewer)
+        fallbacks[round_reviewer] = "round-reviewer"
     ordered = ([current, *candidates] if by == "pool" else candidates)
     ready, blocked = [], {}
     horizons = {}   # blocked vendor -> vendor_policy.SHORT or LONG
@@ -541,7 +571,7 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
             result["review_model"] = fallback_models[chosen]
         return result, 0
 
-    # Contribution picks check each pool vendor's quota independently.
+    # Contribution and rate picks check each vendor's quota independently.
     eligible = []
     for vendor in ready:
         if vendor in (*pool, *extra):
@@ -560,7 +590,18 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
         details = "".join(f"; {v}: {why}" for v, why in blocked.items())
         return {"vendor": "", "reason": f"no vendor can run now{details}",
                 "blocked": blocked, "lends_slot": bool(slot_blockers)}, 75
+    skipped = "".join(f"; {v}: {why}" for v, why in blocked.items())
     eligible = [vendor for vendor in eligible if vendor not in fallbacks] or eligible
+    if by == "rate":
+        # Pool and extra vendors alike (#428); CURRENT stays while it can run, so only a
+        # caller that must keep one vendor passes it.
+        chosen, summary = _quota_pick(state, eligible, now, current, prefer)
+        if not chosen:
+            return {"vendor": "", "reason": f"quota limits: {summary}{skipped}",
+                    "blocked": blocked, "lends_slot": True}, 75
+        if chosen == current or len(eligible) < 2:
+            preferred = ""
+        return {"vendor": chosen, "reason": f"{preferred}{summary}{skipped}", "blocked": blocked}, 0
     counts = {v: contrib_of(pr_state, pr, v) for v in eligible}
     minimum = min(counts.values())
     tied = [v for v in eligible if counts[v] == minimum]
@@ -572,7 +613,6 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
     else:
         chosen = _tie_choice(state, pool, tied, prefer, now)
     lines = "".join(f" {v}={counts[v]}" for v in eligible)
-    skipped = "".join(f"; {v}: {why}" for v, why in blocked.items())
     model = {"review_model": fallback_models[chosen]} if chosen in fallback_models else {}
     return {"vendor": chosen, "reason": f"{preferred}lines:{lines}{skipped}",
             "review_mode": fallbacks.get(chosen, "cross-vendor"), **model,
