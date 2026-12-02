@@ -1473,6 +1473,31 @@ def test_a_repair_run_gets_the_failure_in_its_prompt_and_writes_its_reply_in_scr
     assert f"to {output} with the Write tool" in prompt
 
 
+@pytest.mark.parametrize("vendor, shared", [("claude", True), ("codex", False)])
+def test_the_repair_prompt_carries_the_shell_denial_rules_for_claude_only(run, vendor, shared):
+    """#463: one copy of the shared instructions for Claude; the other vendors keep the plain rule."""
+    run.verify_script("lint broke", "pass")
+    run.agent({"commit": True})
+    assert run.verify(vendor)["rc"] == 0
+    prompt = run.prompts[-1]
+    assert prompt.count("A command refused for its form") == (1 if shared else 0)
+    assert ("Don't infer the runner from habit" in prompt) is shared
+    assert "{{>" not in prompt and "{{SHELL" not in prompt
+    assert "with the Read tool, not the shell" in prompt
+    assert ("baton guard:" in prompt) is shared
+    assert shared or "one command per call" in prompt
+
+
+def test_the_pr_fix_prompt_has_the_shared_shell_rules_and_keeps_the_forbidden_list(run):
+    run.agent({"file": "## Must fix\nnone\n\nRESULT: fixed\n"})
+    assert run.fix()["rc"] == 0
+    prompt = run.prompts[-1]
+    assert prompt.count("A command refused for its form") == 1 and "Don't infer the runner from habit" in prompt
+    assert "A denied call is final" not in prompt
+    assert "git tags, pushing to main, force pushes, `gh pr merge`, `gh api`, kubectl, ssh, deploy tasks" in prompt
+    assert "{{>" not in prompt
+
+
 def test_a_long_failure_reaches_the_prompt_as_its_tail():
     text = "head\n" + "x" * fix.FAILURE_PROMPT_CAP + "\nthe error"
     excerpt = fix.failure_excerpt(text)

@@ -2487,7 +2487,7 @@ def test_alternate_reviser_renders_its_prompt_and_clears_failed_artifacts(advise
     assert {first["vendor"], second["vendor"]} == {"claude", "codex"}
     assert first["prompt"].splitlines()[0] != second["prompt"].splitlines()[0]
     # The shared template: each dispatch carries its own vendor's file-writing and shell lines (#426).
-    own = {"claude": (".body` with the Write tool (only when it changes)", "A denied command blocks only that command"),
+    own = {"claude": (".body` with the Write tool (only when it changes)", "A command refused for its form"),
            "codex": (".body` (only when it changes)", "5. Shell commands: keep them simple, one command per call.\n")}
     for run, other in ((first, second), (second, first)):
         for line in own[run["vendor"]]:

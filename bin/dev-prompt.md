@@ -19,7 +19,7 @@ This directory ({{WORKTREE}}) is a git worktree on branch `{{BRANCH}}`. Edit fil
    {{> no-github}}
    {{> milestone-commits}}
    Commit locally on this branch (conventional messages, scoped the way AGENTS.md describes). Leave no untracked files: commit them or delete scratch files, or the run fails. Never touch `main`, never run deploy tasks, kubectl or ssh. The runner pushes and opens the PR.
-   Shell commands: keep them simple, one command per call, with no `;`, `&&` or variable assignments. A command refused for its form is not a block: retry it as a simpler command, or use the Read and Grep tools.
+   {{SHELL_GUIDANCE}}
    Limits: before you write that something can't be done in this run (no network, no browser, no credential, a missing tool), try it once and quote the command and its exact error in the PR description. Without a quoted attempt, don't make the claim. The limits these rules set (no GitHub access, no deploy tasks, kubectl or ssh) are known; don't try them.
 7. Write the PR description to `{{PR_BODY_FILE}}` (outside the worktree; don't commit it). Plain text: the title on the very first line, no code fence around it:
 
