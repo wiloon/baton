@@ -1,0 +1,21 @@
+---
+status: accepted
+---
+
+# Decisions are recorded before the spec loop, which revises the issue
+
+ADRs hold only the decision; the implementation spec lives in the issue body, which stays
+editable. The spec loop still let its reviser rewrite `proposed` ADRs and draft new ones on the ADR
+branch, so decisions grew inside unattended rounds. On 2026-11-30 three sibling issues of one
+design added to the same `proposed` ADR in parallel, and their ADR PRs conflicted at the same lines
+and waited for the owner. #433 proposed teaching the runner to merge such conflicts itself; we
+remove the cause instead.
+
+A decision is recorded when the owner writes the issue: its ADR merges before the issue gets
+`ready-for-agent`, and one design keeps one ADR rather than one per issue. In the spec loop the
+reviser revises the issue body. It may fix an ADR's wording, facts and links, at any status, but
+does not add an ADR or change a decision. A review point that needs a decision no ADR records is
+escalated with the proposed decision in a few sentences, and the owner records the ADR.
+
+Spec-loop ADR PRs now carry only small fixes, so a conflicting one keeps ADR 0008's handoff to the
+owner instead of an automatic merge recovery.
