@@ -4,6 +4,7 @@ Evidence is {"sha": origin/main or "", "fetch": "fetched" | "failed" | "tick"}, 
 is dispatched. It travels with every continuation of that run, and is recorded per PR head branch once
 the push lands, so the reviewer is told what the writer had."""
 
+import hashlib
 import json
 from urllib.parse import quote
 
@@ -50,7 +51,9 @@ def review_facts(record, head, now):
 
 
 def _path(state, branch):
-    return state / f"writer-base-{quote(branch, safe='')}.json"
+    # A separator that percent-encoding never emits keeps old and new filenames distinct.
+    digest = hashlib.sha256(branch.encode()).hexdigest()
+    return state / f"writer-base-sha256:{digest}.json"
 
 
 def write_record(state, branch, head, base, role):
@@ -64,9 +67,20 @@ def write_record(state, branch, head, base, role):
     return ""
 
 
+def write_landed_record(state, branch, head, base, role, *, remote):
+    """Record the landed head's base, unless the push was a no-op (remote already held HEAD)."""
+    if remote == head:
+        return ""
+    return write_record(state, branch, head, base, role)
+
+
 def read_record(state, branch):
     try:
-        record = json.loads(_path(state, branch).read_text())
+        try:
+            text = _path(state, branch).read_text()
+        except FileNotFoundError:
+            text = (state / f"writer-base-{quote(branch, safe='')}.json").read_text()
+        record = json.loads(text)
     except (OSError, ValueError):
         return None
     return record if isinstance(record, dict) else None

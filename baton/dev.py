@@ -384,7 +384,9 @@ def finish_dev_push(tick, binding):
         ["git", "-C", wt, "fetch", "-q", "origin",
          f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
         capture_output=True, text=True)
-    error = base_note.write_record(tick.env.dirs.state, branch, binding["commit"], binding.get("base_note"), "dev")
+    error = base_note.write_landed_record(
+        tick.env.dirs.state, branch, binding["commit"], binding.get("base_note"), "dev",
+        remote=binding["remote"])
     if error:
         tick.log(f"#{issue}: recording the writer's base failed: {error}")
     intent = {"issue": str(issue), "branch": branch, "wt": str(wt), "base": binding["base"],

@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from baton import fix
+from baton import base_note, fix
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 PR = 420
@@ -510,6 +510,15 @@ def test_a_fixer_with_no_origin_main_is_told_so_and_still_runs(run, fixer):
     assert_writer_base(run, "", "failed")
 
 
+def test_a_long_branch_name_still_records_the_writers_base(tmp_path):
+    branch = "あ" * 30
+    sh(tmp_path, "git", "check-ref-format", "--branch", branch)
+    head, base = "a" * 40, "b" * 40
+    assert not base_note.write_record(tmp_path, branch, head, {"sha": base, "fetch": "fetched"}, "fix")
+    assert base_note.read_record(tmp_path, branch) == {
+        "head": head, "base": base, "fetch": "fetched", "role": "fix"}
+
+
 @pytest.mark.parametrize("fixer, template", [("claude", "fix-prompt.md"), ("codex", "codex-fix-prompt.md"),
                                              ("cursor", "cursor-fix-prompt.md")])
 def test_an_overridden_fix_template_still_gets_the_base_note(run, monkeypatch, fixer, template):
@@ -883,6 +892,24 @@ def test_a_codex_failure_still_pushes_the_commits_it_made(run):
 
 NEW_DESCRIPTION = "## What changed\nCorrected text.\n\n## Checks to verify\nnone\n"
 CHECKED = {"file": "## Must fix\n1. adopted\n\n## Checks to verify\n- /billing: colour\n\nRESULT: fixed\n"}
+
+
+def test_a_noop_push_keeps_the_writers_original_base(run):
+    original_head = run.remote_head()
+    run.agent({"outcome": "RESULT: failed ran out of time"})
+    main = advance_main(run)
+    assert run.fix(head=original_head)["rc"] == 1 and run.pushed()
+    assert_writer_base(run, main)
+    partial_head = run.remote_head()
+    assert partial_head != original_head
+
+    # Retry against the same review head, keeping the partial commit.
+    run.agent({"commit": False})
+    new_main = advance_main(run)
+    assert run.fix(head=original_head)["rc"] == 0
+    assert len(run.agent_calls) == 2 and run.remote_head() == partial_head
+    assert f"Base facts: fetched just now, at `{new_main}`." in run.prompts[-1]
+    assert_writer_base(run, main)
 
 
 def test_a_claude_fixer_can_submit_a_description_only_replacement(run):
@@ -2266,13 +2293,17 @@ def test_a_deferred_task_write_posts_the_discard_comment_once(run, monkeypatch, 
 def test_a_deferred_cursor_task_write_still_pushes_its_commit(run, monkeypatch):
     clock, _ = _flaky_edits(monkeypatch)
     run.fake_gh.set(body=COMPLETE, headRefName="cursor/issue-419")
+    run.verify_gate_script("")
     run.agent(cursor_plan("TASK: partial\nRESULT: fixed"))
-    assert run.fix("cursor")["rc"] == 75 and run.pushed_new
+    main = advance_main(run)
+    assert run.fix("cursor")["rc"] == 75 and run.pushed_new and not run.gate_ran()
     (run.root / "state" / f"cursor-fix-task-{PR}").unlink()
     (run.root / "state" / f"cursor-fix-base-{PR}").unlink()
+    assert move_main(run) != main
     clock["now"] = 1_060
     assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1
-    assert run.pushed() and "completion=partial" in run.body()
+    assert run.gate_ran() and run.pushed() and "completion=partial" in run.body()
+    assert_writer_base(run, main)
 
 
 @pytest.mark.parametrize("fixer", ["claude", "cursor"])

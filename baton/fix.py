@@ -284,7 +284,9 @@ class Runner:
              f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
             capture_output=True, text=True)
         self.base_evidence = binding.get("base_note")
-        error = base_note.write_record(self.env.dirs.state, branch, binding["commit"], self.base_evidence, "fix")
+        error = base_note.write_landed_record(
+            self.env.dirs.state, branch, binding["commit"], self.base_evidence, "fix",
+            remote=binding["remote"])
         if error:
             notify.log(f"PR #{pr}: recording the writer's base failed: {error}")
         if binding["next"] == "recover":

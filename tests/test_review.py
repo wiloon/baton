@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from baton import agents, checkpoint, handoff, merge, pick, review, session, tick, vendors
+from baton import agents, base_note, checkpoint, handoff, merge, pick, review, session, tick, vendors
 from baton import config
 from baton.config import load
 from baton.dispatch import dispatch as dispatch_run
@@ -135,13 +135,19 @@ def review_prompt(loop, env=None):
 
 
 def write_base_record(loop, head, base):
-    Path(loop.env["STATE"], "writer-base-cursor%2Fissue-297.json").write_text(
-        json.dumps({"head": head, "base": base, "fetch": "fetched", "role": "dev"}))
+    assert not base_note.write_record(
+        Path(loop.env["STATE"]), "cursor/issue-297", head, {"sha": base, "fetch": "fetched"}, "dev")
 
 
-def test_the_reviewer_is_told_the_writers_base_and_the_current_main(loop, tmp_path):
+@pytest.mark.parametrize("legacy_record", [False, True], ids=["digest", "percent-encoded"])
+def test_the_reviewer_is_told_the_writers_base_and_the_current_main(loop, tmp_path, legacy_record):
     base = sh(loop.wt, "git", "rev-parse", "origin/main")
-    write_base_record(loop, sh(loop.wt, "git", "rev-parse", "HEAD"), base)
+    head = sh(loop.wt, "git", "rev-parse", "HEAD")
+    if legacy_record:
+        Path(loop.env["STATE"], "writer-base-cursor%2Fissue-297.json").write_text(
+            json.dumps({"head": head, "base": base, "fetch": "fetched", "role": "dev"}))
+    else:
+        write_base_record(loop, head, base)
     other = tmp_path / "other-clone"
     sh(tmp_path, "git", "clone", "-q", sh(loop.wt, "git", "remote", "get-url", "origin"), str(other))
     sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "m")

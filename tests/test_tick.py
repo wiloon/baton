@@ -2275,6 +2275,21 @@ def test_a_transient_dev_push_defers_then_recovers_without_a_second_worker(devru
     assert_dev_base(devrun, *((main, "tick") if saved_base else ("", "unknown")))
 
 
+def test_a_dev_retry_that_pushes_nothing_keeps_the_writers_original_base(devrun):
+    main = sh(devrun.repo, "git", "rev-parse", "origin/main").strip()
+    devrun.script = [implements()]
+    assert devrun.go()[1] == 80
+    assert_dev_base(devrun, main, "tick")
+
+    move_main(devrun)
+    new_main = sh(devrun.repo, "git", "rev-parse", "origin/main").strip()
+    devrun.script = [implements(commit=False)]
+    assert devrun.go()[1] == 80
+    assert len(devrun.runs) == 2 and len(devrun.gh.ran("pr", "create")) == 2
+    assert f"Base facts: `origin/main` is `{new_main}`" in devrun.runs[-1]["prompt"]
+    assert_dev_base(devrun, main, "tick")
+
+
 def test_a_lost_dev_push_response_is_recognized_without_a_second_write(devrun, monkeypatch):
     from baton import common
 
