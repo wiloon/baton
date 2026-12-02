@@ -1956,6 +1956,11 @@ def test_dev_retry_does_not_publish_the_previous_description(advised_dev, monkey
     assert rc == 80 and not advised_dev.gh.ran("pr", "create")
     assert [attempt["vendor"] for attempt in advised_dev.runs] == ["codex", "claude"]
     assert _reasons(seen) == ["dev_result_invalid"]
+    codex, claude = (attempt["prompt"] for attempt in advised_dev.runs)
+    # #463: only the Claude run carries the shared shell-denial instructions, once.
+    assert claude.count("A command refused for its form") == 1 and "Don't infer the runner from habit" in claude
+    assert "A command refused for its form" not in codex and "Don't infer the runner" not in codex
+    assert "Shell commands: keep them simple, one command per call." in codex and "{{" not in codex
 
 
 def test_dev_retry_keeps_all_attempt_authors(advised_dev):

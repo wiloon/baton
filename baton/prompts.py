@@ -22,7 +22,10 @@ from . import agents, checks, session
 
 PARTIAL_LINE = re.compile(r"^([ \t]*)\{\{>[ \t]*([A-Za-z0-9_-]+)[ \t]*\}\}[ \t]*$", re.M)
 SPEC_REVISER_TEMPLATE = "spec-prompt.md"
-NOTES_LINE = re.compile(r"^[ \t]*\{\{REPO_NOTES\}\}[ \t]*\n?", re.M)
+SHELL_SLOT = re.compile(r"^([ \t]*)\{\{SHELL_GUIDANCE\}\}[ \t]*$", re.M)
+SPEC_SHELL_LINE = re.compile(r"^([ \t]*\d+\.[ \t]+)\{\{SPEC_SHELL_RULES\}\}[ \t]*$", re.M)
+PLAIN_SHELL = "Shell commands: keep them simple, one command per call."
+NOTES_LINE =re.compile(r"^[ \t]*\{\{REPO_NOTES\}\}[ \t]*\n?", re.M)
 READING_GUIDANCE = """\nRead narrowly: locate symbols with rg -n or git grep, then read the relevant line ranges and callers. Use rg -l when only filenames are needed. Keep exploratory output to about 100 lines per call; narrow a query that exceeds it and inspect every relevant match. Expand to a whole file or repository-wide search when needed to establish correctness. In follow-up rounds, start with the changed points and diff; reuse facts in the supplied context after checking they still hold.\n"""
 
 
@@ -45,16 +48,34 @@ def expand_partials(text, shipped, repo):
     return PARTIAL_LINE.sub(partial, text)
 
 
-def render(template, pairs, env=None, shipped_name=None):
+def shell_guidance(text, adapter):
+    """TEXT with the trusted shell guidance slots resolved for ADAPTER: `{{SHELL_GUIDANCE}}` and the
+    spec reviser's numbered `{{SPEC_SHELL_RULES}}` line. An adapter that sets SHELL_PARTIAL gets a
+    heading and a `{{> shell-denials}}` line of its own (expanded afterwards); the others get plain
+    guidance, and the reviser keeps its adapter text. This runs on the template source, before the
+    caller's values are filled in, so caller text that looks like a slot stays literal."""
+    claude = bool(getattr(adapter, "SHELL_PARTIAL", False))
+
+    def slot(match):
+        indent = match[1]
+        return f"{indent}Shell commands:\n{indent}{{{{> shell-denials}}}}" if claude else indent + PLAIN_SHELL
+    text = SHELL_SLOT.sub(slot, text)
+    if claude:
+        text = SPEC_SHELL_LINE.sub(lambda m: f"{m[1]}Shell commands:\n{' ' * len(m[1])}{{{{> shell-denials}}}}", text)
+    return text
+
+
+def render(template, pairs, env=None, shipped_name=None, adapter=None):
     """TEMPLATE's name picks the repository override and notes. Without an override the file
-    SHIPPED_NAME next to TEMPLATE is read, when given, instead of TEMPLATE itself."""
+    SHIPPED_NAME next to TEMPLATE is read, when given, instead of TEMPLATE itself. ADAPTER (a
+    registered adapter module) selects the shell guidance of the templates that have a slot."""
     repo = session.resolve(env).repo
     template = Path(template)
     source = template.with_name(shipped_name) if shipped_name else template
     shipped = (source.parent / "partials", source.resolve().parent / "partials")
     if repo.prompt_dir is not None and (repo.prompt_dir / template.name).is_file():
         source = repo.prompt_dir / template.name
-    text = expand_partials(source.read_text().rstrip("\n"), shipped, repo)
+    text = expand_partials(shell_guidance(source.read_text().rstrip("\n"), adapter), shipped, repo)
     notes = dict(repo.prompt_notes).get(name_of(template), "").strip()
     text = text.replace("{{REPO_NOTES}}", notes) if notes else NOTES_LINE.sub("", text)
     given = dict(pairs)
@@ -74,7 +95,7 @@ def render_reviser(adapter, self_dir, pairs, env=None):
     """The spec reviser prompt for ADAPTER (an adapter module): one shipped template for all of
     them, filled with the adapter's SPEC_TEXT; its SPEC_TEMPLATE names the override and notes."""
     return render(Path(self_dir) / adapter.SPEC_TEMPLATE, [*adapter.SPEC_TEXT.items(), *pairs], env,
-                  shipped_name=SPEC_REVISER_TEMPLATE)
+                  shipped_name=SPEC_REVISER_TEMPLATE, adapter=adapter)
 
 
 def main(argv=None):

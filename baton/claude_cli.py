@@ -59,7 +59,10 @@ USAGE_CACHE_IN_INPUT = False
 SPEC_STAGE = "spec-reply"
 SPEC_SAME_VENDOR = "alternating-phase"
 SPEC_TEMPLATE = "spec-prompt.md"
-SPEC_TEXT = TOOL_SPEC_TEXT
+# The shared shell-denial instructions (bin/partials/shell-denials.md) are Claude's: the shared
+# prompts resolve their shell guidance slot to that partial for an adapter that opts in (#463).
+SHELL_PARTIAL = True
+SPEC_TEXT = {key: value for key, value in TOOL_SPEC_TEXT.items() if key != "SPEC_SHELL_RULES"}
 SPEC_UNMARKED_REVIEWER = True
 PROBE_PROMPT = "Reply with the word ok."
 # Retrospective analyst: approved models, its environment and how its budget is enforced.

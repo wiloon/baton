@@ -143,6 +143,8 @@ def test_a_real_conflict_is_resolved_by_the_fixer_and_pushed_as_a_merge_commit(d
     for expected in ("b.txt", "Issue title 297", "Issue body 297", "Closes #297", "pr work", "main: b.txt",
                      "+b", "+main", "must not change behaviour", "Never rebase"):
         assert expected in prompt, expected
+    assert prompt.count("A command refused for its form") == 1 and "Don't infer the runner from habit" in prompt
+    assert "{{>" not in prompt and "{{SHELL" not in prompt
     assert dirty.verified == [(base, "claude", "pr", str(MERGE_PR))]
     pushed = remote_head(dirty.repo)
     assert parents(dirty.wt, pushed) == [dirty.head, base]

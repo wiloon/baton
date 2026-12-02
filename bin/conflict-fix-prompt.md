@@ -17,7 +17,7 @@ Conflicting files:
 6. You have no GitHub access: no `git push`, `gh`, fetch or tags. Never run deploy tasks, kubectl or ssh. The runner pushes.
 7. If you can't keep both intents without choosing one over the other, leave the merge unresolved and say why.
 
-Shell commands: one simple command per call, with no `;`, `&&`, `||`, pipes or `cd dir && …`. A command refused for its form is not a block: retry it as a simpler command, or use your file tools. Only a denial that starts with `baton guard:` is final.
+{{SHELL_GUIDANCE}}
 
 The last line of your final message is exactly one of: `RESULT: fixed` | `RESULT: failed <one-line reason>`.
 

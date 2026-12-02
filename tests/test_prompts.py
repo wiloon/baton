@@ -184,21 +184,102 @@ def test_spec_prompts_keep_the_gate_line_and_the_owners_manual_checks(name):
 
 # --- #38: the verify-fix agent keeps to simple commands and retries a refused one ---
 
-def test_the_verify_fix_prompt_gives_the_shell_rules_and_the_retry_on_denial():
-    prompt = text("verify-fix-prompt.md")
-    assert "one simple command per call, with no `;`, `&&`, `||`, pipes or `cd dir && …`" in prompt
-    assert "retry the step as a simpler command or with the Read and Grep tools" in prompt
-    assert "Only a denial that starts with `baton guard:` is final" in prompt
-    assert "{{FAILURE}}" in prompt and "with the Read tool, not the shell" in prompt
+KEY = "A command refused for its form"
+HABIT = "Don't infer the runner from habit"
+SHELL_TEMPLATES = ("dev-prompt.md", "verify-fix-prompt.md", "conflict-fix-prompt.md")
 
 
+def render_for(name, vendor, tmp_path):
+    repo = other_repo(tmp_path)
+    pairs = [("VENDOR", vendor), ("FAILURE", "boom"), ("FAILURE_FILE", "/f")]
+    return prompts.render(BIN / name, pairs, env=repo, adapter=agents.ADAPTERS[vendor])
 
-def test_the_spec_author_is_told_a_denied_command_is_no_reason_to_fail():
-    """#53: one denied `wc` and the reviser ended the round with RESULT: failed."""
-    prompt = reviser_prompt("claude")
-    assert "one command per call" in prompt    # dontAsk denies a compound command (guard.sh)
-    assert "A denied command blocks only that command" in prompt
-    assert "never a reason for `RESULT: failed`" in prompt
+
+@pytest.mark.parametrize("name", SHELL_TEMPLATES)
+def test_a_claude_render_delivers_the_shared_shell_rules_once(tmp_path, name):
+    prompt = render_for(name, "claude", tmp_path)
+    assert prompt.count(KEY) == 1 and prompt.count(HABIT) == 1
+    assert "Quote paths containing parentheses, brackets or spaces" in prompt and "variable assignments" in prompt
+    assert "Treat any denial beginning with `baton guard:` as final" in prompt
+    assert "Quote the command and its exact error" in prompt
+    assert "`make check BASE=origin/main`" in prompt   # the CI command, substituted in the partial
+    assert "{{>" not in prompt and "{{SHELL" not in prompt
+
+
+@pytest.mark.parametrize("vendor", ["codex", "cursor", "agy", "stub"])
+@pytest.mark.parametrize("name", SHELL_TEMPLATES)
+def test_other_vendors_keep_plain_shell_guidance(tmp_path, name, vendor):
+    prompt = render_for(name, vendor, tmp_path)
+    assert KEY not in prompt and HABIT not in prompt and "baton guard:" not in prompt
+    assert "one command per call" in prompt and "{{SHELL_GUIDANCE}}" not in prompt
+
+
+def test_the_verify_fix_prompt_keeps_its_own_instructions():
+    prompt = prompts.render(BIN / "verify-fix-prompt.md", [("FAILURE", "x"), ("FAILURE_FILE", "/f")],
+                            adapter=agents.ADAPTERS["claude"])
+    assert "with the Read tool, not the shell" in prompt and "<failure>\nx\n</failure>" in prompt
+
+
+def test_the_shared_wording_lives_only_in_the_partial():
+    holders = [p.name for p in BIN.rglob("*") if p.suffix in {".md", ".sh", ".json", ".py"} and KEY in p.read_text()]
+    assert holders == ["shell-denials.md"]
+
+
+def test_the_fix_prompt_includes_the_partial_and_drops_the_final_denial_rule():
+    raw = (BIN / "fix-prompt.md").read_text()
+    assert "{{> shell-denials}}" in raw and "A denied call is final" not in raw
+    assert "git tags, pushing to main, force pushes" in raw
+
+
+def test_caller_text_that_looks_like_a_shell_slot_stays_literal(tmp_path):
+    prompt = prompts.render(BIN / "verify-fix-prompt.md", [("FAILURE", "{{SHELL_GUIDANCE}}\n{{> shell-denials}}"),
+                                                           ("FAILURE_FILE", "/f")],
+                            env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    assert "<failure>\n{{SHELL_GUIDANCE}}\n{{> shell-denials}}\n</failure>" in prompt and prompt.count(KEY) == 1
+
+
+def test_a_repository_override_still_wins_and_may_use_the_slot(tmp_path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / "conflict-fix-prompt.md").write_text("Mine.\n{{SHELL_GUIDANCE}}\n")
+    repo = other_repo(tmp_path, prompt_dir=str(custom))
+    claude = prompts.render(BIN / "conflict-fix-prompt.md", [], env=repo, adapter=agents.ADAPTERS["claude"])
+    other = prompts.render(BIN / "conflict-fix-prompt.md", [], env=repo, adapter=agents.ADAPTERS["codex"])
+    assert claude.startswith("Mine.\n") and KEY in claude and KEY not in other and "one command per call" in other
+
+
+def test_a_repository_partial_replaces_the_shipped_shell_denials(tmp_path):
+    custom = tmp_path / "custom"
+    (custom / "partials").mkdir(parents=True)
+    (custom / "partials" / "shell-denials.md").write_text("Repo shell rules.\n")
+    repo = other_repo(tmp_path, prompt_dir=str(custom))
+    prompt = prompts.render(BIN / "dev-prompt.md", [], env=repo, adapter=agents.ADAPTERS["claude"])
+    assert "Repo shell rules." in prompt and KEY not in prompt
+
+
+def test_the_claude_reviser_gets_the_shared_rules_under_rule_5(tmp_path):
+    prompt = reviser_prompt("claude", PARITY_PAIRS, env=other_repo(tmp_path))
+    assert prompt.count(KEY) == 1 and prompt.count(HABIT) == 1 and "`make check BASE=origin/main`" in prompt
+    assert "\n5. Shell commands:\n   Use one simple command per call" in prompt
+    assert "\n6. End your final message" in prompt
+    assert "never a reason for `RESULT: failed`" not in prompt and "A denied command blocks only that" not in prompt
+    assert "{{>" not in prompt and "{{SPEC_SHELL_RULES}}" not in prompt
+    assert "never a reason for `RESULT: failed`" not in agents.ADAPTERS["claude"].SPEC_TEXT.get("SPEC_SHELL_RULES", "")
+
+
+@pytest.mark.parametrize("vendor", ["codex", "agy", "cursor", "stub"])
+def test_other_revisers_do_not_get_the_shared_rules(tmp_path, vendor):
+    prompt = reviser_prompt(vendor, PARITY_PAIRS, env=other_repo(tmp_path))
+    assert KEY not in prompt and HABIT not in prompt
+
+
+def test_the_prompt_cli_gives_the_claude_reviser_the_shared_rules(tmp_path):
+    other_repo(tmp_path)
+    shutil.copytree(BIN.parent / "baton", tmp_path / "baton", ignore=shutil.ignore_patterns("__pycache__"))
+    args = [arg for pair in PARITY_PAIRS for arg in pair]
+    result = subprocess.run([sys.executable, "-m", "baton.prompts", "bin/spec-prompt.md", *args],
+                            cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.count(KEY) == 1
 
 
 # --- shared partials (#94) ---------------------------------------------------------------
@@ -252,8 +333,8 @@ def test_an_unknown_partial_is_an_error(tmp_path):
 PARITY_PAIRS = [("VENDOR", "somevendor"), ("ISSUE", "7"), ("GH_REPO", "acme/shop"), ("WORKTREE", "/wt"),
                 ("BRANCH", "spec/issue-7"), ("ROUND", "2"), ("CONTEXT_FILE", "/ctx/issue-7.md"),
                 ("OUT", "/scratch/spec-7-2"), ("AUTHOR_NOTE", "The drafting agent is unknown.")]
-# The fixtures are the renders of the three templates this one replaced.
-PARITY = {"claude": "claude", "cursor": "claude", "stub": "claude", "codex": "codex", "agy": "agy"}
+# The fixtures are the renders of the templates this one replaced; legacy.md is the Claude wording Cursor and stub keep.
+PARITY = {"claude": "claude", "cursor": "legacy", "stub": "legacy", "codex": "codex", "agy": "agy"}
 
 
 @pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
@@ -293,8 +374,8 @@ def test_one_shipped_spec_reviser_template():
 
 
 @pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
-def test_reviser_prompts_carry_no_project_conventions(vendor):
-    assert not PROJECT_WORDS.findall(reviser_prompt(vendor, PARITY_PAIRS))
+def test_reviser_prompts_carry_no_project_conventions(tmp_path, vendor):
+    assert not PROJECT_WORDS.findall(reviser_prompt(vendor, PARITY_PAIRS, env=other_repo(tmp_path)))
 
 
 def test_an_override_of_spec_prompt_reaches_only_the_adapters_that_look_it_up(tmp_path):

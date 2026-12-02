@@ -131,9 +131,14 @@ settings_match deny "git -C $WT push" || fail spec-settings-git-c-push
 # Claude runs in dontAsk mode: a compound command (`cd x; F=y; wc $F`) is denied
 # even when each part is allowed. Every prompt Claude can get must say so. The spec reviser's
 # line comes from the adapter, so test_prompts.py checks its rendered prompt.
-for prompt in dev fix review scan spec-review; do
+for prompt in review scan spec-review; do
   grep -q 'one command per call' "$BIN/$prompt-prompt.md" || fail "shell rule missing in $prompt-prompt.md"
 done
+# The dev prompt resolves a guidance slot and the fix prompt includes the shared partial (#463);
+# test_prompts.py checks the rendered wording.
+grep -q '{{SHELL_GUIDANCE}}' "$BIN/dev-prompt.md" || fail "shell guidance slot missing in dev-prompt.md"
+grep -q '{{> shell-denials}}' "$BIN/fix-prompt.md" || fail "shell-denials include missing in fix-prompt.md"
+grep -q 'one simple command per call' "$BIN/partials/shell-denials.md" || fail "shell rule missing in shell-denials.md"
 # Every Claude call pays for the skills, tools and connectors it is shown. Unattended
 # runs keep the Matt skills and the coding tools, and see nothing else.
 for s in settings review-settings spec-settings scan-settings; do
