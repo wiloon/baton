@@ -555,11 +555,11 @@ def claude_unavailable(env):
         return f"claude cooldown until epoch {int(until)}"
     if quota.credential_expired(state, "claude"):
         return "claude credential expired"
-    try:
-        _, blocked = quota.assess(quota.load(state, "claude"), env.config.quota.cap_of("claude"),
-                                  env.config.quota.five_hour_max_of("claude"), now)
-    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+    snapshot = quota.reading(state, "claude", now, env.config.quota.quota_stale_minutes).snapshot
+    if snapshot is None:
         return ""   # an unreadable snapshot says nothing about the quota left
+    _, blocked = quota.assess(snapshot, env.config.quota.cap_of("claude"),
+                              env.config.quota.five_hour_max_of("claude"), now)
     return f"claude at its limit: {blocked}" if blocked else ""
 
 

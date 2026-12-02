@@ -205,6 +205,7 @@ class QuotaSettings:
     quota_probe_retry_minutes: int = 5
     quota_probe_max_retry_minutes: int = 60
     same_vendor_wait_max_minutes: int = 360
+    quota_api_probe_minutes: int = 10
 
 
 @dataclass(frozen=True)
@@ -218,6 +219,7 @@ class Quota:
     quota_probe_max_retry_minutes: int = 60
     same_vendor_wait_max_minutes: int = 360
     five_hour_maxes: tuple[tuple[str, float | None], ...] = ()
+    quota_api_probe_minutes: int = 10
 
     def cap_of(self, vendor):
         caps = dict(self.caps)
@@ -250,8 +252,10 @@ class Linear:
 @dataclass(frozen=True)
 class Telegram:
     """Optional (#328): notifications go to this chat; without it they go only to runner.log.
-    TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID come from the environment or env_file."""
+    TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID come from the environment or env_file. message_thread_id
+    (#447) is a forum topic of that chat; unset posts to the chat itself."""
     env_file: Path
+    message_thread_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -450,6 +454,9 @@ def _section(name, cls, data, directory, home):
             if typ == tuple[Path, ...] and not value:
                 raise ConfigError(f"{label}: paths must not be empty")
             value = tuple(_path(v, directory, home) for v in value) if typ == tuple[Path, ...] else tuple(value)
+        elif typ == int | None:
+            if value is not None and (type(value) is not int or value <= 0):
+                raise ConfigError(f"{label}: expected a positive integer")
         elif typ == Path | None:
             if type(value) is not str:
                 raise ConfigError(f"{label}: expected a path or an empty string")
@@ -754,7 +761,8 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
     q = sections["quota"]
     sections["quota"] = Quota(q.quota_five_hour_max, q.quota_stale_minutes, caps, pool, extra,
                               q.quota_probe_retry_minutes, q.quota_probe_max_retry_minutes,
-                              q.same_vendor_wait_max_minutes, five_hour_maxes)
+                              q.same_vendor_wait_max_minutes, five_hour_maxes,
+                              q.quota_api_probe_minutes)
     if not isinstance(data['repos'], list) or not data['repos']:
         raise ConfigError("repos: expected at least one [[repos]] entry")
     repos = tuple(_section("repos", Repo, entry, source.parent, home) for entry in data['repos'])

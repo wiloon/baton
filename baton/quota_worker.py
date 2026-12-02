@@ -23,13 +23,19 @@ def run(config):
         for vendor in dict.fromkeys((*settings.vendor_pool, *settings.vendor_extra)):
             path = state / 'quota-probes' / f'{vendor}.json'
 
+            by_api = agents.ADAPTERS[vendor].QUOTA_SOURCE == 'api'
+
             def needed():
                 # Called under the vendor's probe lock, so no other probe is between this
                 # check and its request. Runs in flight may still be updating the
                 # observations. No storage lock spans I/O.
                 now = time.time()
-                if (quota.fresh(state, vendor, now, settings.quota_stale_minutes)
-                        and quota.credential_current(state, vendor, now)):
+                read = quota.reading(state, vendor, now, settings.quota_stale_minutes)
+                if by_api:
+                    # Timer-driven: their run output carries no quota, so the last attempt's age decides.
+                    if now - read.probed_at < settings.quota_api_probe_minutes * 60:
+                        return False
+                elif read.status == 'fresh' and quota.credential_current(state, vendor, now):
                     return False
                 if vendor_policy.cooldown(state, vendor, now):
                     return False
@@ -45,11 +51,18 @@ def run(config):
 
             try:
                 model = config.probe_model(vendor) if agents.ADAPTERS[vendor].PROBE_SENDS_MODEL else ""
+                began = time.time()
                 attempted = settle.probe(str(state), str(config.paths.logs), vendor, model, needed=needed)
                 now = time.time()
-                fresh = (quota.fresh(state, vendor, now, settings.quota_stale_minutes)
-                         and quota.credential_current(state, vendor, now))
-                if fresh:
+                read = quota.reading(state, vendor, now, settings.quota_stale_minutes)
+                fresh = read.status == 'fresh' and quota.credential_current(state, vendor, now)
+                if by_api:
+                    # The backoff stays until a refresh succeeds, even while the old reading is fresh.
+                    refreshed = attempted and any(w.get('observed_at', 0) >= began
+                                                  for w in read.snapshot['windows'].values())
+                    if refreshed:
+                        path.unlink(missing_ok=True)
+                elif fresh:
                     # A normal call can also recover a previously failed probe.
                     path.unlink(missing_ok=True)
                 results.append(dict(vendor=vendor, state='fresh' if fresh else

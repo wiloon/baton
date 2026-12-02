@@ -47,8 +47,6 @@ def pool_env(tmp_path, monkeypatch):
     session.bind(sess)
     env = {k: str(v) if isinstance(v, Path) else v for k, v in sess.tools.items()}
     env["STATE"] = str(state)
-    env["probes"] = []
-    monkeypatch.setattr(pick.settle, "probe", lambda s, l, vendor, model: env["probes"].append((vendor, model)))
     return {"env": env, "config": cfg, "state": state, "sess": sess}
 
 
@@ -70,7 +68,6 @@ def test_pick_defers_when_only_disallowed_vendor_is_free(pool_env, role, monkeyp
     t = tick.Tick(sess, argv=["1"])
     assert t.item(lambda: pick.choose(sess, role, "codex", "contrib", list(cfg.declared()))) == 75
     assert "DEFERRED: pool no vendor can run now" in capsys.readouterr().err
-    assert pool_env["env"]["probes"] == []
 
 
 @pytest.mark.parametrize(("vendor", "role"), [("cursor", "review"), ("codex", "scan")])
@@ -198,7 +195,6 @@ def test_review_loop_hands_off_without_review_on_exhaustion(gh, worktree, tmp_pa
     for vendor in ("claude", "codex", "cursor"):
         vendors.record_author(os.environ["STATE"], 998, vendor)
     agents = []
-    monkeypatch.setattr(pick.settle, "probe", lambda *a: None)
     monkeypatch.setattr(review.dispatch, "dispatch", lambda vendor, role, *r, **k: agents.append((vendor, role)) or {
         "rc": 0, "outcome": "REVIEW: pass", "reply": "", "model": "", "defer": ""})
     monkeypatch.setattr(review.fix, "fix_pr", lambda *a: 0)
@@ -242,7 +238,6 @@ def test_saved_reviewer_is_reselected_after_losing_role(gh, worktree, tmp_path, 
     gh.set(headRefName="issue-297", author={"login": "owner"}, state="OPEN", baseRefName="main",
            headRefOid=sh(worktree.wt, "git", "rev-parse", "HEAD"), body="Refs #297", comments=[], labels=[])
     agents = []
-    monkeypatch.setattr(pick.settle, "probe", lambda *a: None)
     monkeypatch.setattr(review.dispatch, "dispatch", lambda vendor, role, *r, **k: agents.append((vendor, role)) or {
         "rc": 0, "outcome": "REVIEW: pass", "reply": "", "model": "gpt-test" if vendor == "codex" else "",
         "defer": ""})

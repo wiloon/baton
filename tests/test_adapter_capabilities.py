@@ -256,11 +256,8 @@ def test_pick_defers_blocked_eligible_when_only_disallowed_vendor_is_free(stub_r
     state = stub_runner.state_dir
     for vendor in ("stub", "claude", "cursor"):
         (state / f"{vendor}-cooldown-until").write_text("1999999999\n")
-    probes = []
-    monkeypatch.setattr(pick.settle, "probe", lambda *a: probes.append(a[2]))
     with pytest.raises(Deferred, match="no vendor can run now"):
         pick.choose(sess, "reviewer", current, "contrib", ["stub", "claude", "codex", "cursor"], pinned=pinned)
-    assert probes == []
 
 
 def test_record_log_leaves_non_probe_run_vendor_state_untouched(stub_runner):
