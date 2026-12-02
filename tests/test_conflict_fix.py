@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from baton import checkpoint, conflict_fix, fix, merge, review, tick, vendors
+from baton import session, checkpoint, conflict_fix, fix, merge, review, tick, vendors
 from baton.common import Deferred, MAINTENANCE_PREFIX, PushResult
 from conftest import sh
 from test_merge import CLEAN, PR as MERGE_PR, run  # noqa: F401 (fixture)
@@ -139,6 +139,17 @@ def test_a_clean_merge_that_fails_verification_leaves_the_remote_head_untouched(
     assert not dirty.agents and not dirty.authors("authors").exists()
 
 
+def test_a_non_claude_fixer_gets_neutral_shell_guidance(dirty, monkeypatch):
+    monkeypatch.setattr(merge.pick, "choose", lambda *a, **k: "codex")
+    advance_main(dirty.repo, "b.txt", "main\n")
+    assert dirty.finish() == 0
+    prompt = dirty.agents[0]["prompt"]
+    assert dirty.agents[0]["vendor"] == "codex"
+    assert "one command per call" in prompt
+    assert "A command refused for its form" not in prompt and "baton guard:" not in prompt
+    assert "{{>" not in prompt and "{{SHELL" not in prompt
+
+
 def test_a_real_conflict_is_resolved_by_the_fixer_and_pushed_as_a_merge_commit(dirty):
     base = advance_main(dirty.repo, "b.txt", "main\n")
     assert dirty.finish() == 0
@@ -147,6 +158,10 @@ def test_a_real_conflict_is_resolved_by_the_fixer_and_pushed_as_a_merge_commit(d
     for expected in ("b.txt", "Issue title 297", "Issue body 297", "Closes #297", "pr work", "main: b.txt",
                      "+b", "+main", "must not change behaviour", "Never rebase"):
         assert expected in prompt, expected
+    assert prompt.count("A command refused for its form") == 1 and "Don't infer the runner from habit" in prompt
+    assert "{{>" not in prompt and "{{SHELL" not in prompt
+    ci = session.resolve(dirty.env).repo.ci_command.replace("{base}", base)
+    assert f"the Taskfile or `{ci}`" in prompt
     assert dirty.verified == [(base, "claude", "pr", str(MERGE_PR))]
     pushed = remote_head(dirty.repo)
     assert parents(dirty.wt, pushed) == [dirty.head, base]

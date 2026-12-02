@@ -7,7 +7,7 @@ import json
 from os import fsdecode, fsencode
 from pathlib import Path
 
-from . import fix, notify, pick, pr as pr_helpers, session, statefile, vendors
+from . import agents, fix, notify, pick, pr as pr_helpers, session, statefile, vendors
 from .common import Deferred, Exhausted, MAINTENANCE_PREFIX, git, push, restore
 
 SIDE_CHARS = 12000   # per side of the conflict in the fixer's prompt
@@ -225,7 +225,7 @@ class ConflictFix:
             fixer = pick.choose(runner.env, "fixer", "agent", "contrib", pick.all_vendors(self.env),
                                 pr=self.pr, exclude=merger.fix_exclude, issue=merger.issue)
             notify.log(f"PR #{self.pr}: conflict with {self.base} in {', '.join(map(display_path, files))}; fix by {fixer}")
-            prompt = runner.render("conflict-fix-prompt.md", VENDOR=fixer, **prompt_inputs)
+            prompt = runner.render("conflict-fix-prompt.md", agents.ADAPTERS.get(fixer), VENDOR=fixer, **prompt_inputs)
             out = runner.agent(fixer, "fix", prompt, f"pr-{self.pr}-conflict-fix", wt)
         except (Deferred, Exhausted) as deferred:
             self.restore()

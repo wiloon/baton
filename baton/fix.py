@@ -544,8 +544,8 @@ class Runner:
         elif failed:
             notify.log(f"{failed}{pr_helpers.why(posted)}")
 
-    def render(self, template, **pairs):
-        return prompts.render(self.self_dir / template, list(pairs.items()), env=self.env)
+    def render(self, template, adapter=None, **pairs):
+        return prompts.render(self.self_dir / template, list(pairs.items()), env=self.env, adapter=adapter)
 
     def agent(self, vendor, role, prompt, tag, wt, output="", env=None, *, continues_step=False):
         """One agent run; Deferred when the vendor cannot run now."""
@@ -642,7 +642,7 @@ class Runner:
             local_repairs += 1
             head = git(wt, "rev-parse", "HEAD")
             reply_file.unlink(missing_ok=True)
-            prompt = self.render("verify-fix-prompt.md", VENDOR=vendor, WORKTREE=str(wt), BASE=base,
+            prompt = self.render("verify-fix-prompt.md", agents.ADAPTERS.get(vendor), VENDOR=vendor, WORKTREE=str(wt), BASE=base,
                                  FAILURE_FILE=str(failure_file), REPLY_FILE=str(reply_file), FAILURE=failure_excerpt(failure))
             if self.verification_progress:
                 self.verification_progress(total_rounds + local_repairs, budget - local_repairs, head)
