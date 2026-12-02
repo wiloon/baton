@@ -751,9 +751,12 @@ def run(tick, issue):
         title = f"#{issue}: local CI verification failed"
         max_repairs = int(env.config.scheduling.max_verify_fixes or 2)
         def explain(used):
-            pr_helpers.gh("issue", "comment", issue, "-R", repo, "--body",
-                          f"<!-- baton-note by={dev_vendor} -->\nLocal CI verification failed before push after {used} of "
-                          f"{max_repairs} fix rounds. Nothing was pushed.\n\n{failure[:REPLY_CAP]}")
+            posted = pr_helpers.gh(
+                "issue", "comment", issue, "-R", repo, "--body",
+                f"<!-- baton-note by={dev_vendor} -->\nLocal CI verification failed before push after {used} of "
+                f"{max_repairs} fix rounds. Nothing was pushed.\n\n{failure[:REPLY_CAP]}")
+            if posted.returncode != 0:
+                tick.log(f"#{issue}: could not post the verification failure note{pr_helpers.why(posted)}")
         if not verification:
             remaining = max(0, max_repairs - rounds)
             retry = ask(reason, title, recovery.verify_status(repairs_used=rounds, max_repairs=max_repairs,
@@ -770,8 +773,7 @@ def run(tick, issue):
             finally:
                 note_attempt(dev_vendor, "unknown", end)
         if rc:
-            explain(rounds)
-            return stop(tick, issue, reason, title, url)
+            return stop(tick, issue, reason, title, url, before_labels=lambda: explain(rounds))
     lines = Path(body).read_text().split("\n")
     try:
         text = pr_body(check_section.canonicalize(Path(body).read_text()), issue)

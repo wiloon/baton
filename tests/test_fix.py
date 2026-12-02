@@ -106,7 +106,9 @@ def fix_worktree(gh, tmp_path, monkeypatch):
             return any(c[:2] == ["pr", "edit"] and "ready-for-human" in c for c in gh.calls())
 
         def comments(self):
-            return [c[c.index("--body") + 1] for c in gh.calls() if c[:2] == ["pr", "comment"]]
+            """The comments other than the handoff's reason, which tests/test_handoff_comment.py covers."""
+            return [c[c.index("--body") + 1] for c in gh.calls() if c[:2] == ["pr", "comment"]
+                    and not c[c.index("--body") + 1].startswith("<!-- baton-handoff ")]
 
         def body(self):
             return gh.pr["body"]
@@ -2296,6 +2298,64 @@ def test_a_live_verify_retry_still_red_hands_off_without_a_fresh_budget(advised_
     assert len(advised_fix.agent_calls) == 3 and len(advised_fix.advice_calls) == 1
 
 
+def assert_only_the_verify_failure_explains(run):
+    """One `fix_verify_failed` hand-off: the caller's comment, then the labels, and no hand-off comment."""
+    order = ["explained" if c[:2] == ["pr", "comment"] and "baton-verify-failed" in c[c.index("--body") + 1] else "labelled"
+             for c in run.fake_gh.calls()
+             if (c[:2] == ["pr", "comment"] and "baton-verify-failed" in c[c.index("--body") + 1])
+             or (c[:2] == ["pr", "edit"] and "ready-for-human" in c)]
+    assert order == ["explained", "labelled"]
+    assert not any("baton-handoff" in arg for c in run.fake_gh.calls() for arg in c)
+    assert any("Reason fix_verify_failed" in line for line in run.runner_log() + run.notified)
+
+
+@pytest.fixture
+def verify_handoff(advised_fix, monkeypatch):
+    advised_fix.notified = []
+    monkeypatch.setattr(fix.notify, "notify",
+                        lambda title, text="": advised_fix.notified.append(text))
+    advised_fix.verify_script("lint broke")
+    advised_fix.advice = [{"action": "retry_step", "reason": "flaky local check",
+                           "evidence": ["Decision point: fix_verify_failed"]}]
+    return advised_fix
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+def test_a_verify_retry_still_red_comments_only_the_failure(verify_handoff, fixer):
+    reply = "## Checks to verify\nnone\n\nRESULT: fixed"
+    verify_handoff.agent(cursor_plan(reply) if fixer == "cursor" else {"reply": "RESULT: fixed"}, {}, {})
+    assert verify_handoff.fix(fixer)["rc"] == 1
+    assert_only_the_verify_failure_explains(verify_handoff)
+
+
+def test_a_progressed_fix_still_red_comments_only_the_failure(advised_fix, verify_handoff, monkeypatch):
+    _retry_then_block_in_verify(advised_fix, monkeypatch)
+    advised_fix.agent({"outcome": "RESULT: failed boom", "commit": False},
+                      {"reply": "RESULT: fixed"}, {}, {})
+    assert advised_fix.fix()["rc"] == 75
+    assert advised_fix.fix()["rc"] == 1
+    assert_only_the_verify_failure_explains(advised_fix)
+
+
+def test_a_resumed_verification_still_red_comments_only_the_failure(verify_handoff, monkeypatch):
+    from baton.common import Deferred
+
+    verify_handoff.agent({"reply": "RESULT: fixed"}, {}, {})
+    verify = fix.Runner.verify
+    blocked = []
+
+    def defer_once(self, *args, **kwargs):
+        if kwargs.get("repairs") == 0 and not blocked:
+            blocked.append(True)
+            raise Deferred("claude", "short block")
+        return verify(self, *args, **kwargs)
+
+    monkeypatch.setattr(fix.Runner, "verify", defer_once)
+    assert verify_handoff.fix()["rc"] == 75
+    assert verify_handoff.fix()["rc"] == 1
+    assert_only_the_verify_failure_explains(verify_handoff)
+
+
 def test_a_live_handoff_advice_at_fix_verify_hands_off(advised_fix):
     advised_fix.verify_script("lint broke")
     advised_fix.advice = [{"action": "handoff", "reason": "needs a human",
@@ -3365,12 +3425,12 @@ def _break_reads(monkeypatch, broken, how):
     from baton import pr as pr_helpers
     real = pr_helpers.gh
 
-    def gh(*args):
+    def gh(*args, **kwargs):
         if broken and args[:2] == ("pr", "view") and any("headRefOid,state" in str(arg) for arg in args):
             if how == "raise":
                 raise RuntimeError(f"token {os.environ['DEEPSEEK_API_KEY']}")
             return subprocess.CompletedProcess(args, 1 if how == "exit" else 0, "" if how == "exit" else "{oops", "")
-        return real(*args)
+        return real(*args, **kwargs)
     monkeypatch.setattr(pr_helpers, "gh", gh)
 
 

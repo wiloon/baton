@@ -529,7 +529,7 @@ class Spec:
 
     # --- small steps ---
     def handoff(self, why, reason="spec_review_run_failed", *, snapshot="", revalidate=None, observed_actions=None,
-                transient=False, continuation=None, resume=False, grant_round=""):
+                transient=False, continuation=None, resume=False, grant_round="", before_labels=None):
         """The owner takes over, or a category-1 read defers (#125, #151)."""
         if reason == owner_handoff.SPEC_ADR_MERGE:
             why += (" To continue, resolve and merge the ADR PR, then remove ready-for-human: that is enough, "
@@ -549,7 +549,8 @@ class Spec:
             text=lambda: f"{message[0]} {self.url}",
             hooks=self.hooks, item=self.issue, episode=self.issue,
             snapshot=snapshot, revalidate=revalidate, observed_actions=observed_actions,
-            after_labels=after_labels, grant_round=grant_round, transient=transient, continuation=continuation, resume=resume)
+            after_labels=after_labels, grant_round=grant_round, transient=transient, continuation=continuation, resume=resume,
+            before_labels=before_labels)
 
     def spec_binding(self, round_s, issue_body, listed):
         login_re = self.env.config.scheduling.cursor_login_re
@@ -1576,9 +1577,16 @@ class Spec:
                 return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
             if outcome.startswith("SPEC: reject"):
                 self.save_last_marker(marker_vendor, marker_model)
-                self.gh("issue", "comment", n, "--body", f"<!-- baton-note by={reviewer} -->\n"
+                note = (f"<!-- baton-note by={reviewer} -->\n"
                         f"## Spec review ({reviewer}), round {round}: reject\n\n{reply[:REPLY_CAP]}")
-                self.handoff(f"{reviewer} rejects the issue.", "spec_rejected")
+
+                def explain_reject():
+                    posted = self.gh("issue", "comment", n, "--body", note)
+                    if posted.returncode != 0:
+                        notify.log(f"#{n}: could not post the reject note{pr_helpers.why(posted)}")
+
+                self.handoff(f"{reviewer} rejects the issue.", "spec_rejected",
+                             before_labels=explain_reject)
                 return "stop"
             retry = self.recover_worker(
                 f"{reviewer}'s spec review failed: {outcome}", "spec_review_run_failed", reviewer, outcome,

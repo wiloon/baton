@@ -150,6 +150,7 @@ def test_only_a_fix_record_counts_as_a_pending_fix(env):
 
 def test_terminal_handoff_clears_recovery(env, monkeypatch):
     recovery.persist(env, _record())
+    monkeypatch.setattr(handoff, "_post_reason", lambda *a, **k: None)   # no real gh; test_handoff_comment.py
     monkeypatch.setattr(handoff, "label_ready", lambda *a, **k: MagicMock(returncode=0))
     monkeypatch.setattr(handoff.notify, "notify", lambda *a, **k: None)
     handoff.perform(env, "fix_run_failed", kind="pr", number="3", title="t", text="x", hooks=type("H", (), {"task": lambda *a: None})(),
