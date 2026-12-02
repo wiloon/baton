@@ -47,6 +47,7 @@ DENIED_NOTE = ("\n\nA previous attempt at this round ended with `RESULT: failed`
 # Every registered vendor marks its verdicts; "cursor" also stands for the external Cursor identity.
 VERDICT = re.compile(r"<!-- baton-verdict: (accept|revise)( by=(%s))? -->" % "|".join(
     re.escape(vendor) for vendor in dict.fromkeys(("cursor", *agents.ADAPTERS))))
+DECISIONS_HEADING = re.compile(r"^### Decisions for the owner\s*$", re.M)
 STATE_RE = re.compile(r"<!-- baton-spec-(?P<k>review|reply) round=(?P<r>[0-9]+)(?P<h> human)?")
 KIND_RE = r"<!-- baton-spec-%s round=[0-9]+( human)? by=(?P<v>[a-z]+) -->"
 VERDICT_LINE = re.compile(r"^(SPEC|RESULT): ")
@@ -1137,6 +1138,13 @@ class Spec:
         """Consult the advisor for grounded answers, or hand off (#125)."""
         why = (f"{binding['reviewer']} has questions only you can answer. "
                "Reply on the issue, then remove ready-for-human.")
+        if DECISIONS_HEADING.search(binding.get("reply") or ""):
+            # ADR 0008: owner-only decisions never reach the advisor (#458).
+            self.handoff(
+                f"{binding['reviewer']} needs your decision on a design question. Please record your decision in an ADR. "
+                "Merge the ADR separately, link it in a reply on the issue, then remove ready-for-human.",
+                "spec_questions")
+            return "stop"
         questions = advisor.extract_questions(binding.get("reply") or "")
         if not questions:
             self.handoff(why, "spec_questions")

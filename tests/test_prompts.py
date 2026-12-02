@@ -318,3 +318,34 @@ def test_each_adapter_takes_its_own_override_and_notes(tmp_path):
                      notes=[f'{name} = "Notes for {vendor}."' for vendor, name in names.items()])
     for vendor in names:
         assert reviser_prompt(vendor, env=env) == f"Override for {vendor}.\nNotes for {vendor}.", vendor
+
+
+# --- #458: the spec loop revises the issue and never adds an ADR or changes a decision ------
+
+def one_line(s):
+    return " ".join(s.split())
+
+
+def test_reviser_prompt_sends_adr_decisions_to_the_owner():
+    out = one_line(reviser_prompt("claude", PARITY_PAIRS))
+    assert "can change freely" not in out
+    assert "If you escalate anything, end with a `### Questions for the owner` list" not in out
+    assert "### Decisions for the owner" in out and "### Questions for the owner" in out
+    assert "adds no ADR and changes no decision" in out
+    assert "revert your own earlier ADR edits" in out
+    assert "git show origin/main:docs/adr/" in out
+    assert "even when it differs from your proposal" in out
+    assert "supersedes the old one" in out and "Superseded by ADR-NNNN" in out
+    assert "one heading per kind of escalation present" in out
+    assert "implementation choice" in out
+
+
+def test_reviewer_prompt_marks_adr_decision_points_owner_and_blocks_accept():
+    out = one_line(text("spec-review-prompt.md"))
+    assert "can change freely" not in out
+    assert "marked `owner`, not `decidable`" in out
+    assert "never `accept`" in out and "adds an ADR file or changes an ADR's decision" in out
+    assert "git show origin/main:docs/adr/" in out
+    assert "even when that choice differs from the reviser's proposal" in out
+    assert "supersedes the old ADR" in out
+    assert "read the old ADR on `origin/main`" in out and "Superseded by ADR-NNNN" in out
