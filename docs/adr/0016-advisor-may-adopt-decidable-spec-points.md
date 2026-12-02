@@ -19,8 +19,10 @@ We decide (#446):
   narrower than the round before do not block it; an `owner` point always does.
 - The runner posts the adoption as an advisor-authored comment, with the advisor's backend and
   reason. It is never read as an owner comment, and a genuine owner comment takes precedence.
-- An adoption spends one grant of `max_extra_rounds` and earns one revision and one independent
-  spec review, like `extra_round`. At the cap the runner hands off without asking.
+- An adoption is an ordinary `extra_round` grant: it spends one grant of `max_extra_rounds` and
+  earns one revision and one independent spec review. The comment only informs; the round does not
+  depend on it, so a crash before it is posted leaves a plain extra round under the same cap. At the
+  cap the runner hands off without asking.
 
 This keeps ADR 0008's condition for live mode: the worst wrong adoption costs one more bounded
 revision and review, followed by the existing handoff, and the reviewer of that round still checks
