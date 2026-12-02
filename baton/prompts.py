@@ -71,10 +71,11 @@ def shell_guidance(text, adapter):
 
 
 def inline(match):
-    """A line with other text around the placeholder: that text, then the partial on its own line."""
+    """A line with other text around the placeholder: that text, then the partial on its own line.
+    Every placeholder on the line is resolved, so the text after one is handled the same way."""
     indent, before, after = match[1], match[2].rstrip(), match[3].strip()
     head = f"{indent}{before}\n" if before else ""
-    tail = f"\n{indent}{after}" if after else ""
+    tail = "\n" + SPEC_SHELL_INLINE.sub(inline, indent + after) if after else ""
     return f"{head}{indent}{{{{> shell-denials}}}}{tail}"
 
 

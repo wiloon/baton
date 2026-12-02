@@ -314,6 +314,17 @@ def test_a_claude_override_keeps_an_inline_spec_shell_placeholder(tmp_path):
     assert prompt.count(KEY) == 1 and "never a reason for `RESULT: failed`" not in prompt
 
 
+
+def test_a_claude_override_resolves_every_inline_spec_shell_placeholder_on_a_line(tmp_path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / "spec-prompt.md").write_text("Mine.\n- Shell: {{SPEC_SHELL_RULES}} and {{SPEC_SHELL_RULES}} (end)\n")
+    repo = other_repo(tmp_path, prompt_dir=str(custom))
+    prompt = reviser_prompt("claude", PARITY_PAIRS, env=repo)
+    assert "{{SPEC_SHELL_RULES}}" not in prompt and "{{>" not in prompt
+    assert prompt.count(KEY) == 2 and "- Shell:" in prompt and "and" in prompt and "(end)" in prompt
+    assert "never a reason for `RESULT: failed`" not in prompt
+
 # --- shared partials (#94) ---------------------------------------------------------------
 
 def first_line(name):
