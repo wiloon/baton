@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from baton import agents, checkpoint, handoff, merge, pick, review, session, tick, vendors
+from baton import agents, base_note, checkpoint, handoff, merge, pick, quota, review, session, tick, vendors
 from baton import config
 from baton.config import load
 from baton.dispatch import dispatch as dispatch_run
@@ -61,7 +61,9 @@ def loop(gh, worktree, tmp_path, monkeypatch):
     state.skip_screen_artifact, state.reported_model = False, ""
     state.log = lambda: [line.split(" ", 2)[2] for line in Path(env["LOGS"], "runner.log").read_text().splitlines()] \
         if Path(env["LOGS"], "runner.log").exists() else []
-    state.comments = lambda: [c[c.index("--body") + 1] for c in gh.calls() if c[:2] == ["pr", "comment"]]
+    # The comments other than the handoff's reason, which tests/test_handoff_comment.py covers.
+    state.comments = lambda: [c[c.index("--body") + 1] for c in gh.calls() if c[:2] == ["pr", "comment"]
+                              and not c[c.index("--body") + 1].startswith("<!-- baton-handoff ")]
     state.labelled = lambda label: any(c[:2] == ["pr", "edit"] and "--add-label" in c and label in c for c in gh.calls())
     state.checkpoint = lambda: checkpoint.read(Path(env["STATE"], f"review-pending-{PR}"))
 
@@ -93,7 +95,10 @@ def loop(gh, worktree, tmp_path, monkeypatch):
         plan = state.fix_plans.pop(0) if state.fix_plans else 0
         state.fixes.append({"fixer": fixer, "source": source, "feedback": feedback, "head": head, "round": runner.round,
                             "loop_id": runner.loop_id, "design_ids": list(runner.design_ids),
-                            "design_only": runner.design_only})
+                            "design_only": runner.design_only,
+                            "retry_mode": runner.retry_picker(pr)["mode"],
+                            "round_reviewer": getattr(runner, "round_reviewer", ""),
+                            "reviewed_model": runner.reviewed_model})
         if plan == 75:
             raise Deferred(fixer, "quota exhausted")
         if state.fix_replies:   # the fix comment the real fixer posts, with its marker
@@ -123,6 +128,60 @@ def loop(gh, worktree, tmp_path, monkeypatch):
         return review.Review({**env, **env_overrides}, hooks, PR, str(worktree.wt), issue, fixed_by).loop(note, fixer, reviewer)
     state.run = run
     return state
+
+
+# --- the base note: the reviewer is told what the writer had (#412) -------------------------
+
+def review_prompt(loop, env=None):
+    env = env or loop.env
+    hooks = review.telemetry.from_env(loop.env, issue="297", pr=PR)
+    loop.reviews[:] = ["pass"]
+    assert review.Review(env, hooks, PR, str(loop.wt), "297").run_review(1, "", "claude") == "REVIEW: pass"
+    return loop.agents[-1]["prompt"]
+
+
+def write_base_record(loop, head, base):
+    assert not base_note.write_record(
+        Path(loop.env["STATE"]), "cursor/issue-297", head, {"sha": base, "fetch": "fetched"}, "dev")
+
+
+@pytest.mark.parametrize("legacy_record", [False, True], ids=["digest", "percent-encoded"])
+def test_the_reviewer_is_told_the_writers_base_and_the_current_main(loop, tmp_path, legacy_record):
+    base = sh(loop.wt, "git", "rev-parse", "origin/main")
+    head = sh(loop.wt, "git", "rev-parse", "HEAD")
+    if legacy_record:
+        Path(loop.env["STATE"], "writer-base-cursor%2Fissue-297.json").write_text(
+            json.dumps({"head": head, "base": base, "fetch": "fetched", "role": "dev"}))
+    else:
+        write_base_record(loop, head, base)
+    other = tmp_path / "other-clone"
+    sh(tmp_path, "git", "clone", "-q", sh(loop.wt, "git", "remote", "get-url", "origin"), str(other))
+    sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "m")
+    sh(other, "git", "push", "-q", "origin", "HEAD:main")
+    sh(loop.wt, "git", "fetch", "-q", "origin", "main")
+    main = sh(other, "git", "rev-parse", "HEAD")
+    prompt = review_prompt(loop)
+    assert "do not run `git fetch`" in prompt
+    assert "does not ask for a fetch, a fetch attempt, a fetch error, or CI on a newer `main`" in prompt
+    assert f"Base facts: the writer's base is `{base}`. `origin/main` is `{main}` now." in prompt
+
+
+@pytest.mark.parametrize("record", [None, "other head"])
+def test_without_a_record_for_this_head_the_writers_base_is_unknown(loop, record):
+    if record:
+        write_base_record(loop, "0" * 40, "1" * 40)
+    prompt = review_prompt(loop)
+    assert "Base facts: the writer's base is unknown." in prompt and "1" * 40 not in prompt
+
+
+def test_an_overridden_review_template_still_gets_the_base_note(loop, tmp_path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / "review-prompt.md").write_text("Our own review prompt.\n")
+    env = session.resolve(loop.env)
+    prompt = review_prompt(loop, replace(env, repo=replace(env.repo, prompt_dir=custom)))
+    assert prompt.startswith("Our own review prompt.")
+    assert "do not run `git fetch`" in prompt and "Base facts: the writer's base is unknown." in prompt
 
 
 # --- scratch files per repository (#306) ----------------------------------------------------
@@ -163,6 +222,7 @@ def test_two_repositories_reviewing_the_same_pr_number_each_read_their_own_reply
 
 def test_a_cursor_pr_is_reviewed_by_a_pool_vendor_and_fixed_by_cursor(loop):
     old = sh(loop.wt, "git", "rev-parse", "HEAD")
+    headroom(loop, cursor=0.9)   # the highest burn rate: Cursor fixes its own PR
     assert loop.run(fixer="cursor") == 0
     assert [(a["vendor"], a["role"]) for a in loop.agents] == [("claude", "review"), ("claude", "review")]
     assert [f["fixer"] for f in loop.fixes] == ["cursor"]
@@ -176,10 +236,11 @@ def test_a_cursor_pr_is_reviewed_by_a_pool_vendor_and_fixed_by_cursor(loop):
 
 def test_an_owner_pr_is_reviewed_by_cursor_and_fixed_by_a_pool_vendor(loop):
     loop.gh.set(headRefName="owner/issue-1", author={"login": "owner"})
+    headroom(loop, codex=0.9)
     assert loop.run(fixer="pool", reviewer="cursor") == 0
     assert [(a["vendor"], a["tag"]) for a in loop.agents] == [("cursor", f"pr-{PR}-cursor-review-1"),
                                                               ("cursor", f"pr-{PR}-cursor-review-2")]
-    # Claude wrote the PR with the owner (its commit's lines count for it), so Codex fixes.
+    # Codex has the highest burn rate; the pinned reviewer never fixes.
     assert [f["fixer"] for f in loop.fixes] == ["codex"]
     assert sorted(vendors.review_excluded(loop.env["STATE"], PR)) == ["claude", "codex", "owner"]
     assert loop.merged == [PR]
@@ -326,6 +387,200 @@ def test_a_codex_only_pool_reviews_a_cursor_pr_and_fixes_an_owner_pr(loop):
     assert "forged" not in "".join(loop.comments())
 
 
+# --- the review-round fixer ranks by quota burn rate (#428) ----------------------------------
+
+def headroom(loop, **spare):
+    """Record each vendor's weekly reading: SPARE left under its cap, all resetting in a day."""
+    now = int(time.time())
+    for vendor, left in spare.items():
+        cap = session.resolve(loop.env).config.quota.cap_of(vendor)
+        quota.record(loop.env["STATE"], vendor, {"seven_day": {"used": cap - left, "resets_at": now + 86400}}, now)
+
+
+def claude_pr(loop):
+    """A PR Claude wrote: it has more lines in it than any other vendor."""
+    vendors.record_author(loop.env["STATE"], PR, "claude")
+    Path(loop.env["STATE"], f"pr-{PR}-contrib").write_text("claude 800\n")
+
+
+def fixers(loop):
+    return [f["fixer"] for f in loop.fixes]
+
+
+def test_the_vendor_with_the_highest_burn_rate_fixes_even_when_it_wrote_the_pr(loop):
+    claude_pr(loop)
+    headroom(loop, claude=0.6, codex=0.2, cursor=0.1)
+    assert loop.run(fixer="agent", reviewer="pool") == 0
+    assert fixers(loop) == ["claude"]
+    assert [a["vendor"] for a in loop.agents] == ["codex", "codex"]
+    assert loop.fixes[0]["retry_mode"] == "rate"
+    [line] = [line for line in loop.log() if "rate: fixer -> claude" in line]
+    assert "claude=60.0%/d" in line and "cursor=10.0%/d" in line
+
+
+def test_a_later_fix_round_follows_the_rates_instead_of_the_previous_fixer(loop):
+    claude_pr(loop)
+    headroom(loop, claude=0.6, codex=0.2, cursor=0.1)
+    loop.reviews[:] = ["changes", "changes", "pass"]
+    # Rates reverse while round 2 is reviewed.
+    loop.after["review"] = lambda: headroom(loop, claude=0.2, codex=0.6) if len(loop.agents) == 2 else None
+    assert loop.run(fixer="agent", reviewer="cursor", MAX_REVIEW_ROUNDS="3") == 0
+    assert fixers(loop) == ["claude", "codex"]
+
+
+@pytest.mark.parametrize("blocked, resumed", [(False, "claude"), (True, "cursor")])
+def test_a_deferred_fix_keeps_the_fixer_selected_for_its_round_while_it_can_run(loop, blocked, resumed):
+    claude_pr(loop)
+    headroom(loop, claude=0.6, codex=0.2, cursor=0.1)
+    loop.reviews[:] = ["changes"]
+    loop.fix_plans[:] = [75]
+    with pytest.raises(Deferred):
+        loop.run(fixer="agent", reviewer="pool")
+    headroom(loop, claude=0.2, codex=0.6)
+    if blocked:
+        Path(loop.env["STATE"], "claude-cooldown-until").write_text("1999999999\n")
+    loop.fix_plans[:] = [1]
+    assert loop.run(fixer="agent", reviewer="pool") == 0
+    assert fixers(loop) == ["claude", resumed]
+
+
+def test_a_round_that_deferred_before_selecting_its_fixer_ranks_by_rate_on_resume(loop, monkeypatch):
+    claude_pr(loop)
+    headroom(loop, claude=0.6, codex=0.2, cursor=0.1)
+    loop.reviews[:] = ["changes", "changes"]
+    feedback, deferrals = review.Review.fixer_feedback, []
+
+    def defer_round_two(self, round, *args):
+        if round == 2 and not deferrals:
+            deferrals.append(round)
+            return None, 75
+        return feedback(self, round, *args)
+
+    monkeypatch.setattr(review.Review, "fixer_feedback", defer_round_two)
+    assert loop.run(fixer="agent", reviewer="cursor", MAX_REVIEW_ROUNDS="3") == 75
+    saved = loop.checkpoint()
+    assert (saved["round"], saved["step"], saved["fixer"]) == ("2", "fix", "claude")
+    headroom(loop, claude=0.2, codex=0.6)
+    loop.fix_plans[:] = [1]
+    assert loop.run(fixer="agent", reviewer="cursor", MAX_REVIEW_ROUNDS="3") == 0
+    assert fixers(loop) == ["claude", "codex"]
+
+
+def test_an_eligible_extra_fixes_when_the_sole_pool_vendor_is_reserved(loop):
+    loop.env["VENDOR_POOL"] = "codex"
+    headroom(loop, codex=0.6, cursor=0.1)
+    assert loop.run(fixer="agent", reviewer="pool") == 0
+    assert [a["vendor"] for a in loop.agents] == ["codex", "codex"]
+    assert fixers(loop) == ["cursor"]
+
+
+def test_a_pinned_reviewer_that_leads_on_rate_does_not_fix_its_own_round(loop):
+    claude_pr(loop)
+    headroom(loop, claude=0.4, codex=0.2, cursor=0.9)
+    assert loop.run(fixer="agent", reviewer="cursor") == 0
+    assert [a["vendor"] for a in loop.agents] == ["cursor", "cursor"]
+    assert fixers(loop) == ["claude"]
+
+
+@pytest.mark.parametrize("reviewer, spare, prefer, expected", [
+    ("cursor", {"claude": 0.60, "codex": 0.59, "cursor": 0.2}, "codex claude", "codex"),
+    ("cursor", {"claude": 0.59, "codex": 0.60, "cursor": 0.2}, "", "claude"),
+    ("claude", {"claude": 0.2, "codex": 0.59, "cursor": 0.60}, "", "codex"),
+    ("claude", {"claude": 0.2, "codex": 0.60, "cursor": 0.59}, "cursor", "cursor"),
+    ("claude", {"claude": 0.2, "codex": 0.60, "cursor": 0.4}, "cursor", "codex"),
+    ("claude", {"claude": 0.2, "codex": 0.3, "cursor": 0.6}, "", "cursor"),
+])
+def test_close_fixer_rates_follow_preference_then_candidate_order(loop, monkeypatch, reviewer, spare, prefer,
+                                                                  expected):
+    monkeypatch.setenv("PREFER_FIXER", prefer)
+    headroom(loop, **spare)
+    loop.fix_plans[:] = [1]
+    if reviewer == "cursor":   # Cursor may only review a PR it did not write
+        loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
+    assert loop.run(fixer="agent", reviewer=reviewer) == 0
+    assert loop.agents[0]["vendor"] == reviewer
+    assert fixers(loop) == [expected]
+
+
+# --- the round's reviewer does not fix its own findings (#428) -------------------------------
+
+def cool_down(loop, *names, until=1999999999):
+    """Block each vendor until UNTIL, by default for the long term."""
+    for name in names:
+        Path(loop.env["STATE"], f"{name}-cooldown-until").write_text(f"{until}\n")
+
+
+def test_the_rounds_reviewer_does_not_fix_while_another_eligible_fixer_has_quota(loop):
+    claude_pr(loop)
+    headroom(loop, claude=0.2, codex=0.9, cursor=0.1)
+    assert loop.run(fixer="agent", reviewer="codex") == 0
+    # Codex reviews, Claude fixes, and the fixer does not review the next round.
+    assert loop.agents[0]["vendor"] == "codex" and loop.agents[1]["vendor"] != "claude"
+    assert fixers(loop) == ["claude"]
+    assert loop.fixes[0]["round_reviewer"] == "codex"
+
+
+def test_the_reviewer_fixes_when_no_other_vendor_can(loop):
+    claude_pr(loop)
+    headroom(loop, codex=0.9)
+    loop.after["review"] = lambda: cool_down(loop, "claude", "cursor")
+    loop.fix_plans[:] = [1]
+    assert loop.run(fixer="agent", reviewer="codex") == 0
+    assert fixers(loop) == ["codex"]
+
+
+def test_the_reviewer_waits_for_a_fixer_blocked_only_for_a_short_while(loop):
+    claude_pr(loop)
+    headroom(loop, codex=0.9)
+
+    def block():
+        cool_down(loop, "cursor")
+        cool_down(loop, "claude", until=int(time.time()) + 600)
+
+    loop.after["review"] = block
+    with pytest.raises(Deferred, match="instead of same-vendor codex"):
+        loop.run(fixer="agent", reviewer="codex")
+    assert fixers(loop) == []
+
+
+# --- the completed round's reviewer and model outlive a deferred fix (#428) -------------------
+
+def deferred_round(loop, reviewer):
+    """Run until the round's fix defers."""
+    loop.reviews[:] = ["changes"]
+    loop.fix_plans[:] = [75]
+    with pytest.raises(Deferred):
+        loop.run(fixer="agent", reviewer=reviewer)
+
+
+def test_a_resumed_fix_still_excludes_a_reviewer_that_lost_its_reviewer_role(loop, monkeypatch):
+    claude_pr(loop)
+    headroom(loop, claude=0.6, codex=0.2, cursor=0.1)
+    deferred_round(loop, "codex")
+    headroom(loop, claude=0.2, codex=0.9)
+    cool_down(loop, "claude")
+    allows = config.Config.allows
+    monkeypatch.setattr(config.Config, "allows",
+                        lambda self, vendor, role: (vendor, role) != ("codex", "reviewer") and allows(self, vendor, role))
+    loop.fix_plans[:] = [75]
+    for _ in range(2):   # the identity survives a second deferral too
+        with pytest.raises(Deferred):
+            loop.run(fixer="agent", reviewer="codex")
+        loop.fix_plans[:] = [75]
+    assert fixers(loop) == ["claude", "cursor", "cursor"]
+    assert [f["round_reviewer"] for f in loop.fixes] == ["codex"] * 3
+
+
+def test_a_resumed_fix_knows_the_model_the_review_actually_ran_on(loop):
+    claude_pr(loop)
+    headroom(loop, claude=0.6, codex=0.2, cursor=0.1)
+    loop.reported_model = "gpt-capacity-fallback"
+    deferred_round(loop, "codex")
+    loop.fix_plans[:] = [1]
+    assert loop.run(fixer="agent", reviewer="codex") == 0
+    assert [f["reviewed_model"] for f in loop.fixes] == ["gpt-capacity-fallback"] * 2
+
+
 # --- ends other than a pass -----------------------------------------------------------------
 
 def test_a_review_that_fails_goes_to_the_owner(loop):
@@ -354,6 +609,7 @@ def test_a_fix_that_hands_the_pr_over_ends_the_loop(loop):
 def test_a_deferred_fixer_leaves_a_checkpoint_and_the_resume_goes_straight_to_the_fix(loop):
     loop.reviews[:] = ["changes"]
     loop.fix_plans[:] = [75]
+    headroom(loop, cursor=0.9)
     with pytest.raises(Deferred):
         loop.run(note="a\nmulti-line 'note'", fixer="cursor", reviewer="codex")
     saved = loop.checkpoint()
@@ -416,6 +672,7 @@ def test_a_waiting_fix_push_resumes_with_its_fixer_before_any_read_or_vendor_cho
     with pytest.raises(Deferred):
         loop.run(fixer="cursor", reviewer="codex")
     save_waiting_fix_push(loop, "codex")
+    headroom(loop, claude=0.9, codex=0.1)
     monkeypatch.setattr(review.Review, "fixer_feedback", lambda *a, **k: pytest.fail("re-read the review"))
     monkeypatch.setattr(review.pick, "choose", lambda *a, **k: pytest.fail("chose a vendor"))
     calls_before = len(loop.gh.calls())
@@ -672,6 +929,7 @@ def shoot(loop, *names):
 def screen_run(loop, **overrides):
     """A round that qualifies for screenshot review: the setting on and manual checks in the body."""
     loop.gh.set(body=CHECKS_BODY)
+    headroom(loop, cursor=0.9)   # Cursor fixes, so a pool vendor may review the next round
     return loop.run(fixer="cursor", SCREENSHOT_REVIEW="1", **overrides)
 
 
@@ -1101,6 +1359,7 @@ def test_a_short_block_on_the_other_vendor_defers_the_screenshot_fallback_and_re
     assert roles(loop) == ["review"]   # the code review is done and its comment posted
     assert loop.checkpoint()["step"] == "screenshot" and loop.checkpoint()["code_verdict"] == "changes"
     Path(loop.env["STATE"], "claude-cooldown-until").unlink()
+    loop.after.clear()   # Claude, not Codex, fixes Codex's findings, and stays available (#428)
     loop.reviews[:] = ["pass"]
     loop.screens[:] = ["pass", "pass"]
     assert loop.run(fixer="cursor", SCREENSHOT_REVIEW="1") == 0
@@ -1297,6 +1556,7 @@ cursor = { model = "cursor_analyst" }
         paths = replace(paths, self_dir=self_dir)
     env.config = replace(load(source), paths=paths)
     saved_feedback(loop, f"<!-- baton-review round={round} by=codex -->\nfix it", round, fixer=vendor, reviewer="codex")
+    headroom(loop, **{vendor: 0.9})
     calls = []
 
     def cli(args, log, minutes, child, **kwargs):
@@ -2017,7 +2277,7 @@ def test_review_comment_reconciliation_respects_the_saved_id_boundary(loop, monk
         if (case == "unreadable" and writes and now == 1_000 and args[:1] == ("api",)
                 and "/issues/" in args[1]):
             return CompletedProcess(args, 1, "", "")
-        if args[:2] == ("pr", "comment"):
+        if args[:2] == ("pr", "comment") and not args[-1].startswith("<!-- baton-handoff "):
             writes.append(now)
             assert args[-1] == body
             if len(writes) == 1:
@@ -2072,7 +2332,7 @@ def test_owner_feedback_during_inner_backoff_prevents_a_second_write(loop, monke
     call, writes = review.pr_helpers.call, []
 
     def unavailable(*args, **kwargs):
-        if args[:2] == ("pr", "comment"):
+        if args[:2] == ("pr", "comment") and not args[-1].startswith("<!-- baton-handoff "):
             writes.append(args)
             return CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, **kwargs)

@@ -184,10 +184,14 @@ elif args[:1] == ["api"] and any(a.endswith("/files") for a in args):
             print(f["previous_filename"])
 elif args[:1] == ["api"] and "--slurp" in args and args[1].endswith(("/comments", "/reviews")):
     field = "reviews" if args[1].endswith("/reviews") else "comments" if "/issues/" in args[1] else "inline"
+    if field == "comments" and fails("comments"):
+        sys.exit(1)
     rows = pr.get(field, [])
     comments = [{**row, "id": row.get("id", i + 1), "user": row.get("user", row.get("author"))}
                 for i, row in enumerate(rows)]
-    print(json.dumps([comments[i:i+100] for i in range(0, len(comments), 100)] or [[]]))
+    pages = [comments[i:i+100] for i in range(0, len(comments), 100)] or [[]]
+    # Without --paginate only the first page is visible, as on a real gh api --slurp.
+    print(json.dumps(pages if "--paginate" in args else pages[:1]))
 elif args[:1] == ["api"] and "--slurp" in args and "/pulls?" in args[1]:
     if fails("pulls"):
         sys.exit(1)

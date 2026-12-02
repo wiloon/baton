@@ -65,10 +65,11 @@ def configured():
     return session.resolve().config.telegram is not None
 
 
-def post(url, body, content_type, timeout, fail):
+def post(url, body, content_type, timeout, fail, rejected=None):
     """POST with curl's `--retry 2 --retry-delay 5`. fail: like `--fail
     --retry-all-errors`, every HTTP error counts and is retried; otherwise an HTTP
-    answer is a delivered request, and only TRANSIENT ones are retried."""
+    answer is a delivered request, and only TRANSIENT ones are retried. rejected(code) is
+    called with the status of the non-transient HTTP answer that ended the attempt."""
     delivered = False
     for attempt in range(3):
         if attempt:
@@ -80,20 +81,33 @@ def post(url, body, content_type, timeout, fail):
         except urllib.error.HTTPError as error:
             delivered = not fail
             if not fail and error.code not in TRANSIENT:
+                if rejected:
+                    rejected(error.code)
                 return True
         except OSError:   # URLError, timeouts, refused connections
             delivered = False
     return delivered
 
 
+def topic():
+    """The configured message_thread_id as extra request fields: none without one."""
+    thread = session.resolve().config.telegram.message_thread_id
+    return [] if thread is None else [("message_thread_id", str(thread))]
+
+
 def telegram(method, build, timeout, fail):
-    """build(chat_id) -> (body, content type)."""
+    """build(chat_id, extra) -> (body, content type); extra is the topic's request fields."""
     creds = credentials()
     if creds is None:
         return False
-    body, content_type = build(creds.get("TELEGRAM_CHAT_ID", ""))
+    extra = topic()
+
+    def rejected(code):   # never the URL: it carries the bot's secret
+        if extra:
+            log(f"Telegram {method}: HTTP {code} for message_thread_id {extra[0][1]}")
+    body, content_type = build(creds.get("TELEGRAM_CHAT_ID", ""), extra)
     return post(f"https://api.telegram.org/bot{creds['TELEGRAM_BOT_TOKEN']}/{method}",
-                body, content_type, timeout, fail)
+                body, content_type, timeout, fail, rejected)
 
 
 def notify(title, text=""):
@@ -101,9 +115,9 @@ def notify(title, text=""):
     log(title + (f" | {text}" if text else ""))
     if not configured():
         return
-    form = lambda chat: (urllib.parse.urlencode({
-        "chat_id": chat, "text": f"baton {label()}: {title}\n{text}", "disable_web_page_preview": "true"}).encode(),
-        "application/x-www-form-urlencoded")
+    form = lambda chat, extra: (urllib.parse.urlencode({
+        "chat_id": chat, "text": f"baton {label()}: {title}\n{text}", "disable_web_page_preview": "true",
+        **dict(extra)}).encode(), "application/x-www-form-urlencoded")
     if not telegram("sendMessage", form, 15, False):
         log("notify failed")
 
@@ -168,7 +182,7 @@ def send_shots(pr, note="", left=None):
             method = "sendMediaGroup"
             fields = [("media", json.dumps(media, ensure_ascii=False, separators=(",", ":")))]
             attach = [(f"photo{j}", p) for j, p in group]
-        build = lambda chat, fields=fields, attach=attach: multipart([("chat_id", chat), *fields], attach)
+        build = lambda chat, extra, fields=fields, attach=attach: multipart([("chat_id", chat), *fields, *extra], attach)
         if not telegram(method, build, 120, True):
             log(f"PR #{pr}: send_shots failed (group {start // ALBUM + 1})")
 

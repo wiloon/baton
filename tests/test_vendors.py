@@ -63,6 +63,21 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(rc, 75)
         self.assertIn("quota limits: claude=blocked(week 70% >= cap 70%)", result["reason"])
 
+    def test_rate_pick_defers_with_lends_slot_when_final_ranking_blocks_every_candidate(self):
+        real_pick = vendors._quota_pick
+
+        def block_final(state, candidates, now, current=None, prefer=()):
+            if len(candidates) > 1:
+                self.snap("claude", 0.70)
+                self.snap("codex", 0.95)
+            return real_pick(state, candidates, now, current, prefer)
+
+        with patch.object(vendors, "_quota_pick", side_effect=block_final):
+            result, rc = self.pick(by="rate", candidates=["claude", "codex"])
+        self.assertEqual((rc, result["vendor"], result["lends_slot"]), (75, "", True))
+        self.assertIn("quota limits: claude=blocked(week 70% >= cap 70%)", result["reason"])
+        self.assertIn("codex=blocked(week 95% >= cap 95%)", result["reason"])
+
     def test_a_vendor_with_a_run_in_flight_is_still_picked(self):
         with in_flight(self.state, 'claude'):
             result, rc = self.pick(current='claude')
