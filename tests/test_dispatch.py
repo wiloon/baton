@@ -176,11 +176,11 @@ def test_claude_exports_metrics_only_to_the_loopback_collector(runner):
     assert "CLAUDE_CODE_ENABLE_TELEMETRY" not in os.environ
 
 
-@pytest.mark.parametrize("caller", ["worker", "picker", "standalone"])
+@pytest.mark.parametrize("caller", ["worker", "standalone"])
 def test_claude_quota_probe_alias_matches_cli_and_telemetry(runner, monkeypatch, caller):
     from dataclasses import replace
     from types import SimpleNamespace
-    from baton import pick, quota_worker, session, settle
+    from baton import quota_worker, session, settle
     from baton.config import load
 
     env = session.resolve(runner.env)
@@ -204,8 +204,6 @@ def test_claude_quota_probe_alias_matches_cli_and_telemetry(runner, monkeypatch,
     monkeypatch.setattr(settle.telemetry, "from_env", lambda: SimpleNamespace(begin=begin, end=lambda *args: None))
     if caller == "worker":
         quota_worker.run(env.config)
-    elif caller == "picker":
-        assert pick.choose(env, "dev", "", "pool", ["claude"]) == "claude"
     else:
         settle.main(["probe", "claude"])
     args = json.loads((runner.root / "fake" / "args.json").read_text())

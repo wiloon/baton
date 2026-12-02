@@ -159,6 +159,32 @@ def test_strict_availability_uses_effective_five_hour_max(tmp_path):
     assert "5h 100% >= 100%" in avail.detail
 
 
+@pytest.mark.parametrize("saved", ["stale", "invalid", "unknown"])
+def test_strict_availability_defers_a_reading_that_is_not_fresh(tmp_path, saved):
+    settings = load_override_config(tmp_path).quota
+    state = tmp_path / "state"
+    state.mkdir()
+    quota.credential(state, "codex", "authenticated", NOW)
+    if saved == "stale":
+        snap(state, "codex", week=0.2, five=0.1)
+        data = json.loads((state / "quota-codex.json").read_text())
+        for window in data["windows"].values():
+            window["observed_at"] = NOW - 7200
+        (state / "quota-codex.json").write_text(json.dumps(data))
+    elif saved == "invalid":
+        (state / "quota-codex.json").write_text('{"windows": {"five_hour": "x"}}')
+    avail = vendor_policy.availability(state, settings, "codex", NOW, strict=True)
+    assert (avail.reason, avail.horizon) == ("quota_stale", vendor_policy.SHORT)
+
+
+def test_strict_availability_still_defers_a_cooldown_first(tmp_path):
+    settings = load_override_config(tmp_path).quota
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "codex-cooldown-until").write_text(str(NOW + 600))
+    assert vendor_policy.availability(state, settings, "codex", NOW, strict=True).reason == "vendor_cooldown"
+
+
 def test_telemetry_quota_metrics_use_effective_five_hour_max(tmp_path):
     spec = importlib.util.spec_from_file_location(
         "telemetry_five_hour", ROOT / "bin" / "telemetry.py")

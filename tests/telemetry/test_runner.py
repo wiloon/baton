@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -142,6 +143,83 @@ class RunnerTests(unittest.TestCase):
             self.assertIn(line + '\n', metrics)
         records = [json.loads(path.read_text()) for path in (self.state / 'telemetry' / 'runs').glob('*.json')]
         self.assertEqual(sorted((r['repo'], r['issue']) for r in records), [('acme/app', 1), ('acme/shop', 2)])
+
+    def test_maintenance_flag_is_reported_until_it_expires(self):
+        config = self.state / 'config.toml'
+        config.write_text((Path(__file__).resolve().parents[2] / 'config.example.toml').read_text())
+        output = self.state / 'metrics.prom'
+        flag = self.state / 'maintenance'
+
+        def collect():
+            with patch.object(t, 'unit_state', return_value=(1, 1, 0)):
+                t.collect(self.ledger, config, output)
+            return output.read_text()
+
+        self.assertIn('baton_maintenance_active 0\n', collect())
+        expires = t.time.time() + 3600
+        flag.write_text(json.dumps({'expires': expires, 'reason': 'deploy', 'id': 'x'}))
+        metrics = collect()
+        self.assertIn('baton_maintenance_active 1\n', metrics)
+        self.assertIn(f'baton_maintenance_expires_seconds {float(expires)}\n', metrics)
+        flag.write_text(json.dumps({'expires': t.time.time() - 1, 'reason': 'deploy', 'id': 'x'}))
+        metrics = collect()
+        self.assertIn('baton_maintenance_active 0\n', metrics)
+        self.assertTrue(flag.exists(), 'telemetry must not remove the flag')
+        flag.write_text('not json')
+        self.assertIn('baton_maintenance_active 1\n', collect())
+
+    def test_maintenance_start_survives_the_flag_rewrite_and_resets_with_a_new_flag(self):
+        config = self.state / 'config.toml'
+        config.write_text((Path(__file__).resolve().parents[2] / 'config.example.toml').read_text())
+        output = self.state / 'metrics.prom'
+        flag = self.state / 'maintenance'
+
+        def since(at, token):
+            flag.write_text(json.dumps({'expires': at + 3600, 'reason': 'deploy', 'id': token}))
+            with patch.object(t.time, 'time', return_value=at), patch.object(t, 'unit_state', return_value=(1, 1, 0)):
+                t.collect(self.ledger, config, output)
+            line = next(l for l in output.read_text().splitlines() if l.startswith('baton_maintenance_since_seconds '))
+            return float(line.split()[1])
+
+        self.assertEqual(since(1000.0, 'a'), 1000.0)
+        self.assertEqual(since(1600.0, 'a'), 1000.0)   # `on --wait` rewrote the expiry, same id
+        flag.unlink()
+        with patch.object(t, 'unit_state', return_value=(1, 1, 0)):
+            t.collect(self.ledger, config, output)
+        self.assertIn('baton_maintenance_since_seconds 0\n', output.read_text())
+        self.assertEqual(since(5000.0, 'a'), 5000.0)   # a later episode starts its own count
+
+    def test_serve_inactive_since_is_reported_only_while_serve_is_down(self):
+        config = self.state / 'config.toml'
+        config.write_text((Path(__file__).resolve().parents[2] / 'config.example.toml').read_text())
+        output = self.state / 'metrics.prom'
+        with patch.object(t, 'inactive_since', return_value=1234.0) as since:
+            with patch.object(t, 'unit_state', return_value=(1, 1, 0)):
+                t.collect(self.ledger, config, output)
+            self.assertIn('baton_serve_inactive_since_seconds 0\n', output.read_text())
+            since.assert_not_called()
+            with patch.object(t, 'unit_state', return_value=(1, 0, 0)):
+                t.collect(self.ledger, config, output)
+        metrics = output.read_text()
+        self.assertIn('baton_serve_inactive_since_seconds 1234.0\n', metrics)
+        self.assertIn('baton_state_collect_success 1\n', metrics)
+        with patch.object(t.subprocess, 'run', side_effect=OSError):
+            self.assertTrue(math.isnan(t.inactive_since('baton-serve.service')))
+
+    def test_build_info_names_the_checkout_release(self):
+        config = self.state / 'config.toml'
+        config.write_text((Path(__file__).resolve().parents[2] / 'config.example.toml').read_text())
+        output = self.state / 'metrics.prom'
+        with patch.object(t, 'release', return_value='v0.1.94'), patch.object(t, 'unit_state', return_value=(1, 1, 0)):
+            t.collect(self.ledger, config, output)
+        self.assertIn('baton_build_info{version="v0.1.94"} 1\n', output.read_text())
+        repo = self.state / 'repo'
+        repo.mkdir()
+        for cmd in (['init', '-q'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x'],
+                    ['tag', 'v9.9.9']):
+            subprocess.run(['git', '-C', str(repo), *cmd], check=True)
+        self.assertEqual(t.release(repo), 'v9.9.9')
+        self.assertEqual(t.release(self.state / 'missing'), 'unknown')
 
     def test_settings_runtime_caps_no_cap_and_invalid_reads(self):
         config = self.state / 'config.toml'
