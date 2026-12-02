@@ -193,6 +193,374 @@
   ],
   "panels": [
     {
+      "id": 130,
+      "type": "row",
+      "title": "At a glance",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 131,
+      "type": "stat",
+      "title": "Baton",
+      "description": "UP: baton-serve is active. MAINTENANCE: the pipeline is in maintenance mode; ticks, the nightly run and retrospectives start no new work. It turns red after an hour: a deploy takes minutes, so an hour means one broke off. DOWN: baton-serve is not active. The For tile shows how long this state has lasted.",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "((2 + (time() - max(baton_maintenance_since_seconds{hostname=\"$host\"}) > bool 3600)) and on() (max(baton_maintenance_active{hostname=\"$host\"}) == 1)) or on() max(baton_serve_active{hostname=\"$host\"})",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "last"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "UNKNOWN",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green",
+                  "index": 1
+                },
+                "2": {
+                  "text": "MAINTENANCE",
+                  "color": "orange",
+                  "index": 2
+                },
+                "3": {
+                  "text": "MAINTENANCE",
+                  "color": "red",
+                  "index": 3
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 140,
+      "type": "stat",
+      "title": "For",
+      "description": "How long the Baton state has lasted: since baton-serve started (UP; every deploy restarts it), since maintenance mode began (MAINTENANCE; to the minute), or since baton-serve stopped (DOWN).",
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "(time() - max(baton_maintenance_since_seconds{hostname=\"$host\"})) and on() (max(baton_maintenance_active{hostname=\"$host\"}) == 1) or on() (time() - max(baton_serve_active_since_seconds{hostname=\"$host\"})) and on() (max(baton_serve_active{hostname=\"$host\"}) == 1) or on() (time() - max(baton_serve_inactive_since_seconds{hostname=\"$host\"})) and on() (max(baton_serve_active{hostname=\"$host\"}) == 0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "last"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "noValue": "UNKNOWN",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 133,
+      "type": "stat",
+      "title": "Running",
+      "description": "Ticks baton-serve is running now (bounded by scheduling.max_parallel).",
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 4,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "max(baton_serve_running_children{hostname=\"$host\"})",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "last"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "UNKNOWN",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "IDLE",
+                  "color": "text"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 135,
+      "type": "stat",
+      "title": "Version",
+      "description": "The baton release checked out on the host (git describe of the runner checkout).",
+      "gridPos": {
+        "x": 20,
+        "y": 1,
+        "w": 4,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "max by (version) (baton_build_info{hostname=\"$host\"})",
+          "legendFormat": "{{version}}",
+          "instant": true,
+          "range": false,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "last"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "UNKNOWN",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 137,
+      "type": "stat",
+      "title": "Tokens · last hour",
+      "description": "Non-cached input + cache write + output tokens from run summaries, for the selected Agent and Role. Cache reads are left out: they dominate the volume and weigh little on quota. Codex output already includes reasoning. A run counts when it ends. The sparkline is the rolling one-hour total.",
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 8,
+        "h": 3
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "(sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.input_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [1h])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.cache_write_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [1h])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.output_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [1h])) or vector(0))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "Tokens"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "last"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 110,
       "type": "row",
       "title": "Activity & quota",
@@ -200,7 +568,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 4,
         "w": 24,
         "h": 1
       }
@@ -215,7 +583,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 1,
+        "y": 5,
         "w": 24,
         "h": 8
       },
@@ -304,7 +672,7 @@
       "description": "Share of each bucket during which at least one invocation of the agent was running: rate of baton_active_seconds_total. 100% = busy the whole bucket; a 5 s run in a one-minute bucket shows about 8%. Overlapping invocations of one agent count once. An average, so it stays correct when zooming out, unlike the Active/Idle timeline above, which keeps any activity. Unknown intervals (failed reads, gaps over 150 s) add no time, so check the timeline for Unknown before reading a dip as idle. \"Running\" includes waiting for the model, tools and the network. All Agents remain visible regardless of Agent/Role filters. No data before the counter rollout.",
       "gridPos": {
         "x": 0,
-        "y": 9,
+        "y": 13,
         "w": 24,
         "h": 7
       },
@@ -372,7 +740,7 @@
       "title": "Quota balances by provider",
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 20,
         "w": 24,
         "h": 8
       },
@@ -947,6 +1315,130 @@
       }
     },
     {
+      "id": 138,
+      "type": "stat",
+      "title": "Tokens · 24h",
+      "description": "Non-cached input + cache write + output tokens from run summaries, for the selected Agent and Role. Cache reads are left out: they dominate the volume and weigh little on quota. Codex output already includes reasoning. A run counts when it ends.",
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 3
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "(sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.input_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [24h])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.cache_write_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [24h])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.output_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [24h])) or vector(0))",
+          "queryType": "instant",
+          "editorMode": "code",
+          "legendFormat": "Tokens"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "last"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 139,
+      "type": "stat",
+      "title": "Tokens · 7d",
+      "description": "Non-cached input + cache write + output tokens from run summaries, for the selected Agent and Role. Cache reads are left out: they dominate the volume and weigh little on quota. Codex output already includes reasoning. A run counts when it ends.",
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 3
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "(sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.input_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [7d])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.cache_write_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [7d])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.output_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [7d])) or vector(0))",
+          "queryType": "instant",
+          "editorMode": "code",
+          "legendFormat": "Tokens"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "last"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 113,
       "type": "state-timeline",
       "title": "Retrospective activity",
@@ -956,7 +1448,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 31,
         "w": 24,
         "h": 5
       },
@@ -1048,7 +1540,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 29,
+        "y": 36,
         "w": 24,
         "h": 7
       },
@@ -1135,7 +1627,7 @@
             },
             "width": 150
           },
-          "noValue": "\u2014"
+          "noValue": "—"
         },
         "overrides": [
           {
@@ -1220,7 +1712,7 @@
                     "options": {
                       "match": "null+nan",
                       "result": {
-                        "text": "\u2014"
+                        "text": "—"
                       }
                     }
                   },
@@ -1229,7 +1721,7 @@
                     "options": {
                       "match": "empty",
                       "result": {
-                        "text": "\u2014"
+                        "text": "—"
                       }
                     }
                   }
@@ -1257,7 +1749,7 @@
                     "options": {
                       "match": "null+nan",
                       "result": {
-                        "text": "\u2014"
+                        "text": "—"
                       }
                     }
                   },
@@ -1266,7 +1758,7 @@
                     "options": {
                       "match": "empty",
                       "result": {
-                        "text": "\u2014"
+                        "text": "—"
                       }
                     }
                   }
@@ -1293,7 +1785,7 @@
       "title": "Quota history & scheduling",
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 43,
         "w": 24,
         "h": 1
       },
@@ -1306,13 +1798,13 @@
       "title": "Quota interpretation",
       "gridPos": {
         "x": 0,
-        "y": 37,
+        "y": 44,
         "w": 24,
         "h": 4
       },
       "options": {
         "mode": "markdown",
-        "content": "**5h / Weekly Remaining** = account quota left in the provider window. Weekly resets follow the provider, not calendar weeks. **Runner Left (pp)** = max(weekly cap \u2212 used, 0), in percentage points of account quota. Limits come from the runner's effective configuration.\n\n**Fresh / Stale** refer to each window\u2019s last successful observation; stale balances retain that value. **Reset pending / Unknown / Unsupported** show N/A until data is available. Available quota windows depend on the provider. Probe attempts do not refresh observation times. **Quota Gate** covers quota and cooldown only; role rules, PR contributions and reviewer exclusions also affect dispatch."
+        "content": "**5h / Weekly Remaining** = account quota left in the provider window. Weekly resets follow the provider, not calendar weeks. **Runner Left (pp)** = max(weekly cap − used, 0), in percentage points of account quota. Limits come from the runner's effective configuration.\n\n**Fresh / Stale** refer to each window’s last successful observation; stale balances retain that value. **Reset pending / Unknown / Unsupported** show N/A until data is available. Available quota windows depend on the provider. Probe attempts do not refresh observation times. **Quota Gate** covers quota and cooldown only; role rules, PR contributions and reviewer exclusions also affect dispatch."
       }
     },
     {
@@ -1322,7 +1814,7 @@
       "description": "Last observed quota remaining. Stale values retain their last observation; reset-pending and unknown values leave gaps. No extrapolation or calendar-week aggregation. History starts at deployment.",
       "gridPos": {
         "x": 0,
-        "y": 41,
+        "y": 48,
         "w": 12,
         "h": 8
       },
@@ -1390,7 +1882,7 @@
       "description": "Last observed quota remaining. Stale values retain their last observation; reset-pending and unknown values leave gaps. No extrapolation or calendar-week aggregation. History starts at deployment.",
       "gridPos": {
         "x": 12,
-        "y": 41,
+        "y": 48,
         "w": 12,
         "h": 8
       },
@@ -1454,11 +1946,11 @@
     {
       "id": 2,
       "type": "row",
-      "title": "Now \u00b7 scheduler and collection",
+      "title": "Now · scheduler and collection",
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 49,
+        "y": 56,
         "w": 24,
         "h": 1
       },
@@ -1472,7 +1964,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 50,
+        "y": 57,
         "w": 3,
         "h": 4
       },
@@ -1550,7 +2042,7 @@
       "description": "",
       "gridPos": {
         "x": 3,
-        "y": 50,
+        "y": 57,
         "w": 3,
         "h": 4
       },
@@ -1628,7 +2120,7 @@
       "description": "",
       "gridPos": {
         "x": 6,
-        "y": 50,
+        "y": 57,
         "w": 3,
         "h": 4
       },
@@ -1706,7 +2198,7 @@
       "description": "",
       "gridPos": {
         "x": 9,
-        "y": 50,
+        "y": 57,
         "w": 3,
         "h": 4
       },
@@ -1784,7 +2276,7 @@
       "description": "A held lock can represent CLI work, CI waits, dispatch or a runner started before instrumentation. It does not by itself prove a healthy agent invocation.",
       "gridPos": {
         "x": 12,
-        "y": 50,
+        "y": 57,
         "w": 3,
         "h": 4
       },
@@ -1862,7 +2354,7 @@
       "description": "Known instrumented CLI invocations only. Zero does not mean the runner is idle; check the lock. Interrupted invocations are reconciled by the independent collector.",
       "gridPos": {
         "x": 15,
-        "y": 50,
+        "y": 57,
         "w": 3,
         "h": 4
       },
@@ -1925,7 +2417,7 @@
       "description": "Age since the last successful independent state read. Unknown if it has never succeeded.",
       "gridPos": {
         "x": 18,
-        "y": 50,
+        "y": 57,
         "w": 3,
         "h": 4
       },
@@ -1988,7 +2480,7 @@
       "description": "Last received independent self-scrape value. Check sample age below; a stale Up sample is not current health.",
       "gridPos": {
         "x": 21,
-        "y": 50,
+        "y": 57,
         "w": 3,
         "h": 4
       },
@@ -2066,7 +2558,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 54,
+        "y": 61,
         "w": 6,
         "h": 4
       },
@@ -2144,7 +2636,7 @@
       "description": "",
       "gridPos": {
         "x": 6,
-        "y": 54,
+        "y": 61,
         "w": 6,
         "h": 4
       },
@@ -2222,7 +2714,7 @@
       "description": "Tick children the supervisor is running, from serve.json; unknown on a host without it.",
       "gridPos": {
         "x": 12,
-        "y": 54,
+        "y": 61,
         "w": 6,
         "h": 4
       },
@@ -2285,7 +2777,7 @@
       "description": "Seconds since the supervisor last looped; unknown on a host without serve.json.",
       "gridPos": {
         "x": 18,
-        "y": 54,
+        "y": 61,
         "w": 6,
         "h": 4
       },
@@ -2348,7 +2840,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 58,
+        "y": 65,
         "w": 6,
         "h": 4
       },
@@ -2426,7 +2918,7 @@
       "description": "",
       "gridPos": {
         "x": 6,
-        "y": 58,
+        "y": 65,
         "w": 6,
         "h": 4
       },
@@ -2489,7 +2981,7 @@
       "description": "Local collector acceptance, not a guarantee of durable backend storage. Stable event IDs support deduplication.",
       "gridPos": {
         "x": 12,
-        "y": 58,
+        "y": 65,
         "w": 6,
         "h": 4
       },
@@ -2567,7 +3059,7 @@
       "description": "Unknown before the first instrumented scheduled tick. Paused and lock-busy ticks still record their start. No NoTick alert is enabled.",
       "gridPos": {
         "x": 18,
-        "y": 58,
+        "y": 65,
         "w": 6,
         "h": 4
       },
@@ -2630,7 +3122,7 @@
       "description": "The host's /tmp is a tmpfs (half the RAM) with a per-user quota; when it fills, runs and deploys fail with \"Disk quota exceeded\" (#248). The agent user writes nearly all of it, so the mount total stands in for that user's quota use. node_exporter filesystem collector; display only, no alert.",
       "gridPos": {
         "x": 0,
-        "y": 62,
+        "y": 69,
         "w": 6,
         "h": 4
       },
@@ -2702,7 +3194,7 @@
       "description": "The host's /tmp is a tmpfs (half the RAM) with a per-user quota; when it fills, runs and deploys fail with \"Disk quota exceeded\" (#248). The agent user writes nearly all of it, so the mount total stands in for that user's quota use. node_exporter filesystem collector; display only, no alert.",
       "gridPos": {
         "x": 6,
-        "y": 62,
+        "y": 69,
         "w": 18,
         "h": 4
       },
@@ -2776,7 +3268,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 66,
+        "y": 73,
         "w": 24,
         "h": 1
       },
@@ -2790,7 +3282,7 @@
       "description": "Actual runner daily counters, including manual invocations and CLI launches that fail before producing usage. These are distinct from completed summaries.",
       "gridPos": {
         "x": 0,
-        "y": 67,
+        "y": 74,
         "w": 8,
         "h": 4
       },
@@ -2853,7 +3345,7 @@
       "description": "Read from current runner configuration; manual invocations bypass the scheduled cap. No quota is changed by monitoring.",
       "gridPos": {
         "x": 8,
-        "y": 67,
+        "y": 74,
         "w": 8,
         "h": 4
       },
@@ -2916,7 +3408,7 @@
       "description": "Zero means no remaining cooldown. Unknown means a state read failed.",
       "gridPos": {
         "x": 16,
-        "y": 67,
+        "y": 74,
         "w": 8,
         "h": 4
       },
@@ -2979,7 +3471,7 @@
       "description": "Local-date counters reset at the host's midnight, including idle periods.",
       "gridPos": {
         "x": 0,
-        "y": 71,
+        "y": 78,
         "w": 12,
         "h": 7
       },
@@ -3043,7 +3535,7 @@
       "description": "May exceed 100% because manual invocations bypass the cap. A missing/zero cap is unavailable, not unlimited.",
       "gridPos": {
         "x": 12,
-        "y": 71,
+        "y": 78,
         "w": 12,
         "h": 7
       },
@@ -3107,7 +3599,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 78,
+        "y": 85,
         "w": 24,
         "h": 1
       },
@@ -3121,7 +3613,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 79,
+        "y": 86,
         "w": 24,
         "h": 3
       },
@@ -3131,14 +3623,14 @@
       }
     },
     {
-      "id": 23,
+      "id": 24,
       "type": "stat",
-      "title": "Distinct summaries by usage state",
+      "title": "Completed run tokens",
       "description": "",
       "gridPos": {
-        "x": 16,
-        "y": 82,
-        "w": 8,
+        "x": 0,
+        "y": 89,
+        "w": 16,
         "h": 4
       },
       "datasource": {
@@ -3152,11 +3644,47 @@
             "type": "loki",
             "uid": "${loki}"
           },
-          "expr": "sum by (agent, usage_state) (max by (event_id, agent, usage_state) (count_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | __error__=\"\" [$__range]) > bool 0))",
+          "expr": "sum by (agent) (max by (event_id, agent) (max_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\", value=\"attributes.input_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | usage_state=\"complete\" | unwrap value | __error__=\"\" [$__range])))",
           "queryType": "instant",
           "editorMode": "code",
           "maxLines": 500,
-          "legendFormat": "{{agent}} \u00b7 {{usage_state}}"
+          "legendFormat": "{{agent}} · Non-cached input"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "sum by (agent) (max by (event_id, agent) (max_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\", value=\"attributes.cache_read_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | usage_state=\"complete\" | unwrap value | __error__=\"\" [$__range])))",
+          "queryType": "instant",
+          "editorMode": "code",
+          "maxLines": 500,
+          "legendFormat": "{{agent}} · Cache read"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "sum by (agent) (max by (event_id, agent) (max_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\", value=\"attributes.cache_write_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | usage_state=\"complete\" | unwrap value | __error__=\"\" [$__range])))",
+          "queryType": "instant",
+          "editorMode": "code",
+          "maxLines": 500,
+          "legendFormat": "{{agent}} · Cache creation"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "sum by (agent) (max by (event_id, agent) (max_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\", value=\"attributes.output_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | usage_state=\"complete\" | unwrap value | __error__=\"\" [$__range])))",
+          "queryType": "instant",
+          "editorMode": "code",
+          "maxLines": 500,
+          "legendFormat": "{{agent}} · Output"
         }
       ],
       "options": {
@@ -3194,14 +3722,14 @@
       }
     },
     {
-      "id": 24,
+      "id": 23,
       "type": "stat",
-      "title": "Completed run tokens",
+      "title": "Distinct summaries by usage state",
       "description": "",
       "gridPos": {
-        "x": 0,
-        "y": 82,
-        "w": 16,
+        "x": 16,
+        "y": 89,
+        "w": 8,
         "h": 4
       },
       "datasource": {
@@ -3215,47 +3743,11 @@
             "type": "loki",
             "uid": "${loki}"
           },
-          "expr": "sum by (agent) (max by (event_id, agent) (max_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\", value=\"attributes.input_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | usage_state=\"complete\" | unwrap value | __error__=\"\" [$__range])))",
+          "expr": "sum by (agent, usage_state) (max by (event_id, agent, usage_state) (count_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | __error__=\"\" [$__range]) > bool 0))",
           "queryType": "instant",
           "editorMode": "code",
           "maxLines": 500,
-          "legendFormat": "{{agent}} \u00b7 Non-cached input"
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "loki",
-            "uid": "${loki}"
-          },
-          "expr": "sum by (agent) (max by (event_id, agent) (max_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\", value=\"attributes.cache_read_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | usage_state=\"complete\" | unwrap value | __error__=\"\" [$__range])))",
-          "queryType": "instant",
-          "editorMode": "code",
-          "maxLines": 500,
-          "legendFormat": "{{agent}} \u00b7 Cache read"
-        },
-        {
-          "refId": "C",
-          "datasource": {
-            "type": "loki",
-            "uid": "${loki}"
-          },
-          "expr": "sum by (agent) (max by (event_id, agent) (max_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\", value=\"attributes.cache_write_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | usage_state=\"complete\" | unwrap value | __error__=\"\" [$__range])))",
-          "queryType": "instant",
-          "editorMode": "code",
-          "maxLines": 500,
-          "legendFormat": "{{agent}} \u00b7 Cache creation"
-        },
-        {
-          "refId": "D",
-          "datasource": {
-            "type": "loki",
-            "uid": "${loki}"
-          },
-          "expr": "sum by (agent) (max by (event_id, agent) (max_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json event_id=\"attributes.event_id\", agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", usage_state=\"attributes.usage_state\", value=\"attributes.output_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | usage_state=\"complete\" | unwrap value | __error__=\"\" [$__range])))",
-          "queryType": "instant",
-          "editorMode": "code",
-          "maxLines": 500,
-          "legendFormat": "{{agent}} \u00b7 Output"
+          "legendFormat": "{{agent}} · {{usage_state}}"
         }
       ],
       "options": {
@@ -3295,11 +3787,11 @@
     {
       "id": 25,
       "type": "table",
-      "title": "Recent runs \u00b7 select a trace to explore",
+      "title": "Recent runs · select a trace to explore",
       "description": "One row per CLI invocation, deduplicated by event ID within the latest 500 records. CLI outcome is not task success. Task ID opens Loki; Trace ID opens Tempo; runs of one task share a trace. Configuration fingerprints contain no config contents. Unknown actual model stays unavailable. Requested model is configuration; actual model stays unknown when Auto does not disclose it. Quota probes have Role=probe and no task.",
       "gridPos": {
         "x": 0,
-        "y": 86,
+        "y": 93,
         "w": 24,
         "h": 11
       },
@@ -3690,11 +4182,11 @@
     {
       "id": 26,
       "type": "row",
-      "title": "Codex native telemetry \u00b7 historical trends",
+      "title": "Codex native telemetry · historical trends",
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 97,
+        "y": 104,
         "w": 24,
         "h": 1
       },
@@ -3708,7 +4200,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 98,
+        "y": 105,
         "w": 24,
         "h": 3
       },
@@ -3724,7 +4216,7 @@
       "description": "Codex only. Empty intervals mean no valid rate sample, not zero consumption. Native metrics have no role/issue labels, so the role filter does not apply.",
       "gridPos": {
         "x": 0,
-        "y": 101,
+        "y": 108,
         "w": 12,
         "h": 7
       },
@@ -3740,7 +4232,7 @@
             "uid": "${prometheus}"
           },
           "expr": "sum by (model, token_type) (rate(codex_turn_token_usage_sum{agent=\"codex\",host_name=\"$host\",agent=~\"${agent:regex}\",token_type=~\"input|cached_input|cache_write_input\"}[$__rate_interval]))",
-          "legendFormat": "{{model}} \u00b7 {{token_type}}",
+          "legendFormat": "{{model}} · {{token_type}}",
           "instant": false,
           "range": true,
           "editorMode": "code"
@@ -3788,7 +4280,7 @@
       "description": "Codex only. Empty intervals mean no valid rate sample, not zero consumption. Native metrics have no role/issue labels, so the role filter does not apply.",
       "gridPos": {
         "x": 12,
-        "y": 101,
+        "y": 108,
         "w": 12,
         "h": 7
       },
@@ -3804,7 +4296,7 @@
             "uid": "${prometheus}"
           },
           "expr": "sum by (model, token_type) (rate(codex_turn_token_usage_sum{agent=\"codex\",host_name=\"$host\",agent=~\"${agent:regex}\",token_type=~\"output|reasoning_output\"}[$__rate_interval]))",
-          "legendFormat": "{{model}} \u00b7 {{token_type}}",
+          "legendFormat": "{{model}} · {{token_type}}",
           "instant": false,
           "range": true,
           "editorMode": "code"
@@ -3852,7 +4344,7 @@
       "description": "Native Codex tool counters only. Role filtering is unavailable on bounded native metrics.",
       "gridPos": {
         "x": 0,
-        "y": 108,
+        "y": 115,
         "w": 12,
         "h": 7
       },
@@ -3916,7 +4408,7 @@
       "description": "Native histogram sum/count, excluding idle intervals without observations.",
       "gridPos": {
         "x": 12,
-        "y": 108,
+        "y": 115,
         "w": 12,
         "h": 7
       },
@@ -3976,11 +4468,11 @@
     {
       "id": 38,
       "type": "row",
-      "title": "Claude native telemetry \u00b7 historical trends",
+      "title": "Claude native telemetry · historical trends",
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 115,
+        "y": 122,
         "w": 24,
         "h": 1
       },
@@ -3994,7 +4486,7 @@
       "description": "Native claude_code.token.usage from run_claude (metrics only; session/user ids dropped on the host). type: input, output, cacheRead, cacheCreation; query_source: main, subagent, auxiliary.",
       "gridPos": {
         "x": 0,
-        "y": 116,
+        "y": 123,
         "w": 12,
         "h": 7
       },
@@ -4010,7 +4502,7 @@
             "uid": "${prometheus}"
           },
           "expr": "sum by (model, type, query_source) (rate(claude_code_token_usage_total{agent=\"claude\",host_name=\"$host\",agent=~\"${agent:regex}\"}[$__rate_interval]))",
-          "legendFormat": "{{model}} \u00b7 {{type}} \u00b7 {{query_source}}",
+          "legendFormat": "{{model}} · {{type}} · {{query_source}}",
           "instant": false,
           "range": true,
           "editorMode": "code"
@@ -4058,7 +4550,7 @@
       "description": "Native claude_code.cost.usage: Claude Code's own USD estimate at API prices. Under a subscription it is a relative measure, not a bill.",
       "gridPos": {
         "x": 12,
-        "y": 116,
+        "y": 123,
         "w": 12,
         "h": 7
       },
@@ -4122,7 +4614,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 123,
+        "y": 130,
         "w": 24,
         "h": 1
       },
@@ -4132,11 +4624,11 @@
     {
       "id": 33,
       "type": "table",
-      "title": "Task history \u00b7 select a task to inspect events",
+      "title": "Task history · select a task to inspect events",
       "description": "Latest snapshot per task episode within the latest 500 matching records. Active means no terminal event has been observed, not that a CLI is running. Task totals span all vendors and ignore Agent/Role filters. A token category is N/A if any completed invocation lacks complete usage. Duration ends at the last observed event; it does not keep increasing while idle. Elapsed includes idle time. Recorded active spans completed attempts; timing coverage is partial for mixed old/new history. Model, local checks and CI wait are measured separately; absent history stays unavailable. Trace opens the task's Tempo trace: one span per run, with exact gaps between runs and Codex native spans nested under each run. Tasks whose runs predate shared task traces open an empty trace; use Recent runs for those.",
       "gridPos": {
         "x": 0,
-        "y": 124,
+        "y": 131,
         "w": 24,
         "h": 10
       },
@@ -4699,11 +5191,11 @@
     {
       "id": 34,
       "type": "table",
-      "title": "Task events \u00b7 reviews, CI and handoffs",
+      "title": "Task events · reviews, CI and handoffs",
       "description": "Deduplicated task events from rollout onward; all vendors, independent of Agent/Role filters. CI no_checks, pending, timeout and infrastructure errors are distinct from pass/failure. Planned approval is separate from abnormal handoff. Click Task ID for the full Loki history.",
       "gridPos": {
         "x": 0,
-        "y": 134,
+        "y": 141,
         "w": 24,
         "h": 10
       },
@@ -5003,13 +5495,13 @@
       "title": "Detailed logs in Loki Explore",
       "gridPos": {
         "x": 0,
-        "y": 144,
+        "y": 151,
         "w": 24,
         "h": 3
       },
       "options": {
         "mode": "markdown",
-        "content": "[Open runner events and summaries](/explore?schemaVersion=1&panes={%22logs%22%3A{%22datasource%22%3A%22${loki}%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22loki%22%2C%22uid%22%3A%22${loki}%22}%2C%22expr%22%3A%22{source%3D%5C%22runner%5C%22%2Chost%3D%5C%22${host}%5C%22}%22%2C%22queryType%22%3A%22range%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}}) \u00b7 [Open native Codex events](/explore?schemaVersion=1&panes={%22logs%22%3A{%22datasource%22%3A%22${loki}%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22loki%22%2C%22uid%22%3A%22${loki}%22}%2C%22expr%22%3A%22{agent%3D%5C%22codex%5C%22%2Chost%3D%5C%22${host}%5C%22}%22%2C%22queryType%22%3A%22range%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}})\n\nUse the Task ID links above to inspect one episode. Raw JSON is available in Explore; this dashboard shows summaries and typed event columns."
+        "content": "[Open runner events and summaries](/explore?schemaVersion=1&panes={%22logs%22%3A{%22datasource%22%3A%22${loki}%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22loki%22%2C%22uid%22%3A%22${loki}%22}%2C%22expr%22%3A%22{source%3D%5C%22runner%5C%22%2Chost%3D%5C%22${host}%5C%22}%22%2C%22queryType%22%3A%22range%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}}) · [Open native Codex events](/explore?schemaVersion=1&panes={%22logs%22%3A{%22datasource%22%3A%22${loki}%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22loki%22%2C%22uid%22%3A%22${loki}%22}%2C%22expr%22%3A%22{agent%3D%5C%22codex%5C%22%2Chost%3D%5C%22${host}%5C%22}%22%2C%22queryType%22%3A%22range%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}})\n\nUse the Task ID links above to inspect one episode. Raw JSON is available in Explore; this dashboard shows summaries and typed event columns."
       }
     },
     {
@@ -5019,7 +5511,7 @@
       "description": "One row per trace. Runs of one task share a trace (trace ID = task ID without dashes), so a task row holds every run span; runs without a task (quota probes) and runs before shared task traces are one trace each. CI spans are not yet implemented. Open a trace ID to inspect native Codex child spans and use Tempo trace-to-logs correlation.",
       "gridPos": {
         "x": 0,
-        "y": 147,
+        "y": 154,
         "w": 24,
         "h": 8
       },
@@ -5053,7 +5545,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 155,
+        "y": 162,
         "w": 24,
         "h": 5
       },
@@ -5065,11 +5557,11 @@
     {
       "id": 120,
       "type": "row",
-      "title": "Vendor contribution \u00b7 last 30 days (collect only)",
+      "title": "Vendor contribution · last 30 days (collect only)",
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 160,
+        "y": 167,
         "w": 24,
         "h": 1
       },
@@ -5083,7 +5575,7 @@
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 161,
+        "y": 168,
         "w": 24,
         "h": 4
       },
@@ -5099,7 +5591,7 @@
       "description": "One row per implementing vendor and the model its dev run used. n = ended episodes. Merged / handoff rates are shares of n. First-round pass uses the first review verdict of each episode (n shown). Review rounds, time and tokens are per merged episode. Tokens exclude cache reads and cover complete runs only; Incomplete runs counts merged-episode runs without complete usage. Post-merge columns use merged PRs whose 14 days after merge have passed (n shown): a merged revert PR, or a `bug`-labelled issue in the same repository that references the PR. Label a regression `bug` and mention the PR for it to count.",
       "gridPos": {
         "x": 0,
-        "y": 165,
+        "y": 172,
         "w": 24,
         "h": 8
       },
@@ -5486,7 +5978,7 @@
       "description": "Ended episodes handed to the owner, by implementing vendor and runner reason code. auto_merge_off and manual_checks are planned handoffs; the rest are abnormal.",
       "gridPos": {
         "x": 0,
-        "y": 173,
+        "y": 180,
         "w": 24,
         "h": 7
       },
@@ -5574,7 +6066,7 @@
       "description": "PR review verdicts in ended episodes, by reviewing vendor. Must-fix items are the numbered entries under the review's \"## Must fix\" heading, recorded from 2026-10-27; reviews without a count are excluded from Must-fix per review (its n is shown). Adopted / rejected comes from the fixer's `## Must fix` answers to that round's review (recorded from 2026-10-27); owner rejections are not counted.",
       "gridPos": {
         "x": 0,
-        "y": 180,
+        "y": 187,
         "w": 24,
         "h": 6
       },
@@ -5797,7 +6289,7 @@
       "description": "Every run that ended in the last 30 days, task or not. Model is what the run's own log reports (Codex: its session rollout; Claude: stream-json init; Cursor reports only Auto, shown as unknown). Token averages are per run with complete usage (n shown). Use with #245 to compare Codex models per role.",
       "gridPos": {
         "x": 0,
-        "y": 186,
+        "y": 193,
         "w": 24,
         "h": 9
       },

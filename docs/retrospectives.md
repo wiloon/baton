@@ -191,23 +191,25 @@ review/sanitize them before sharing. Global probe overhead remains separate; ins
 
 Normal workload calls and retrospective calls publish provider quota observations to the same
 `STATE/quota-VENDOR.json` files. Claude/Codex observations are extracted when present; ephemeral
-Codex responses without limits do not refresh their age. Cursor usage is queried from its API.
+Codex responses without limits do not refresh their age. Cursor and agy usage is queried from their quota API, never after a run.
 Successful authentication is tracked separately. Each quota update holds a per-vendor storage
 lock across read/merge/write, rejects older observations per window and atomically replaces the
 file using a unique temporary name. Readers see a complete generation without acquiring a lock.
 
 The optional `baton-quota.timer` checks every five minutes after completion, independently of
-both workload scheduling and retrospective analysis. It probes only enabled vendors whose required
+both workload scheduling and retrospective analysis. It probes Claude/Codex only when their required
 quota windows are missing, reset or older than `[quota].quota_stale_minutes` (default example: 30),
-or whose authenticated credential observation has expired. It takes the vendor's probe lock
+or their authenticated credential observation has expired. Cursor and agy are probed on each tick
+once the last attempt is at least `[quota].quota_api_probe_minutes` old (default 10), whatever
+the state of their windows. It takes the vendor's probe lock
 (`STATE/quota-probes/<vendor>.lock`) and rechecks before probing, yielding to another probe, not to
 active model calls, and respecting vendor cooldowns.
-Cursor probes query its API without a model call; Claude/Codex probes make a small model request.
+API probes query the vendor's quota API without a model call; Claude/Codex probes make a small model request.
 Failed or incomplete probes back off from `quota_probe_retry_minutes` (default 5) up to
 `quota_probe_max_retry_minutes` (default 60). A probe attempt does not refresh quota observations.
 Normal calls that provide fresh data clear the retry backoff at the next check. No work is required
-in the main loop for either timer to operate. Manual workload selection retains its existing
-on-demand probes as a fallback.
+in the main loop for either timer to operate. Vendor selection never probes; it ranks on the last
+reading. `python -m baton.quota refresh VENDOR` still reads an API vendor's usage by hand.
 
 Install and activate the quota worker alongside the retrospective timer:
 

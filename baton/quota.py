@@ -21,6 +21,7 @@ import math
 from pathlib import Path
 import sys
 import time
+from typing import NamedTuple
 
 WINDOW_SECONDS = {"five_hour": 5 * 3600, "seven_day": 7 * 24 * 3600}
 TIE = 0.05   # rates within this fraction of the best count as equal: preference, then pool order decides
@@ -68,31 +69,96 @@ def locked(state, vendor):
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
+def _finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _window_ok(window):
+    return (isinstance(window, dict) and _finite(window.get("used")) and 0 <= window["used"] <= 1
+            and _finite(window.get("resets_at"))
+            and ("observed_at" not in window or _finite(window["observed_at"])))
+
+
+def _required(vendor):
+    return tuple(agents.ADAPTERS[vendor].QUOTA_WINDOWS)
+
+
+def _parse(state, vendor):
+    """(status, snapshot, probed_at) before freshness: status is "invalid", "unknown" or "" (usable).
+    Only the adapter's required windows are looked at; the rest are ignored."""
+    try:
+        raw = _path(state, vendor).read_text()
+    except FileNotFoundError:
+        return "unknown", {"windows": {}}, 0
+    except (OSError, ValueError):
+        return "invalid", {"windows": {}}, 0
+    try:
+        snap = json.loads(raw)
+    except ValueError:
+        return "invalid", {"windows": {}}, 0
+    if not isinstance(snap, dict):
+        return "invalid", {"windows": {}}, 0
+    probed = snap.get("probed_at")
+    probed = probed if _finite(probed) else 0
+    windows = snap.get("windows", {})
+    if not isinstance(windows, dict):
+        return "invalid", {"windows": {}}, probed
+    present = {name: windows[name] for name in _required(vendor) if name in windows}
+    if not all(_window_ok(window) for window in present.values()):
+        return "invalid", {"windows": {}}, probed
+    return ("" if present or not _required(vendor) else "unknown"), {"windows": present}, probed
+
+
+class Reading(NamedTuple):
+    status: str       # fresh, stale, invalid or unknown
+    snapshot: dict    # {"windows": {...}}: validated required windows only
+    probed_at: float  # the last probe attempt, 0 when none is saved
+
+
+def reading(state, vendor, now, minutes):
+    """VENDOR's quota as a validated snapshot plus a status; never raises on saved data (ADR 0015)."""
+    status, snap, probed = _parse(state, vendor)
+    if status:
+        return Reading(status, snap, probed)
+    windows = snap["windows"]
+    fresh_now = set(_required(vendor)) <= windows.keys() and all(
+        0 <= now - w.get("observed_at", 0) <= minutes * 60 and w["resets_at"] > now
+        for w in windows.values())
+    return Reading("fresh" if fresh_now else "stale", snap, probed)
+
+
+def _base(state, vendor):
+    """The saved snapshot a writer builds on, under the lock: an invalid one starts over (keeping a
+    valid probe attempt), other windows are dropped, and a malformed top-level timestamp is absent."""
+    status, clean, probed = _parse(state, vendor)
+    saved = load(state, vendor)
+    snap = {"windows": clean["windows"]}
+    if status != "invalid" and isinstance(saved, dict):
+        snap.update({k: v for k, v in saved.items() if k not in ("windows", "observed_at", "probed_at")})
+        if _finite(saved.get("observed_at")):
+            snap["observed_at"] = saved["observed_at"]
+    if probed:
+        snap["probed_at"] = probed
+    return snap
+
+
 def record(state, vendor, windows, now):
     with locked(state, vendor):
-        snap = load(state, vendor) or {"windows": {}}
-        for window in snap.setdefault("windows", {}).values():
+        snap = _base(state, vendor)
+        for window in snap["windows"].values():
             window.setdefault("observed_at", 0)
-        for name, window in windows.items():
+        kept = {name: window for name, window in windows.items() if name in _required(vendor)}
+        for name, window in kept.items():
             if now >= snap['windows'].get(name, {}).get('observed_at', 0):
                 snap['windows'][name] = dict(window, observed_at=now)
-        if windows:
+        if kept:
             snap['observed_at'] = max(now, snap.get('observed_at', 0))
         _save(state, vendor, snap)
 
 
 def fresh(state, vendor, now, minutes):
     """A probe attempt or a successful call without quota data is not an observation."""
-    snap = load(state, vendor) or {}
-    required = set(agents.ADAPTERS[vendor].QUOTA_WINDOWS)
-    try:
-        windows = snap.get('windows') or {}
-        return required <= windows.keys() and all(
-            type(w.get('used')) in (int, float) and math.isfinite(w['used']) and 0 <= w['used'] <= 1
-            and 0 <= now - w.get('observed_at', 0) <= minutes * 60
-            and w.get('resets_at', 0) > now for w in (windows[n] for n in required))
-    except (TypeError, AttributeError):
-        return False
+    return reading(state, vendor, now, minutes).status == "fresh"
 
 
 def record_log(state, vendor, log, now):
@@ -106,7 +172,7 @@ def record_log(state, vendor, log, now):
 
 def mark_probed(state, vendor, now):
     with locked(state, vendor):
-        snap = load(state, vendor) or {"windows": {}}
+        snap = _base(state, vendor)
         snap["probed_at"] = max(now, snap.get('probed_at', 0))
         _save(state, vendor, snap)
 

@@ -211,7 +211,6 @@ def loop(worktree, tmp_path, monkeypatch):
            "MAX_SPEC_ROUNDS": "3", "ISSUE": N, "MODEL_CODEX_SPEC": "gpt-a", "MODEL_CODEX_SPEC_REVIEW": "gpt-b"}
     monkeypatch.setenv("HOME", str(tmp_path / "home"))   # no telegram.env: no network
     monkeypatch.setenv("LOGS", env["LOGS"])
-    monkeypatch.setattr(pick.settle, "probe", lambda *args: None)
     monkeypatch.setattr(merge.Merger, "verify_updated_head", lambda self, *args: True)
     fake = FakeGH("owner")
     fake.wt_head = lambda: spec.git(tmp_path / "worktrees" / f"spec-{N}", "rev-parse", "HEAD")
@@ -1451,8 +1450,9 @@ def test_claude_spec_revision_verifies_main_session_models(loop, monkeypatch, sp
         now = int(time.time())
         Path(env.config.paths.state, "quota-codex.json").write_text(json.dumps({
             "observed_at": now,
-            "windows": {"seven_day": {"used": 0.99 if scenario == "weekly quota" else 0.1, "resets_at": now + 302400},
-                        "five_hour": {"used": 0.99, "resets_at": now + 3600}}}))
+            "windows": {"seven_day": {"used": 0.99 if scenario == "weekly quota" else 0.1, "resets_at": now + 302400,
+                                      "observed_at": now},
+                        "five_hour": {"used": 0.99, "resets_at": now + 3600, "observed_at": now}}}))
     publish = scenario in ("distinct", "weekly quota")
     if scenario in ("shared", "inherited", "short block", "unknown review", "five-hour quota"):
         reason = "waiting for codex" if scenario in ("short block", "five-hour quota") else "no vendor can run now"
@@ -1531,8 +1531,8 @@ def test_a_revision_after_a_retried_review_runs_on_the_reviewers_other_model(loo
     Path(env.config.paths.state, "cursor-cooldown-until").write_text(str(int(time.time()) + 86400))
     now = int(time.time())
     Path(env.config.paths.state, "quota-codex.json").write_text(json.dumps({
-        "observed_at": now, "windows": {"seven_day": {"used": 0.99, "resets_at": now + 302400},
-                                        "five_hour": {"used": 0.1, "resets_at": now + 3600}}}))
+        "observed_at": now, "windows": {"seven_day": {"used": 0.99, "resets_at": now + 302400, "observed_at": now},
+                                        "five_hour": {"used": 0.1, "resets_at": now + 3600, "observed_at": now}}}))
     calls = []
     opus, sonnet = "claude-opus-4-8", "claude-sonnet-4-6"
 
@@ -3747,6 +3747,27 @@ def test_live_grounded_spec_answers_post_once_and_resume_revision(advised, monke
     assert advised.gh.posted("<!-- baton-verdict: accept")
     ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-*-revise-*.md"))]
     assert any("<advisor-answer" in c and excerpt in c for c in ctxs)
+
+
+DECISIONS = ("### Decisions for the owner\n"
+             "- Should the loop record X? Proposed: yes, as a new ADR.\n")
+
+
+@pytest.mark.parametrize("reply", [DECISIONS, DECISIONS + "\n" + QUESTIONS], ids=["alone", "with-questions"])
+def test_a_decisions_heading_hands_off_without_the_advisor(advised, monkeypatch, reply):
+    advised.gh.body = f"Goal\n{EXCERPT}\n"
+    advised.script = [CHANGES, reviser(reply, outcome="SPEC: human")]
+    advised.advice = advice(grounded())
+    monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
+    notes = []
+    monkeypatch.setattr(spec.notify, "notify", lambda title, text="": notes.append(text))
+    assert advised.run() is False
+    assert "ready-for-human" in advised.gh.labels
+    assert advised.advice_calls == [] and len(advised.advice) == 1
+    assert not advised.gh.posted("<!-- baton-advisor-answer")
+    assert [r["role"] for r in advised.runs] == ["spec_review", "spec"]
+    handoff = " ".join(" ".join(notes).split())
+    assert "Merge the ADR" in handoff and "link it in a reply" in handoff
 
 
 def test_a_deferred_adr_push_resumes_revision_after_grounded_answers(advised, monkeypatch):
