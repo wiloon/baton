@@ -3,6 +3,7 @@ Merger.merge_or_handoff, against a real git worktree and origin, the fake `gh` o
 for the agent runs."""
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -13,6 +14,9 @@ from test_merge import CLEAN, PR as MERGE_PR, run  # noqa: F401 (fixture)
 from test_review import DEFERRED, PR as LOOP_PR, REAL_MERGE, loop  # noqa: F401 (fixture)
 
 BRANCH = "cursor/issue-297"
+# A name with the byte 0xff: valid on Linux, refused by macOS APFS (EILSEQ). Linux CI covers it.
+NON_UTF8_FS = pytest.mark.skipif(sys.platform == "darwin",
+                                 reason="macOS APFS refuses non-UTF-8 file names; covered on Linux")
 
 
 def advance_main(repo, name="c.txt", text="c\n"):
@@ -191,7 +195,7 @@ def test_a_resolution_touching_an_owner_path_is_never_pushed(dirty, glob, edits)
     assert dirty.events_of()[0]["--verdict"] == "owner_path"
 
 
-@pytest.mark.parametrize("name", ["protected\n", "protected\udcff"])
+@pytest.mark.parametrize("name", ["protected\n", pytest.param("protected\udcff", marks=NON_UTF8_FS)])
 def test_a_resolution_filename_matches_owner_globs_without_normalization(dirty, name):
     advance_main(dirty.repo, "b.txt", "main\n")
     dirty.env["OWNER_REVIEW_PATHS"] = "protected?"
@@ -210,7 +214,10 @@ def test_a_pr_already_touching_an_owner_path_is_handed_off_before_any_conflict_s
     assert not dirty.agents and not dirty.marker(base).exists() and not dirty.events_of()
 
 
-@pytest.mark.parametrize("name,glob", [("protected.txt", "protected.txt"), ("protected\udcff", "protected?")])
+@pytest.mark.parametrize("name,glob", [
+    ("protected.txt", "protected.txt"),
+    pytest.param("protected\udcff", "protected?", marks=NON_UTF8_FS),
+])
 def test_a_base_rename_into_an_owner_path_hands_off_before_selecting_a_fixer(dirty, monkeypatch, name, glob):
     sh(dirty.wt, "git", "rm", "a.txt")
     sh(dirty.wt, "git", "commit", "-qm", "remove a")
