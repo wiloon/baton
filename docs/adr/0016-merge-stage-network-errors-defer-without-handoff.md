@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Merge-stage network errors defer without a handoff
