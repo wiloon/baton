@@ -1611,6 +1611,28 @@ def test_an_owner_merge_is_recorded_once_per_pr(ctx, monkeypatch):
 
 
 # --- the dev run --------------------------------------------------------------------------------------------------------------
+def advance_main(devrun):
+    """Another clone moves origin's main; returns its new head."""
+    other = Path(devrun.env["CTX"], "other-clone")
+    if not other.exists():
+        sh(devrun.repo, "git", "clone", "-q", sh(devrun.repo, "git", "remote", "get-url", "origin").strip(), str(other))
+    sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "m")
+    sh(other, "git", "push", "-q", "origin", "HEAD:main")
+    return sh(other, "git", "rev-parse", "HEAD").strip()
+
+
+def move_main(devrun):
+    """main moves and the next tick's fetch brings it into the clone."""
+    advance_main(devrun)
+    sh(devrun.repo, "git", "fetch", "-q", "origin")
+
+
+def assert_dev_base(devrun, base, fetch):
+    path, = Path(devrun.env["STATE"]).glob("writer-base-*.json")
+    head = sh(devrun.repo, "git", "ls-remote", "origin", "refs/heads/agent/issue-300").split()[0]
+    assert json.loads(path.read_text()) == {"head": head, "base": base, "fetch": fetch, "role": "dev"}
+
+
 @pytest.fixture
 def devrun(ctx, worktree, monkeypatch):
     """dev.run(): a real clone and bare origin, stubbed spec, agent and verify."""
@@ -1692,6 +1714,34 @@ def test_the_dev_run_opens_a_pr_and_starts_the_review(devrun, monkeypatch):
 def re_context(prompt):
     import re
     return re.search(r"[^\s`]*issue-300-dev-[^\s`]+\.md", prompt).group(0)
+
+
+def test_the_dev_run_after_a_spec_loop_is_told_of_the_fetch_just_made(devrun, monkeypatch):
+    plans, mains = [""], []
+    monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: plans[0])
+
+    def spec_loop(self, issue):
+        plans[0] = "the agreed plan"
+        mains.append(advance_main(devrun))   # only the fetch after the spec loop sees it
+        return True
+
+    monkeypatch.setattr(tick.Tick, "spec_loop", spec_loop)
+    devrun.script = [implements()]
+    devrun.go()
+    run, = devrun.runs
+    assert "do not run `git fetch`" in run["prompt"]
+    assert f"Base facts: fetched just now, at `{mains[0]}`." in run["prompt"]
+    assert_dev_base(devrun, mains[0], "fetched")
+
+
+def test_the_dev_run_on_an_accepted_plan_names_the_ticks_fetch(devrun):
+    main = sh(devrun.repo, "git", "rev-parse", "origin/main").strip()
+    devrun.script = [implements()]
+    devrun.go()
+    run, = devrun.runs
+    assert "do not run `git fetch`" in run["prompt"]
+    assert f"Base facts: `origin/main` is `{main}`, fetched by the runner at the start of this tick." in run["prompt"]
+    assert_dev_base(devrun, main, "tick")
 
 
 def test_the_dev_body_is_published_under_the_new_checks_heading(devrun):
@@ -2081,8 +2131,11 @@ def test_dev_verification_retry_resumes_after_deferral(advised_dev, monkeypatch)
         return 0, "", 2
 
     monkeypatch.setattr(fix.Runner, "verify", verify)
+    main = sh(advised_dev.repo, "git", "rev-parse", "origin/main").strip()
     assert advised_dev.go()[1] == 75
+    move_main(advised_dev)
     assert advised_dev.go()[1] == 80
+    assert_dev_base(advised_dev, main, "tick")
     assert len(advised_dev.runs) == len(advised_dev.advice_calls) == 1
     assert calls[1:] == [{"repairs": 0, "repairs_before": 2}] * 2
     assert "raw excerpt" not in advised_dev.advice_calls[0][0]
@@ -2213,7 +2266,8 @@ def test_a_dirty_worktree_is_not_pushed(devrun):
     assert "agent/issue-300" not in sh(devrun.repo, "git", "ls-remote", "--heads", "origin")
 
 
-def test_a_transient_dev_push_defers_then_recovers_without_a_second_worker(devrun, monkeypatch):
+@pytest.mark.parametrize("saved_base", [True, False])
+def test_a_transient_dev_push_defers_then_recovers_without_a_second_worker(devrun, monkeypatch, saved_base):
     """dev_push_failed: no early replay, one worker, landed after 60s (#151)."""
     from baton import common, handoff, session
 
@@ -2229,8 +2283,18 @@ def test_a_transient_dev_push_defers_then_recovers_without_a_second_worker(devru
 
     monkeypatch.setattr(dev, "push", flaky)
     devrun.script = [implements()]
+    main = sh(devrun.repo, "git", "rev-parse", "origin/main").strip()
     t, rc = devrun.go()
     assert rc == 75 and not devrun.gh.ran("pr", "create") and len(devrun.runs) == 1
+    move_main(devrun)
+    if not saved_base:   # a continuation saved before the runner kept the evidence
+        dropped = 0
+        for path in Path(devrun.env["STATE"]).glob("handoff-*dev_push_failed*.json"):
+            record = json.loads(path.read_text())
+            if (record.get("continuation") or {}).pop("base_note", None) is not None:
+                path.write_text(json.dumps(record))
+                dropped += 1
+        assert dropped
     saved = handoff.load_retry(session.resolve(devrun.env), "300", "dev_push_failed")
     assert saved["attempts"] == 0 and re.fullmatch(r"[0-9a-f]{40}", saved["continuation"]["commit"])
     clock["now"] = 1_059
@@ -2242,6 +2306,22 @@ def test_a_transient_dev_push_defers_then_recovers_without_a_second_worker(devru
     assert rc == 80 and len(devrun.runs) == 1 and set(pushes) == {1_000, 1_060}
     assert devrun.gh.ran("pr", "create")
     assert handoff.load_retry(session.resolve(devrun.env), "300", "dev_push_failed") is None
+    assert_dev_base(devrun, *((main, "tick") if saved_base else ("", "unknown")))
+
+
+def test_a_dev_retry_that_pushes_nothing_keeps_the_writers_original_base(devrun):
+    main = sh(devrun.repo, "git", "rev-parse", "origin/main").strip()
+    devrun.script = [implements()]
+    assert devrun.go()[1] == 80
+    assert_dev_base(devrun, main, "tick")
+
+    move_main(devrun)
+    new_main = sh(devrun.repo, "git", "rev-parse", "origin/main").strip()
+    devrun.script = [implements(commit=False)]
+    assert devrun.go()[1] == 80
+    assert len(devrun.runs) == 2 and len(devrun.gh.ran("pr", "create")) == 2
+    assert f"Base facts: `origin/main` is `{new_main}`" in devrun.runs[-1]["prompt"]
+    assert_dev_base(devrun, main, "tick")
 
 
 def test_a_lost_dev_push_response_is_recognized_without_a_second_write(devrun, monkeypatch):

@@ -13,7 +13,7 @@ import re
 import subprocess
 import time
 
-from . import advisor, after_merge, agents, checks as check_section, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
+from . import advisor, after_merge, agents, base_note, checks as check_section, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
 from . import intake
 from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, git, push, strip_markers
 
@@ -287,12 +287,12 @@ def resume_opening(tick, path):
         return 1
 
 
-def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload, resume_note, hooks, env):
+def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload, resume_note, hooks, env, evidence):
     """Implementer dispatch and outcome check; returns fail text or '' when ready."""
     ctx = context_file(tick, issue, branch, plan, payload)
     shots = str(tick.ctx / f"issue-{issue}-shots")
     prompt = prompts.render(tick.self_dir / "dev-prompt.md", [
-        ("VENDOR", dev_vendor), ("ISSUE", issue), ("GH_REPO", tick.gh_repo), ("WORKTREE", str(wt)), ("BRANCH", branch),
+        ("BASE_FACTS", base_note.writer_facts(evidence)), ("VENDOR", dev_vendor), ("ISSUE", issue), ("GH_REPO", tick.gh_repo), ("WORKTREE", str(wt)), ("BRANCH", branch),
         ("PR_BODY_FILE", body), ("RESUME_NOTE", resume_note), ("CONTEXT_FILE", str(ctx)), ("SHOTS_DIR", shots)], env=env)
     out = dispatch.dispatch(dev_vendor, "dev", prompt, f"issue-{issue}-dev", str(wt), str(tick.self_dir / "settings.json"), body,
                             env.with_runtime(shots_dir=shots, pr_body_file=body), hooks)
@@ -384,6 +384,11 @@ def finish_dev_push(tick, binding):
         ["git", "-C", wt, "fetch", "-q", "origin",
          f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
         capture_output=True, text=True)
+    error = base_note.write_landed_record(
+        tick.env.dirs.state, branch, binding["commit"], binding.get("base_note"), "dev",
+        remote=binding["remote"])
+    if error:
+        tick.log(f"#{issue}: recording the writer's base failed: {error}")
     intent = {"issue": str(issue), "branch": branch, "wt": str(wt), "base": binding["base"],
               "head": binding["commit"], "vendor": binding["vendor"],
               "model": binding["model"], "attempts": binding["attempts"], "pr": ""}
@@ -411,7 +416,7 @@ def finish_dev_push(tick, binding):
 
 
 def push_with_retry(tick, env, issue, wt, branch, *, vendor, title, body_text, base, attempts, model,
-                    gate_result, feedback, pending=None):
+                    gate_result, feedback, evidence=None, pending=None):
     """Save before pushing the implementation branch, or consume a due attempt (#151)."""
     reason = owner_handoff.DEV_PUSH
     url = f"https://github.com/{tick.gh_repo}/issues/{issue}"
@@ -459,7 +464,7 @@ def push_with_retry(tick, env, issue, wt, branch, *, vendor, title, body_text, b
             "remote": remote, "lease": restart.lease(wt, remote, commit, closed),
             "upstream": True, "wt": str(wt), "feedback": feedback,
             "vendor": vendor, "title": title, "body_text": body_text, "base": base,
-            "model": model, "gate_result": gate_result or "", "attempts": attempts,
+            "model": model, "gate_result": gate_result or "", "attempts": attempts, "base_note": evidence,
         }
         push_flag(tick, issue).write_text(str(issue))
         pending = owner_handoff.prepare_retry(env, issue, reason, issue, binding)
@@ -612,6 +617,7 @@ def run(tick, issue):
     if payload is None:
         return 80
     plan = spec.verdict_plan(env, issue, listed=payload["comments"])
+    fetch = "tick"   # the writer's origin/main is the tick's own fetch, unless one runs below
     # The intake profile (#238, observation only): before the spec loop, and again once accepted.
     if not accepted(plan) and not spec.accept_pending(env, issue, listed=payload["comments"]):
         intake.run(env, issue, payload, "pickup")
@@ -619,7 +625,8 @@ def run(tick, issue):
         tick.recovered_issues[str(issue)] = payload
         if not tick.spec_loop(issue):
             return 80
-        session.run_process(["git", "-C", tick.repo_dir, "fetch", "-q", "--prune", "origin"])
+        fetched = session.run_process(["git", "-C", tick.repo_dir, "fetch", "-q", "--prune", "origin"])
+        fetch = "failed" if fetched.returncode else "fetched"
         payload = runner.issue_payload()
         if payload is None:
             return 80
@@ -637,6 +644,7 @@ def run(tick, issue):
     if not ok:
         return 1
     base = git(wt, "rev-parse", "origin/main")
+    evidence = base_note.evidence(wt, fetch)
     picker = dict(mode="contrib", candidates=tick.all_vendors(), issue=issue)
     binding = lambda: live_issue_binding(tick, env, wt, issue, branch)
     pending = recovery.resume(
@@ -684,7 +692,7 @@ def run(tick, issue):
         try:
             with recovery.dispatching(env, issue, issue, binding, role="dev"):
                 fail, outcome, out = run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload,
-                                                    note, hooks, env)
+                                                    note, hooks, env, evidence)
         except Deferred:
             note_attempt(dev_vendor, "unknown", start)
             raise
@@ -697,7 +705,7 @@ def run(tick, issue):
         except ValueError as error:
             return "dev_task_invalid", str(error)
         # The worker step is complete: a later deferral continues with verification, not the worker.
-        recovery.update_budget(env, issue, issue, worker_done=True, body=Path(body).read_text())
+        recovery.update_budget(env, issue, issue, worker_done=True, body=Path(body).read_text(), base_note=evidence)
         return "", ""
 
     pr_helpers.gh("issue", "edit", issue, "-R", repo, "--add-label", "agent-wip")
@@ -720,6 +728,7 @@ def run(tick, issue):
     else:
         budget = pending[0]["remaining_budget"]
         Path(body).write_text(budget["body"])
+        evidence = budget.get("base_note")   # the finished worker's, never this tick's fetch
 
     verifier = fix.Runner(env, hooks)
     verifier.gate_applies = not is_partial(Path(body).read_text(), issue)
@@ -753,7 +762,7 @@ def run(tick, issue):
             retry = ask(reason, title, recovery.verify_status(repairs_used=rounds, max_repairs=max_repairs,
                                                               failure=failure),
                         budget={"verify_repairs": remaining, "repairs_used": rounds, "base_sha": base,
-                                "body": Path(body).read_text()}, local=True,
+                                "body": Path(body).read_text(), "base_note": evidence}, local=True,
                         before_labels=lambda: explain(rounds))   # the comment goes up before the label
             if not retry:
                 return 80
@@ -780,4 +789,4 @@ def run(tick, issue):
     return push_with_retry(
         tick, env, issue, wt, branch, vendor=dev_vendor, title=lines[0], body_text=text,
         base=base, attempts=attempts, model=model, gate_result=verifier.gate_result or "",
-        feedback=feedback)
+        feedback=feedback, evidence=evidence)
