@@ -52,13 +52,12 @@ of it once verified as only a clean merge of the base branch. A new head alone i
 The update itself names the validated head as a condition, so GitHub refuses it and leaves the
 branch untouched if someone pushed first. GitHub applies an update asynchronously, so an
 unchanged head can't confirm that an update did not land. After an inconclusive response the
-runner doesn't resend that update, except the conditional resend ADR 0016 allows after a full
-settlement window in which GitHub answered and the head stayed unchanged. It waits for a head that
-passes the same verification and otherwise hands off. One deadline, saved before the update is
-sent, bounds the request, that wait and every call in it; under ADR 0016 it counts only time in
-which GitHub answered. A restart doesn't extend the deadline, and an answer that arrives after it
+runner never resends that update. It waits for a head that passes the same verification and
+otherwise hands off. One deadline, saved before the update is sent, bounds the request, that wait
+and every call in it. A restart doesn't extend the deadline, and an answer that arrives after it
 validates nothing. Other merge recovery keeps its decision point, except a merge-stage network
-error: under ADR 0016 it defers to a later tick with no replay budget and never hands off (#453).
+error: under ADR 0016 it abandons the attempt, with no replay budget and no handoff, and a later
+tick restarts the merge step from the top (#453).
 
 A **conflict fix** is also a rule, and a rule recovery that runs an agent (the other is recovering
 an interrupted run, ADR 0015). When the merge step
