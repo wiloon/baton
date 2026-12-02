@@ -2,7 +2,7 @@
 `review_loop` and the review context of run.sh.
 
 One reviewer run reads the PR's context file and returns REVIEW: pass or REVIEW: changes;
-on changes a fixer is picked by contribution and baton.fix runs, then the next round
+on changes a fixer is picked by quota burn rate and baton.fix runs, then the next round
 reviews. A pass goes to baton.merge. The `review-pending-N` checkpoint (baton.checkpoint,
 a bash file) records the round and step after every change, so a deferred review resumes
 where it stopped, on another vendor when its own cannot run.
@@ -238,6 +238,12 @@ def must_fix_first(text):
     if findings.lower() in ("none", "none."):
         findings = ""
     return "\n".join([head, *section]), "".join(f"\n{line}" for line in kept), findings
+
+
+def applied_grants(saved):
+    """The extra rounds the checkpoint's review loop was granted (ADR 0014)."""
+    value = saved.get("extra") or ""
+    return int(value) if value.isdecimal() else 0
 
 
 class DesignOverflow(Exception):
@@ -481,13 +487,14 @@ class Review:
         pr_helpers.gh("pr", "edit", str(self.pr), "-R", self.repo, *options)
 
     def handoff(self, reason, title, text, *, snapshot="", revalidate=None, transient=False,
-                continuation=None, resume=False, observed_actions=None, fallback=False):
+                continuation=None, resume=False, observed_actions=None, fallback=False, grant_round=""):
         """Owner handoff or category-1 retry through the shared entry (#125, #151)."""
         return owner_handoff.perform(
             self.env, reason, kind="pr", number=self.pr,
             title=title, text=text, hooks=self.hooks, item=self.pr, episode=self.issue or self.pr,
             snapshot=snapshot, revalidate=revalidate, observed_actions=observed_actions,
-            transient=transient, continuation=continuation, resume=resume, fallback=fallback)
+            transient=transient, continuation=continuation, resume=resume, fallback=fallback,
+            grant_round=grant_round)
 
     def retry_binding(self, role):
         evidence = None
@@ -528,7 +535,8 @@ class Review:
             **self.retry_picker(pinned))
 
     BINDING_FIELDS = ("reviewed_head", "base_branch", "reviewed_issue", "verdict_digest",
-                      "verdict_round", "screenshot_digest", "feedback_waiting", "post_waiting", "post_outcome")
+                      "verdict_round", "screenshot_digest", "feedback_waiting", "post_waiting", "post_outcome",
+                      "findings_by", "findings_model")   # who wrote the round's findings, on which model
     REVISION_FIELDS = "headRefOid,baseRefName,headRefName,state,body,closingIssuesReferences"
 
     def read_post_inputs(self, *, once=False):
@@ -956,7 +964,7 @@ class Review:
             return self.failed("review_comment_missing", "RESULT: failed reading the PR revision for review")
         self.save_binding(reviewed_head=head, base_branch=data["baseRefName"], reviewed_issue=data["linked_issue"] or "none",
                           verdict_round=str(round), verdict_digest="", screenshot_digest="", feedback_waiting="",
-                          post_waiting="", post_outcome="")
+                          post_waiting="", post_outcome="", findings_by="", findings_model="")
         text = review_context(self.env, pr, data["linked_issue"], data=data)
         try:
             pr_helpers.preflight(pr)
@@ -1002,6 +1010,7 @@ class Review:
         else:
             return self.failed("review_run_failed", "RESULT: failed no review artifact")
         posted_body = f"<!-- baton-review round={round} by={reviewer} -->\n{review_note}{body}"
+        self.save_binding(findings_by=reviewer, findings_model=model or expected)
         binding = self.comment_post_binding(posted_body, round, outcome, reviewer, head, data)
         return self.post_review_comment(round, reviewer, binding)
 
@@ -1133,7 +1142,7 @@ class Review:
         merger.approved_head = approved
         passed = str(saved.get("round") or "")
         merger.review_round = int(passed) if passed.isdecimal() else 0
-        merger.round_limit = self.max_rounds + (1 if saved.get("extra") == "1" else 0)
+        merger.round_limit = self.max_rounds + applied_grants(saved)
         merger.fix_exclude = self.fix_exclusion(saved.get("reviewer") or "")
         try:
             again = merger.merge_or_handoff(wt, shots)
@@ -1199,15 +1208,19 @@ class Review:
         numstat = git(wt, "diff", "--numstat", "origin/main...HEAD") or ""
         files = len(numstat.splitlines())
         lines = sum(int(f) for row in numstat.splitlines() for f in row.split()[:2] if f.isdecimal())
-        reviews = "\n\n".join(f'<review round="{r}">\n{agent_review(self.repo, self.owner, pr, r)}\n</review>'
-                              for r in range(1, round + 1))
+        found = {}
+        for r in range(1, round + 1):
+            code = "".join(must_fix_first(agent_review(self.repo, self.owner, pr, r))[:2])
+            shot = must_fix_first(agent_comment(self.repo, self.owner, pr, "baton-screenshot-review", r))[2]
+            found[r] = f"Screenshot review must fix:\n{shot}\n\n{code}" if shot else code
         baseline = (f"Decision point: review round limit. PR #{pr} of {self.repo} used all {round} review rounds "
                     f"(max_review_rounds = {self.max_rounds}) and the last review still has must-fix items.\n"
                     f"Last reviewer: {reviewer}; last fixer: {self.fixed_by or fixer or 'none'}. "
                     f"Diff: {files} files, {lines} lines changed.\n"
                     "Actions: extra_round = one more fix by a fixer the vendor rules pick, then one more review; "
-                    "handoff = the owner takes the PR.\n\n"
-                    f"{reviews}\n\n{review_context(self.env, pr, self.issue)}")
+                    "handoff = the owner takes the PR.\n"
+                    f"{advisor.grant_status(self.env, 'review_limit', pr)}\n\n"
+                    f"{advisor.round_excerpts(self.env, found)}\n\n{review_context(self.env, pr, self.issue)}")
         diff_excerpt = ""
         if self.env.repo.advisor_diff_excerpts:
             diff_excerpt = (git(wt, "diff", "origin/main...HEAD") or "")[:4000]
@@ -1221,8 +1234,10 @@ class Review:
     # --- the loop ---
     def loop(self, note, fixer="agent", reviewer="pool"):
         """Review, fix, review again, at most MAX_REVIEW_ROUNDS reviews. Each fix goes to the
-        vendor that changed the fewest lines of the PR and can run now; a fixed REVIEWER (Cursor
-        on owner PRs) never fixes. A review after a fix excludes only the fixer (fixed_by says
+        vendor with the highest quota burn rate that can run now, whoever wrote the PR (#428); a
+        round's selection is kept across deferrals while it can run. The round's REVIEWER fixes
+        only when no other vendor can, on another model, and never when pinned (Cursor on owner
+        PRs). A review after a fix excludes only the fixer (fixed_by says
         round 1 reviews such a fix). A checkpoint resumes the step, on another vendor when its
         own cannot run. Returns 0 (done or handed to the owner) or 75 (deferred; Deferred is
         raised when a vendor must rest)."""
@@ -1231,7 +1246,8 @@ class Review:
         code_verdict = screenshot = ""   # the round's code verdict, and "1" when it had a screenshot review
         checks = ""
         conflict_head = conflict_merge = ""   # set for the round that reviews a conflict merge (#364)
-        extra = 0   # the advisor's one extra round (#17), kept in the checkpoint of the episode it was granted for
+        extra = 0   # extra rounds granted to this loop (ADR 0014), kept in its checkpoint
+        fixer_round = ""   # the round whose findings the checkpointed fixer was selected for
         saved = checkpoint.read(self.checkpoint)
         if saved:
             note, fixer, reviewer = saved.get("note", ""), saved.get("fixer", ""), saved.get("reviewer", "")
@@ -1240,7 +1256,8 @@ class Review:
             code_verdict, screenshot = saved.get("code_verdict", ""), saved.get("screenshot", "")
             checks = saved.get("screenshot_checks", "")
             conflict_head, conflict_merge = saved.get("conflict_head", ""), saved.get("conflict_merge", "")
-            extra = 1 if saved.get("extra") == "1" else 0
+            extra = applied_grants(saved)
+            fixer_round = saved.get("fixer_round", "")
             self.design = design_findings.load(saved.get("design_open", ""))
             self.design_unusable = saved.get("design_unusable") == "1"
             self.shot_round = int(saved["design_shot_round"]) if saved.get("design_shot_round", "").isdecimal() else 0
@@ -1250,6 +1267,9 @@ class Review:
             self.env = self.env.with_runtime(issue=self.issue)
             self.binding_fields = {k: saved.get(k, "") for k in
                                    self.BINDING_FIELDS}
+            if step != "review" and not self.binding_fields["findings_by"]:
+                # A checkpoint from before these fields: keep its reviewer before it is reset below.
+                self.binding_fields["findings_by"] = reviewer
             if step == "review" and saved.get("push_completed"):
                 fix.Runner(self.env, self.hooks, pr, str(round)).acknowledge_push(pr)
         else:
@@ -1334,8 +1354,9 @@ class Review:
                             if fix_head else ""))
             self.values = dict(note=note, fixer=fixer, reviewer=reviewer, round=round, step=step, fix_head=fix_head,
                                code_verdict=code_verdict, screenshot=screenshot, screenshot_checks=checks,
-                               extra="1" if extra else "", conflict_head=conflict_head,
-                               conflict_merge=conflict_merge, **self.design_fields(), **self.binding_fields)
+                               extra=str(extra) if extra else "", conflict_head=conflict_head,
+                               conflict_merge=conflict_merge, fixer_round=fixer_round,
+                               **self.design_fields(), **self.binding_fields)
             self.save()
             if step in ("review", "screenshot") or pending_post:
                 verdict = code_verdict
@@ -1489,10 +1510,10 @@ class Review:
                     result = self.handoff(
                         "review_limit", f"PR #{pr} needs you",
                         f"Still has must-fix items after {round} review rounds. {self.url}",
-                        snapshot=snap, revalidate=check)
+                        snapshot=snap, revalidate=check, grant_round=f"{self.loop_id}:{round}")
                     if result.action == "extra_round":
-                        extra = 1
-                        self.values["extra"] = "1"
+                        extra += 1
+                        self.values["extra"] = str(extra)
                         notify.log(f"PR #{pr}: advisor granted one more round: {result.decision.reason}")
                     else:
                         self.drop()
@@ -1505,9 +1526,17 @@ class Review:
             self.save()
             runner = fix.Runner(self.env.with_runtime(fix_followup=round > 1), self.hooks, pr, str(round))
             runner.loop_id = self.loop_id
+            runner.review_round_fix = True
+            # REVIEWER is who may review next; the findings' author stays whatever its roles become.
+            findings_by = self.binding_fields.get("findings_by") or reviewer
+            if findings_by in self.env.config.declared():
+                runner.round_reviewer = findings_by
+                runner.reviewed_model = self.binding_fields.get("findings_model") or vendors.review_model(
+                    self.state, pr, findings_by, tiers.step(self.env, "review", self.issue, pr),
+                    self.review_followup(round, findings_by), self.fixed_by)[0]
             runner.design_ids = [item["id"] for item in self.design if not item.get("disagree")]
             runner.design_only = self.design_only and bool(self.design)
-            exclude = self.fix_exclusion(reviewer)
+            exclude = self.fix_exclusion(findings_by)
             runner.retry_exclusions = exclude.split()
             waiting = runner.waiting_push(pr)
             waiting_meta = None
@@ -1534,8 +1563,12 @@ class Review:
                 if resuming_fix and self.seed():
                     self.seed_contrib()
                 if not task_recovery.pending_fix(self.env, self.issue or pr, pr):
-                    fixer = pick.choose(runner.env, "fixer", fixer, "contrib", self.vendors(), pr=str(pr),
-                                        exclude=exclude, issue=self.issue)
+                    # Only this round's own selection may stay: switching mid-round would drop
+                    # that adapter's pending reply request. A new round ranks afresh.
+                    current = fixer if fixer_round == str(round) else ""
+                    fixer = pick.choose(runner.env, "fixer", current, "rate", self.vendors(), pr=str(pr),
+                                        exclude=exclude, issue=self.issue, round_reviewer=runner.round_reviewer)
+                    fixer_round = self.values["fixer_round"] = str(round)
                 self.values["fixer"] = fixer
                 self.save()
                 rc = fix.fix_pr(runner, pr, wt, fixer, f"the reviewer agent (round {round})", feedback, fix_head)

@@ -29,7 +29,7 @@ SCAN_INTERVAL_HOURS Claude scans one area of the first one in turn that has scan
 
 Exit codes: 0 ok, 1 error, 2 usage, 75 deferred (a vendor must rest), 80 inside the tick only:
 the item ended and the next pass may start (chain_next), 81 an assigned serve child (--issue /
---no-new-issue) that ran no item (ADR 0012).
+--no-new-issue / --resume-rank) that ran no item (ADR 0012).
 """
 
 from . import session
@@ -102,6 +102,7 @@ class Tick:
         self.recovered_issues = {}
         self.priorities = {}   # issue number -> priority_of, as last listed
         self.tried = set()     # (kind, number) of what this tick already tried
+        self.flight = None     # eligibility.in_flight_items(), listed once under a resume bar
         self.fetch_failed = False
 
     # --- logging, GitHub and git --------------------------------------------------------
@@ -337,7 +338,8 @@ class Tick:
 
     def pass_(self):
         """The one repository's work and, still holding its lock, the scan."""
-        assigned = bool(self.env.runtime.assign_issue or self.env.runtime.no_new_issue)
+        assigned = bool(self.env.runtime.assign_issue or self.env.runtime.no_new_issue
+                        or self.env.runtime.resume_rank is not None)
         rc = self.work()
         # An assigned serve child never scans: the supervisor already chose its work (#291).
         if rc is None and not self.fetch_failed and not assigned:
@@ -370,7 +372,7 @@ class Tick:
                 and not self.is_agent_branch(self.force_pr)):
             print("python -m baton pr N takes an agent/issue-N PR; for the owner's own PR use python -m baton review N", file=sys.stderr)
             return 2
-        self.tried = set()
+        self.tried, self.flight = set(), None
         for step in (self.pending_openings, self.p0_pass, self.pending_reviews, self.pick_review, self.pick_fix,
                      self.pick_issue):
             done = step()
@@ -657,6 +659,20 @@ class Tick:
         return None
 
     # --- a paused local review stays discoverable --------------------------------------------
+    def resumes(self, kind, number):
+        """Whether the supervisor's resume bar (--resume-rank, ADR 0012) lets this tick resume the
+        in-flight item; one it cannot rank stays as it is."""
+        bar = self.env.runtime.resume_rank
+        if bar is None:
+            return True
+        if self.flight is None:
+            prs = eligibility.list_open_prs(self.gh_json, self.gh_repo)
+            self.flight = eligibility.in_flight_items(self.gh_json, self.gh_repo, self.state, prs)
+        ranks = [item.rank for item in self.flight if (item.kind, item.number) == (kind, str(number))]
+        if eligibility.NEVER in ranks:
+            return True
+        return bool(ranks) and None not in ranks and min(ranks) <= bar
+
     def pending_reviews(self, only=None):
         """Even after its trigger label was removed, or after Cursor opened a PR: re-enter at the
         saved review/fix step. ONLY restricts this to the checkpoints of these issues."""
@@ -668,6 +684,8 @@ class Tick:
                 return stopped
             pr = path.name.removeprefix("review-pending-")
             if ("review", pr) in self.tried or only is not None and self.checkpoint_issue(path) not in only:
+                continue
+            if only is None and not self.resumes("pr", pr):
                 continue
             self.tried.add(("review", pr))
             done = self.after_item(self.item(lambda: self.pending_review(path, posts.get(pr, set()))))
@@ -764,8 +782,8 @@ class Tick:
             listed = self.gh_json("pr", "list", "-R", self.gh_repo, "--state", "open", "--label", "agent-review",
                                   "--limit", "20", "--json", "number") or []
             pr = str(min((p["number"] for p in listed if str(p["number"]) not in pushes
-                          and not self.comment_post_pending(str(p["number"]))),
-                         default=""))
+                          and not self.comment_post_pending(str(p["number"]))
+                          and self.resumes("pr", p["number"])), default=""))
         if not pr:
             return None
         return self.after_item(self.item(lambda: self.review_item(pr)))
@@ -853,7 +871,8 @@ class Tick:
                              and (only is None or issue in only)
                              and ("fix", str(p["number"])) not in self.tried
                              and str(p["number"]) not in pushes
-                             and not self.comment_post_pending(str(p["number"]))), key=lambda p: p["number"])
+                             and not self.comment_post_pending(str(p["number"]))
+                             and (only is not None or self.resumes("pr", p["number"]))), key=lambda p: p["number"])
             found = [(str(p["number"]), p["headRefName"]) for p in (listed if only is not None else listed[:1])]
         for pr, head_ref in found:
             if (stopped := self.stop_if_draining()) is not None:
@@ -1050,8 +1069,8 @@ class Tick:
 
     def pick_issue(self):
         """Start the next issue: a pending spec step first, then a candidates() one. A tick takes
-        only ready-for-agent issues; python -m baton N takes one of any milestone, and also a
-        claude-found one without that label. A serve assignment (--issue N / --no-new-issue) keeps
+        only ready-for-agent issues; python -m baton N also takes a claude-found one without that
+        label. A serve assignment (--issue N / --no-new-issue) keeps
         scheduled semantics and may only start N (or nothing); p0_pass still may start a P0."""
         if self.force_pr or self.force_review:
             return None
@@ -1117,8 +1136,7 @@ class Tick:
         cap = int(self.env.config.scheduling.max_pending_prs or 1)
         result = eligibility.eligible_candidates(
             self.gh_json, self.gh_repo, self.state,
-            milestone=self.env.repo.agent_milestone, owner=self.owner, cap=cap, only={issue},
-            log=self.log)
+            owner=self.owner, cap=cap, only={issue}, log=self.log)
         if result is None:
             return False
         candidates, _ = result
@@ -1139,6 +1157,8 @@ class Tick:
             if self.force_issue and self.force_issue != issue:
                 continue
             if ("issue", issue) in self.tried or only is not None and issue not in only:
+                continue
+            if only is None and not self.resumes("spec", issue):
                 continue
             reason = pending[issue]
             accept_post = reason in owner_handoff.SPEC_ACCEPT_POSTS
@@ -1344,13 +1364,11 @@ class Tick:
         return stalled
 
     def candidates(self, only=None):
-        """The owner's ready-for-agent is what makes an issue a candidate, whoever opened it;
-        AGENT_MILESTONE says "wanted now" ("" for any milestone), which the scan's claude-found
-        issues do not need. Priority labels only order the candidates (ADR 0010). ONLY restricts
-        them to these issue numbers. Shared with the serve supervisor (eligibility.ready_candidates)."""
+        """The owner's ready-for-agent is what makes an issue a candidate, whoever opened it.
+        Priority labels only order the candidates (ADR 0010). ONLY restricts them to these issue
+        numbers. Shared with the serve supervisor (eligibility.ready_candidates)."""
         ready = eligibility.ready_candidates(
-            self.gh_json, self.gh_repo, milestone=self.env.repo.agent_milestone, owner=self.owner,
-            only=only, log=self.log)
+            self.gh_json, self.gh_repo, owner=self.owner, only=only, log=self.log)
         if ready is None:
             return []
         for candidate in ready:

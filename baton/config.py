@@ -66,7 +66,6 @@ class Repo:
     """A watched repository, one `[[repos]]` entry. Nothing about it is built into the runner (#326)."""
     gh_repo: str
     owner: str
-    agent_milestone: str
     ci_fixable_checks: tuple[str, ...]
     scan_areas: tuple[str, ...]
     env_files: Path
@@ -107,6 +106,7 @@ class Repo:
     advisor_ci_log_excerpts: bool = False
     advisor_local_documents: bool = False
     advisor_commit_subjects: bool = False   # intake (#238): main's commit subjects for named paths
+    advisor_max_extra_rounds: int | None = None   # overrides [advisor] max_extra_rounds (ADR 0014)
 
 
 @dataclass(frozen=True)
@@ -205,6 +205,7 @@ class QuotaSettings:
     quota_probe_retry_minutes: int = 5
     quota_probe_max_retry_minutes: int = 60
     same_vendor_wait_max_minutes: int = 360
+    quota_api_probe_minutes: int = 10
 
 
 @dataclass(frozen=True)
@@ -218,6 +219,7 @@ class Quota:
     quota_probe_max_retry_minutes: int = 60
     same_vendor_wait_max_minutes: int = 360
     five_hour_maxes: tuple[tuple[str, float | None], ...] = ()
+    quota_api_probe_minutes: int = 10
 
     def cap_of(self, vendor):
         caps = dict(self.caps)
@@ -250,8 +252,10 @@ class Linear:
 @dataclass(frozen=True)
 class Telegram:
     """Optional (#328): notifications go to this chat; without it they go only to runner.log.
-    TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID come from the environment or env_file."""
+    TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID come from the environment or env_file. message_thread_id
+    (#447) is a forum topic of that chat; unset posts to the chat itself."""
     env_file: Path
+    message_thread_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -265,6 +269,7 @@ class Advisor:
     base_url: str = "https://api.deepseek.com"
     timeout_seconds: int = 60
     snapshot_chars: int = 24000
+    max_extra_rounds: int = 1   # extra rounds the advisor may grant at one round limit; 0 never asks
     backend_order: tuple[str, ...] = ADVISOR_BACKENDS   # tried in order; "claude" is the owner's grant
     claude: ModelRoute = ModelRoute("opus", "medium")   # resolved from [advisor] claude (`_advisor_claude`)
 
@@ -438,7 +443,10 @@ def _section(name, cls, data, directory, home):
     result = {}
     for key, typ in hints.items():
         value, label = data.get(key, defaults.get(key)), f"{name}.{key}"
-        if typ in (tuple[str, ...], tuple[Path, ...]):
+        if key.endswith("max_extra_rounds"):   # 0 is meaningful; None is no repository override
+            if value is not None and (type(value) is not int or value < 0):
+                raise ConfigError(f"{label}: expected a non-negative integer")
+        elif typ in (tuple[str, ...], tuple[Path, ...]):
             if not isinstance(value, (list, tuple)) or any(type(v) is not str for v in value):
                 raise ConfigError(f"{label}: expected an array of strings")
             if any(not v.strip() for v in value):
@@ -446,6 +454,9 @@ def _section(name, cls, data, directory, home):
             if typ == tuple[Path, ...] and not value:
                 raise ConfigError(f"{label}: paths must not be empty")
             value = tuple(_path(v, directory, home) for v in value) if typ == tuple[Path, ...] else tuple(value)
+        elif typ == int | None:
+            if value is not None and (type(value) is not int or value <= 0):
+                raise ConfigError(f"{label}: expected a positive integer")
         elif typ == Path | None:
             if type(value) is not str:
                 raise ConfigError(f"{label}: expected a path or an empty string")
@@ -466,7 +477,7 @@ def _section(name, cls, data, directory, home):
             value = float(value)
         elif type(value) is not typ:
             raise ConfigError(f"{label}: expected {typ.__name__}")
-        if typ is int and value <= 0:
+        if typ is int and value <= 0 and not key.endswith("max_extra_rounds"):
             raise ConfigError(f"{label}: expected a positive integer")
         result[key] = value
     return cls(**result)
@@ -489,6 +500,10 @@ def _reject_moved(data):
         for key, hint in MOVED_MODELS.items():
             if key in models:
                 raise ConfigError(f"models.{key} moved to {hint}")
+    repos = data.get("repos")
+    if isinstance(repos, list) and any(isinstance(r, dict) and "agent_milestone" in r for r in repos):
+        raise ConfigError("repos.agent_milestone was removed: delete it; ready-for-agent and P0-P3 decide "
+                          "which issues run")
 
 
 def _load_vendors(raw, directory, home, aliases):
@@ -746,7 +761,8 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
     q = sections["quota"]
     sections["quota"] = Quota(q.quota_five_hour_max, q.quota_stale_minutes, caps, pool, extra,
                               q.quota_probe_retry_minutes, q.quota_probe_max_retry_minutes,
-                              q.same_vendor_wait_max_minutes, five_hour_maxes)
+                              q.same_vendor_wait_max_minutes, five_hour_maxes,
+                              q.quota_api_probe_minutes)
     if not isinstance(data['repos'], list) or not data['repos']:
         raise ConfigError("repos: expected at least one [[repos]] entry")
     repos = tuple(_section("repos", Repo, entry, source.parent, home) for entry in data['repos'])

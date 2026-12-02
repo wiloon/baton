@@ -67,6 +67,18 @@ def test_live_extra_round_is_executed_recorded_and_granted_once(adv):
     assert not again.extra_round and not again.called and len(adv.calls) == 1
 
 
+def test_a_competing_attempt_for_the_same_round_spends_no_second_grant(adv, monkeypatch):
+    def compete(cfg, key, snapshot, actions, **_):   # the other attempt reserves while this one waits
+        path = advisor.grant_path(adv.env, "review_limit", 12)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("other loop:2\n")
+        return EXTRA, {}
+    monkeypatch.setattr(advisor, "call_deepseek", compete)
+    d = advisor.advise(adv.env, "review_limit", 12, "s", ("extra_round",), grant_round="loop:2")
+    assert d.extra_round and adv.records()[0]["executed"] == "handoff"
+    assert advisor.spent_grants(adv.env, "review_limit", 12) == 1
+
+
 def test_observe_records_the_advice_and_runs_the_rule(adv):
     adv.mode = "observe"
     adv.replies = [EXTRA]
@@ -423,8 +435,57 @@ def test_a_mode_change_after_a_grant_still_explains_the_earlier_recovery(adv, mo
     hooks = type("H", (), {"task": lambda self, *a: None})()
     result = handoff.perform(adv.env, "review_limit", kind="pr", number=46, title="t", text="limit.", hooks=hooks)
     assert result.action == "handoff" and len(adv.calls) == 1   # only the original grant's call
-    assert "Advisor (DeepSeek) chose extra_round" in adv.notes[-1][1]
+    assert adv.notes[-1][1].endswith(
+        " Advisor was not consulted: a recovery was already used in this episode."
+        " Earlier decision, Advisor (DeepSeek): extra_round: only tests are missing.")
     assert [r["kind"] for r in adv.records()] == ["decision", "outcome"]
+
+
+@pytest.fixture
+def run_failed(adv, monkeypatch):
+    """handoff.perform at a non-limit point, with retry_step offered."""
+    from baton import handoff
+
+    monkeypatch.setattr(handoff, "label_ready", lambda *a, **k: type("R", (), {"returncode": 0})())
+    hooks = type("H", (), {"task": lambda self, *a: None})()
+    return lambda snapshot: handoff.perform(adv.env, "review_run_failed", kind="pr", number=47, title="t",
+                                            text="run failed.", hooks=hooks, snapshot=snapshot,
+                                            observed_actions=("retry_step",))
+
+
+def test_a_used_recovery_is_quoted_as_earlier_not_as_a_new_choice(adv, run_failed):
+    adv.replies = [{"action": "retry_step", "reason": "the run was cut off", "evidence": []}]
+    assert run_failed("first").action == "retry_step" and adv.records()[0]["executed"] == "retry_step"
+    assert run_failed("second").action == "handoff" and len(adv.calls) == 1
+    [(_, text)] = adv.notes
+    assert text.endswith(" Advisor was not consulted: a recovery was already used in this episode."
+                         " Earlier decision, Advisor (DeepSeek): retry_step: the run was cut off.")
+    assert "chose" not in text
+
+
+def test_a_grant_file_alone_says_the_advisor_was_not_consulted(adv, run_failed):
+    path = advisor.grant_path(adv.env, "review_run_failed", 47)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("d1\n")
+    assert run_failed("s").action == "handoff" and adv.calls == []
+    [(_, text)] = adv.notes
+    assert text.endswith(" Advisor was not consulted: a recovery was already granted in this episode.")
+    assert "no decision" not in text
+
+
+def test_a_duplicate_snapshot_keeps_its_note(adv, run_failed):
+    adv.replies = [{"action": "handoff", "reason": "needs the owner", "evidence": []}]
+    advisor.advise(adv.env, "review_run_failed", 47, "same", ("retry_step",), task_kind="pr")
+    assert run_failed("same").action == "handoff" and len(adv.calls) == 1
+    assert adv.notes[-1][1].endswith(" Advisor (DeepSeek) chose handoff: needs the owner (duplicate snapshot).")
+
+
+def test_unreadable_advisor_state_keeps_its_note(adv, run_failed, monkeypatch):
+    def unreadable(*_):
+        raise PermissionError("records")
+    monkeypatch.setattr(advisor, "pending_decisions", unreadable)
+    assert run_failed("s").action == "handoff" and adv.calls == []
+    assert adv.notes[-1][1].endswith(" Advisor: no decision (could not read advisor state: PermissionError).")
 
 
 @pytest.mark.parametrize("reply", [

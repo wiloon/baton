@@ -78,6 +78,12 @@ USAGE_CACHE_IN_INPUT = False
 SPEC_STAGE = "spec-reply"
 SPEC_SAME_VENDOR = "known-distinct-model"
 SPEC_TEMPLATE = "agy-spec-prompt.md"
+SPEC_TEXT = {
+    "SPEC_WRITE_TOOL": "", "SPEC_FILE_NOTE": " Write files with your file tools.",
+    "SPEC_SHELL_RULES": ("Shell commands are limited to an exact allowlist: `git`, `rg`, `grep`, `ls`, `cat`, `head`, "
+                         "`tail`, `wc`, `find`, `sort`, `uniq`, `diff`. Any other command is denied and ends your run "
+                         "with no reply, so use only these (and your file tools). A check that needs another command "
+                         "is reported as not run.")}
 SPEC_UNMARKED_REVIEWER = False
 
 CLI_LOG = ".gemini/antigravity-cli/cli.log"

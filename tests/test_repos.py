@@ -14,7 +14,6 @@ TEXT = full_text()
 SHOP = '''[[repos]]
 gh_repo = "acme/shop"
 owner = "alice"
-agent_milestone = "Now"
 ci_fixable_checks = []
 scan_areas = []
 env_files = "~/shop-env"
@@ -67,7 +66,7 @@ def test_each_repository_has_its_own_directories_under_the_runners_roots(tmp_pat
     ('gh_repo = "acme/shop"', 'gh_repo = "Acme/APP"'),     # GitHub names ignore case
     ('gh_repo = "acme/shop"', 'gh_repo = "acme/.."'),        # would leave its directories
     ('gh_repo = "acme/shop"', 'gh_repo = "../shop"'),
-    ('agent_milestone = "Now"', 'agent_milestone = "Now"\nmax_pending_prs = 2'),   # unknown field
+    ('tmp_prefixes = []', 'tmp_prefixes = []\nmax_pending_prs = 2'),   # unknown field
 ])
 def test_invalid_repositories_are_refused(tmp_path, old, new):
     with pytest.raises(config.ConfigError):
@@ -223,19 +222,22 @@ def test_pending_prs_are_counted_per_repository(two, monkeypatch):
         assert shop.next_issue() == "7"
 
 
-def test_an_empty_milestone_takes_issues_in_any_milestone(tmp_path, monkeypatch):
+def test_a_milestone_has_no_effect_on_a_repositorys_tick_candidates(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    c = load(tmp_path, TWO.replace('agent_milestone = "Now"', 'agent_milestone = ""'))
+    c = load(tmp_path)
+    ready = {"author": {"login": "alice"}, "labels": [{"name": "ready-for-agent"}]}
     answers = {("acme/shop", "issue list", "ready-for-agent"): [
-        {"number": 3, "author": {"login": "alice"}, "labels": [{"name": "ready-for-agent"}], "milestone": None},
-        {"number": 4, "author": {"login": "alice"}, "labels": [{"name": "ready-for-agent"}], "milestone": {"title": "Later"}}]}
-    for number in (3, 4):
+        {**ready, "number": 3, "milestone": None},
+        {**ready, "number": 4, "milestone": {"title": "Later"},
+         "labels": [{"name": "ready-for-agent"}, {"name": "P1"}]},
+        {**ready, "number": 5, "milestone": {"title": "Now"}}]}
+    for number in (3, 4, 5):
         answers[("", f"api repos/acme/shop/issues/{number}/events?per_page=100", "")] = [[
             {"id": 1, "event": "labeled", "actor": {"login": "alice"}, "label": {"name": "ready-for-agent"}}]]
     monkeypatch.setattr(tick.pr_helpers, "gh", ByRepo(answers))
     shop = tick.Tick(session.create(c, {"HOME": str(tmp_path / "home")}, "acme/shop"), ())
     with tick.session_bound(shop.env):
-        assert shop.candidates() == [3, 4]
+        assert shop.candidates() == [4, 3, 5]
 
 
 # --- the one-off move of a single-repository runner -----------------------------------------------------

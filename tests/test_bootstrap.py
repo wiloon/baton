@@ -115,6 +115,12 @@ def test_a_no_new_issue_child_that_runs_no_item_exits_81(walked):
     assert walked.worked == [('acme/shop', False)]
 
 
+def test_a_serve_child_with_a_resume_bar_that_runs_no_item_exits_81(walked):
+    walked.flag = False
+    assert walked.run('--repo', 'acme/shop', '--serve-child', '--resume-rank', '0') == 81
+    assert walked.worked == [('acme/shop', False)]
+
+
 def test_an_assigned_serve_child_that_runs_an_item_keeps_scheduled_semantics(walked):
     assert walked.run('--repo', 'acme/shop', '--serve-child', '--issue', '9') == 80
     assert walked.worked == [('acme/shop', False)]

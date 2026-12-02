@@ -29,10 +29,13 @@ class Runtime:
     serve_child: bool = False
     assign_issue: str = ""       # serve child: --issue N (scheduled, not manual)
     no_new_issue: bool = False   # serve child: --no-new-issue
+    resume_rank: int | None = None   # serve child: --resume-rank R, the worst rank it resumes
     spec_followup: bool = False
     review_followup: bool = False
     review_model: str = ""       # a same-vendor review's model, over its route's
     fix_followup: bool = False
+    fix_model: str = ""          # a reviewer's model for fixing its own findings, over its route's
+    fix_avoid_model: str = ""    # set with it: the review's model, which no capacity fallback may take
     tiers: dict = field(default_factory=dict)   # route -> the tier this step read (baton.tiers)
 
 

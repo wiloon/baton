@@ -8,6 +8,7 @@ from pathlib import Path
 import stat
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -174,20 +175,6 @@ def test_a_cursor_probe_refreshes_from_the_usage_api_without_running_an_agent(gh
     assert not list((tmp_path / "logs").glob("*quota-probe*"))
 
 
-def test_a_cursor_run_refreshes_its_quota_and_a_failure_is_only_logged(gh, tmp_path, monkeypatch):
-    state = tmp_path / "state"
-    calls = []
-    monkeypatch.setattr(cursor_cli, "refresh_quota", lambda s, now: calls.append(s) or {})
-    settle.settle(str(state), "cursor", "success", 0, "", "t")
-    assert calls == [str(state)]
-
-    def down(s, now):
-        raise OSError("api down")
-    monkeypatch.setattr(cursor_cli, "refresh_quota", down)
-    assert settle.settle(str(state), "cursor", "success", 0, "", "t")[0] == 0
-    assert "quota: refreshing cursor failed: api down" in (tmp_path / "logs" / "runner.log").read_text()
-
-
 def test_independent_quota_worker_only_probes_stale_data_and_rechecks_under_lock(gh, tmp_path, probe_cli, monkeypatch):
     from dataclasses import replace
     from baton import quota, quota_worker, session
@@ -243,3 +230,153 @@ def test_independent_quota_worker_backs_off_missing_data_without_faking_freshnes
                  for n in ('five_hour','seven_day')}, time.time())
     assert quota_worker.run(c)[0]['state'] == 'fresh'
     assert not (c.paths.state/'quota-probes/codex.json').exists()
+
+
+# ---- the worker reads the quota module's status (#440) ----
+
+def _worker_config(vendor):
+    from dataclasses import replace
+    from baton import session
+    config = session.resolve().config
+    return replace(config, quota=replace(config.quota, vendor_pool=(vendor,), vendor_extra=()))
+
+
+def _good_windows(now, observed=None):
+    observed = now if observed is None else observed
+    return {n: dict(used=.2, resets_at=now + 10000, observed_at=observed) for n in ("five_hour", "seven_day")}
+
+
+def _codex_out(monkeypatch, now):
+    monkeypatch.setenv('FAKE_OUT', json.dumps({'rate_limits': {
+        'primary': {'used_percent': 20, 'window_minutes': 300, 'resets_at': now + 10000},
+        'secondary': {'used_percent': 20, 'window_minutes': 10080, 'resets_at': now + 10000}}}))
+
+
+@pytest.mark.parametrize("case", ["non-dict", "malformed-window", "aged-with-string-probed-at"])
+def test_the_worker_repairs_an_invalid_probe_run_snapshot(gh, tmp_path, probe_cli, monkeypatch, case):
+    from baton import quota, quota_worker
+    c = _worker_config('codex')
+    state, now = c.paths.state, int(time.time())
+    _codex_out(monkeypatch, now)
+    state.mkdir(parents=True, exist_ok=True)
+    saved = {
+        "non-dict": "[1, 2]",
+        "malformed-window": json.dumps({"windows": {"five_hour": "x", "seven_day": _good_windows(now)["seven_day"]}}),
+        "aged-with-string-probed-at": json.dumps({"probed_at": "x", "windows": {
+            **_good_windows(now, now - 7200), "extra": "x"}}),
+    }[case]
+    (state / 'quota-codex.json').write_text(saved)
+    quota.credential(str(state), 'codex', 'authenticated', now)
+    assert quota_worker.run(c)[0]['state'] == 'fresh'
+    assert (probe_cli / 'calls').read_text().splitlines() == ['call']
+    assert quota.reading(str(state), 'codex', time.time(), 30).status == 'fresh'
+
+
+def test_the_worker_and_the_status_read_judge_the_same_windows(gh, tmp_path, probe_cli):
+    from baton import quota, quota_worker
+    c = _worker_config('codex')
+    state, now = c.paths.state, int(time.time())
+    state.mkdir(parents=True, exist_ok=True)
+    (state / 'quota-codex.json').write_text(json.dumps({"windows": {**_good_windows(now), "extra": "x"}}))
+    quota.credential(str(state), 'codex', 'authenticated', now)
+    assert quota_worker.run(c)[0]['state'] == 'fresh'
+    assert not (probe_cli / 'calls').exists()
+    assert quota.reading(str(state), 'codex', time.time(), 30).status == 'fresh'
+
+
+@pytest.fixture
+def cursor_worker(gh, monkeypatch):
+    from baton import quota
+    c = _worker_config('cursor')
+    state = c.paths.state
+    state.mkdir(parents=True, exist_ok=True)
+    now = int(time.time())
+    quota.credential(str(state), 'cursor', 'authenticated', now)
+    calls = []
+    outcome = {"fail": False}
+
+    def refresh(s, at):
+        calls.append(at)
+        if outcome["fail"]:
+            raise OSError("api down")
+        window = {"seven_day": {"used": 0.4, "resets_at": at + 10000}}
+        quota.record(s, "cursor", window, at)
+        return window
+    monkeypatch.setattr(cursor_cli, "refresh_quota", refresh)
+    return SimpleNamespace(config=c, state=state, now=now, calls=calls, outcome=outcome,
+                           retry=state / 'quota-probes' / 'cursor.json')
+
+
+def _cursor_snapshot(cw, probed_ago, windows=None):
+    now = cw.now
+    (cw.state / 'quota-cursor.json').write_text(json.dumps({
+        "probed_at": now - probed_ago,
+        "windows": windows if windows is not None else {
+            "seven_day": dict(used=.1, resets_at=now + 10000, observed_at=now)}}))
+
+
+def test_the_worker_refreshes_an_api_vendor_once_its_last_attempt_is_old_enough(cursor_worker):
+    from baton import quota_worker
+    cw = cursor_worker
+    _cursor_snapshot(cw, probed_ago=60)
+    assert quota_worker.run(cw.config)[0]['state'] == 'fresh'
+    assert cw.calls == []
+    _cursor_snapshot(cw, probed_ago=11 * 60)
+    assert quota_worker.run(cw.config)[0]['state'] == 'fresh'
+    assert len(cw.calls) == 1
+
+
+def test_the_api_probe_interval_defaults_to_ten_minutes(gh):
+    from baton import session
+    assert session.resolve().config.quota.quota_api_probe_minutes == 10
+
+
+def test_the_api_interval_applies_to_an_invalid_snapshot(cursor_worker):
+    from baton import quota, quota_worker
+    cw = cursor_worker
+    bad = {"seven_day": "x"}
+    _cursor_snapshot(cw, probed_ago=60, windows=bad)
+    quota_worker.run(cw.config)
+    assert cw.calls == []
+    assert quota.reading(str(cw.state), 'cursor', time.time(), 30).status == 'invalid'
+    _cursor_snapshot(cw, probed_ago=11 * 60, windows=bad)
+    assert quota_worker.run(cw.config)[0]['state'] == 'fresh'
+    assert len(cw.calls) == 1
+    assert quota.reading(str(cw.state), 'cursor', time.time(), 30).status == 'fresh'
+    assert not cw.retry.exists()
+
+
+def test_api_backoff_survives_a_failed_refresh(cursor_worker, monkeypatch):
+    from baton import quota_worker
+    cw = cursor_worker
+    clock = [time.time()]
+    monkeypatch.setattr(quota_worker.time, "time", lambda: clock[0])
+    _cursor_snapshot(cw, probed_ago=11 * 60, windows={
+        "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0] - 11 * 60)})
+    cw.outcome["fail"] = True
+    assert quota_worker.run(cw.config)[0]['state'] == 'fresh'
+    assert len(cw.calls) == 1
+    record = json.loads(cw.retry.read_text())
+    assert record["failures"] == 1 and record["next_attempt"] > clock[0]
+    # The interval has passed again, but the backoff has not.
+    clock[0] += 60
+    (cw.state / 'quota-cursor.json').write_text(json.dumps({"probed_at": clock[0] - 11 * 60, "windows": {
+        "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0] - 11 * 60)}}))
+    assert record["next_attempt"] > clock[0]
+    quota_worker.run(cw.config)
+    assert len(cw.calls) == 1 and json.loads(cw.retry.read_text()) == record
+    # Past the backoff, a succeeding refresh clears the record.
+    clock[0] = record["next_attempt"] + 1
+    (cw.state / 'quota-cursor.json').write_text(json.dumps({"probed_at": clock[0] - 11 * 60, "windows": {
+        "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0] - 11 * 60)}}))
+    cw.outcome["fail"] = False
+    quota_worker.run(cw.config)
+    assert len(cw.calls) == 2
+    assert not cw.retry.exists()
+
+
+def test_a_cursor_run_does_not_call_the_quota_api(gh, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(cursor_cli, "refresh_quota", lambda s, now: calls.append(s) or {})
+    assert settle.settle(str(tmp_path / "state"), "cursor", "success", 0, "", "t")[0] == 0
+    assert calls == []

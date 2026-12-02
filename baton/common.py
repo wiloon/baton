@@ -7,6 +7,14 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# The spec reviser words of a CLI with Write and Edit tools and a per-command denial (bin/spec-prompt.md).
+TOOL_SPEC_TEXT = {
+    "SPEC_WRITE_TOOL": " with the Write tool", "SPEC_FILE_NOTE": "",
+    "SPEC_SHELL_RULES": ("Shell commands: keep them simple, one command per call. A denied command blocks only that "
+                         "command, not the shell: `git add`, `git commit`, `git log`, `ls`, `grep` and `find` stay "
+                         "allowed, and Read, Edit and Write work anywhere you need. Use one of them instead; a denied "
+                         "command is never a reason for `RESULT: failed`.")}
+
 MAINTENANCE_PREFIX = "maintenance: "
 
 

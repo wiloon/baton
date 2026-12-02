@@ -209,7 +209,6 @@ def loop(worktree, tmp_path, monkeypatch):
            "MAX_SPEC_ROUNDS": "3", "ISSUE": N, "MODEL_CODEX_SPEC": "gpt-a", "MODEL_CODEX_SPEC_REVIEW": "gpt-b"}
     monkeypatch.setenv("HOME", str(tmp_path / "home"))   # no telegram.env: no network
     monkeypatch.setenv("LOGS", env["LOGS"])
-    monkeypatch.setattr(pick.settle, "probe", lambda *args: None)
     monkeypatch.setattr(merge.Merger, "verify_updated_head", lambda self, *args: True)
     fake = FakeGH("owner")
     fake.wt_head = lambda: spec.git(tmp_path / "worktrees" / f"spec-{N}", "rev-parse", "HEAD")
@@ -1435,8 +1434,9 @@ def test_claude_spec_revision_verifies_main_session_models(loop, monkeypatch, sp
         now = int(time.time())
         Path(env.config.paths.state, "quota-codex.json").write_text(json.dumps({
             "observed_at": now,
-            "windows": {"seven_day": {"used": 0.99 if scenario == "weekly quota" else 0.1, "resets_at": now + 302400},
-                        "five_hour": {"used": 0.99, "resets_at": now + 3600}}}))
+            "windows": {"seven_day": {"used": 0.99 if scenario == "weekly quota" else 0.1, "resets_at": now + 302400,
+                                      "observed_at": now},
+                        "five_hour": {"used": 0.99, "resets_at": now + 3600, "observed_at": now}}}))
     publish = scenario in ("distinct", "weekly quota")
     if scenario in ("shared", "inherited", "short block", "unknown review", "five-hour quota"):
         reason = "waiting for codex" if scenario in ("short block", "five-hour quota") else "no vendor can run now"
@@ -1515,8 +1515,8 @@ def test_a_revision_after_a_retried_review_runs_on_the_reviewers_other_model(loo
     Path(env.config.paths.state, "cursor-cooldown-until").write_text(str(int(time.time()) + 86400))
     now = int(time.time())
     Path(env.config.paths.state, "quota-codex.json").write_text(json.dumps({
-        "observed_at": now, "windows": {"seven_day": {"used": 0.99, "resets_at": now + 302400},
-                                        "five_hour": {"used": 0.1, "resets_at": now + 3600}}}))
+        "observed_at": now, "windows": {"seven_day": {"used": 0.99, "resets_at": now + 302400, "observed_at": now},
+                                        "five_hour": {"used": 0.1, "resets_at": now + 3600, "observed_at": now}}}))
     calls = []
     opus, sonnet = "claude-opus-4-8", "claude-sonnet-4-6"
 
@@ -2328,6 +2328,76 @@ def test_a_second_spec_limit_hands_off_without_asking_again(advised):
     assert len(advised.advice_calls) == 1
 
 
+# --- repeated spec grants (ADR 0014, #416) ------------------------------------------------------
+
+GRANT = {"action": "extra_round", "reason": "fixable", "evidence": []}
+DEFERRED_REVIEW = {**CHANGES, "rc": 75, "defer": "usage limit"}
+
+
+@pytest.fixture
+def allowed(advised, monkeypatch):
+    from dataclasses import replace
+    from baton import advisor
+    from baton.config import Advisor
+
+    def allow(rounds, **options):
+        monkeypatch.setattr(advisor, "settings", lambda env: Advisor(
+            env_file=None, backend_order=("deepseek",), mode="live", max_extra_rounds=rounds, **options))
+    advised.allow, advised.notes = allow, []
+    monkeypatch.setattr(spec.owner_handoff.notify, "notify", lambda title, text="": advised.notes.append(text))
+    return advised
+
+
+def rounds(count):
+    """COUNT spec reviews asking for changes, with a revision between each two."""
+    return [CHANGES] + [step for _ in range(count - 1) for step in (reviser(), CHANGES)]
+
+
+def reviews(loop):
+    return len(loop.gh.posted("<!-- baton-spec-review"))
+
+
+def test_each_recurring_spec_limit_asks_again_until_the_cap(allowed):
+    allowed.allow(3)
+    allowed.script, allowed.advice = rounds(6), [GRANT] * 3
+    assert allowed.run() is False
+    assert len(allowed.advice_calls) == 3 and reviews(allowed) == 6 and "ready-for-human" in allowed.gh.labels
+    assert "Extra rounds at this limit: 1 granted, 2 remaining." in allowed.advice_calls[1]
+    assert any("Advisor was not consulted" in n and "extra rounds granted: 3" in n for n in allowed.notes)
+
+
+@pytest.mark.parametrize("granted", [1, 2])
+def test_a_restart_after_spec_grants_does_not_add_them_to_a_new_ceiling(allowed, granted):
+    allowed.allow(granted)
+    allowed.script = rounds(2 + granted) + [reviser(), DEFERRED_REVIEW]
+    allowed.advice = [GRANT] * granted
+    with pytest.raises(spec.Deferred):
+        allowed.run()
+    assert reviews(allowed) == 2 + granted and len(allowed.advice_calls) == granted
+    allowed.script = [CHANGES]
+    assert allowed.run() is False
+    # The deferred round runs again and is the last one: the cap hands off after it.
+    assert reviews(allowed) == 3 + granted and "ready-for-human" in allowed.gh.labels
+    assert len(allowed.advice_calls) == granted
+    assert any(f"extra rounds granted: {granted}" in n for n in allowed.notes)
+
+
+def test_an_oversized_early_spec_review_cannot_push_the_latest_points_out(allowed):
+    allowed.allow(3, snapshot_chars=4000)
+    first = {**CHANGES, "reply": "x" * 30000 + "\nSPEC: changes"}
+    previous = {**CHANGES, "reply": "PREVIOUS-POINT\nSPEC: changes"}
+    current = {**CHANGES, "reply": "CURRENT-POINT\nSPEC: changes"}
+    allowed.script = [first, reviser(), CHANGES, reviser(), previous, reviser(), current]
+    allowed.advice = [GRANT, {"action": "handoff", "reason": "needs the owner", "evidence": []}]
+    assert allowed.run() is False
+    sent = allowed.advice_calls[1][:4000]
+    assert sent.index('<round-review round="4">') < sent.index("CURRENT-POINT") < sent.index(
+        '<round-review round="3">') < sent.index("PREVIOUS-POINT") < sent.index('<round-review round="2">')
+    assert sent.index('<round-review round="2">') < sent.index('<round-review round="1">')
+
+
+
+
 def test_a_failed_extra_review_does_not_extend_the_next_spec_episode(advised):
     failed = {**CHANGES, "rc": 1, "status": "failure", "outcome": "RESULT: failed reviewer crashed"}
     advised.script = [CHANGES, reviser(), CHANGES, reviser(), CHANGES, reviser(), failed]
@@ -2400,6 +2470,12 @@ def test_alternate_reviser_renders_its_prompt_and_clears_failed_artifacts(advise
     first, second = advised.runs
     assert {first["vendor"], second["vendor"]} == {"claude", "codex"}
     assert first["prompt"].splitlines()[0] != second["prompt"].splitlines()[0]
+    # The shared template: each dispatch carries its own vendor's file-writing and shell lines (#426).
+    own = {"claude": (".body` with the Write tool (only when it changes)", "A denied command blocks only that command"),
+           "codex": (".body` (only when it changes)", "5. Shell commands: keep them simple, one command per call.\n")}
+    for run, other in ((first, second), (second, first)):
+        for line in own[run["vendor"]]:
+            assert line in run["prompt"] and line not in other["prompt"], (run["vendor"], line)
     assert advised.gh.body == "Goal\nOld step\n"
     assert not advised.gh.posted("<!-- baton-spec-reply")
 
@@ -3653,6 +3729,27 @@ def test_live_grounded_spec_answers_post_once_and_resume_revision(advised, monke
     assert advised.gh.posted("<!-- baton-verdict: accept")
     ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-*-revise-*.md"))]
     assert any("<advisor-answer" in c and excerpt in c for c in ctxs)
+
+
+DECISIONS = ("### Decisions for the owner\n"
+             "- Should the loop record X? Proposed: yes, as a new ADR.\n")
+
+
+@pytest.mark.parametrize("reply", [DECISIONS, DECISIONS + "\n" + QUESTIONS], ids=["alone", "with-questions"])
+def test_a_decisions_heading_hands_off_without_the_advisor(advised, monkeypatch, reply):
+    advised.gh.body = f"Goal\n{EXCERPT}\n"
+    advised.script = [CHANGES, reviser(reply, outcome="SPEC: human")]
+    advised.advice = advice(grounded())
+    monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
+    notes = []
+    monkeypatch.setattr(spec.notify, "notify", lambda title, text="": notes.append(text))
+    assert advised.run() is False
+    assert "ready-for-human" in advised.gh.labels
+    assert advised.advice_calls == [] and len(advised.advice) == 1
+    assert not advised.gh.posted("<!-- baton-advisor-answer")
+    assert [r["role"] for r in advised.runs] == ["spec_review", "spec"]
+    handoff = " ".join(" ".join(notes).split())
+    assert "Merge the ADR" in handoff and "link it in a reply" in handoff
 
 
 def test_a_deferred_adr_push_resumes_revision_after_grounded_answers(advised, monkeypatch):

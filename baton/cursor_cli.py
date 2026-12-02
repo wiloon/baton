@@ -10,8 +10,8 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from .common import (MODEL_CODE, Run, analyst_result, analyst_rows, analyst_tool_use, changed, child_env, events,
-                     git, last_result, outcome_line, read, restore, run_cli)
+from .common import (MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, changed, child_env,
+                     events, git, last_result, outcome_line, read, restore, run_cli)
 
 ID = "cursor"
 DISPLAY_NAME = "Cursor"
@@ -72,6 +72,7 @@ USAGE_CACHE_IN_INPUT = False
 SPEC_STAGE = "spec-review"
 SPEC_SAME_VENDOR = ""
 SPEC_TEMPLATE = "spec-prompt.md"
+SPEC_TEXT = TOOL_SPEC_TEXT
 SPEC_UNMARKED_REVIEWER = False
 
 

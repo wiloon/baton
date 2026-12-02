@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0014 and ADR 0015)
 ---
 
 # Model judgement is advisory; the runner keeps authority
@@ -57,7 +57,8 @@ otherwise hands off. One deadline, saved before the update is sent, bounds the r
 and every call in it. A restart doesn't extend the deadline, and an answer that arrives after it
 validates nothing. Other merge recovery keeps its decision point.
 
-A **conflict fix** is also a rule, and the one rule recovery that runs an agent. When the merge step
+A **conflict fix** is also a rule, and a rule recovery that runs an agent (the other is recovering
+an interrupted run, ADR 0015). When the merge step
 of an implementation PR finds that the PR conflicts with its base branch, the runner merges the
 base branch into the PR, never rebasing, and has a fixer resolve what git can't. This happens
 before the `merge_failed` decision point, which is reached only when the conflict fix fails or is
@@ -179,3 +180,6 @@ advisor action per reason and task episode, and a recurrence after that action g
 - Issue #364 (spec round 4): limit the conflict fix to implementation PRs and drop the ADR-PR
   accept-void rule (owner, 2026-11-28), because three review rounds kept finding problems in that
   path while ADR PRs rarely conflict. A conflicting ADR PR hands off as before; #402 covers it.
+- Issue #435 (spec round 1): point to ADR 0015, which adds recovering an interrupted run as a second
+  bounded rule recovery that runs an agent, because one network failure otherwise cost an owner
+  handoff.

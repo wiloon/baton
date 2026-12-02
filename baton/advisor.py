@@ -7,9 +7,8 @@ the set, or `mode = "observe"`, the rule result stands. Every call is a decision
 the runner state's advisor/decisions.jsonl. Advisors cause no side effects and keep no memory.
 
 Decision points (#17, #125): task handoffs go through `baton.handoff.perform`, which consults this
-module for judgement and investigation reasons. `review_limit` and `spec_limit` still grant at most
-one extra round per task episode: the grant is a state file, so a second limit hands off without
-another call.
+module for judgement and investigation reasons. `review_limit` and `spec_limit` grant extra rounds one at a time, up to `max_extra_rounds` (ADR 0014):
+each grant is reserved in a state file, and a limit at the cap hands off without another call.
 """
 from collections import Counter
 from dataclasses import dataclass, field
@@ -31,11 +30,14 @@ from .common import analyst_result
 
 LABELS = {"claude": "Claude", "deepseek": "DeepSeek"}
 CLAUDE_OUTPUT_BYTES = 512 * 1024
-PROMPT_VERSION = "3"
+PROMPT_VERSION = "7"
 OBSERVATION_PROMPT_VERSION = "4"
 QUESTIONS_PROMPT_VERSION = "6"
 KEY = "DEEPSEEK_API_KEY"
 HANDOFF = "handoff"
+LIMIT_POINTS = ("review_limit", "spec_limit")   # extra rounds, one at a time (ADR 0014)
+USED = "recovery already attempted in this episode"
+GRANTED = "recovery already granted in this episode"
 DIGEST_SECONDS = 24 * 3600
 QUESTIONS_HEADING = re.compile(r"^### Questions for the owner\s*$", re.M)
 QUESTION_ITEM = re.compile(r"^[-*]\s+(\S.*)$")
@@ -60,6 +62,11 @@ Every evidence item must be one unbroken passage copied character for character 
 keeping its punctuation and Markdown. Keep each under 200 characters and within one line. Do not add
 labels, quotation marks or ellipses, and do not paraphrase or join passages. Put references and your
 own wording in reason. Use an empty evidence array when no exact quote applies."""
+
+ROUNDS_SYSTEM = """At a round limit the snapshot lists each round's open points, newest first. Choose handoff when the
+current open points repeat an earlier disagreement, need an owner decision, or are no narrower than
+the previous round's. Also choose handoff when the snapshot does not show enough of both the current
+and the previous round to compare them."""
 
 QUESTIONS_SYSTEM = """When answer_spec_questions is allowed, answer every listed question or choose handoff.
 For answer_spec_questions return the same JSON fields plus
@@ -103,6 +110,8 @@ class Decision:
     backend: str = ""      # "claude" or "deepseek"; "" when no record names one
     profile: dict = field(default_factory=dict)   # a ReplyTask's parsed reply, else {}
     decision_id: str = ""  # set only by the call that created the record
+    cap: int = -1          # max_extra_rounds, when reaching it meant no advisor call
+    grants: int = 0        # the extra rounds spent by then
 
     @property
     def extra_round(self):
@@ -320,6 +329,70 @@ def granted(env, point, item):
     return grant_path(env, point, item).exists()
 
 
+def reservations(env, point, item):
+    """{decision id, or a legacy snapshot hash: the round it was reserved for} from the grant file."""
+    try:
+        lines = grant_path(env, point, item).read_text().splitlines()
+    except FileNotFoundError:
+        return {}
+    return {name: key for name, _, key in (line.strip().partition(" ") for line in lines) if name}
+
+
+def grants(env, point, item, pending):
+    """The extra rounds spent at POINT this episode, {id: (reason, backend)}: a reservation and its
+    record count once, and a reservation without a record stays spent."""
+    held = dict.fromkeys(reservations(env, point, item), ("", ""))
+    for record in pending:
+        if record["point"] == point and record["executed"] == "extra_round":
+            held[record["decision_id"]] = (record.get("reason", ""), record.get("backend") or "deepseek")
+    return held
+
+
+def spent_grants(env, point, item):
+    env = session.resolve(env)
+    kind = "issue" if point.startswith("spec_") else "pr"
+    try:
+        return len(grants(env, point, item, pending_decisions(env, kind, item)))
+    except OSError:
+        return 0
+
+
+def max_extra_rounds(env):
+    env = session.resolve(env)
+    override = getattr(env.repo, "advisor_max_extra_rounds", None)
+    return int(settings(env).max_extra_rounds if override is None else override)
+
+
+def grant_status(env, point, item):
+    spent = spent_grants(env, point, item)
+    return f"Extra rounds at this limit: {spent} granted, {max(max_extra_rounds(env) - spent, 0)} remaining."
+
+
+def round_excerpts(env, rounds):
+    """ROUNDS {number: open points} for a limit snapshot, newest first. Each is cut to a quarter of
+    snapshot_chars, so truncation drops the oldest rounds, never the current or the previous one."""
+    limit = int(settings(session.resolve(env)).snapshot_chars) // 4
+    cut = lambda text: text if len(text) <= limit else text[:limit] + TRUNCATED
+    return "\n\n".join(f'<round-review round="{n}">\n{cut(rounds[n])}\n</round-review>'
+                       for n in sorted(rounds, reverse=True))
+
+
+def reserve(env, point, item, task_kind, decision_id, round_key):
+    """Spend one grant for ROUND_KEY; "" on success, else why not. Locked: attempts may compete."""
+    path = grant_path(env, point, item)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = pending_decisions(env, task_kind, item)
+    with statefile.locked(env.config.paths.state):
+        held = reservations(env, point, item)
+        if round_key and round_key in held.values():
+            return "round already granted"
+        if len(grants(env, point, item, pending)) >= max_extra_rounds(env):
+            return "extra-round limit reached"
+        held[decision_id] = round_key
+        statefile.replace(path, "".join(f"{name} {key}".rstrip() + "\n" for name, key in held.items()))
+    return ""
+
+
 def append(env, record):
     path = records_path(env)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -373,10 +446,10 @@ def previous_attempt(env, item, point, pending):
     for record in reversed(pending):
         if record["point"] == point and record["executed"] != record["rule"]:
             return Decision(HANDOFF, record["reason"], advised=record["executed"],
-                            failure="recovery already attempted in this episode", previous=True,
+                            failure=USED, previous=True,
                             backend=record.get("backend") or "deepseek")
     if granted(env, point, item):
-        return Decision(HANDOFF, failure="recovery already granted in this episode", previous=True)
+        return Decision(HANDOFF, failure=GRANTED, previous=True)
     return None
 
 
@@ -412,6 +485,8 @@ def enabled(env):
 def instructions(actions, category=None):
     """The system text, the same for both backends."""
     system = SYSTEM
+    if "extra_round" in actions:
+        system += "\n" + ROUNDS_SYSTEM
     if "answer_spec_questions" in actions:
         system += "\n" + QUESTIONS_SYSTEM
     elif category == 2:
@@ -480,11 +555,11 @@ def claude_unavailable(env):
         return f"claude cooldown until epoch {int(until)}"
     if quota.credential_expired(state, "claude"):
         return "claude credential expired"
-    try:
-        _, blocked = quota.assess(quota.load(state, "claude"), env.config.quota.cap_of("claude"),
-                                  env.config.quota.five_hour_max_of("claude"), now)
-    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+    snapshot = quota.reading(state, "claude", now, env.config.quota.quota_stale_minutes).snapshot
+    if snapshot is None:
         return ""   # an unreadable snapshot says nothing about the quota left
+    _, blocked = quota.assess(snapshot, env.config.quota.cap_of("claude"),
+                              env.config.quota.five_hour_max_of("claude"), now)
     return f"claude at its limit: {blocked}" if blocked else ""
 
 
@@ -675,12 +750,17 @@ def evidence_fields(attempt):
     return {name: value for name in ("evidence_dropped", "evidence_miss") if (value := getattr(attempt, name))}
 
 
+class Unrevalidated(str):
+    """Why a revalidate() could not confirm the state, when that is not a found change."""
+
+
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
-           category=None, task=None):
+           category=None, task=None, grant_round=""):
     """The action to execute at POINT for ITEM (a PR or issue number). ACTIONS always contains
     HANDOFF. REVALIDATE() is called before a non-handoff action executes and must return True when
-    the state still matches the snapshot. MODE overrides the configured global mode when the
-    caller already applied ADR 0008's ceiling (#125). TASK is a ReplyTask. Never raises."""
+    the state still matches the snapshot, or else False or an Unrevalidated reason. MODE overrides the configured global mode when the
+    caller already applied ADR 0008's ceiling (#125). TASK is a ReplyTask. At a round limit
+    (ADR 0014) GRANT_ROUND names the completed round, which is granted at most once. Never raises."""
     env = session.resolve(env)
     task_kind = task_kind or ("issue" if point.startswith("spec_") else "pr")
     actions = tuple(dict.fromkeys((HANDOFF, *actions)))
@@ -690,7 +770,16 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
         return Decision(rule)
     try:
         pending = pending_decisions(env, task_kind, item)
-        attempt = previous_attempt(env, item, point, pending)
+        limit = point in LIMIT_POINTS and "extra_round" in actions
+        if limit:
+            if effective == "live" and grant_round and grant_round in reservations(env, point, item).values():
+                notify.log(f"advisor {point} #{item}: resuming the round already granted")
+                return Decision("extra_round", "granted before an interruption", advised="extra_round", previous=True)
+            held, cap = grants(env, point, item, pending), max_extra_rounds(env)
+            if len(held) >= cap:
+                reason, backend = next(reversed(held.values()), ("", ""))
+                return Decision(rule, reason, previous=True, backend=backend, cap=cap, grants=len(held))
+        attempt = None if limit else previous_attempt(env, item, point, pending)
     except OSError as error:
         return Decision(rule, failure=f"could not read advisor state: {type(error).__name__}", previous=True)
     if attempt:
@@ -753,16 +842,23 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     if not failure and advised != rule and effective == "live":
         try:
             fresh = revalidate() if revalidate else True
-        except Exception:
-            fresh = False
+        except Exception as error:
+            fresh = Unrevalidated(f"revalidation error: {type(error).__name__}")
         if observed_only:
             pass   # ADR 0008: reversible defaults and owner decisions are observation only
+        elif isinstance(fresh, Unrevalidated):
+            failure = redact(fresh, values)
         elif fresh:
             executed = advised
         else:
             failure = "stale snapshot: the state changed before acting"
+    resumed = False
     try:
-        if executed != rule:
+        if executed != rule and limit:
+            refused = reserve(env, point, item, task_kind, decision_id, grant_round)
+            if refused:   # a competing attempt got there first: no second grant
+                resumed, executed, failure = refused == "round already granted", rule, refused
+        elif executed != rule:
             path = grant_path(env, point, item)
             path.parent.mkdir(parents=True, exist_ok=True)
             # Exclusive creation spends the grant even if a process stops before dispatch.
@@ -789,7 +885,8 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     notify.log(f"advisor {point} #{item}: advised={advised or '-'} executed={executed}"
                + (f" failure={failure}" if failure else "")
                + "".join(f" {name}={miss!r}" for name, miss in misses if miss))
-    return Decision(executed, reason, tuple(evidence), advised, failure, True, answers=answers,
+    return Decision("extra_round" if resumed else executed, reason, tuple(evidence), advised, failure, True,
+                    answers=answers,
                     backend=chosen.backend, profile=profile, decision_id=decision_id)
 
 
@@ -820,7 +917,9 @@ def close_legacy(env, point, item, result):
         held = grant_path(env, point, item).read_text().strip()
     except OSError:
         return
-    if len(held) != 64:   # a decision id: finish_episode already closed that decision
+    # finish_episode already closed the decision ids; only a 64-character name is a snapshot hash.
+    held = next((name for name in held.split() if len(name) == 64), "")
+    if not held:
         return
     for record in read_records(env, strict=True):
         if (record.get("kind") == "decision" and not record.get("decision_id") and record.get("snapshot_sha") == held
@@ -857,11 +956,21 @@ def finish_episode(env, task_kind, item, result):
 
 
 def handoff_note(decision):
-    """One line for the handoff text: what the advisor chose and why."""
+    """One line for the handoff text: what the advisor chose and why, or why it was not asked."""
     if not (decision.called or decision.previous):
         return ""
     label = LABELS.get(decision.backend)
     who = f"Advisor ({label})" if label else "Advisor"
+    if decision.cap >= 0:
+        note = (" Advisor was not consulted: the extra-round limit is reached "
+                f"(extra rounds granted: {decision.grants}, max_extra_rounds {decision.cap}).")
+        return note + (f" Earlier grant, {who}: {decision.reason}." if decision.grants and decision.reason else "")
+    if decision.failure == GRANTED:
+        return " Advisor was not consulted: a recovery was already granted in this episode."
+    if decision.failure == USED:
+        earlier = f"{decision.advised}: {decision.reason}" if decision.reason else decision.advised
+        return (" Advisor was not consulted: a recovery was already used in this episode."
+                f" Earlier decision, {who}: {earlier}.")
     if decision.failure and not decision.advised:
         return f" {who}: no decision ({decision.failure})."
     if decision.advised not in ("", HANDOFF) and not decision.failure:

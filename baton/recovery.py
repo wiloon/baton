@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from typing import NamedTuple
 
 from . import notify, pick, tiers, vendors
 from . import pr as pr_helpers
@@ -254,7 +255,7 @@ def persist_grant(env, result, *, role, failed_vendor, exclusions, budget, finge
 
 
 def select_vendor(env, record, *, mode, candidates, pr="", issue="", fixed_by="", other_model="",
-                  spec_followup=False, pinned=False, avoid_author=""):
+                  spec_followup=False, pinned=False, avoid_author="", round_reviewer=""):
     """Select from the role's candidates with strict recovery constraints.
 
     A spec role's saved exclusions are its independence preference (the other phase's vendor): in an
@@ -287,18 +288,21 @@ def select_vendor(env, record, *, mode, candidates, pr="", issue="", fixed_by=""
     vendor = pick.choose(env, role, failed if same else selected or "", mode, eligible, pr=pr, issue=issue,
                            exclude=" ".join(dict.fromkeys(filter(None, exclusions))), fixed_by=fixed_by,
                            other_model=other_model, spec_followup=spec_followup, pinned=same,
-                           avoid_author=avoid_author)
+                           avoid_author=avoid_author, round_reviewer=round_reviewer)
     if vendor not in eligible or (same and vendor != failed):
         raise Exhausted(role, "Picker returned a vendor outside the saved retry constraints.")
     return vendor
 
 
-def open_pr_head(pr):
+def open_pr_head(pr, seen=None):
+    """The open PR's state, or None; SEEN also receives what a rejected read returned."""
     fields = "headRefOid,state,baseRefName,headRefName,body,comments,labels,reviews"
     try:
         data = pr_helpers.view(pr, fields)
     except (ValueError, TypeError):
         return None
+    if seen is not None:
+        seen.append(data)
     if (not isinstance(data, dict) or data.get("state") != "OPEN"
             or not isinstance(data.get("headRefOid"), str) or not re.fullmatch(r"[a-f0-9]{40,64}", data["headRefOid"])
             or not isinstance(data.get("baseRefName"), str) or not data["baseRefName"]
@@ -311,23 +315,51 @@ def open_pr_head(pr):
     return data
 
 
-def worker_fingerprint(wt, pr, *, round_s="", extra=None, head_ref="", required_label=""):
-    data = open_pr_head(pr)
-    if not data or head_ref and data.get("headRefName") != head_ref:
-        return None
-    names = {label.get("name") for label in data["labels"]}
-    if "ready-for-human" in names or required_label and required_label not in names:
-        return None
-    current = pr_fingerprint(wt, pr, remote_head=data["headRefOid"], base=data["baseRefName"],
-                             round_s=round_s, extra=extra)
-    if not current["clean"] or not current["branch"] or not current["local_head"]:
-        return None
+class WorkerState(NamedTuple):
+    """One read of what a worker retry is bound to."""
+    changed: bool       # the PR is closed, its head ref differs, or its labels rule out a retry
+    unreadable: tuple   # what could not be read
+    current: dict       # the fingerprint, without the fields that could not be read
+    data: dict          # the open PR as read; {} when there is none
+
+
+def pr_evidence(data):
     evidence = {key: data.get(key) for key in ("headRefName", "body", "comments", "labels", "reviews")}
-    current["pr_evidence"] = feedback_digest(json.dumps(evidence, sort_keys=True))
-    current["head_ref"] = data.get("headRefName")
-    feedback = [comment for comment in data["comments"] if not comment["body"].startswith("<!-- baton-fix by=")]
-    current["feedback"] = feedback_digest(json.dumps([feedback, data.get("reviews")], sort_keys=True))
-    return current
+    return feedback_digest(json.dumps(evidence, sort_keys=True))
+
+
+def worker_state(wt, pr, *, round_s="", extra=None, head_ref="", required_label=""):
+    seen = []
+    data = open_pr_head(pr, seen) or {}
+    changed, unreadable = False, []
+    if data:
+        names = {label.get("name") for label in data["labels"]}
+        changed = bool(head_ref and data.get("headRefName") != head_ref or "ready-for-human" in names
+                       or required_label and required_label not in names)
+    elif seen and isinstance(seen[0], dict) and seen[0].get("state") in ("CLOSED", "MERGED"):
+        changed = True
+    else:
+        unreadable.append("the PR read failed or was malformed")
+    current = pr_fingerprint(wt, pr, remote_head=data.get("headRefOid", ""), base=data.get("baseRefName", ""),
+                             round_s=round_s, extra=extra)
+    for key, why in (("clean", "the worktree is dirty"), ("branch", "the branch is missing"),
+                     ("local_head", "the local head is missing")):
+        if not current[key]:
+            unreadable.append(why)
+            del current[key]
+    if data:
+        current["pr_evidence"] = pr_evidence(data)
+        current["head_ref"] = data.get("headRefName")
+        feedback = [comment for comment in data["comments"] if not comment["body"].startswith("<!-- baton-fix by=")]
+        current["feedback"] = feedback_digest(json.dumps([feedback, data.get("reviews")], sort_keys=True))
+    else:
+        del current["remote_head"], current["base"]
+    return WorkerState(changed, tuple(unreadable), current, data)
+
+
+def worker_fingerprint(wt, pr, *, round_s="", extra=None, head_ref="", required_label=""):
+    state = worker_state(wt, pr, round_s=round_s, extra=extra, head_ref=head_ref, required_label=required_label)
+    return None if state.changed or state.unreadable else state.current
 
 
 def resume(env, episode, item, match, binding, handoff, *, role=None, local=False, **picker):
@@ -435,8 +467,10 @@ def settle(env, episode, item, binding):
 
 
 def request(env, episode, item, reason, role, vendor, detail, fingerprint, binding, handoff,
-            *, exclusions=(), budget=None, local=False, **picker):
-    """Ask once, save the grant before selection, and re-read before dispatch."""
+            *, exclusions=(), budget=None, local=False, revalidate=None, **picker):
+    """Ask once, save the grant before selection, and re-read before dispatch.
+
+    REVALIDATE replaces the fingerprint comparison for a caller that records why it failed."""
     from . import advisor
     from . import handoff as owner_handoff
 
@@ -454,8 +488,8 @@ def request(env, episode, item, reason, role, vendor, detail, fingerprint, bindi
     snapshot = (f"Decision point: {reason}. Repository {env.repo.gh_repo}, item #{item}.\n"
                 f"Failed vendor: {vendor or 'none'}; role: {role}.\nOutcome: {detail}\n")
     result = handoff(snapshot=snapshot, observed_actions=actions,
-                     revalidate=lambda: fingerprint is not None and fingerprint_matches(
-                         {"fingerprint": fingerprint}, binding()))
+                     revalidate=revalidate or (lambda: fingerprint is not None and fingerprint_matches(
+                         {"fingerprint": fingerprint}, binding())))
     if getattr(result, "action", "handoff") == "handoff":
         return None
     try:

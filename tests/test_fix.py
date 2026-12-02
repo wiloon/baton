@@ -1,16 +1,19 @@
 """baton.fix: fix runs against a real git worktree with a bare origin, the fake `gh`
 of conftest, and a stub for the agent run. Ported from tests/manual-checks.sh,
 tests/completion.sh and the fix half of tests/verify.sh."""
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 
-from baton import base_note, fix
+from baton import base_note, dispatch, fix, quota, session, vendors
+from baton.common import Deferred
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 PR = 420
@@ -1807,6 +1810,163 @@ def test_a_live_alternate_does_not_rerun_the_failed_fixer(advised_fix):
     assert set((advised_fix.root / "state" / f"pr-{PR}-authors").read_text().split()) == {"claude", "codex"}
 
 
+# --- review-round retries rank by quota burn rate (#428) -------------------------------------
+
+def headroom(**spare):
+    """Record each vendor's weekly reading: SPARE left under its cap, all resetting in a day."""
+    now = int(time.time())
+    for vendor, left in spare.items():
+        cap = session.resolve(os.environ).config.quota.cap_of(vendor)
+        quota.record(os.environ["STATE"], vendor, {"seven_day": {"used": cap - left, "resets_at": now + 86400}}, now)
+
+
+def review_round_fix(run, fixer="claude"):
+    """fix.fix_pr as Review.loop runs it for a round's findings; 75 when it deferred."""
+    runner = fix.Runner(session.resolve(os.environ), pr=PR, round="1")
+    runner.review_round_fix = True
+    try:
+        return fix.fix_pr(runner, PR, str(run.worktree), fixer, "the reviewer agent (round 1)", "feedback")
+    except Deferred:
+        return 75
+
+
+def other_vendor_setup(run):
+    """Claude is to fail; contribution counts favour Codex, burn rates favour Cursor."""
+    run.advice = [{"action": "retry_step_other_vendor", "reason": "try another fixer",
+                   "evidence": ["Decision point: fix_run_failed"]}]
+    Path(os.environ["STATE"], f"pr-{PR}-contrib").write_text("claude 5\ncursor 100\n")
+    headroom(claude=0.9, codex=0.1, cursor=0.6)
+
+
+FAILED = {"outcome": "RESULT: failed boom", "commit": False}
+FIXED = {"outcome": "RESULT: fixed", "commit": True, "reply": "RESULT: fixed"}
+
+
+def vendors_run(run):
+    return [call[0] for call in run.agent_calls]
+
+
+def test_a_review_round_alternate_is_the_burn_rate_leader(advised_fix):
+    other_vendor_setup(advised_fix)
+    advised_fix.agent(FAILED, cursor_plan("RESULT: fixed", commit=True))
+    assert review_round_fix(advised_fix) == 0
+    assert vendors_run(advised_fix) == ["claude", "cursor"]
+
+
+def test_a_non_review_alternate_is_still_the_contribution_leader(advised_fix):
+    other_vendor_setup(advised_fix)
+    advised_fix.agent(FAILED, FIXED)
+    assert advised_fix.fix("claude")["rc"] == 0
+    assert vendors_run(advised_fix) == ["claude", "codex"]
+
+
+def test_a_review_round_retry_keeps_its_saved_alternate_after_rates_change(advised_fix):
+    other_vendor_setup(advised_fix)
+    advised_fix.agent(FAILED, {"rc": 75}, cursor_plan("RESULT: fixed", commit=True))
+    assert review_round_fix(advised_fix) == 75
+    headroom(codex=0.9, cursor=0.1)
+    assert review_round_fix(advised_fix) == 0
+    assert vendors_run(advised_fix) == ["claude", "cursor", "cursor"]
+    assert len(advised_fix.advice_calls) == 1
+
+
+def test_a_review_round_same_vendor_retry_keeps_the_fixer(advised_fix):
+    other_vendor_setup(advised_fix)
+    headroom(claude=0.1, codex=0.9)
+    advised_fix.advice = [{"action": "retry_step", "reason": "transient worker failure",
+                           "evidence": ["Decision point: fix_run_failed"]}]
+    advised_fix.agent(FAILED, FIXED)
+    assert review_round_fix(advised_fix) == 0
+    assert vendors_run(advised_fix) == ["claude", "claude"]
+
+
+def reviewed_by(run, vendor, reviewed_model="", fixer="claude"):
+    """review_round_fix for a round VENDOR reviewed on REVIEWED_MODEL."""
+    runner = fix.Runner(session.resolve(os.environ), pr=PR, round="1")
+    runner.review_round_fix = True
+    runner.round_reviewer, runner.reviewed_model = vendor, reviewed_model
+    return fix.fix_pr(runner, PR, str(run.worktree), fixer, "the reviewer agent (round 1)", "feedback")
+
+
+def test_a_review_round_alternate_is_not_the_rounds_reviewer(advised_fix):
+    other_vendor_setup(advised_fix)
+    advised_fix.agent(FAILED, FIXED)
+    assert reviewed_by(advised_fix, "cursor") == 0
+    assert vendors_run(advised_fix) == ["claude", "codex"]
+
+
+@pytest.mark.parametrize("reviewer, expected", [("claude", "opus"), ("codex", "sonnet")])
+def test_a_reviewer_that_fixes_its_own_round_runs_on_another_model(advised_fix, monkeypatch, reviewer, expected):
+    """Claude fixes after a Sonnet review: its own review needs another model, Codex's keeps the route."""
+    models = []
+    run_agent = fix.dispatch.dispatch
+
+    def record(vendor, role, *args, **kwargs):
+        models.append(dispatch.configure(vendor, role, args[5])[0])
+        return run_agent(vendor, role, *args, **kwargs)
+
+    monkeypatch.setattr(fix.dispatch, "dispatch", record)
+    advised_fix.agent(FIXED)
+    assert reviewed_by(advised_fix, reviewer, "sonnet") == 0
+    assert models == [expected]
+
+
+@pytest.mark.parametrize("reviewed, expected", [("sonnet", "haiku"), ("opus", "sonnet haiku")])
+def test_a_reviewer_fixing_its_own_round_cannot_fall_back_to_the_review_model(advised_fix, monkeypatch, reviewed,
+                                                                              expected):
+    """A capacity retry takes a fallback model, which must also differ from the review's."""
+    fallbacks = []
+    run_agent = fix.dispatch.dispatch
+
+    def record(vendor, role, *args, **kwargs):
+        run_env = args[5]
+        claude = replace(run_env.config.vendor("claude"), fallback_models=("sonnet", "haiku"))
+        run_env.config = replace(run_env.config, vendors=tuple(
+            claude if v.id == "claude" else v for v in run_env.config.vendors))
+        fallbacks.append(dispatch.configure(vendor, role, run_env)[3]["fallback_models"])
+        return run_agent(vendor, role, *args, **kwargs)
+
+    monkeypatch.setattr(fix.dispatch, "dispatch", record)
+    advised_fix.agent(FIXED)
+    assert reviewed_by(advised_fix, "claude", reviewed) == 0
+    assert fallbacks == [expected]
+
+
+def test_another_configured_fix_route_is_used_before_the_review_model_again():
+    loaded = session.resolve(os.environ).config
+    routes = tuple((name, vendor, replace(route, model="sonnet"))
+                   for name, vendor, route in loaded.models.routes if vendor == "claude" and name != "fix_followup")
+    routes += (("fix_followup", "claude", replace(loaded.models.route("fix", "claude"), model="opus")),)
+    claude = replace(loaded.vendor("claude"), fallback_models=())
+    configured = replace(loaded, models=replace(loaded.models, routes=routes),
+                         vendors=tuple(claude if v.id == "claude" else v for v in loaded.vendors))
+    assert vendors.reviewer_fix_model("claude", "sonnet", config=configured) == "opus"
+
+
+def test_a_review_round_partial_push_replays_under_its_recorded_fixer(advised_fix, monkeypatch):
+    from baton import common, handoff
+
+    now = [1_000]
+    monkeypatch.setattr(handoff, "clock", lambda: now[0])
+
+    def flaky_push(wt, ref, **kwargs):
+        if now[0] < 1_060:
+            return common.PushResult(False, transient=True, detail="connection refused")
+        result = common.push(wt, ref, **kwargs)
+        advised_fix.fake_gh.set(headRefOid=advised_fix.remote_head())
+        return result
+
+    monkeypatch.setattr(fix, "push", flaky_push)
+    headroom(claude=0.9, codex=0.1, cursor=0.05)
+    advised_fix.advice = [{"action": "retry_step", "reason": "transient worker failure",
+                           "evidence": ["Decision point: fix_run_failed"]}]
+    advised_fix.agent({"outcome": "RESULT: failed boom"}, {})
+    assert review_round_fix(advised_fix, "codex") == 75
+    now[0] = 1_060
+    assert review_round_fix(advised_fix, "codex") == 0
+    assert vendors_run(advised_fix) == ["codex", "codex"]
+
+
 @pytest.mark.parametrize(("fixer", "action", "next_fixer"), [
     ("claude", "retry_step", "claude"),
     ("codex", "retry_step_other_vendor", "claude"),
@@ -3087,4 +3247,217 @@ def test_replay_on_detached_worktree_succeeds_without_rereading_head_branch(run,
     assert run.fix("claude")["rc"] == 0 and not run.labelled()
     assert pushes == [1_000, 1_060]
     assert sh(run.root / "origin.git", "git", "rev-parse", branch) == sh(run.worktree, "git", "rev-parse", "HEAD")
+
+
+# --- Revalidating a live retry of a failed fix (#417) -----------------------------------------
+
+STALE = "stale snapshot: the state changed before acting"
+PARTIAL = "我先看一下这个分支的改"
+OWNER_COMMENT = {"author": {"login": "o"}, "body": "please do it differently", "createdAt": "2026-11-29T10:00:00Z"}
+HUMAN = [{"name": "ready-for-human"}]
+
+
+def _failed_cursor(reply=PARTIAL):
+    return cursor_plan(reply, outcome="RESULT: failed rc=1 (log x)", commit=False)
+
+
+def _fixed():
+    return {"commit": True, "reply": "RESULT: fixed", "file": "done\n\nRESULT: fixed\n"}
+
+
+def _advise(monkeypatch, action="retry_step_other_vendor", during=lambda: None):
+    """The advisor answers ACTION; DURING() happens between the first binding and revalidation."""
+    from baton import advisor
+
+    def call(cfg, key, snapshot, actions, **_):
+        during()
+        return {"action": action, "reason": "transient", "evidence": ["Decision point: fix_run_failed"]}, {}
+    monkeypatch.setattr(advisor, "call_deepseek", call)
+
+
+def _while_running(run, monkeypatch, change):
+    """CHANGE() happens during the first agent run: after the run starts, before the first binding."""
+    def stub(*args, **kwargs):
+        if not run.agent_calls:
+            change()
+        return run.dispatch_agent(*args, **kwargs)
+    monkeypatch.setattr(fix.dispatch, "dispatch", stub)
+
+
+def _decision(run):
+    from baton import advisor, session
+    rows = [json.loads(line) for line in advisor.records_path(session.resolve(os.environ)).read_text().splitlines()]
+    return [row for row in rows if row["kind"] == "decision"][-1]
+
+
+def _assert_handoff(run, failure):
+    assert run.labelled() and len(run.agent_calls) == 1
+    assert _decision(run)["failure"] == failure and _decision(run)["executed"] == "handoff"
+    assert any(f"executed=handoff failure={failure}" in line for line in run.runner_log())
+
+
+def _owner_comments(run):
+    run.fake_gh.set(comments=[*run.fake_gh.pr.get("comments", []), OWNER_COMMENT])
+
+
+def test_a_run_without_a_result_line_posts_nothing_and_the_alternate_fixer_runs(advised_fix, monkeypatch):
+    _advise(monkeypatch)
+    advised_fix.agent(_failed_cursor(), _fixed())
+    assert advised_fix.fix("cursor")["rc"] == 0 and not advised_fix.labelled()
+    assert len(advised_fix.agent_calls) == 2 and advised_fix.agent_calls[1][0] != "cursor"
+    assert not any(PARTIAL in body for body in advised_fix.comments())
+    assert not any(PARTIAL in line for line in advised_fix.runner_log())
+
+
+@pytest.mark.parametrize("mode", ["handoff", "off"])
+@pytest.mark.parametrize("commit", [False, True])
+def test_a_handoff_after_a_run_without_a_result_line_carries_the_partial_reply(advised_fix, monkeypatch, mode, commit):
+    from baton import advisor
+    from baton.config import Advisor
+
+    secret = os.environ[advisor.KEY]
+    if mode == "off":
+        monkeypatch.setattr(advisor, "settings", lambda env: Advisor(env_file=None, mode="off"))
+    else:
+        _advise(monkeypatch, "handoff")
+    advised_fix.agent({**_failed_cursor(f"{PARTIAL}\nusing {secret}\n" + "x" * 5000), "commit": commit})
+    assert advised_fix.fix("cursor")["rc"] == 1 and advised_fix.labelled()
+    assert not any("baton-fix" in body for body in advised_fix.comments())
+    [note] = [line for line in advised_fix.runner_log() if "Reason fix_run_failed" in line]
+    assert PARTIAL in note and "[redacted]" in note and secret not in note and len(note) < 2000
+
+
+def test_a_reply_with_an_explicit_failed_result_is_still_posted(run):
+    run.agent(_failed_cursor("I could not do it.\n\nRESULT: failed tests broke"))
+    assert run.fix("cursor")["rc"] == 1
+    [body] = run.comments()
+    assert "baton-fix" in body.split("\n")[0] and body.split("\n")[1:] == ["I could not do it."]
+
+
+@pytest.mark.parametrize("when", ["after the first binding", "on the first binding"])
+def test_an_owner_comment_is_a_stale_snapshot(advised_fix, monkeypatch, when):
+    comment = lambda: _owner_comments(advised_fix)  # noqa: E731
+    if when == "on the first binding":
+        _while_running(advised_fix, monkeypatch, comment)
+        _advise(monkeypatch)
+    else:
+        _advise(monkeypatch, during=comment)
+    advised_fix.agent(_failed_cursor())
+    assert advised_fix.fix("cursor")["rc"] == 1
+    _assert_handoff(advised_fix, STALE)
+
+
+@pytest.mark.parametrize("when", ["before revalidation", "at run start"])
+def test_a_handoff_label_is_a_stale_snapshot(advised_fix, monkeypatch, when):
+    add = lambda: advised_fix.fake_gh.set(labels=HUMAN)  # noqa: E731
+    if when == "at run start":
+        add()
+        _advise(monkeypatch)
+    else:
+        _advise(monkeypatch, during=add)
+    advised_fix.agent(_failed_cursor())
+    assert advised_fix.fix("cursor")["rc"] == 1
+    _assert_handoff(advised_fix, STALE)
+
+
+def _break_reads(monkeypatch, broken, how):
+    """While BROKEN is non-empty, the PR state read fails the way production does."""
+    from baton import pr as pr_helpers
+    real = pr_helpers.gh
+
+    def gh(*args):
+        if broken and args[:2] == ("pr", "view") and any("headRefOid,state" in str(arg) for arg in args):
+            if how == "raise":
+                raise RuntimeError(f"token {os.environ['DEEPSEEK_API_KEY']}")
+            return subprocess.CompletedProcess(args, 1 if how == "exit" else 0, "" if how == "exit" else "{oops", "")
+        return real(*args)
+    monkeypatch.setattr(pr_helpers, "gh", gh)
+
+
+@pytest.mark.parametrize(("how", "failure"), [
+    ("exit", "revalidation unavailable: the PR read failed or was malformed"),
+    ("malformed", "revalidation unavailable: the PR read failed or was malformed"),
+    ("raise", "revalidation error: RuntimeError"),
+])
+def test_an_unreadable_or_raising_revalidation_is_not_a_stale_snapshot(advised_fix, monkeypatch, how, failure):
+    broken = []
+    _break_reads(monkeypatch, broken, how)
+    _advise(monkeypatch, during=lambda: broken.append(True))
+    advised_fix.agent(_failed_cursor())
+    assert advised_fix.fix("cursor")["rc"] == 1
+    _assert_handoff(advised_fix, failure)
+
+
+@pytest.mark.parametrize(("labels", "failure"), [
+    ([], "revalidation unavailable: the worktree is dirty"),
+    (HUMAN, STALE),
+])
+def test_a_found_difference_wins_over_a_dirty_worktree(advised_fix, monkeypatch, labels, failure):
+    def during():
+        (advised_fix.worktree / "stray.txt").write_text("x\n")
+        advised_fix.fake_gh.set(labels=labels)
+    _advise(monkeypatch, during=during)
+    advised_fix.agent(_failed_cursor())
+    assert advised_fix.fix("cursor")["rc"] == 1
+    _assert_handoff(advised_fix, failure)
+
+
+def test_a_failed_read_at_run_start_is_unavailable(advised_fix, monkeypatch):
+    broken = [True]
+    _break_reads(monkeypatch, broken, "exit")
+    _while_running(advised_fix, monkeypatch, broken.clear)
+    _advise(monkeypatch)
+    advised_fix.agent(_failed_cursor())
+    assert advised_fix.fix("cursor")["rc"] == 1
+    _assert_handoff(advised_fix, "revalidation unavailable: no retry start to compare with")
+
+
+def test_the_runners_own_late_comment_does_not_hide_why_nothing_could_be_compared(advised_fix, monkeypatch):
+    visible = []
+    _late_comment(monkeypatch, visible)
+
+    def during():
+        visible.append(True)
+        (advised_fix.worktree / "stray.txt").write_text("x\n")
+    _advise(monkeypatch, during=during)
+    advised_fix.agent(_failed_cursor("No luck.\n\nRESULT: failed tests broke"))
+    assert advised_fix.fix("cursor")["rc"] == 1
+    _assert_handoff(advised_fix, "revalidation unavailable: the worktree is dirty")
+
+
+def _late_comment(monkeypatch, visible):
+    """GitHub shows the runner's own fix comment only once VISIBLE is non-empty."""
+    from baton import pr as pr_helpers
+    real = pr_helpers.view
+
+    def view(pr, fields):
+        data = real(pr, fields)
+        if not visible and data and "comments" in data:
+            data["comments"] = [c for c in data["comments"] if "baton-fix" not in c["body"]]
+        return data
+    monkeypatch.setattr(pr_helpers, "view", view)
+
+
+@pytest.mark.parametrize("beside", ["nothing", "an owner comment", "a description edit", "a second copy"])
+def test_the_runners_own_late_comment_is_not_stale_but_anything_beside_it_is(advised_fix, monkeypatch, beside):
+    visible = []
+    _late_comment(monkeypatch, visible)
+
+    def during():
+        visible.append(True)
+        if beside == "an owner comment":
+            _owner_comments(advised_fix)
+        elif beside == "a description edit":
+            advised_fix.fake_gh.set(body=advised_fix.body() + "\nedited")
+        elif beside == "a second copy":
+            comments = advised_fix.fake_gh.pr["comments"]
+            advised_fix.fake_gh.set(comments=[*comments, {**comments[-1], "createdAt": "2026-11-29T11:00:00Z"}])
+    _advise(monkeypatch, during=during)
+    advised_fix.agent(_failed_cursor("No luck.\n\nRESULT: failed tests broke"), _fixed())
+    result = advised_fix.fix("cursor")
+    if beside == "nothing":
+        assert result["rc"] == 0 and not advised_fix.labelled() and len(advised_fix.agent_calls) == 2
+    else:
+        assert result["rc"] == 1
+        _assert_handoff(advised_fix, STALE)
 

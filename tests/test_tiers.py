@@ -14,7 +14,6 @@ LIGHT_REVIEW = '\n[models.routes.review_light]\nclaude = { model = "claude_fast"
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.setattr(pick.settle, "probe", lambda *args: None)
     for name in ("state", "logs"):
         (tmp_path / name).mkdir()
     legacy = {"STATE": str(tmp_path / "state"), "LOGS": str(tmp_path / "logs"), "GH_REPO": "owner/app"}

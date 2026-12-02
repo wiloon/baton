@@ -36,9 +36,10 @@ What stays:
   same under-cap snapshot may together overshoot the weekly `cap` and `five_hour_max`, bounded by
   the number of runs in flight. The owner accepts this; there is no in-flight accounting,
   reservation or cost estimate. For more headroom, lower the caps.
-- Probes now run while a run of the vendor is in flight, so a stale snapshot during a long run
-  spends a probe request: at most one per `quota_stale_minutes` from picks, since each probe
-  records `probed_at`. The quota worker keeps its backoff.
+- Probes run while a run of the vendor is in flight. Selection performs no synchronous probe:
+  automatic probes come only from the quota worker's ticks (API vendors once the last attempt
+  reaches the minimum age, probe-run vendors when stale), and the manual refresh command stays.
+  The quota worker keeps its backoff.
 - Run counts, cooldowns and quota/credential snapshots were already safe write by write.
 - Concurrent runs share the CLIs' home-directory state, below.
 

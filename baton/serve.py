@@ -4,7 +4,7 @@
 It schedules and, under contention, lists GitHub read-only to order work by priority across
 repositories. It never writes to GitHub or a repository's state and never calls an agent CLI. A
 child is `python -m baton --repo OWNER/NAME --serve-child` with optional `--issue N` or
-`--no-new-issue`. The rotation and every timer are in memory; after a restart the locks and GitHub
+`--no-new-issue`, and `--resume-rank R` while a higher-priority new issue waits. The rotation and every timer are in memory; after a restart the locks and GitHub
 say what there is to do. <state>/serve.json is for telemetry, never read back. SIGTERM drains:
 nothing new starts, no child is signalled, and it exits after them.
 """
@@ -26,24 +26,30 @@ IDLE = 81    # an assigned child that ran no item: due at once, that assignment 
 STATUS = 'serve.json'
 
 
-def command(config_path, name, *, issue=None, no_new_issue=False):
+def command(config_path, name, *, issue=None, no_new_issue=False, resume_rank=None):
     argv = [sys.executable, '-m', 'baton', '--config', str(config_path), '--repo', name, '--serve-child']
     if issue:
         argv.extend(['--issue', str(issue)])
     elif no_new_issue:
         argv.append('--no-new-issue')
+    if resume_rank is not None:
+        argv.extend(['--resume-rank', str(resume_rank)])
     return argv
 
 
-def spawn_child(config_path, name, *, issue=None, no_new_issue=False):
-    return subprocess.Popen(command(config_path, name, issue=issue, no_new_issue=no_new_issue),
-                            stdin=subprocess.DEVNULL)
+def spawn_child(config_path, name, *, issue=None, no_new_issue=False, resume_rank=None):
+    return subprocess.Popen(command(config_path, name, issue=issue, no_new_issue=no_new_issue,
+                                    resume_rank=resume_rank), stdin=subprocess.DEVNULL)
+
+
+def priority_label(rank):
+    return f'P{rank}' if rank < 4 else 'no priority'
 
 
 class Supervisor:
-    """SPAWN(config path, repository, issue=/no_new_issue=) starts a child with a Popen's poll();
-    CLOCK and SLEEP time the waits; LOAD reads the config, again on every loop; LIST lists due
-    repositories under contention (injected in tests)."""
+    """SPAWN(config path, repository, issue=/no_new_issue=/resume_rank=) starts a child with a
+    Popen's poll(); CLOCK and SLEEP time the waits; LOAD reads the config, again on every loop; LIST
+    lists due repositories under contention (injected in tests)."""
     def __init__(self, config_path, *, spawn=spawn_child, load=load_config, clock=time.monotonic,
                  sleep=time.sleep, list_repos=None):
         self.config_path, self.spawn, self.load = config_path, spawn, load
@@ -56,8 +62,9 @@ class Supervisor:
         self.last = ''       # the last repository started: the rotation goes on after it
         self.born = None     # clock at first schedule: hour-idle is counted from here
         self.last_child = {}  # repository -> clock when a child last started
-        self.assignment = {}  # repository -> ('issue', N) | ('no-new', '') of the running child
-        self.suppress = {}    # (repo, kind, value) -> clock until which it is left out of ranking
+        self.assignment = {}  # repository -> the running child's eligibility.turn_key() after its name
+        self.suppress = {}    # turn_key() -> clock until which it is left out of ranking
+        self.yields = {}      # repository -> (waiting issue, repository ahead, issue ahead), as logged
         self.owner_cache = {}   # (repo, issue, updatedAt) -> the owner check, across listing passes
         self.stopping = self.drain_logged = False
         self.problem = ''
@@ -171,6 +178,7 @@ class Supervisor:
         free = config.scheduling.max_parallel - len(self.children)
         if free <= 0 or not due or self.stopping:
             return
+        listings, bar = {}, None
         if len(due) <= free:
             starts = [(name, None, False) for name in due]
         else:
@@ -184,27 +192,59 @@ class Supervisor:
                 return
             starts = eligibility.rank(
                 due, listings, order=order, last_child=self.last_child, born=self.born, now=now,
-                suppress=self.suppress, weight=self.weight)
+                suppress=self.suppress, weight=self.weight, free=free)
+            waiting = eligibility.resume_bar(starts, due, listings, suppress=self.suppress, free=free)
+            bar = waiting[0] if waiting else None
+            self.log_yields(due, listings, starts[:free], waiting)
         for name, issue, no_new in starts:
             if self.stopping or len(self.children) >= config.scheduling.max_parallel:
                 return
             if name in self.children or self.eligible.get(name, self.clock()) > self.clock():
                 continue
+            resume = bar if name in listings and not listings[name].failed else None
             try:
                 self.children[name] = self.spawn(self.config_path, name, issue=issue,
-                                                 no_new_issue=no_new)
+                                                 no_new_issue=no_new, resume_rank=resume)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 self.log(f'{name} could not start: {type(error).__name__}')
                 self.settle(name, None)
                 continue
             self.last = name
             self.last_child[name] = self.clock()
-            if issue:
-                self.assignment[name] = ('issue', str(issue))
-            elif no_new:
-                self.assignment[name] = ('no-new', '')
+            if name not in listings:
+                self.yields.pop(name, None)
+            if issue or no_new or resume is not None:
+                self.assignment[name] = eligibility.turn_key(name, issue, no_new, resume)[1:]
             else:
                 self.assignment.pop(name, None)
+
+    def log_yields(self, due, listings, served, waiting):
+        """Log in-flight work that waits for higher-priority work: when it starts to, or when the
+        waiting item or the item ahead changes. SERVED fill the free slots; WAITING is resume_bar()."""
+        turns = {turn[0]: turn for turn in served}
+        ahead = [waiting] if waiting else []
+        for name, issue, _ in served:
+            listing = listings[name]
+            if issue:
+                ahead += [(c.priority, name, issue) for c in listing.candidates if str(c.number) == issue]
+            elif listing.in_flight and listing.rank > eligibility.NEVER:
+                ahead.append((listing.rank, name, listing.waiting))
+        for name in due:
+            listing = listings[name]
+            if listing.failed:
+                continue
+            better = [item for item in ahead if item[1] != name and item[0] < listing.rank]
+            turn = turns.get(name)
+            resumes = turn and (turn[1] or not waiting or listing.rank <= waiting[0])
+            if not listing.in_flight or listing.rank == eligibility.NEVER or resumes or not better:
+                self.yields.pop(name, None)
+                continue
+            rank, other, number = min(better, key=lambda item: item[0])
+            state = (listing.waiting, other, number)
+            if self.yields.get(name) != state:
+                self.yields[name] = state
+                self.log(f'{name} #{listing.waiting} waits for {other} #{number}, '
+                         f'{priority_label(listing.rank)} behind {priority_label(rank)}')
 
     def write_status(self):
         if self.config is None:

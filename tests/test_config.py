@@ -354,3 +354,24 @@ def test_an_auto_cursor_screenshot_route_is_rejected(tmp_path, alias, identifier
         text = text.replace('cursor_auto = "auto"', f'cursor_auto = "auto"\n{alias} = "{identifier}"')
     with pytest.raises(config.ConfigError, match='models.routes.screenshot_review.cursor.model.*auto'):
         config.load(write(tmp_path, text))
+
+
+def test_max_extra_rounds_defaults_to_one_and_a_repository_may_override_it(tmp_path):
+    c = config.load(write(tmp_path, TEXT), home=tmp_path)
+    assert c.advisor.max_extra_rounds == 1 and c.repos[0].advisor_max_extra_rounds is None
+    text = TEXT.replace('advisor_diff_excerpts = false\n',
+                        'advisor_diff_excerpts = false\nadvisor_max_extra_rounds = 0\n', 1)
+    c = config.load(write(tmp_path, text), home=tmp_path)
+    assert [r.advisor_max_extra_rounds for r in c.repos][:2] == [0, None][:len(c.repos)]
+    assert config.load(advisor_with(tmp_path, 'max_extra_rounds = 0'), home=tmp_path).advisor.max_extra_rounds == 0
+
+
+@pytest.mark.parametrize("value", ["-1", '"3"'])
+def test_validate_rejects_a_bad_max_extra_rounds(tmp_path, value):
+    for source, key in ((advisor_with(tmp_path, f"max_extra_rounds = {value}"), "advisor.max_extra_rounds"),
+                        (None, "advisor_max_extra_rounds")):
+        source = source or write(tmp_path, TEXT.replace(
+            'advisor_diff_excerpts = false\n', f'advisor_diff_excerpts = false\n{key} = {value}\n', 1))
+        result = subprocess.run([sys.executable, '-m', 'baton.config', '--config', str(source)],
+                                cwd=ROOT, capture_output=True, text=True)
+        assert result.returncode == 2 and f"{key}: expected a non-negative integer" in result.stderr

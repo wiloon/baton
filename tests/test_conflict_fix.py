@@ -555,3 +555,11 @@ def test_the_resolution_is_reviewed_by_another_vendor_and_then_ci_gated_and_merg
                for c in loop.gh.calls())
     assert greens and any(c[:2] == ["pr", "merge"] for c in loop.gh.calls())
     assert loop.checkpoint() is None
+
+
+def test_the_second_granted_round_still_gets_its_conflict_fix(dirty):
+    advance_main(dirty.repo)
+    dirty.finish(round=4, extra="2")
+    assert not dirty.handoffs
+    saved = checkpoint.read(dirty.pending)
+    assert (saved["round"], saved["extra"]) == ("5", "2")

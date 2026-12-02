@@ -293,7 +293,7 @@ def test_the_claude_call_is_isolated_and_the_snapshot_stays_off_argv(dual, monke
     [call] = dual.processes
     command = call["command"]
     assert command == [
-        "claude", "--safe-mode", "-p", "--model", "opus", "--effort", "medium", "--system-prompt", advisor.SYSTEM,
+        "claude", "--safe-mode", "-p", "--model", "opus", "--effort", "medium", "--system-prompt", advisor.SYSTEM + "\n" + advisor.ROUNDS_SYSTEM,
         "--output-format", "stream-json", "--verbose", "--tools", "", "--disallowedTools", "*",
         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands",
         "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--permission-mode", "dontAsk",
@@ -346,7 +346,8 @@ def test_a_grant_file_alone_names_no_backend(dual):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("d1\n")
     d = decide(dual)
-    assert d.backend == "" and advisor.handoff_note(d).startswith(" Advisor: no decision")
+    assert d.backend == "" and "extra rounds granted: 1" in advisor.handoff_note(d)
+    assert "Earlier" not in advisor.handoff_note(d)
 
 
 def test_the_digest_counts_fallback_usage_and_lists_backends(dual):
