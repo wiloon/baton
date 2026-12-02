@@ -1914,6 +1914,37 @@ def advised_dev(devrun, monkeypatch):
     return devrun
 
 
+def test_a_dev_verify_retry_still_red_comments_only_its_explanation(advised_dev, monkeypatch):
+    advised_dev.action = "retry_step"
+    advised_dev.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
+    monkeypatch.setattr(fix.Runner, "verify", lambda self, *a, **k: (1, "lint broke", 2))
+    advised_dev.script = [implements(), implements(commit=False)]
+    seen = _watch_handoffs(monkeypatch)
+    advised_dev.go()
+    assert _reasons(seen) == ["dev_verify_failed"] and len(advised_dev.advice_calls) == 1
+    writes = [c for c in advised_dev.gh.calls
+              if c[:2] == ["issue", "comment"] or c[:2] == ["issue", "edit"] and "ready-for-human" in c]
+    assert [c[1] for c in writes] == ["comment", "edit"]
+    assert "baton-handoff" not in body_of(writes[0])
+
+
+def test_a_failed_dev_verify_note_still_labels_and_notifies(advised_dev, monkeypatch):
+    advised_dev.action = "retry_step"
+    advised_dev.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
+    advised_dev.gh.fails.add("issue comment")
+    monkeypatch.setattr(fix.Runner, "verify", lambda self, *a, **k: (1, "lint broke", 2))
+    advised_dev.script = [implements(), implements(commit=False)]
+    seen = _watch_handoffs(monkeypatch)
+    advised_dev.go()
+    assert _reasons(seen) == ["dev_verify_failed"]
+    assert [title for title, _ in seen["notices"] if "verification failed" in title] == [
+        "#300: local CI verification failed"]
+    writes = [c for c in advised_dev.gh.calls
+              if c[:2] == ["issue", "comment"] or c[:2] == ["issue", "edit"] and "ready-for-human" in c]
+    assert [c[1] for c in writes] == ["comment", "edit"]   # the failed comment attempt, then the label
+    assert "#300: could not post the verification failure note" in advised_dev.log()
+
+
 def test_dev_retry_does_not_publish_the_previous_description(advised_dev, monkeypatch):
     def failed(cwd, output):
         implements()(cwd, output)

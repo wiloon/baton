@@ -61,7 +61,9 @@ def loop(gh, worktree, tmp_path, monkeypatch):
     state.skip_screen_artifact, state.reported_model = False, ""
     state.log = lambda: [line.split(" ", 2)[2] for line in Path(env["LOGS"], "runner.log").read_text().splitlines()] \
         if Path(env["LOGS"], "runner.log").exists() else []
-    state.comments = lambda: [c[c.index("--body") + 1] for c in gh.calls() if c[:2] == ["pr", "comment"]]
+    # The comments other than the handoff's reason, which tests/test_handoff_comment.py covers.
+    state.comments = lambda: [c[c.index("--body") + 1] for c in gh.calls() if c[:2] == ["pr", "comment"]
+                              and not c[c.index("--body") + 1].startswith("<!-- baton-handoff ")]
     state.labelled = lambda label: any(c[:2] == ["pr", "edit"] and "--add-label" in c and label in c for c in gh.calls())
     state.checkpoint = lambda: checkpoint.read(Path(env["STATE"], f"review-pending-{PR}"))
 
@@ -2221,7 +2223,7 @@ def test_review_comment_reconciliation_respects_the_saved_id_boundary(loop, monk
         if (case == "unreadable" and writes and now == 1_000 and args[:1] == ("api",)
                 and "/issues/" in args[1]):
             return CompletedProcess(args, 1, "", "")
-        if args[:2] == ("pr", "comment"):
+        if args[:2] == ("pr", "comment") and not args[-1].startswith("<!-- baton-handoff "):
             writes.append(now)
             assert args[-1] == body
             if len(writes) == 1:
@@ -2276,7 +2278,7 @@ def test_owner_feedback_during_inner_backoff_prevents_a_second_write(loop, monke
     call, writes = review.pr_helpers.call, []
 
     def unavailable(*args, **kwargs):
-        if args[:2] == ("pr", "comment"):
+        if args[:2] == ("pr", "comment") and not args[-1].startswith("<!-- baton-handoff "):
             writes.append(args)
             return CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, **kwargs)

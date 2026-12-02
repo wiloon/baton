@@ -1443,8 +1443,8 @@ class Runner:
                                                 repairs_before=rounds)
                 rounds = more
                 if rc != 0:
-                    self.verify_failed(pr, failure, rounds)
-                    return self.handoff(pr, "fix_verify_failed", f"PR #{pr}: local CI verification failed", url)
+                    return self.handoff(pr, "fix_verify_failed", f"PR #{pr}: local CI verification failed", url,
+                                        before_labels=lambda: self.verify_failed(pr, failure, rounds))
             rc = self.push_with_retry(
                 pr, wt, "HEAD", next_step="done", url=url, description_rc=description_rc,
                 description_reason=description_reason, fixer=fixer)
@@ -1789,8 +1789,8 @@ class Runner:
                                                 repairs_before=rounds)
                 rounds = more
                 if rc != 0:
-                    self.verify_failed(pr, failure, rounds)
-                    return self.handoff(pr, "fix_verify_failed", f"{name} PR #{pr}: local CI verification failed", url)
+                    return self.handoff(pr, "fix_verify_failed", f"{name} PR #{pr}: local CI verification failed", url,
+                                        before_labels=lambda: self.verify_failed(pr, failure, rounds))
         try:
             prior = self.prior_author
             if (not recorded_before_retry and prior and head != agent_head
@@ -1843,8 +1843,8 @@ class Runner:
             wt, budget.get("base_sha") or "origin/main", fixer, "pr", pr,
             repairs=budget.get("verify_repairs", self.max_verify), repairs_before=budget.get("repairs_used", 0))
         if rc:
-            self.verify_failed(pr, failure, rounds)
-            return self.handoff(pr, "fix_verify_failed", f"PR #{pr}: local CI verification failed", failure)
+            return self.handoff(pr, "fix_verify_failed", f"PR #{pr}: local CI verification failed", failure,
+                                before_labels=lambda: self.verify_failed(pr, failure, rounds))
         if not self.record(pr, fixer, wt, head, "unknown", ""):
             return 1
         rc = self.finish_verified(pr, wt, fixer)
@@ -1971,8 +1971,8 @@ def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered
                                                   repairs=budget["verify_repairs"],
                                             repairs_before=budget["repairs_used"])
         if rc:
-            runner.verify_failed(pr, failure, rounds)
-            return runner.handoff(pr, "fix_verify_failed", f"PR #{pr}: local CI verification failed", failure)
+            return runner.handoff(pr, "fix_verify_failed", f"PR #{pr}: local CI verification failed", failure,
+                                  before_labels=lambda: runner.verify_failed(pr, failure, rounds))
         last = runner.last_fixer
         prefix = f"{agents.ADAPTERS[last].DISPLAY_NAME} " if agents.ADAPTERS[last].FIX_RESUMABLE_VIA_REPLY else ""
         rc = runner.finish_verified(
