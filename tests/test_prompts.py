@@ -348,3 +348,4 @@ def test_reviewer_prompt_marks_adr_decision_points_owner_and_blocks_accept():
     assert "git show origin/main:docs/adr/" in out
     assert "even when that choice differs from the reviser's proposal" in out
     assert "supersedes the old ADR" in out
+    assert "read the old ADR on `origin/main`" in out and "Superseded by ADR-NNNN" in out

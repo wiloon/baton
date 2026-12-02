@@ -1141,7 +1141,7 @@ class Spec:
         if DECISIONS_HEADING.search(binding.get("reply") or ""):
             # ADR 0008: owner-only decisions never reach the advisor (#458).
             self.handoff(
-                f"{binding['reviewer']} needs your decision on a design question no ADR records. "
+                f"{binding['reviewer']} needs your decision on a design question. Please record your decision in an ADR. "
                 "Merge the ADR separately, link it in a reply on the issue, then remove ready-for-human.",
                 "spec_questions")
             return "stop"
