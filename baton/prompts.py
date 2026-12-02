@@ -24,6 +24,7 @@ PARTIAL_LINE = re.compile(r"^([ \t]*)\{\{>[ \t]*([A-Za-z0-9_-]+)[ \t]*\}\}[ \t]*
 SPEC_REVISER_TEMPLATE = "spec-prompt.md"
 SHELL_SLOT = re.compile(r"^([ \t]*)\{\{SHELL_GUIDANCE\}\}[ \t]*$", re.M)
 SPEC_SHELL_LINE = re.compile(r"^([ \t]*\d+\.[ \t]+)\{\{SPEC_SHELL_RULES\}\}[ \t]*$", re.M)
+SPEC_SHELL_STANDALONE = re.compile(r"^([ \t]*)\{\{SPEC_SHELL_RULES\}\}[ \t]*$", re.M)
 PLAIN_SHELL = "Shell commands: keep them simple, one command per call."
 NOTES_LINE =re.compile(r"^[ \t]*\{\{REPO_NOTES\}\}[ \t]*\n?", re.M)
 READING_GUIDANCE = """\nRead narrowly: locate symbols with rg -n or git grep, then read the relevant line ranges and callers. Use rg -l when only filenames are needed. Keep exploratory output to about 100 lines per call; narrow a query that exceeds it and inspect every relevant match. Expand to a whole file or repository-wide search when needed to establish correctness. In follow-up rounds, start with the changed points and diff; reuse facts in the supplied context after checking they still hold.\n"""
@@ -62,6 +63,7 @@ def shell_guidance(text, adapter):
     text = SHELL_SLOT.sub(slot, text)
     if claude:
         text = SPEC_SHELL_LINE.sub(lambda m: f"{m[1]}Shell commands:\n{' ' * len(m[1])}{{{{> shell-denials}}}}", text)
+        text = SPEC_SHELL_STANDALONE.sub(lambda m: f"{m[1]}{{{{> shell-denials}}}}", text)
     return text
 
 
@@ -107,7 +109,10 @@ def main(argv=None):
     rest = argv[1:]
     pairs = list(zip(rest[::2], rest[1::2]))
     # Adapters that share a lookup name also share its wording.
-    adapter = next((adapter for adapter in agents.ADAPTERS.values() if adapter.SPEC_TEMPLATE == template.name), None)
+    # The registered vendor wins when several adapters share the name; the filename decides otherwise.
+    candidates = [(name, mod) for name, mod in agents.ADAPTERS.items() if mod.SPEC_TEMPLATE == template.name]
+    named = dict(pairs).get("VENDOR")
+    adapter = next((mod for name, mod in candidates if name == named), None) or next((mod for _, mod in candidates), None)
     if adapter is None:
         output = render(template, pairs)
     else:

@@ -282,6 +282,28 @@ def test_the_prompt_cli_gives_the_claude_reviser_the_shared_rules(tmp_path):
     assert result.returncode == 0 and result.stdout.count(KEY) == 1
 
 
+@pytest.mark.parametrize("vendor", ["cursor", "stub"])
+def test_the_prompt_cli_honours_the_vendor_for_a_shared_template_name(tmp_path, vendor):
+    other_repo(tmp_path)
+    shutil.copytree(BIN.parent / "baton", tmp_path / "baton", ignore=shutil.ignore_patterns("__pycache__"))
+    pairs = [("VENDOR", vendor) if key == "VENDOR" else (key, value) for key, value in PARITY_PAIRS]
+    args = [arg for pair in pairs for arg in pair]
+    result = subprocess.run([sys.executable, "-m", "baton.prompts", "bin/spec-prompt.md", *args],
+                            cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert KEY not in result.stdout and "baton guard:" not in result.stdout
+
+
+def test_a_claude_override_keeps_a_standalone_spec_shell_placeholder(tmp_path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / "spec-prompt.md").write_text("Mine.\n## Shell\n{{SPEC_SHELL_RULES}}\n")
+    repo = other_repo(tmp_path, prompt_dir=str(custom))
+    prompt = reviser_prompt("claude", PARITY_PAIRS, env=repo)
+    assert "{{SPEC_SHELL_RULES}}" not in prompt and "{{>" not in prompt
+    assert prompt.count(KEY) == 1 and "never a reason for `RESULT: failed`" not in prompt
+
+
 # --- shared partials (#94) ---------------------------------------------------------------
 
 def first_line(name):
