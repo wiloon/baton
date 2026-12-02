@@ -14,8 +14,11 @@ remove the cause instead.
 A decision is recorded when the owner writes the issue: its ADR merges before the issue gets
 `ready-for-agent`, and one design keeps one ADR rather than one per issue. In the spec loop the
 reviser revises the issue body. It may fix an ADR's wording, facts and links, at any status, but
-does not add an ADR or change a decision. A review point that needs a decision no ADR records is
-escalated with the proposed decision in a few sentences, and the owner records the ADR.
+does not add an ADR or change a decision. A review point that needs a decision belonging in an ADR
+(hard to reverse, surprising without context, a real trade-off) that no ADR records, or a change to
+an ADR's decision, goes straight to the owner with the proposed decision in a few sentences, and
+the owner merges the ADR. Implementation choices that existing guidance or code settles stay with
+the reviser.
 
 Spec-loop ADR PRs now carry only small fixes, so a conflicting one keeps ADR 0008's handoff to the
 owner instead of an automatic merge recovery.
