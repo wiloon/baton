@@ -209,7 +209,6 @@ def loop(worktree, tmp_path, monkeypatch):
            "MAX_SPEC_ROUNDS": "3", "ISSUE": N, "MODEL_CODEX_SPEC": "gpt-a", "MODEL_CODEX_SPEC_REVIEW": "gpt-b"}
     monkeypatch.setenv("HOME", str(tmp_path / "home"))   # no telegram.env: no network
     monkeypatch.setenv("LOGS", env["LOGS"])
-    monkeypatch.setattr(pick.settle, "probe", lambda *args: None)
     monkeypatch.setattr(merge.Merger, "verify_updated_head", lambda self, *args: True)
     fake = FakeGH("owner")
     fake.wt_head = lambda: spec.git(tmp_path / "worktrees" / f"spec-{N}", "rev-parse", "HEAD")
@@ -1435,8 +1434,9 @@ def test_claude_spec_revision_verifies_main_session_models(loop, monkeypatch, sp
         now = int(time.time())
         Path(env.config.paths.state, "quota-codex.json").write_text(json.dumps({
             "observed_at": now,
-            "windows": {"seven_day": {"used": 0.99 if scenario == "weekly quota" else 0.1, "resets_at": now + 302400},
-                        "five_hour": {"used": 0.99, "resets_at": now + 3600}}}))
+            "windows": {"seven_day": {"used": 0.99 if scenario == "weekly quota" else 0.1, "resets_at": now + 302400,
+                                      "observed_at": now},
+                        "five_hour": {"used": 0.99, "resets_at": now + 3600, "observed_at": now}}}))
     publish = scenario in ("distinct", "weekly quota")
     if scenario in ("shared", "inherited", "short block", "unknown review", "five-hour quota"):
         reason = "waiting for codex" if scenario in ("short block", "five-hour quota") else "no vendor can run now"
@@ -1515,8 +1515,8 @@ def test_a_revision_after_a_retried_review_runs_on_the_reviewers_other_model(loo
     Path(env.config.paths.state, "cursor-cooldown-until").write_text(str(int(time.time()) + 86400))
     now = int(time.time())
     Path(env.config.paths.state, "quota-codex.json").write_text(json.dumps({
-        "observed_at": now, "windows": {"seven_day": {"used": 0.99, "resets_at": now + 302400},
-                                        "five_hour": {"used": 0.1, "resets_at": now + 3600}}}))
+        "observed_at": now, "windows": {"seven_day": {"used": 0.99, "resets_at": now + 302400, "observed_at": now},
+                                        "five_hour": {"used": 0.1, "resets_at": now + 3600, "observed_at": now}}}))
     calls = []
     opus, sonnet = "claude-opus-4-8", "claude-sonnet-4-6"
 

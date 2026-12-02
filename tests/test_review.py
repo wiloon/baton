@@ -43,7 +43,6 @@ def loop(gh, worktree, tmp_path, monkeypatch):
            body="Refs #297", comments=[], reviews=[], labels=[], state="OPEN", headRefOid=head)
     monkeypatch.setenv("CURSOR_BRANCH_RE", "^cursor/")
     monkeypatch.setenv("CURSOR_LOGIN_RE", "^cursor$")
-    monkeypatch.setattr(pick.settle, "probe", lambda *args: None)   # never call a real CLI for quota
 
     class State:
         pass

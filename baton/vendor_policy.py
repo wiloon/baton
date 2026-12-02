@@ -1,8 +1,8 @@
 """Shared vendor availability and quota/preference policy for reviews and analysis.
 
 Role-specific author exclusions, model choices and budgets remain with the caller.
-Strict consumers require fresh authenticated capacity; workloads retain their existing
-probe-and-retry behavior when observations are missing.
+Strict consumers require fresh authenticated capacity; workloads rank stale or invalid
+readings without a synchronous probe (the quota worker refreshes them; ADR 0015).
 """
 from dataclasses import dataclass
 import json
@@ -18,7 +18,6 @@ SHORT, LONG = 'short', 'long'
 class Availability:
     reason: str = ''
     detail: str = ''
-    stale: bool = False
     # How long a blocked vendor stays blocked (ADR 0002): SHORT is back within hours, so
     # same-vendor review waits for it; LONG lets same-vendor review run.
     horizon: str = ''
@@ -63,19 +62,14 @@ def availability(state, settings, vendor, now, *, strict=False):
     if (until := cooldown_until(state, vendor, now)) is not None:
         return Availability('vendor_cooldown', cooldown(state, vendor, now),
                             horizon=cooldown_horizon(state, settings, vendor, until, now))
-    try:
-        stale = quota.stale(state, vendor, now, settings.quota_stale_minutes)
-    except (ValueError, TypeError, AttributeError):
-        return Availability('quota_stale', 'quota observations invalid', True, SHORT)
     if not strict:
-        return Availability(stale=stale)
+        return Availability()
     if not quota.credential_current(state, vendor, now):
         return Availability('credential_unavailable', 'credential unavailable', horizon=LONG)
-    snap = quota.load(state, vendor) or {}
-    if not isinstance(snap, dict):
-        return Availability('quota_stale', 'quota observations invalid', True, SHORT)
-    if not quota.fresh(state, vendor, now, settings.quota_stale_minutes):
-        return Availability('quota_stale', 'quota observations stale or unavailable', True, SHORT)
+    read = quota.reading(state, vendor, now, settings.quota_stale_minutes)
+    if read.status != 'fresh':
+        return Availability('quota_stale', 'quota observations stale or unavailable', horizon=SHORT)
+    snap = read.snapshot
     cap = settings.cap_of(vendor)
     five = settings.five_hour_max_of(vendor)
     _, blocked = quota.assess(snap, cap, five, now)
@@ -97,7 +91,7 @@ def choose(state, settings, pool, candidates, now, *, prefer=(), current='', ext
     Candidates must already pass role-specific eligibility and availability checks.
     """
     candidates = list(dict.fromkeys(candidates))
-    snapshots = {v: quota.load(state, v) for v in candidates}
+    snapshots = {v: quota.reading(state, v, now, settings.quota_stale_minutes).snapshot for v in candidates}
     caps = {v: settings.cap_of(v) for v in candidates}
     limits = {v: settings.five_hour_max_of(v) for v in candidates}
     if not extras:

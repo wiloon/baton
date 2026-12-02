@@ -886,9 +886,11 @@ def test_auth_text_in_the_response_alone_is_not_an_auth_failure(agy_runner):
     assert not (agy_runner.state_dir / "credential-agy.json").exists()
 
 
-def test_every_agy_run_ends_with_a_refresh(agy_runner):
+def test_an_agy_run_does_not_call_the_quota_api_but_a_worker_probe_does(agy_runner):
     agy_runner.plan(stream=stream())
     assert agy_runner.run()["status"] == "success"
+    assert agy_runner.quota_calls() == []
+    assert settle.probe(str(agy_runner.state_dir), str(agy_runner.logs_dir), "agy", "") is True
     [call] = agy_runner.quota_calls()
     assert call["args"] == ["-p", "/quota", "--output-format", "json"]
     assert call["cwd"] != str(agy_runner.worktree)
@@ -904,15 +906,15 @@ def test_a_failed_refresh_never_fails_the_step_and_logs_one_line(agy_runner):
     agy_runner.quota(rc=1, stderr="boom")
     assert settle.settle(state, "agy", "success", 0, "", "dev")[0] == 0
     assert settle.probe(state, logs, "agy", "") is True
-    assert agy_runner.runner_log().count("quota: refreshing agy failed") == 2
+    assert agy_runner.runner_log().count("quota: refreshing agy failed") == 1
     assert json.loads((agy_runner.state_dir / "quota-agy.json").read_text())["windows"] == json.loads(saved)["windows"]
     assert agy_runner.calls() == []
 
 
-def test_a_logged_out_refresh_in_settle_records_auth_expired_without_cooldown(agy_runner):
+def test_a_logged_out_refresh_in_a_probe_records_auth_expired_without_cooldown(agy_runner):
     state = str(agy_runner.state_dir)
     agy_runner.quota(rc=1, stderr="authentication failed or timed out")
-    assert settle.settle(state, "agy", "success", 0, "", "dev")[0] == 0
+    assert settle.probe(state, str(agy_runner.logs_dir), "agy", "") is True
     assert quota.credential_expired(state, "agy")
     assert not (agy_runner.state_dir / "agy-cooldown-until").exists()
 

@@ -22,7 +22,8 @@ The worktree /wt is on branch `spec/issue-7` (`main` plus ADR revisions from ear
    - **ADRs:** edit them in the worktree, then commit (`docs(adr): …`, one commit is fine). Match the ADR's language. Every ADR you add or edit follows these rules:
      - Short: a few sentences of context, decision and why. A rejected option appears only where a reader would ask "why not X?".
      - Implementation detail (module split, interfaces, steps, acceptance) lives in the issue body, not the ADR.
-     - An ADR that this issue's ADR PR adds is a draft and can change freely. An ADR already on the base branch is accepted: only its wording, facts and links change. A changed decision is a new ADR that names the ADR it supersedes and why; the old ADR's status becomes `Superseded by ADR-NNNN`.
+     - An ADR whose status is `proposed`, or that this issue's ADR PR adds, is a draft and can change freely. An accepted ADR changes only in its wording, facts and links. A changed decision is a new ADR that names the ADR it supersedes and why; the old ADR's status becomes `Superseded by ADR-NNNN`.
+     - The ADR body states only the decision as it stands. What changed and why goes in your commit message and reply, so the ADR gets no revision-record section.
    - Don't touch code, tests or the owner's principles, and leave no uncommitted changes.
 4. Write your reply to `/scratch/spec-7-2.comment` (English): one line per point, `N. adopted | declined | escalated — what you did, and why (the principle, ADR or code it rests on)`. If you escalate anything, end with a `### Questions for the owner` list: each question self-contained, with the options and your recommendation.
 5. Shell commands: keep them simple, one command per call.

@@ -73,7 +73,6 @@ def env(worktree, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", values["HOME"])   # no telegram.env: no network
     monkeypatch.setenv("LOGS", values["LOGS"])
     monkeypatch.setenv("GH_REPO", values["GH_REPO"])
-    monkeypatch.setattr(pick.settle, "probe", lambda *args: None)
     return values
 
 
@@ -1391,7 +1390,6 @@ def test_revision_admission_yields_when_agy_is_free_and_pool_is_blocked(ctx, mon
     monkeypatch.setattr(session, "_active", ContextVar("test_session", default=t.env))
     for vendor in ("claude", "codex"):
         (t.runner_state / f"{vendor}-cooldown-until").write_text(str(t.now + 3600))
-    monkeypatch.setattr(pick.settle, "probe", lambda *a, **k: None)
     assert t.next_issue() == "12"
     assert "DEFERRED" not in ctx.log()
 
@@ -2326,10 +2324,7 @@ def test_queue_skips_blocked_spec_review_for_runnable_dev_issue(ctx, monkeypatch
     t.env = session.create(config, repo=config.repos[0])
     for vendor in ("claude", "codex"):
         (config.paths.state / f"{vendor}-cooldown-until").write_text(str(t.now + 3600))
-    probed = []
-    monkeypatch.setattr(pick.settle, "probe", lambda state, logs, vendor, model: probed.append(vendor))
     assert t.next_issue() == "13"
-    assert probed == ["cursor"]
 
 
 def test_queue_admits_a_pending_accept_issue_when_only_dev_can_run(ctx, monkeypatch):
@@ -2350,10 +2345,7 @@ def test_queue_admits_a_pending_accept_issue_when_only_dev_can_run(ctx, monkeypa
     t.env = session.create(config, repo=config.repos[0])
     for vendor in ("claude", "codex"):
         (config.paths.state / f"{vendor}-cooldown-until").write_text(str(t.now + 3600))
-    probed = []
-    monkeypatch.setattr(pick.settle, "probe", lambda state, logs, vendor, model: probed.append(vendor))
     assert t.next_issue() == "12"
-    assert probed == []
 
 
 def test_dev_run_does_not_dispatch_while_pending_accept_leaves_no_plan(devrun, monkeypatch):
@@ -3687,7 +3679,6 @@ def test_tick_resumes_a_saved_review_in_a_detached_worktree_and_pushes_to_head_b
     monkeypatch.setenv("HOME", env["HOME"])
     monkeypatch.setenv("LOGS", env["LOGS"])
     monkeypatch.setenv("GH_REPO", env["GH_REPO"])
-    monkeypatch.setattr(pick.settle, "probe", lambda *args: None)
 
     feedback = "## Must fix\n1. Fix it.\n\nREVIEW: changes"
     posted = f"<!-- baton-review round=1 by=codex -->\n{feedback}"

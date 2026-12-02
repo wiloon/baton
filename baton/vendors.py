@@ -1,8 +1,6 @@
 """Vendor selection and PR provenance for the bash runner.
 
-``pick --probe-only`` is the first half of a pick. Bash runs the returned
-probes with its existing CLI helper, then repeats the same pick without that
-flag. This keeps probe execution and its log in bash during migration.
+A pick only reads the quota module's status-tagged readings (ADR 0015); it never probes.
 
 Preference (#229): ``PREFER_<ROLE>_<AREA>``, else ``PREFER_<ROLE>``, lists vendors
 in the owner's order. It only breaks ties among vendors that may run: caps,
@@ -408,9 +406,10 @@ def _quota_horizon(state, vendor, now):
     """How long VENDOR's quota stops it; a stale snapshot is short, so a pick waits for the
     quota worker's refresh before letting a vendor review its own work."""
     config = session.resolve().config.quota
-    if quota.stale(state, vendor, now, int(config.quota_stale_minutes)):
+    read = quota.reading(state, vendor, now, int(config.quota_stale_minutes))
+    if read.status != "fresh":
         return vendor_policy.SHORT
-    return quota.horizon(quota.load(state, vendor), config.cap_of(vendor),
+    return quota.horizon(read.snapshot, config.cap_of(vendor),
                          config.five_hour_max_of(vendor), now) or vendor_policy.SHORT
 
 
@@ -434,24 +433,24 @@ def _quota_pick(state, vendors, now, current=None, prefer=()):
 
 def _tie_choice(state, pool, tied, prefer, now):
     """The winner among TIED by the shared preference, pool, then extra-pace policy."""
-    try:
-        chosen, _ = vendor_policy.choose(state, session.resolve().config.quota, pool, tied, now,
-                                         prefer=prefer, extras=True)
-        return chosen or quota.preference_order(tied, prefer)[0]
-    except Exception:
-        return quota.preference_order(tied, prefer)[0]
+    chosen, _ = vendor_policy.choose(state, session.resolve().config.quota, pool, tied, now,
+                                     prefer=prefer, extras=True)
+    return chosen or quota.preference_order(tied, prefer)[0]
 
 
 def selection_details(state, pool, candidates, chosen, role, *, area="", now=None,
                       extra_policy="preference-then-pool-then-extra-pace"):
-    """Explain the existing policy using bounded quota metadata, without another probe."""
+    """Explain the existing policy using bounded quota metadata and each vendor's quota status."""
     now = int(time.time()) if now is None else now
     prefer, label = preference(role, area)
     config = session.resolve().config.quota
     parts = [f"chosen={chosen} role={role} preference={label or role}:{','.join(prefer) or 'none'}",
              f"extra_policy={extra_policy}"]
+    statuses = []
     for vendor in dict.fromkeys(candidates):
-        snap = quota.load(state, vendor)
+        read = quota.reading(state, vendor, now, int(config.quota_stale_minutes))
+        snap = read.snapshot
+        statuses.append(f"{vendor}={read.status}")
         cap = config.cap_of(vendor)
         rate, blocked = quota.assess(snap, cap, config.five_hour_max_of(vendor), now)
         week, reset = quota._used(snap, 'seven_day', now)
@@ -460,11 +459,12 @@ def selection_details(state, pool, candidates, chosen, role, *, area="", now=Non
         rate_text = f'{rate * 86400:.2%}/d' if rate is not None and week is not None else 'unknown'
         parts.append(f"{vendor}[{'pool' if vendor in pool else 'extra'}] week={week_text} cap={cap:.1%} "
                      f"reset_in={reset_text} rate={rate_text} gate={vendor_blocked(state, vendor, now) or blocked or 'open'}")
+    parts.append(f"quota_status={','.join(statuses)}")
     return '; '.join(parts)
 
 
 def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool",
-         now=None, probe_only=False, review=False, fixed_by="", area="", other_model="", pr_state=None,
+         now=None, review=False, fixed_by="", area="", other_model="", pr_state=None,
          spec_followup=False, pinned=False, tier="standard", avoid_author="", round_reviewer=""):
     """TIER: the step's route tier, which sets the model same-vendor eligibility is judged on.
     ROUND_REVIEWER: in a rate pick, the vendor whose findings are to be fixed; it runs only when no
@@ -503,7 +503,7 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
         review_pool = [v for v in (candidates if shots else all_vendors(pool, extra=extra)) if v in eligible]
         if review_pool and all(v in excluded for v in review_pool) and not fallbacks:
             return {"vendor": "", "reason": "all eligible reviewers excluded by authorship",
-                    "probe": [], "blocked": {}, "exhausted": True}, 0
+                    "blocked": {}, "exhausted": True}, 0
     if role in ("reviser", "spec_reviewer"):
         route_role = "spec" if role == "reviser" else "spec_review"
         for same in candidates:
@@ -524,7 +524,7 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
         excluded.add(round_reviewer)
         fallbacks[round_reviewer] = "round-reviewer"
     ordered = ([current, *candidates] if by == "pool" else candidates)
-    ready, blocked, probe = [], {}, []
+    ready, blocked = [], {}
     horizons = {}   # blocked vendor -> vendor_policy.SHORT or LONG
     slot_blockers = set()
     for vendor in ordered:
@@ -540,9 +540,6 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
             if status.reason in ("vendor_cooldown", "quota_stale"):
                 slot_blockers.add(vendor)
             continue
-        if vendor in (*pool, *extra) and quota.stale(state, vendor, now,
-                                                       int(config.quota.quota_stale_minutes)):
-            probe.append(vendor)
         ready.append(vendor)
     for fallback in fallbacks:
         status = vendor_policy.availability(state, config.quota, fallback, now)
@@ -553,49 +550,32 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
                 slot_blockers.add(fallback)
         else:
             ready.append(fallback)
-            if quota.stale(state, fallback, now, int(config.quota.quota_stale_minutes)):
-                probe.append(fallback)
-    if probe_only:
-        return {"vendor": "", "reason": "", "probe": probe, "blocked": blocked}, 0
     if by == "pool":
         waiting, lends_slot = _waiting_for_cross_vendor(fallbacks, ready, blocked, horizons, slot_blockers)
         if waiting:
-            return {"vendor": "", "reason": waiting, "probe": [], "blocked": blocked, "lends_slot": lends_slot}, 75
+            return {"vendor": "", "reason": waiting, "blocked": blocked, "lends_slot": lends_slot}, 75
         if not ready:
             details = "".join(f"; {v}: {why}" for v, why in blocked.items())
             return {"vendor": "", "reason": f"no vendor can run now{details}",
-                    "probe": [], "blocked": blocked, "lends_slot": bool(slot_blockers)}, 75
-        try:
-            chosen, summary = _quota_pick(state, ready, now, current, prefer)
-        except Exception:
-            result = {"vendor": ready[0], "reason": "", "probe": [], "blocked": blocked, "quota_error": True}
-            if review:
-                result["review_mode"] = fallbacks.get(ready[0], "cross-vendor")
-            if ready[0] in fallback_models:
-                result["review_model"] = fallback_models[ready[0]]
-            return result, 0
+                    "blocked": blocked, "lends_slot": bool(slot_blockers)}, 75
+        chosen, summary = _quota_pick(state, ready, now, current, prefer)
         if not chosen:
             return {"vendor": "", "reason": f"quota limits: {summary}",
-                    "probe": [], "blocked": blocked, "lends_slot": True}, 75
+                    "blocked": blocked, "lends_slot": True}, 75
         if chosen == current or len(ready) < 2:
             preferred = ""
-        result = {"vendor": chosen, "reason": preferred + summary, "probe": [], "blocked": blocked}
+        result = {"vendor": chosen, "reason": preferred + summary, "blocked": blocked}
         if review:
             result["review_mode"] = fallbacks.get(chosen, "cross-vendor")
         if chosen in fallback_models:
             result["review_model"] = fallback_models[chosen]
         return result, 0
 
-    # Contribution and rate picks check each vendor's quota independently. A quota
-    # command error used to leave that vendor eligible in the shell implementation.
+    # Contribution and rate picks check each vendor's quota independently.
     eligible = []
     for vendor in ready:
         if vendor in (*pool, *extra):
-            try:
-                chosen, summary = _quota_pick(state, [vendor], now)
-            except Exception:
-                chosen = vendor
-                summary = ""
+            chosen, summary = _quota_pick(state, [vendor], now)
             if not chosen:
                 blocked[vendor] = f"quota {summary}"
                 horizons[vendor] = _quota_horizon(state, vendor, now)
@@ -605,24 +585,20 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
     blocked = {vendor: blocked[vendor] for vendor in ordered if vendor in blocked}
     waiting, lends_slot = _waiting_for_cross_vendor(fallbacks, eligible, blocked, horizons, slot_blockers)
     if waiting:
-        return {"vendor": "", "reason": waiting, "probe": [], "blocked": blocked, "lends_slot": lends_slot}, 75
+        return {"vendor": "", "reason": waiting, "blocked": blocked, "lends_slot": lends_slot}, 75
     if not eligible:
         details = "".join(f"; {v}: {why}" for v, why in blocked.items())
         return {"vendor": "", "reason": f"no vendor can run now{details}",
-                "probe": [], "blocked": blocked, "lends_slot": bool(slot_blockers)}, 75
+                "blocked": blocked, "lends_slot": bool(slot_blockers)}, 75
     skipped = "".join(f"; {v}: {why}" for v, why in blocked.items())
     eligible = [vendor for vendor in eligible if vendor not in fallbacks] or eligible
     if by == "rate":
         # Pool and extra vendors alike (#428); CURRENT stays while it can run, so only a
         # caller that must keep one vendor passes it.
-        try:
-            chosen, summary = _quota_pick(state, eligible, now, current, prefer)
-        except Exception:
-            return {"vendor": quota.preference_order(eligible, prefer)[0], "reason": "", "probe": [],
-                    "blocked": blocked, "quota_error": True}, 0
+        chosen, summary = _quota_pick(state, eligible, now, current, prefer)
         if chosen == current or len(eligible) < 2:
             preferred = ""
-        return {"vendor": chosen, "reason": f"{preferred}{summary}{skipped}", "probe": [], "blocked": blocked}, 0
+        return {"vendor": chosen, "reason": f"{preferred}{summary}{skipped}", "blocked": blocked}, 0
     counts = {v: contrib_of(pr_state, pr, v) for v in eligible}
     minimum = min(counts.values())
     tied = [v for v in eligible if counts[v] == minimum]
@@ -637,7 +613,7 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
     model = {"review_model": fallback_models[chosen]} if chosen in fallback_models else {}
     return {"vendor": chosen, "reason": f"{preferred}lines:{lines}{skipped}",
             "review_mode": fallbacks.get(chosen, "cross-vendor"), **model,
-            "probe": [], "blocked": blocked}, 0
+            "blocked": blocked}, 0
 
 
 def main(argv=None):
@@ -650,7 +626,6 @@ def main(argv=None):
     p.add_argument("--issue", default="")
     p.add_argument("--exclude", default="")
     p.add_argument("--by", choices=("pool", "contrib"), default="pool")
-    p.add_argument("--probe-only", action="store_true")
     p.add_argument("--review", action="store_true")
     p.add_argument("--other-model", default="")
     p.add_argument("candidates", nargs="+")
@@ -671,9 +646,9 @@ def main(argv=None):
     if args.command == "pick":
         # Only read the task's area (one gh call) when the role has a per-area order.
         area = (task_area(session.resolve().repo.gh_repo, args.pr, args.issue)
-                if area_keys(args.role) and not args.probe_only else "")
+                if area_keys(args.role) else "")
         result, rc = pick(state, pool, args.role, args.candidates, args.current, args.pr,
-                          args.exclude.split(), args.by, probe_only=args.probe_only,
+                          args.exclude.split(), args.by,
                           review=args.review, fixed_by=session.resolve().runtime.fixed_by,
                           area=area, other_model=args.other_model, pr_state=pr_state)
         print(json.dumps(result))

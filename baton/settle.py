@@ -57,11 +57,9 @@ def refresh_api(state, vendor):
 
 
 def record_quota(state, vendor, log):
-    """Keep the quota the run reported."""
+    """Keep the quota the run reported. An API vendor's run reports none; the quota worker asks its API."""
     adapter = agents.ADAPTERS[vendor]
-    if adapter.QUOTA_SOURCE == "api":
-        refresh_api(state, vendor)
-    elif adapter.QUOTA_SOURCE == "probe-run" and log:
+    if adapter.QUOTA_SOURCE == "probe-run" and log:
         try:
             quota.record_log(state, vendor, log, time.time())
         except Exception:
@@ -110,7 +108,7 @@ def probe_command(vendor, model, directory):
 
 def probe(state, logs, vendor, model, *, needed=None, settings=None):
     """SETTINGS: the vendor's config entry (Claude's env_file); default: the bound session's
-    (pick.choose and quota_worker.run bind one)."""
+    (quota_worker.run binds one)."""
     if vendor not in agents.ADAPTERS:
         return
     if settings is None:
