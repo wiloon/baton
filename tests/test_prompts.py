@@ -442,7 +442,13 @@ def test_dev_and_fix_prompts_ask_for_a_commit_at_each_green_step(name):
 
 
 @pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
-def test_spec_revision_prompt_asks_for_a_commit_at_each_green_step(vendor):
+def test_spec_revision_prompt_commits_adr_edits_without_a_final_ci_run(vendor):
     prompt = reviser_prompt(vendor)
-    assert MILESTONE in prompt
-    assert "refactor in its own commit" in prompt
+    assert MILESTONE not in prompt
+    assert "commit each ADR edit once the checks that apply to it pass" in prompt
+    assert "there is no final CI run in this role" in prompt
+    assert "changes only the issue body needs no commit" in prompt
+
+
+def test_the_shared_commit_prompt_makes_no_promise_about_interrupted_runs():
+    assert "interrupted" not in (BIN / "partials" / "milestone-commits.md").read_text()

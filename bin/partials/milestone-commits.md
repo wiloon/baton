@@ -1,1 +1,1 @@
-Commit locally each time a step of the work is complete and its tests pass (for example one acceptance item or one review finding), and put a refactor in its own commit, in addition to the commit before the final CI run. You decide when a step is complete. An interrupted run keeps its commits and loses the rest.
+Commit locally each time a step of the work is complete and its tests pass (for example one acceptance item or one review finding), and put a refactor in its own commit, in addition to the commit before the final CI run. You decide when a step is complete.
