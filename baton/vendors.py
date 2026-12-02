@@ -596,6 +596,9 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
         # Pool and extra vendors alike (#428); CURRENT stays while it can run, so only a
         # caller that must keep one vendor passes it.
         chosen, summary = _quota_pick(state, eligible, now, current, prefer)
+        if not chosen:
+            return {"vendor": "", "reason": f"quota limits: {summary}{skipped}",
+                    "blocked": blocked, "lends_slot": True}, 75
         if chosen == current or len(eligible) < 2:
             preferred = ""
         return {"vendor": chosen, "reason": f"{preferred}{summary}{skipped}", "blocked": blocked}, 0
