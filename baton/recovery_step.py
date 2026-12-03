@@ -55,7 +55,7 @@ class Interruptions:
         if any(key in run and not isinstance(run[key], str) for key in ("model", "patch", "backup", "ref", "worktree",
                                                                           "branch", "head", "staged", "full", "first", "second")):
             return False
-        if any(key in run and not isinstance(run[key], bool) for key in ("final", "clean", "edits")):
+        if any(key in run and not isinstance(run[key], bool) for key in ("final", "clean", "edits", "superproject_only")):
             return False
         if any("\0" in value for value in run.values() if isinstance(value, str)):
             return False
@@ -95,7 +95,11 @@ class Interruptions:
                 continue
             ended = ("was interrupted without a result line" if run["kind"] == "interrupted"
                      else "was deferred after editing")
-            if run.get("patch"):
+            if run.get("superproject_only"):
+                saved = "the backup covers the superproject only; submodule edits were not saved"
+                if run.get("patch"):
+                    saved += f"; the superproject patch is in {run['patch']}"
+            elif run.get("patch"):
                 saved = f"its uncommitted edits are saved in {run['patch']}"
             elif run.get("backup"):
                 saved = "its uncommitted edits are saved in the backup (no patch was exported)"
@@ -167,10 +171,12 @@ class Step:
         self.entry.update(fields)
         self.write("note")
 
-    def finish(self, kind, vendor, model, log, patch, final, backup="", edits=False):
+    def finish(self, kind, vendor, model, log, patch, final, backup="", edits=False, *, superproject_only=False):
         """The outcome: the finished entry replaces the in-progress one in one write."""
         done = {"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch,
                 "final": final, "backup": backup, "edits": edits}
+        if superproject_only:
+            done["superproject_only"] = True
         if self.open:
             self.record.runs[-1] = done
         else:

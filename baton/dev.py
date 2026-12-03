@@ -308,15 +308,17 @@ def discard_run(tick, issue, wt, record, kind, vendor, model, log, final=False):
         raise Handoff(f"Discarding {vendor}'s interrupted run could not start: {exc}. "
                       f"No other vendor was started.\n{record.describe()}")
     done = discard.discard(wt, log, step)
+    edits = "uncommitted superproject edits" if done.superproject_only else "uncommitted edits"
     tick.log(f"#{issue}: {vendor} run {kind}: "
-             + (f"uncommitted edits saved to {done.patch}" if done.patch
-                else "uncommitted edits saved in the backup only" if done.backup
+             + (f"{edits} saved to {done.patch}" if done.patch
+                else f"{edits} saved in the backup only" if done.backup
                 else "uncommitted edits found, no backup confirmed" if done.edits else "no uncommitted edits")
              + (f" (backup {done.backup})" if done.backup else "")
              + (f"; {done.note}" if done.note else "")
              + ("; worktree reset" if done.ok else f"; discard failed ({done.error})"))
     try:
-        step.finish(kind, vendor, model, log, done.patch, final or not done.ok, done.backup, done.edits)
+        step.finish(kind, vendor, model, log, done.patch, final or not done.ok, done.backup, done.edits,
+                    superproject_only=done.superproject_only)
     except restart.Failed as exc:
         raise Handoff(f"Recording {vendor}'s interrupted run failed: {exc}. No other vendor was started.")
     if not done.ok:

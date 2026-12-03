@@ -458,7 +458,8 @@ def test_a_failed_snapshot_after_the_edits_were_found_reports_no_backup_confirme
     assert "no backup was confirmed" in text and "no uncommitted edits" not in text
 
 
-def test_a_dirty_submodule_is_reported_as_unsaved_and_no_backup_is_published(redo, monkeypatch, tmp_path):
+@pytest.mark.parametrize("after_publication", [False, True], ids=["before-publication", "after-publication"])
+def test_dirty_submodule_edits_are_reported_as_unsaved(redo, fault, monkeypatch, tmp_path, after_publication):
     seen = _watch_handoffs(monkeypatch)
     lib = tmp_path / "lib"
     lib.mkdir()
@@ -467,15 +468,38 @@ def test_a_dirty_submodule_is_reported_as_unsaved_and_no_backup_is_published(red
     sh(lib, "git", "add", "-A")
     sh(lib, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "lib")
 
+    def edit_submodule(cwd):
+        Path(cwd, "sub/a.txt").write_text("edited inside the submodule\n")
+
+    log = redo.logs / "first-dev.jsonl"
+
     def vendor(cwd, output):
         sh(cwd, "git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "sub")
         sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "sub")
-        Path(cwd, "sub/a.txt").write_text("edited inside the submodule\n")
-        return quiet(redo.logs / "first-dev.jsonl")(cwd, output)
+        if after_publication:
+            def edit_after_export():
+                assert len(refs(redo)) == 1 and log.with_suffix(".uncommitted.patch").is_file()
+                edit_submodule(cwd)
+
+            fault.on_label = {"git branch": (2, edit_after_export)}
+            Path(cwd, "half.txt").write_text("superproject edits\n")
+        else:
+            edit_submodule(cwd)
+        return quiet(log)(cwd, output)
 
     redo.script = [vendor]
-    redo.go()
+    _, rc = redo.go()
     text = seen["notices"][-1][1]
-    assert len(redo.runs) == 1 and refs(redo) == []
-    assert "submodule sub" in text and "a backup cannot hold" in text
-    assert "saved in" not in text and "no uncommitted edits" not in text
+    assert rc == 80 and len(redo.runs) == 1 and _reasons(seen) == ["dev_run_failed"]
+    wt = Path(redo.runs[0]["cwd"])
+    assert (wt / "sub/a.txt").read_text() == "edited inside the submodule\n"
+    assert "submodule sub" in text
+    if after_publication:
+        ref, = refs(redo)
+        assert ref in text and str(log.with_suffix(".uncommitted.patch")) in text
+        assert "backup covers the superproject only" in text and "submodule edits were not saved" in text
+        assert "its uncommitted edits are saved" not in text
+        assert (wt / "half.txt").is_file()
+    else:
+        assert refs(redo) == [] and "a backup cannot hold" in text
+        assert "saved in" not in text and "no uncommitted edits" not in text

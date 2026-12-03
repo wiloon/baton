@@ -26,6 +26,7 @@ class Discarded:
     backup: str = ""     # the backup ref, "" when there were no uncommitted edits
     note: str = ""       # a non-fatal problem (the patch export failed)
     edits: bool = False  # uncommitted edits were found (saved or not)
+    superproject_only: bool = False  # submodule edits were found after publishing the backup
 
 
 def _failed(done, what):
@@ -94,8 +95,7 @@ def same_head(wt, step, entry):
 
 
 def verify(wt, step, entry, saved, exclude):
-    """Raise Failed unless the worktree still equals the backup and the entry's branch and HEAD,
-    checked before the tree comparison and again after it."""
+    """Return a dirty submodule's name, or raise Failed if the trees, branch or HEAD changed."""
     if not same_head(wt, step, entry):
         raise restart.Failed("the branch or HEAD changed after the backup; nothing was deleted")
     if (step.git(wt, "write-tree") != saved.staged
@@ -103,7 +103,7 @@ def verify(wt, step, entry, saved, exclude):
         raise restart.Failed("the worktree changed after the backup; nothing was deleted")
     sub = dirty_submodules(wt, step.raw)
     if sub:
-        raise restart.Failed(f"the submodule {sub[0]} has uncommitted edits a backup cannot hold; nothing was deleted")
+        return sub[0]
     if not same_head(wt, step, entry):
         raise restart.Failed("the branch or HEAD changed during the comparison; nothing was deleted")
 
@@ -147,7 +147,10 @@ def discard(wt, log, step):
                 patch = export(wt, log, step, entry["head"], saved)
             except restart.Failed as exc:
                 note = f"the patch was not exported: {exc}"
-            verify(wt, step, entry, saved, exclude)
+            sub = verify(wt, step, entry, saved, exclude)
+            if sub:
+                error = f"the submodule {sub} has uncommitted edits; nothing was deleted"
+                return Discarded(False, patch, error, ref, note, found, superproject_only=True)
         for path in glob.glob(str(Path(wt) / CODEX_DIR)):
             shutil.rmtree(path, ignore_errors=True)
         if saved is not None:
