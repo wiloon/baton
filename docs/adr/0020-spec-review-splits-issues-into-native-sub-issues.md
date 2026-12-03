@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0021 (parents and authorization)
 ---
 
 # Spec review splits a large issue into native sub-issues that inherit its authorization
