@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from baton import dev, fix, handoff, merge, notify, pick, review, scan, spec, tick
+from baton import codex_cli, dev, fix, handoff, merge, notify, pick, review, scan, spec, tick
 from baton.common import Deferred, MAINTENANCE_PREFIX
 from baton.session import resolve as resolve_session
 from conftest import in_flight, issue_snapshot_pages, sh
@@ -1650,9 +1650,10 @@ def devrun(ctx, worktree, monkeypatch):
     verify = fix.Runner.verify
     monkeypatch.setattr(fix.Runner, "verify", lambda self, *a: state.verify if state.verify else verify(self, *a))
 
-    def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None):
+    def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **options):
         state.runs.append({"vendor": vendor, "role": role, "tag": tag, "prompt": prompt, "cwd": cwd, "output": output, "env": env})
         return state.script.pop(0)(cwd, output) if state.script else dict(DONE)
+    state.real_dispatch = dev.dispatch.dispatch
     monkeypatch.setattr(dev.dispatch, "dispatch", agent)
     state.filed = []
     monkeypatch.setattr(dev.after_merge, "file_pr_bugs", lambda pr, issue: state.filed.append((pr, issue)))
@@ -1709,6 +1710,44 @@ def test_the_dev_run_opens_a_pr_and_starts_the_review(devrun, monkeypatch):
     assert "#300 started (codex)" in devrun.log() and "#300: codex opened PR #301, reviewing" in devrun.log()
     # the branch is on origin
     assert "agent/issue-300" in sh(devrun.repo, "git", "ls-remote", "--heads", "origin")
+
+
+def test_dev_resumes_the_interrupted_codex_session_and_opens_the_pr(devrun, monkeypatch, tmp_path):
+    monkeypatch.setattr(dev.dispatch, "dispatch", devrun.real_dispatch)
+    monkeypatch.setattr(codex_cli, "preflight", lambda *_: None)
+    monkeypatch.setattr(handoff, "DELAYS", (0, 300))
+    session_id = "88d4584c-1dfa-48c0-abfe-b38f73f927da"
+    codex_home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    rollout = codex_home / "sessions" / f"rollout-test-{session_id}.jsonl"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-pinned"}}) + "\n")
+    commands = []
+    artifact = None
+
+    def codex(cmd, log, minutes, env, cwd=None):
+        nonlocal artifact
+        commands.append(cmd)
+        wt = Path(cwd or cmd[cmd.index("-C") + 1])
+        log.write_text(json.dumps({"type": "thread.started", "thread_id": session_id}) + "\n")
+        if len(commands) == 1:
+            path = re.search(r"`([^\s`]+/\.baton-codex-[^/`]+/dev-300.pr.md)`", cmd[-1])
+            artifact = Path(path.group(1))
+            (wt / "partial.txt").write_text("work left by the first invocation\n")
+            return 1
+        assert "resume" in cmd and session_id in cmd
+        assert cmd[cmd.index("-m") + 1] == "gpt-pinned"
+        assert (wt / "partial.txt").read_text() == "work left by the first invocation\n"
+        implements()(wt, artifact)
+        Path(cmd[cmd.index("--output-last-message") + 1]).write_text("RESULT: ready\n")
+        return 0
+
+    monkeypatch.setattr(codex_cli, "run_cli", codex)
+    _, rc = devrun.go()
+    assert rc == 80
+    assert len(commands) == 2
+    assert devrun.gh.ran("pr", "create")
+    assert not artifact.parent.exists()
 
 
 def re_context(prompt):
@@ -4054,5 +4093,48 @@ def test_an_expired_maintenance_flag_does_not_stop_the_tick(ctx, monkeypatch):
     monkeypatch.setattr(dev, "run", lambda t, n: 80)
     assert ctx.make().work() == 0
     assert "tick stops before the next item" not in ctx.log()
+
+
+def test_dev_keeps_the_failure_path_and_edits_when_the_resume_is_unavailable(devrun, monkeypatch, tmp_path):
+    def dispatched(*args, **kwargs):
+        out = devrun.real_dispatch(*args, **kwargs)
+        if kwargs.get("recovery") == "resume":
+            assert out["rc"] == 75
+            out["outcome"] = "RESULT: failed THE-UNAVAILABLE-RESUME"
+        return out
+
+    monkeypatch.setattr(dev.dispatch, "dispatch", dispatched)
+    monkeypatch.setattr(codex_cli, "preflight", lambda *_: None)
+    monkeypatch.setattr(handoff, "DELAYS", (0, 300))
+    session_id = "88d4584c-1dfa-48c0-abfe-b38f73f927da"
+    codex_home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    rollout = codex_home / "sessions" / f"rollout-test-{session_id}.jsonl"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-pinned"}}) + "\n")
+    commands = []
+
+    def codex(cmd, log, minutes, env, cwd=None):
+        commands.append(cmd)
+        wt = Path(cwd or cmd[cmd.index("-C") + 1])
+        started = json.dumps({"type": "thread.started", "thread_id": session_id}) + "\n"
+        if len(commands) == 1:
+            log.write_text(started)
+            (wt / "partial.txt").write_text("work left by the first invocation\n")
+            return 1
+        log.write_text(started + json.dumps(
+            {"type": "error", "message": "Selected model is at capacity. Please try a different model."}) + "\n")
+        return 1
+
+    monkeypatch.setattr(codex_cli, "run_cli", codex)
+    _, rc = devrun.go()
+    assert rc == 80   # dev's existing failure path, not a deferral
+    stopped = [" ".join(c) for c in devrun.gh.ran("issue", "comment") if "stopped:" in " ".join(c)]
+    assert len(stopped) == 1 and "THE-UNAVAILABLE-RESUME" not in stopped[0]   # the interrupted run is reported
+    assert len(commands) == 2 and "resume" in commands[1]
+    wt = Path(devrun.env["WT_ROOT"], "agent-300")
+    assert (wt / "partial.txt").read_text() == "work left by the first invocation\n"
+    assert not list(wt.glob(".baton-codex-*"))
+    assert not devrun.gh.ran("pr", "create")
 
 

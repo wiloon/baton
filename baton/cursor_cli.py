@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 
 from .common import (MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, changed, child_env,
-                     events, git, last_result, outcome_line, read, restore, run_cli)
+                     events, git, has_result_line, last_result, outcome_line, read, restore, resumable, run_cli)
 
 ID = "cursor"
 DISPLAY_NAME = "Cursor"
@@ -257,7 +257,8 @@ def _invocation(req, env):
     nothing is written into the PR worktree and its .cursor/ files are not project config."""
     tail = ["--trust", "--model", req.model, "--output-format", "stream-json", req.prompt]
     if req.role != "screenshot_review":
-        yield ["cursor-agent", "-p", "--force", *tail], req.cwd
+        resume = ["--resume", req.resume.session_id] if req.resume else []
+        yield ["cursor-agent", "-p", "--force", *resume, *tail], req.cwd
         return
     # An empty path would turn into Read(/**), so it is left out.
     allow = [f"Read({path}/**)" for path in (req.cwd, req.shots_dir) if path]
@@ -299,7 +300,14 @@ def run(req):
             Path(req.output).unlink(missing_ok=True)
     # cursor-agent names no model, so the request does (ADR 0004 exception).
     model = req.model if req.model and req.model.lower() != "auto" else "unknown"
-    return Run(rc, outcome, reply, used, summary, model=model)
+    no_result = not has_result_line(reply)
+    resume_data = None
+    if req.recover_interrupt and not req.resume and no_result:
+        init = next((row for _, row in events(text) if isinstance(row, dict)
+                     and (row.get("type"), row.get("subtype")) == ("system", "init")), {})
+        # cursor-agent reports "Auto" even for a pinned --model, so resume on the requested route.
+        resume_data = resumable(init.get("session_id") or result.get("session_id"), req.model, allow_auto=True)
+    return Run(rc, outcome, reply, used, summary, model=model, no_result_line=no_result, resume=resume_data)
 
 
 def reconnect_row(row):

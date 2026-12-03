@@ -9,10 +9,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
-from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, changed, child_env, events, git, read,
-                     restore, run_cli, strip_markers)
+from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, changed, child_env, events, git,
+                     has_result_line, read, restore, resumable, run_cli, strip_markers)
 
 ID = "codex"
 DISPLAY_NAME = "Codex"
@@ -229,12 +230,15 @@ def usage(text):
     return f"in={show('input_tokens')} out={show('output_tokens')} cache_read={show('cached_input_tokens')}"
 
 
+def thread_id(text):
+    return next((obj.get("thread_id") for _, obj in events(text)
+                 if isinstance(obj, dict) and obj.get("type") == "thread.started"), None)
+
+
 def model(text):
     """"model=M effort=E" as the session rollout recorded them (without -m, Codex picks
     its default model, which a CLI upgrade can change)."""
-    thread = next((obj.get("thread_id") for _, obj in events(text)
-                   if isinstance(obj, dict) and obj.get("type") == "thread.started"), None)
-    if thread:
+    if thread := thread_id(text):
         sessions = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
         for rollout in sessions.rglob(f"rollout-*-{thread}.jsonl"):
             for _, obj in events(read(rollout)):
@@ -261,7 +265,7 @@ def run(req):
     cwd, output, prompt = req.cwd, req.output, req.prompt
     base = Path(output).name if output else ""
     args, artifacts = [], None
-    if req.model:
+    if req.model and not req.resume:
         args += ["-m", req.model]
     if req.effort:
         args += ["-c", f'model_reasoning_effort="{req.effort}"']
@@ -282,7 +286,8 @@ def run(req):
             for d in req.add_dirs:
                 Path(d).mkdir(parents=True, exist_ok=True)
                 args += ["--add-dir", d]
-        artifacts = Path(tempfile.mkdtemp(prefix=".baton-codex-", dir=cwd))
+        artifacts = (Path(req.resume.artifacts) if req.resume and req.resume.artifacts
+                     else Path(tempfile.mkdtemp(prefix=".baton-codex-", dir=cwd)))
         # The caller supplies the exact output path separately from untrusted context.
         if output:
             prompt = prompt.replace(output, str(artifacts / base))
@@ -302,11 +307,12 @@ def run(req):
         for key, signal in (("exporter", "logs"), ("metrics_exporter", "metrics"), ("trace_exporter", "traces")):
             otel += ["-c", f'otel.{key}={{otlp-http={{endpoint="{OTEL}{signal}",protocol="json"}}}}']
     env = child_env(GH_TOKEN="invalid", GITHUB_TOKEN="invalid", GIT_SSH_COMMAND="/bin/false", GIT_TERMINAL_PROMPT="0", **req.env)
+    resume = ["resume", "-m", req.model, req.resume.session_id] if req.resume else []
     rc = run_cli(["codex", "exec", "-c", 'approval_policy="never"',
                   "-c", f"sandbox_workspace_write.network_access={'true' if req.online else 'false'}",
                   "-s", sandbox, "-C", str(cwd), *args, *otel,
-                  "--json", "--output-last-message", str(last), prompt],
-                 req.log, req.minutes, env)
+                  *resume, "--json", "--output-last-message", str(last), prompt],
+                 req.log, req.minutes, env, **({"cwd": cwd} if req.resume else {}))
     final = strip_markers(read(last)).rstrip("\n") if last.is_file() and last.stat().st_size else ""
     if rc == 0 and final.strip():
         outcome = final.split("\n")[-1]
@@ -336,7 +342,15 @@ def run(req):
                         copy_stripped(src, f"{output}{suffix}")
                     except OSError:
                         outcome = "RESULT: failed copying Codex artifact"
-    if artifacts:
+    text = read(req.log)
+    identity = model(text)
+    no_result = not has_result_line(final)
+    resume_data = None
+    if artifacts and req.recover_interrupt and not req.resume and no_result and failed():
+        actual = identity.partition(" ")[0].removeprefix("model=")
+        if data := resumable(thread_id(text), req.model if actual == "unknown" else actual):
+            resume_data = replace(data, artifacts=str(artifacts))
+    if artifacts and not resume_data:
         shutil.rmtree(artifacts, ignore_errors=True)
     if not req.readonly and git(cwd, "status", "--porcelain"):
         outcome = f"RESULT: failed Codex left uncommitted changes in {cwd}"
@@ -346,9 +360,9 @@ def run(req):
                 "screenshot_review": "no Codex review artifact"}
         if need is not None and not _nonempty(f"{output}{need}"):
             outcome = f"RESULT: failed {what[req.role]}"
-    text = read(req.log)
     used = usage(text)
-    return Run(rc, outcome, final, used, f"{outcome} {used} {model(text)}")
+    return Run(rc, outcome, final, used, f"{outcome} {used} {identity}",
+               no_result_line=no_result, resume=resume_data)
 
 
 def _nonempty(path):

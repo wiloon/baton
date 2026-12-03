@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from baton import agents, agy_cli, config, dispatch, quota, scratch, session, settle, vendors
+from baton.common import Resume
 from conftest import full_text
 from test_agents import lines
 
@@ -1154,3 +1155,39 @@ def test_real_cli_nested_init_model_is_read():
     legacy = '{"event":"init","conversation_id":"c","model":"gemini-4-neon-medium"}\n'
     assert agy_cli.reported(legacy)[0] == "gemini-4-neon-medium"
     assert agy_cli.log_model({"event": "init", "init": {}}) == (True, None)
+
+
+def test_a_denied_agy_run_without_a_result_line_is_interrupted_and_not_retried(agy_runner):
+    agy_runner.plan(stream=stream("half way", denied=[{"tool": "read_file", "path": "/outside/x"}]),
+                    dirty=True)
+    out = agy_runner.run("dev", recover_interrupt=True)
+    assert (out["status"], out["interrupted"], out["denial_retried"]) == ("failure", True, False)
+    assert out["resume"]["session_id"] == "c1"
+    assert (agy_runner.worktree / "stray.txt").exists()
+    assert agy_runner.calls() == ["agy"]
+
+
+@pytest.mark.parametrize("model", ["", "claude-sonnet-5-5", "gemini-4-orchestrator-high"])
+def test_an_agy_run_without_a_gemini_worker_model_offers_no_resume(agy_runner, model):
+    agy_runner.plan(stream=stream("half way", model=model), dirty=True)
+    out = agy_runner.run("dev", recover_interrupt=True)
+    assert out["interrupted"] is True and not out.get("resume")
+
+
+def test_agy_resumes_the_conversation_on_the_reported_model(agy_runner):
+    agy_runner.plan(stream=stream())
+    out = agy_runner.run("dev", recovery="resume", resume=Resume("c1", MODEL))
+    args = agy_runner.args()
+    assert out["status"] == "success"
+    assert args[args.index("--conversation") + 1] == "c1" and args[args.index("--model") + 1] == MODEL
+
+
+def test_an_interrupted_agy_denial_retry_cannot_offer_a_resume(agy_runner):
+    denied = [{"tool": "read_file", "path": "/outside/x"}]
+    agy_runner.plans(dict(stream=stream(denied=denied), dirty=True),
+                     dict(stream=stream("half way", conversation="c2", status="ERROR")))
+    out = agy_runner.run("dev", recover_interrupt=True)
+    assert (out["status"], out["interrupted"], out["denial_retried"]) == ("failure", True, True)
+    assert not out.get("resume")
+    assert not (agy_runner.worktree / "stray.txt").exists()
+    assert agy_runner.calls() == ["agy", "agy"]

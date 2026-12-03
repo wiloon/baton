@@ -17,7 +17,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from .common import Run, changed, child_env, events, git, outcome_line, read, restore, run_cli
+from .common import Run, changed, child_env, events, git, has_result_line, outcome_line, read, restore, resumable, run_cli
 
 ID = "agy"
 DISPLAY_NAME = "Antigravity"
@@ -473,10 +473,11 @@ def run(req):
     env = child_env(**req.env, GH_TOKEN="no-github-for-agy", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
                     GIT_TERMINAL_PROMPT="0")
     prompt = req.prompt + path_commands_note(req.role, repo.ci_command, repo.verify_hook)
+    resume = ["--conversation", req.resume.session_id] if req.resume else []
     # -p takes the prompt and must be last.
     rc = run_cli(["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
                   "--settings", settings, "--print-timeout", f"{seconds}s",
-                  *[arg for d in dirs for arg in ("--add-dir", d)], "-p", prompt],
+                  *[arg for d in dirs for arg in ("--add-dir", d)], *resume, "-p", prompt],
                  req.log, req.minutes, env, cwd=req.cwd)
     text = read(req.log)
     result = result_event(text)
@@ -485,13 +486,17 @@ def run(req):
     used = usage(result) if result else ""
     outcome = outcome_line(reply, KINDS)
     denial = None
+    restore_head = ""
     why = failure(req, result, model) if rc == 0 else ""
     if why:
         outcome = f"RESULT: failed {why}"
         if result.get("status") == "SUCCESS" and result.get("denied_actions"):
             denial = denial_items(result, text)
         if head and not req.readonly:
-            restore(req.cwd, head)
+            if req.recover_interrupt:
+                restore_head = head
+            else:
+                restore(req.cwd, head)
     else:
         outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
     if req.readonly and head and changed(req.cwd, head):
@@ -499,5 +504,9 @@ def run(req):
         outcome = f"RESULT: failed Agy changed files in a read-only {req.role}"
         denial = None
     verified = model if rc == 0 and not why and result else ""
+    no_result = not has_result_line(reply)
+    resume_data = None
+    if req.recover_interrupt and not req.resume and no_result and valid_model(model):
+        resume_data = resumable(init_event(text).get("conversation_id") or result.get("conversation_id"), model)
     return Run(rc, outcome, reply, used, f"{outcome} {used} model={verified or req.model}", model=verified,
-               denial=denial)
+               denial=denial, no_result_line=no_result, resume=resume_data, restore_head=restore_head)

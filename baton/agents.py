@@ -18,6 +18,7 @@ import argparse
 import datetime as d
 import json
 import re
+import shutil
 import sys
 import time
 from dataclasses import asdict, dataclass, replace
@@ -25,7 +26,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import agy_cli, claude_cli, codex_cli, cursor_cli, stub_cli
-from .common import Request, events, read
+from .common import CANNOT_START, Request, Resume, events, read
 
 ADAPTERS = {mod.ID: mod for mod in (claude_cli, cursor_cli, codex_cli, agy_cli, stub_cli)}
 CATALOG = frozenset(ADAPTERS)
@@ -64,6 +65,10 @@ class RunResult:
     summary: str            # the runner.log end line after "rc=N"
     model: str = ""         # Codex rollout's actual model, never inferred from a requested alias
     denial: list | None = None  # adapter signal: denial-ended SUCCESS; see common.Run (#315)
+    no_result_line: bool = False  # the CLI's raw final message had no result line (#435)
+    launched: bool = True   # the vendor CLI process started (#435)
+    resume: Resume | None = None
+    restore_head: str = ""
 
     @property
     def exit_code(self):
@@ -166,17 +171,30 @@ def preflight(vendor, settings=None):
 def run(req, cooldown_hours=COOLDOWN_HOURS):
     adapter = ADAPTERS[req.vendor]
     if outcome := preflight(req.vendor):
-        return RunResult("auth", outcome, "", "", str(req.log), 1, False, int(time.time()) + cooldown_hours * 3600, outcome)
+        return RunResult("auth", outcome, "", "", str(req.log), 1, False, int(time.time()) + cooldown_hours * 3600,
+                         outcome, launched=False)
     r = adapter.run(req)
     status, until = classify(req.vendor, r.rc, read(req.log), r.outcome, cooldown_hours)
     if status == "busy" and adapter.BUSY_RERUN and req.fallback and not adapter.work_started(read(req.log)):
         # The first attempt keeps its log beside the rerun's; telemetry reads the rerun's.
         req.log.replace(f"{req.log}.busy")
+        if r.resume and r.resume.artifacts:
+            # The deferred first run's artifact directory would read as uncommitted work in the rerun.
+            shutil.rmtree(r.resume.artifacts, ignore_errors=True)
         req = replace(req, model=req.fallback, fallback_models="")
         r = adapter.run(req)
         status, until = classify(req.vendor, r.rc, read(req.log), r.outcome, cooldown_hours)
+    # GNU timeout can start successfully and still fail its exec of the vendor.
+    # The vendor itself can also return 126/127, so require the wrapper's diagnostic.
+    launched = True
+    if r.rc in (126, 127):
+        diagnostic = read(req.log).partition("\n")[0]
+        launched = not (diagnostic.startswith("timeout: failed to run command ")
+                        or (r.rc == 127 and diagnostic.startswith(CANNOT_START)))
     return RunResult(status, r.outcome, r.reply, r.usage, str(req.log), r.rc, r.rc in (124, 137), until,
-                     r.summary, adapter.reported_model(r), getattr(r, "denial", None))
+                     r.summary, adapter.reported_model(r), getattr(r, "denial", None),
+                     getattr(r, "no_result_line", False), launched,
+                     getattr(r, "resume", None), getattr(r, "restore_head", ""))
 
 
 def main(argv=None):

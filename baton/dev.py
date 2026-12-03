@@ -10,14 +10,17 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 
 from . import advisor, after_merge, agents, base_note, checks as check_section, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
 from . import intake
-from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, git, push, strip_markers
+from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, Resume, git, push, strip_markers
 
 REPLY_CAP = 60000
+INTERRUPTED_RESUME_NOTE = ("Continue the interrupted turn under the instructions already given. Finish the task, "
+                           "write the requested output files, and end with the required RESULT line.")
 RESUME_NOTE = ("This worktree already holds earlier work on this issue (an earlier run stopped early). "
                "Check git log and git status before you continue.")
 REVIEW_NOTE = ("This PR was written by the {dev} agent. Besides the usual review, check that it implements the plan agreed on "
@@ -295,10 +298,27 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
         ("BASE_FACTS", base_note.writer_facts(evidence)), ("VENDOR", dev_vendor), ("ISSUE", issue), ("GH_REPO", tick.gh_repo), ("WORKTREE", str(wt)), ("BRANCH", branch),
         ("PR_BODY_FILE", body), ("RESUME_NOTE", resume_note), ("CONTEXT_FILE", str(ctx)), ("SHOTS_DIR", shots)], env=env,
                             adapter=agents.ADAPTERS.get(dev_vendor))
-    out = dispatch.dispatch(dev_vendor, "dev", prompt, f"issue-{issue}-dev", str(wt), str(tick.self_dir / "settings.json"), body,
-                            env.with_runtime(shots_dir=shots, pr_body_file=body), hooks)
+    run_env = env.with_runtime(shots_dir=shots, pr_body_file=body)
+    settings = str(tick.self_dir / "settings.json")
+    tag = f"issue-{issue}-dev"
+    out = dispatch.dispatch(dev_vendor, "dev", prompt, tag, str(wt), settings, body, run_env, hooks,
+                            recover_interrupt=True)
     if out["rc"] == 75:
         raise Deferred(dev_vendor, out["defer"])
+    if data := out.get("resume"):
+        resume = Resume(**data)
+        try:
+            time.sleep(owner_handoff.DELAYS[0])
+            resumed = dispatch.dispatch(
+                dev_vendor, "dev", INTERRUPTED_RESUME_NOTE, f"{tag}-resume", str(wt), settings, body,
+                run_env, hooks, continues_step=True, recover_interrupt=True, recovery="resume", resume=resume)
+            # Until redo is wired, an unavailable resume takes the existing failure path.
+            # In particular, do not defer a new first attempt with interrupted edits in place.
+            if resumed["rc"] != 75:
+                out = resumed
+        finally:
+            if resume.artifacts:
+                shutil.rmtree(resume.artifacts, ignore_errors=True)
     outcome = out["outcome"]
     fail = check_result(tick, dev_vendor, outcome, str(wt), base, body)
     if fail:

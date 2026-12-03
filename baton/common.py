@@ -42,6 +42,14 @@ READONLY_ROLES = {"review", "screenshot_review", "spec_review"}
 NETWORK_ROLES = {"dev", "fix"}
 
 
+@dataclass(frozen=True)
+class Resume:
+    """The session and model of the specific CLI invocation that was interrupted."""
+    session_id: str
+    model: str
+    artifacts: str = ""
+
+
 @dataclass
 class Request:
     vendor: str
@@ -66,6 +74,8 @@ class Request:
     context_dir: str = ""   # Claude: the runner's ctx directory, where prompts point at context files (#53)
     scratch: str = ""       # Claude: the repository's scratch directory, for guard.sh
     skills_dir: str = ""    # Codex: the Matt skills as plain files
+    recover_interrupt: bool = False  # the caller recovers an interrupted run itself (#435)
+    resume: Resume | None = None
     otel: bool = False      # a telemetry run is open: Codex exports to the loopback collector
     env: dict = field(default_factory=dict)   # extra environment for this CLI child only
 
@@ -96,6 +106,11 @@ class Run:
     # None: not a denial-ended SUCCESS run. A list (possibly empty of quotable detail) means the
     # CLI exited 0 with status SUCCESS and non-empty denied_actions; dispatch may retry once (#315).
     denial: list | None = None
+    # The CLI's own final message held no RESULT:/SPEC: line, before any outcome was invented
+    # (`RESULT: failed rc=…`) or rewritten (#435). An interrupted run, if it also failed.
+    no_result_line: bool = False
+    resume: Resume | None = None
+    restore_head: str = ""  # Agy's deferred writable failure cleanup
 
 
 AUTHOR_MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
@@ -164,6 +179,15 @@ def outcome_line(text, kinds):
     return found
 
 
+RESULT_LINE = re.compile(r"\s*(?:RESULT|SPEC): ")
+CANNOT_START = "baton: cannot start"
+
+
+def has_result_line(text):
+    """True when a line of TEXT itself is a `RESULT:` or `SPEC:` line, not prose that mentions one (#435)."""
+    return any(RESULT_LINE.match(line) for line in strip_markers(text).split("\n"))
+
+
 def events(text):
     """Every stream-json line of a log as (line, object); non-JSON lines give None."""
     for line in text.split("\n"):
@@ -171,6 +195,16 @@ def events(text):
             yield line, json.loads(line)
         except ValueError:
             yield line, None
+
+
+def resumable(session_id, model, allow_auto=False):
+    """Use only explicit CLI ids and pinned models, never flags or a latest-session lookup.
+    ALLOW_AUTO admits Cursor's own "auto" route, which names no model to pin."""
+    if (isinstance(session_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id)
+            and isinstance(model, str) and model.lower() != "unknown"
+            and ((allow_auto and model == "auto") or (model.lower() != "auto" and AUTHOR_MODEL.fullmatch(model)))):
+        return Resume(session_id, model)
+    return None
 
 
 def last_result(text):
@@ -243,7 +277,7 @@ def run_cli(cmd, log, minutes, env, cwd=None):
             return subprocess.run(["timeout", "--kill-after=60", f"{minutes}m", *cmd], cwd=cwd, env=env,
                                   stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode
         except OSError as e:
-            out.write(f"baton: cannot start {cmd[0]}: {e}\n")
+            out.write(f"{CANNOT_START} {cmd[0]}: {e}\n")
             return 127
 
 

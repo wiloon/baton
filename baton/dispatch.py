@@ -15,14 +15,15 @@ Exit code: 0 ok, 1 failed, 75 deferred.
 
 from . import session
 import argparse
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
+import shutil
 import sys
 import time
 
 from . import agents, capacity, claude_cli, gitcontrol, hooks as telemetry, maintenance, notify, settle, tiers, vendors
-from .common import MAINTENANCE_PREFIX, Request
+from .common import MAINTENANCE_PREFIX, Request, restore
 
 
 
@@ -154,7 +155,11 @@ def _run_log_path(logs, tag, suffix, retry=""):
 
 @session.scoped
 def dispatch(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None,
-             continues_step=False):
+             continues_step=False, recover_interrupt=False, attempt_spent=False, recovery="", resume=None):
+    """RECOVER_INTERRUPT: the caller recovers an interrupted run (#435), so the result says
+    `interrupted`. ATTEMPT_SPENT: the step's one same-vendor second attempt is already used: no
+    denial retry, no fallback model. RECOVERY ("resume"|"redo"): this run is itself a recovery
+    dispatch, which gets no denial retry either. RESUME pins the interrupted session and model."""
     env = session.resolve(env)
     why = (f"unknown vendor {vendor}" if vendor not in agents.ADAPTERS
            else env.config.admission_error(vendor, role))
@@ -162,20 +167,23 @@ def dispatch(vendor, role, prompt, tag, cwd, settings="", output="", env=None, h
         outcome = f"RESULT: failed {why}"
         print(outcome, file=sys.stderr)
         return {"rc": 1, "status": "", "outcome": outcome, "reply": None,
-                "model": "", "defer": "", "log": ""}
+                "model": "", "defer": "", "log": "", "interrupted": False, "denial_retried": False}
     # Excludes no other run: the shared mark covers the denial retry too (ADR 0013).
     with capacity.running(env.config.paths.state, vendor):
         return _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks,
-                         continues_step=continues_step)
+                         continues_step=continues_step, recover_interrupt=recover_interrupt,
+                         attempt_spent=attempt_spent, recovery=recovery, resume=resume)
 
 
-def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, continues_step=False):
+def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, continues_step=False,
+              recover_interrupt=False, attempt_spent=False, recovery="", resume=None):
     # Cooldowns and run counts are the machine's; the run's log is its repository's.
     state, logs = str(env.config.paths.state), str(env.dirs.logs)
     cooldown_hours = int(env.config.scheduling.cooldown_hours or agents.COOLDOWN_HOURS)
 
-    def result(rc, status, outcome, reply=None, model="", defer="", log=""):
-        return {"rc": rc, "status": status, "outcome": outcome, "reply": reply, "model": model, "defer": defer, "log": log}
+    def result(rc, status, outcome, reply=None, model="", defer="", log="", interrupted=False):
+        return {"rc": rc, "status": status, "outcome": outcome, "reply": reply, "model": model, "defer": defer,
+                "log": log, "interrupted": interrupted, "denial_retried": False}
 
     if why := vendors.vendor_blocked(state, vendor):
         return result(75, "deferred", "", defer=why)
@@ -189,6 +197,8 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
     env = tiers.carry(env, role, env.runtime.issue, pr)
     tier = tiers.step(env, role, env.runtime.issue, pr)
     model, minutes, suffix, options = configure(vendor, role, env)
+    if resume:
+        model = resume.model
     options = adapter.attach_dispatch_inputs(options, settings=settings, output=output)
     vendor_settings = env.config.vendor(vendor)
     if outcome := agents.preflight(vendor, vendor_settings):
@@ -204,6 +214,9 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
     budget_started = time.time()
 
     def one(prompt_text, run_minutes, retry=""):
+        # A second attempt carries no fallback model, so the busy rerun cannot start a third CLI.
+        second = attempt_spent or recovery == "resume" or (retry and recover_interrupt)
+        run_options = {**options, "fallback_models": ""} if second else options
         run_log = _run_log_path(logs, tag, suffix, retry=retry)
         mark = f" retry={retry}" if retry else ""
         notify.log(f"start {tag} ({vendor} {role}, {model or 'default'}) in {cwd} (log {run_log}){mark}")
@@ -215,7 +228,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         child_overrides.update(claude_cli.oauth_env(vendor_settings))
         request = Request(vendor=vendor, role=role, prompt=prompt_text, cwd=Path(cwd), log=run_log,
                           minutes=run_minutes, model=model, otel=adapter.request_otel(run),
-                          env=child_overrides, **options)
+                          env=child_overrides, recover_interrupt=recover_interrupt, resume=resume, **run_options)
         # No run may change what git executes for the runner afterwards (config, hooks).
         git_control = gitcontrol.snapshot(cwd)
         try:
@@ -242,17 +255,35 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
             notify.log(f"killed {tag} after {run_minutes} min")
         identity = adapter.end_line_identity(ran.model)
         notify.log(f"end {tag} rc={ran.rc} {identity}{ran.summary} tier={tier}")
+        # Interrupted: the CLI ran, failed with no result line of its own, and was not stopped by
+        # a limit of the runner's (timeout, Claude's budget) or by tampering (#435).
+        interrupted = (recover_interrupt and ran.status == "failure" and ran.launched and ran.no_result_line
+                       and not ran.killed
+                       and not tampered and not ran.outcome.startswith("RESULT: failed budget $"))
+        if interrupted:
+            notify.log(f"{tag}: {vendor} run interrupted: ended without a result line (log {run_log})")
+        if ran.restore_head and not interrupted and not (recovery and ran.exit_code == 75):
+            restore(cwd, ran.restore_head)
         rc, outcome, defer = settle.settle(state, vendor, ran.status, ran.rc, str(run_log), tag,
                                            "" if ran.cooldown_until is None else str(ran.cooldown_until),
                                            ran.outcome, credential=True)
         hooks.end(run, ran.status, str(run_log))
-        return result(rc, ran.status, outcome, ran.reply, ran.model, defer, str(run_log)), ran, bool(tampered)
+        out = result(rc, ran.status, outcome, ran.reply, ran.model, defer, str(run_log), interrupted)
+        if ran.resume:
+            if interrupted and not second and not recovery:
+                out["resume"] = asdict(ran.resume)
+            elif ran.resume.artifacts:
+                shutil.rmtree(ran.resume.artifacts, ignore_errors=True)
+        return out, ran, bool(tampered)
 
     first, ran, tampered = one(prompt, minutes)
     # No retry when the adapter did not signal a denial-ended SUCCESS, the CLI crashed, or the
     # run changed git control files. A read-only role that dirtied the tree clears denial on the
     # adapter before we get here (#315).
-    if ran is None or tampered or ran.denial is None:
+    # Nor for an interrupted run, a recovery dispatch, or a step whose second attempt is spent: the
+    # recovery and the denial retry share one same-vendor second attempt (#435).
+    if (ran is None or tampered or ran.denial is None or first["interrupted"] or recovery
+            or attempt_spent):
         return first
     # A denial-ended run: one same-vendor retry inside this run (#315).
     quotes = denial_quotes(ran.denial)
@@ -267,7 +298,9 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
     _remove_new_paths(shots_dir, before_shots)
     _remove_new_paths(pr_body, before_body)
     settle.count_run(state, vendor)
-    second, _, _ = one(denial_retry_note(quotes) + prompt, remaining, retry="denied")
+    second, second_ran, _ = one(denial_retry_note(quotes) + prompt, remaining, retry="denied")
+    # Only a second CLI that started spent the step's second attempt.
+    second["denial_retried"] = bool(second_ran and second_ran.launched)
     return second
 
 
