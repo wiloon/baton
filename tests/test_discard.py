@@ -1,0 +1,65 @@
+"""#435 Step 2: archive the uncommitted part of an interrupted run, then reset the worktree."""
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from baton import discard
+from conftest import sh
+
+
+@pytest.fixture
+def repo(tmp_path):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    sh(wt, "git", "init", "-q")
+    (wt / "tracked.txt").write_text("one\n")
+    sh(wt, "git", "add", "-A")
+    sh(wt, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "first")
+    (tmp_path / "logs").mkdir()
+    return wt
+
+
+def test_tracked_and_untracked_edits_are_saved_as_a_patch_and_the_tree_is_reset(repo, tmp_path):
+    head = sh(repo, "git", "rev-parse", "HEAD")
+    (repo / "tracked.txt").write_text("one\ntwo\n")
+    (repo / "new.txt").write_text("brand new\n")
+    (repo / ".baton-codex-abc").mkdir()
+    (repo / ".baton-codex-abc" / "artifact.md").write_text("artifact\n")
+    log = tmp_path / "logs" / "run-dev.jsonl"
+    result = discard.discard(repo, log)
+    assert result.ok and result.patch == str(tmp_path / "logs" / "run-dev.uncommitted.patch")
+    text = Path(result.patch).read_text()
+    assert "+two" in text and "brand new" in text and "artifact" not in text
+    assert sh(repo, "git", "status", "--porcelain") == "" and sh(repo, "git", "rev-parse", "HEAD") == head
+    assert not (repo / ".baton-codex-abc").exists() and not (repo / "new.txt").exists()
+    assert not list((tmp_path / "logs").glob("*.index"))
+    # The patch applies to the committed tree: it is the whole uncommitted part.
+    sh(repo, "git", "apply", result.patch)
+    assert (repo / "tracked.txt").read_text() == "one\ntwo\n" and (repo / "new.txt").is_file()
+
+
+def test_a_clean_tree_writes_no_patch(repo, tmp_path):
+    (repo / ".baton-codex-abc").mkdir()
+    (repo / ".baton-codex-abc" / "artifact.md").write_text("artifact\n")
+    result = discard.discard(repo, tmp_path / "logs" / "run.jsonl")
+    assert result.ok and result.patch == ""
+    assert not list((tmp_path / "logs").iterdir()) and not (repo / ".baton-codex-abc").exists()
+
+
+def test_a_failed_archive_leaves_the_edits_in_place(repo, tmp_path):
+    (repo / "tracked.txt").write_text("changed\n")
+    result = discard.discard(repo, tmp_path / "no-such-dir" / "run.jsonl")
+    assert not result.ok and "no-such-dir" in result.error and result.patch == ""
+    assert (repo / "tracked.txt").read_text() == "changed\n"
+
+
+def test_an_untracked_nested_repository_fails_the_clean_check(repo, tmp_path):
+    nested = repo / "nested"
+    nested.mkdir()
+    sh(nested, "git", "init", "-q")
+    (nested / "f.txt").write_text("x\n")
+    sh(nested, "git", "add", "-A")
+    sh(nested, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "n")
+    result = discard.discard(repo, tmp_path / "logs" / "run.jsonl")
+    assert not result.ok and "still dirty" in result.error and (nested / "f.txt").is_file()

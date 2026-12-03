@@ -31,6 +31,16 @@ class VendorTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
+    def test_an_ineligible_vendor_is_never_picked_and_the_static_check_agrees(self):
+        live = lambda ineligible: vendors.pick(self.state, POOL, "dev", POOL, "codex", "", (), "contrib",
+                                               now=NOW, ineligible=ineligible)
+        self.assertEqual(live(())[1], 0)
+        self.assertEqual(live(("codex",))[0]["vendor"], "claude")
+        self.assertEqual(vendors.static_candidates("dev", POOL, ("codex",)), ["claude"])
+        result, rc = live(("codex", "claude"))
+        self.assertEqual(rc, 75)
+        self.assertEqual(vendors.static_candidates("dev", POOL, ("codex", "claude")), [])
+
     def snap(self, vendor, week, five=0):
         Path(self.state, f"quota-{vendor}.json").write_text(json.dumps({
             "observed_at": NOW,

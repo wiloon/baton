@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import time
 
-from . import advisor, after_merge, agents, base_note, checks as check_section, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
+from . import advisor, after_merge, agents, base_note, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
 from . import intake
 from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, Resume, git, push, strip_markers
 
@@ -290,8 +290,63 @@ def resume_opening(tick, path):
         return 1
 
 
-def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload, resume_note, hooks, env, evidence):
-    """Implementer dispatch and outcome check; returns fail text or '' when ready."""
+class Handoff(Exception):
+    """The interruption recovery ends with a handoff to the owner (the message is its text)."""
+
+
+class Interruptions:
+    """The recovery record of one issue (#435): the runs that ended without a result line (or
+    deferred a redo) with their saved patches. It survives a deferral, so the next tick goes
+    straight to the redo, and is cleared when the step ends with a result or hands off."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        try:
+            runs = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            runs = []
+        self.runs = runs if isinstance(runs, list) else []
+
+    def save(self):
+        self.path.write_text(json.dumps(self.runs))
+
+    def clear(self):
+        self.runs = []
+        self.path.unlink(missing_ok=True)
+
+    def vendors(self):
+        return tuple(dict.fromkeys(run["vendor"] for run in self.runs if run.get("kind") == "interrupted"))
+
+    def add(self, kind, vendor, model, log, patch):
+        self.runs.append({"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch})
+        self.save()
+
+    def describe(self):
+        lines = []
+        for run in self.runs:
+            ended = ("was interrupted without a result line" if run["kind"] == "interrupted"
+                     else "was deferred after editing")
+            saved = f"its uncommitted edits are saved in {run['patch']}" if run["patch"] else "no uncommitted edits"
+            lines.append(f"- {run['vendor']} ({run['model']}) {ended} (log {run['log']}): {saved}")
+        return "\n".join(lines)
+
+
+def discard_run(tick, issue, wt, record, kind, vendor, model, log):
+    """Step 2: archive the uncommitted part, reset the tree, remember the run. Handoff when it fails."""
+    done = discard.discard(wt, log or str(tick.ctx / f"issue-{issue}-{vendor}.jsonl"))
+    tick.log(f"#{issue}: {vendor} run {kind}: "
+             + (f"uncommitted edits saved to {done.patch}" if done.patch else "no uncommitted edits")
+             + ("; worktree reset" if done.ok else f"; discard failed ({done.error})"))
+    record.add(kind, vendor, model, log, done.patch)
+    if not done.ok:
+        raise Handoff(f"Discarding {vendor}'s interrupted run failed: {done.error}. "
+                      f"No other vendor was started.\n{record.describe()}")
+
+
+def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload, resume_note, hooks, env, evidence,
+                   *, redo=False, record=None):
+    """Implementer dispatch and outcome check; returns fail text or '' when ready. REDO: the first
+    vendor was interrupted, so this one starts over on the clean tree (it gets no resume)."""
     ctx = context_file(tick, issue, branch, plan, payload)
     shots = str(tick.ctx / f"issue-{issue}-shots")
     prompt = prompts.render(tick.self_dir / "dev-prompt.md", [
@@ -301,11 +356,13 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
     run_env = env.with_runtime(shots_dir=shots, pr_body_file=body)
     settings = str(tick.self_dir / "settings.json")
     tag = f"issue-{issue}-dev"
-    out = dispatch.dispatch(dev_vendor, "dev", prompt, tag, str(wt), settings, body, run_env, hooks,
-                            recover_interrupt=True)
+    out = dispatch.dispatch(dev_vendor, "dev", prompt, f"{tag}-redo" if redo else tag, str(wt), settings, body,
+                            run_env, hooks, recover_interrupt=True, **({"recovery": "redo"} if redo else {}))
     if out["rc"] == 75:
+        if redo:   # quota, busy or auth after editing is no interruption: clean up before deferring
+            discard_run(tick, issue, wt, record, "deferred", dev_vendor, out.get("model") or "unknown", out.get("log", ""))
         raise Deferred(dev_vendor, out["defer"])
-    if data := out.get("resume"):
+    if data := (None if redo else out.get("resume")):
         resume = Resume(**data)
         try:
             time.sleep(owner_handoff.DELAYS[0])
@@ -320,6 +377,8 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
             if resume.artifacts:
                 shutil.rmtree(resume.artifacts, ignore_errors=True)
     outcome = out["outcome"]
+    if out.get("interrupted"):   # no result line: the caller recovers, and no failure note goes up
+        return "interrupted", outcome, out
     fail = check_result(tick, dev_vendor, outcome, str(wt), base, body)
     if fail:
         reply = "\n".join(line for line in strip_markers(out.get("reply") or "").split("\n") if not line.startswith("RESULT: "))
@@ -680,8 +739,12 @@ def run(tick, issue):
     attempts = load_attempts(tick, issue)
     if pending and pending[0]["remaining_budget"].get("base_sha"):
         base = pending[0]["remaining_budget"]["base_sha"]   # a verification retry checks the same base
+    interruptions = Interruptions(tick.state / f"dev-interrupted-{issue}.json")
+    # After an interrupted run the next vendor is a redo: the interrupted one stays out (#435).
     dev_vendor = pending[1] if pending else tick.pick_vendor("dev", "contrib", tick.all_vendors(),
-                                                            issue=issue, env=env)
+                                                            issue=issue, env=env,
+                                                            **({"ineligible": interruptions.vendors()}
+                                                               if interruptions.vendors() else {}))
 
     def ask(reason, title, detail, *, budget=None, local=False, before_labels=None):
         return recovery.request(
@@ -701,23 +764,43 @@ def run(tick, issue):
         save_opening(attempts_path(tick, issue), attempts)
         return end
 
+    def after_interruption(out, redo):
+        """Step 2 and 3: discard the uncommitted part, then redo with another vendor, once."""
+        nonlocal dev_vendor
+        interrupted = dev_vendor
+        discard_run(tick, issue, wt, interruptions, "interrupted", interrupted,
+                    out.get("model") or "unknown", out.get("log", ""))
+        if redo:
+            raise Handoff(f"Two vendors were interrupted without a result line.\n{interruptions.describe()}")
+        tried = interruptions.vendors()
+        if not tick.has_alternate("dev", tick.all_vendors(), tried, env=env):
+            raise Handoff(f"{interrupted} was interrupted and no other vendor is eligible for a redo.\n"
+                          f"{interruptions.describe()}")
+        dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env, ineligible=tried)
+        tick.log(f"#{issue}: redoing the interrupted {interrupted} run with {dev_vendor}")
+        return implement()
+
     def implement():
         start = git(wt, "rev-parse", "HEAD")
         Path(body).unlink(missing_ok=True)
         session.run_process(["rm", "-rf", shots])
         os.makedirs(shots)
-        note = resume_note
+        redo = bool(interruptions.vendors())
+        note = RESUME_NOTE if redo else resume_note
         if pending and pending[0]["reason"] == "dev_task_invalid":
             note += "\nCorrect the task relation in the PR description. Retain the existing commits."
             note += f" Validation error: {pending[0]['remaining_budget'].get('validation_error', '')}"
         try:
             with recovery.dispatching(env, issue, issue, binding, role="dev"):
                 fail, outcome, out = run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload,
-                                                    note, hooks, env, evidence)
+                                                    note, hooks, env, evidence, redo=redo, record=interruptions)
         except Deferred:
             note_attempt(dev_vendor, "unknown", start)
             raise
         note_attempt(dev_vendor, out.get("model") or "unknown", start)
+        if out.get("interrupted"):
+            return after_interruption(out, redo)
+        interruptions.clear()   # the step ended with a result line: the recovery is over
         reason = worker_failure(fail, outcome)
         if reason:
             return reason, fail
@@ -735,7 +818,11 @@ def run(tick, issue):
     worker_done = bool(pending and pending[0]["remaining_budget"].get("worker_done"))
     if not verification and not worker_done:
         while True:
-            reason, fail = implement()
+            try:
+                reason, fail = implement()
+            except Handoff as handoff:
+                interruptions.clear()
+                return stop(tick, issue, "dev_run_failed", f"#{issue}: {dev_vendor} stopped", f"{handoff} {url}")
             if not reason:
                 break
             title = f"#{issue}: {dev_vendor} stopped"

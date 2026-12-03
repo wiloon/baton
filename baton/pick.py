@@ -12,7 +12,8 @@ from .config import ROLES, ROLE_ROUTE, ROUTE_ROLE
 
 @session.scoped
 def choose(env, role, current, mode, candidates, *, pr="", exclude="", issue="", other_model="", fixed_by="",
-           spec_followup=False, pinned=False, avoid_author="", round_reviewer=""):
+           spec_followup=False, pinned=False, avoid_author="", round_reviewer="",
+           ineligible=()):
     """The vendor for ROLE. MODE: pool, contrib, review (contrib among vendors that may
     review PR), or rate (the highest burn rate, pool or extra; CURRENT is kept while it can
     run). Deferred("pool", why) when none can run."""
@@ -20,7 +21,8 @@ def choose(env, role, current, mode, candidates, *, pr="", exclude="", issue="",
     state, pool = str(env.config.paths.state), list(env.config.pool())
     by, review = ("contrib", True) if mode == "review" else (mode, False)
     kwargs = dict(by=by, review=review, fixed_by=fixed_by, other_model=other_model, spec_followup=spec_followup,
-                  pinned=pinned, avoid_author=avoid_author, round_reviewer=round_reviewer)
+                  pinned=pinned, avoid_author=avoid_author, round_reviewer=round_reviewer,
+                  ineligible=tuple(ineligible))
     kwargs["pr_state"] = str(env.dirs.state)   # the repository's PR records; cooldowns and quota are global
     vendor_role = ROUTE_ROLE.get(role, role)
     kwargs["tier"] = tiers.step(env, ROLE_ROUTE.get(vendor_role, vendor_role),
@@ -29,7 +31,7 @@ def choose(env, role, current, mode, candidates, *, pr="", exclude="", issue="",
     if not allowed and vendor_role not in ROLES:
         allowed = set(env.config.declared())
     candidates = [vendor for vendor in candidates if vendor in allowed]
-    if current and current in env.config.declared() and current not in allowed:
+    if current and (current in ineligible or current in env.config.declared() and current not in allowed):
         current = ""
     # Only read the task's area (one gh call) when the role has a per-area order.
     area = vendors.task_area(env.repo.gh_repo, pr, issue) if vendors.area_keys(role, env) else ""
@@ -55,6 +57,18 @@ def choose(env, role, current, mode, candidates, *, pr="", exclude="", issue="",
             prefix, was = ("rate", current or "none") if mode == "rate" else ("contrib", current)
             notify.log(f"{prefix}: {role} -> {vendor}{f' for PR #{pr}' if pr else ''} (was {was}; {result['reason']})")
     return vendor
+
+
+@session.scoped
+def alternates(env, role, candidates, *, ineligible=()):
+    """The vendors that could run ROLE by configuration alone, without INELIGIBLE: the same candidate
+    rules as `choose`, availability ignored. Empty means no redo vendor exists (a one-vendor setup)."""
+    env = session.resolve(env)
+    vendor_role = ROUTE_ROLE.get(role, role)
+    allowed = set(env.config.for_role(vendor_role))
+    if not allowed and vendor_role not in ROLES:
+        allowed = set(env.config.declared())
+    return vendors.static_candidates(role, [vendor for vendor in candidates if vendor in allowed], ineligible)
 
 
 @session.scoped

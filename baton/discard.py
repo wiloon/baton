@@ -1,0 +1,95 @@
+"""Discard the uncommitted part of an interrupted run (#435, ADR 0015).
+
+Keep every commit, save the uncommitted diff (tracked and untracked files, not ignored ones) as a
+patch next to the run's log for the record, then reset the worktree to HEAD. The runner never
+commits for an agent: a half-done edit is unverified, and no later run is given the patch.
+"""
+
+from dataclasses import dataclass
+import glob
+from pathlib import Path
+import shutil
+
+from . import session
+
+CODEX_DIR = ".baton-codex-*"
+
+
+@dataclass
+class Discarded:
+    ok: bool
+    patch: str = ""      # the saved patch, "" when there were no uncommitted edits
+    error: str = ""      # the failed operation and its error, when not ok
+
+
+def _git(wt, *args, env=None):
+    kwargs = {"env": {**session.resolve().tools, **env}} if env else {}
+    return session.run_process(["git", "-C", str(wt), *args], capture_output=True, **kwargs)
+
+
+def _failed(done, what):
+    return f"{what}: {done.stderr.decode(errors='replace').strip() or f'exit {done.returncode}'}"
+
+
+def _dirty(wt):
+    """The porcelain lines of uncommitted edits, less the Codex artifact directory; None when git failed."""
+    done = _git(wt, "status", "--porcelain", "-z")
+    if done.returncode:
+        return None, _failed(done, "git status")
+    entries = [e for e in done.stdout.decode(errors="replace").split("\0") if e]
+    return [e for e in entries if not e[3:].startswith(".baton-codex-")], ""
+
+
+def patch_path(log):
+    log = Path(log)
+    return log.with_name(log.stem + ".uncommitted.patch")
+
+
+def discard(wt, log):
+    """Archive, reset and verify WT. LOG is the interrupted run's log: the patch lands beside it."""
+    head = _git(wt, "rev-parse", "HEAD")
+    if head.returncode:
+        return Discarded(False, error=_failed(head, "git rev-parse HEAD"))
+    entries, error = _dirty(wt)
+    if entries is None:
+        return Discarded(False, error=error)
+    patch = ""
+    if entries:
+        target = patch_path(log)
+        index = target.with_name(target.name + ".index")
+        scratch = {"GIT_INDEX_FILE": str(index)}
+        try:
+            for args, what in ((("read-tree", "HEAD"), "git read-tree"),
+                               (("add", "-A", "--", ".", f":(exclude){CODEX_DIR}"), "git add")):
+                done = _git(wt, *args, env=scratch)
+                if done.returncode:
+                    return Discarded(False, error=_failed(done, what))
+            diff = _git(wt, "diff", "--cached", "--binary", "HEAD", env=scratch)
+            if diff.returncode:
+                return Discarded(False, error=_failed(diff, "git diff"))
+            if not diff.stdout:
+                return Discarded(False, error="git diff produced an empty patch for uncommitted edits")
+            try:
+                target.write_bytes(diff.stdout)
+            except OSError as exc:
+                return Discarded(False, error=f"writing {target}: {exc}")
+            if not target.is_file() or not target.stat().st_size:
+                return Discarded(False, error=f"{target} is empty")
+            patch = str(target)
+        finally:
+            index.unlink(missing_ok=True)
+    for path in glob.glob(str(Path(wt) / CODEX_DIR)):
+        shutil.rmtree(path, ignore_errors=True)
+    for args in (("reset", "--hard", "HEAD"), ("clean", "-fd")):
+        done = _git(wt, *args)
+        if done.returncode:
+            return Discarded(False, patch, _failed(done, f"git {' '.join(args)}"))
+    entries, error = _dirty(wt)
+    if entries is None:
+        return Discarded(False, patch, error)
+    if entries:
+        return Discarded(False, patch, f"the worktree is still dirty after the reset: {entries[0]}")
+    now = _git(wt, "rev-parse", "HEAD")
+    if now.returncode or now.stdout != head.stdout:
+        return Discarded(False, patch, "HEAD moved during the discard")
+    return Discarded(True, patch)
