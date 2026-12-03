@@ -351,6 +351,10 @@ def sh(cwd, *cmd):
 
 @pytest.fixture
 def worktree(tmp_path):
+    return make_worktree(tmp_path)
+
+
+def make_worktree(tmp_path):
     """A bare origin with main, the runner's clone of it, and a PR branch worktree one commit
     ahead of origin/main (what a review reads)."""
     from types import SimpleNamespace

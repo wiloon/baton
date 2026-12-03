@@ -1,16 +1,19 @@
 """Discard the uncommitted part of an interrupted run (#435, ADR 0015).
 
-Keep every commit, save the uncommitted diff (tracked and untracked files, not ignored ones) as a
-patch next to the run's log for the record, then reset the worktree to HEAD. The runner never
-commits for an agent: a half-done edit is unverified, and no later run is given the patch.
+Keep every commit, save the uncommitted edits (tracked and untracked files, not ignored ones) in a
+Git backup under refs/baton/backup/issue-N/ (ADR 0023), export it as a patch next to the run's
+log, then reset the worktree to HEAD, but only while the worktree still equals the backup. The
+runner never commits for an agent: a half-done edit is unverified, and no later run is given the
+patch. Every git command and record write goes through the `Step` (#487).
 """
 
 from dataclasses import dataclass
 import glob
+import os
 from pathlib import Path
 import shutil
 
-from . import session
+from . import restart, session
 
 CODEX_DIR = ".baton-codex-*"
 
@@ -20,24 +23,49 @@ class Discarded:
     ok: bool
     patch: str = ""      # the saved patch, "" when there were no uncommitted edits
     error: str = ""      # the failed operation and its error, when not ok
-
-
-def _git(wt, *args, env=None):
-    kwargs = {"env": {**session.resolve().tools, **env}} if env else {}
-    return session.run_process(["git", "-C", str(wt), *args], capture_output=True, **kwargs)
+    backup: str = ""     # the backup ref, "" when there were no uncommitted edits
+    note: str = ""       # a non-fatal problem (the patch export failed)
+    edits: bool = False  # uncommitted edits were found (saved or not)
+    superproject_only: bool = False  # submodule edits were found after publishing the backup
 
 
 def _failed(done, what):
     return f"{what}: {done.stderr.decode(errors='replace').strip() or f'exit {done.returncode}'}"
 
 
-def _dirty(wt):
-    """The porcelain lines of uncommitted edits, less the Codex artifact directory; None when git failed."""
-    done = _git(wt, "status", "--porcelain", "-z", "--untracked-files=all")
+def _plain(wt, *args, **env):
+    done = session.run_process(["git", "-C", str(wt), *args], capture_output=True)
     if done.returncode:
-        return None, _failed(done, "git status")
-    entries = [e for e in done.stdout.decode(errors="replace").split("\0") if e]
-    return [e for e in entries if not e[3:].startswith(".baton-codex-")], ""
+        raise restart.Failed(_failed(done, f"git {args[0]}"))
+    return done.stdout
+
+
+def dirty(wt, raw=_plain, exclude=None):
+    """The porcelain lines of uncommitted edits, less the Codex artifact directory. Raises
+    restart.Failed. RAW(wt, *args) runs git (a Step's, inside a discard)."""
+    if exclude is None:
+        exclude = restart.provisioned_excludes(wt, require_untracked=True)
+    out = raw(wt, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none",
+              *restart.pathspecs(exclude))
+    entries = [e for e in out.decode(errors="replace").split("\0") if e]
+    return [e for e in entries if not e[3:].startswith(".baton-codex-")]
+
+
+def dirty_submodules(wt, raw):
+    """The submodules with uncommitted edits inside them (tracked or untracked), whatever the Git
+    configuration hides. Their files are not part of a backup, which holds only the commit ID."""
+    out = raw(wt, "status", "--porcelain=v2", "-z", "--ignore-submodules=none")
+    found = []
+    for entry in out.decode(errors="replace").split("\0"):
+        fields = entry.split(" ", 8)
+        if len(fields) == 9 and fields[0] in ("1", "2") and fields[2].startswith("S") and fields[2][2:] != "..":
+            found.append(fields[8])
+    return found
+
+
+def unstage_artifacts(wt, step):
+    """Take the Codex artifact directory out of the index: it is deleted from disk, never kept."""
+    step.git(wt, "reset", "-q", "HEAD", "--", CODEX_DIR)
 
 
 def patch_path(log):
@@ -45,58 +73,96 @@ def patch_path(log):
     return log.with_name(log.stem + ".uncommitted.patch")
 
 
-def discard(wt, log):
-    """Archive, reset and verify WT. LOG is the interrupted run's log: the patch lands beside it."""
-    head = _git(wt, "rev-parse", "HEAD")
-    if head.returncode:
-        return Discarded(False, error=_failed(head, "git rev-parse HEAD"))
-    entries, error = _dirty(wt)
-    if entries is None:
-        return Discarded(False, error=error)
-    patch = ""
-    if entries:
-        target = patch_path(log)
-        index = target.with_name(target.name + ".index")
-        scratch = {"GIT_INDEX_FILE": str(index)}
-        try:
-            for args, what in ((("read-tree", "HEAD"), "git read-tree"),
-                               (("add", "-A", "--", ".", f":(exclude){CODEX_DIR}"), "git add")):
-                done = _git(wt, *args, env=scratch)
-                if done.returncode:
-                    return Discarded(False, error=_failed(done, what))
-            diff = _git(wt, "diff", "--cached", "--binary", "HEAD", env=scratch)
-            if diff.returncode:
-                return Discarded(False, error=_failed(diff, "git diff"))
-            # A change staged and then undone in the working copy is only in the real index.
-            staged = _git(wt, "diff", "--cached", "--binary", "HEAD")
-            if staged.returncode:
-                return Discarded(False, error=_failed(staged, "git diff --cached"))
-            content = diff.stdout
-            if staged.stdout:
-                content = b"# staged changes\n" + staged.stdout + b"\n# working tree changes\n" + diff.stdout
-            if not content.strip():
-                return Discarded(False, error="git diff produced an empty patch for uncommitted edits")
+def export(wt, log, step, head, saved):
+    """The ADR 0015 patch, from the backup commits: the staged part, then the working-tree part."""
+    target = patch_path(log)
+    staged = step.raw(wt, "diff", "--binary", head, saved.first)
+    content = step.raw(wt, "diff", "--binary", head, saved.second)
+    if staged:
+        content = b"# staged changes\n" + staged + b"\n# working tree changes\n" + content
+    if not content.strip():
+        raise restart.Failed("git diff produced an empty patch for uncommitted edits")
+    try:
+        target.write_bytes(content)
+    except OSError as exc:
+        raise restart.Failed(f"writing {target}: {exc}") from exc
+    return str(target)
+
+
+def same_head(wt, step, entry):
+    return (step.git(wt, "branch", "--show-current") == entry["branch"]
+            and step.git(wt, "rev-parse", "HEAD") == entry["head"])
+
+
+def verify(wt, step, entry, saved, exclude):
+    """Return a dirty submodule's name, or raise Failed if the trees, branch or HEAD changed."""
+    if not same_head(wt, step, entry):
+        raise restart.Failed("the branch or HEAD changed after the backup; nothing was deleted")
+    if (step.git(wt, "write-tree") != saved.staged
+            or restart.scratch_tree(wt, step.git, exclude) != saved.full):
+        raise restart.Failed("the worktree changed after the backup; nothing was deleted")
+    sub = dirty_submodules(wt, step.raw)
+    if sub:
+        return sub[0]
+    if not same_head(wt, step, entry):
+        raise restart.Failed("the branch or HEAD changed during the comparison; nothing was deleted")
+
+
+def clean_untracked(wt, step, provisioned):
+    if not provisioned:
+        step.git(wt, "clean", "-fd")
+        return
+    # An exclude on its own can still let git clean remove an entire untracked parent directory.
+    files = step.raw(wt, "ls-files", "--others", "--exclude-standard", "-z", *restart.pathspecs(provisioned))
+    paths = [f":(top,literal){os.fsdecode(path)}" for path in files.split(b"\0") if path]
+    if paths:
+        step.git(wt, "clean", "-fd", "--", *paths, *provisioned)
+
+
+def discard(wt, log, step):
+    """Back up, reset and verify WT, the in-progress entry of STEP being its intent. LOG is the
+    interrupted run's log: the patch lands beside it. Failed errors become a not-ok result."""
+    saved, ref, patch, note = None, "", "", ""
+    found = False
+    try:
+        entry = step.entry
+        provisioned = restart.provisioned_excludes(wt, step.git, require_untracked=True)
+        exclude = (f":(exclude){CODEX_DIR}", *provisioned)
+        unstage_artifacts(wt, step)
+        found = bool(dirty(wt, step.raw, provisioned))   # known before the snapshot, so a failed one still reports edits
+        saved = restart.snapshot(wt, entry["head"], step.git, exclude)
+        if saved is not None:
+            found = True
+            sub = dirty_submodules(wt, step.raw)
+            if sub:   # before any ref is published: nothing is claimed saved
+                raise restart.Failed(f"the submodule {sub[0]} has uncommitted edits a backup cannot hold; nothing was deleted")
+        if saved is None:
+            step.note(clean=True)
+        else:
+            planned = restart.backup_ref(step.issue, saved.second)
+            step.note(ref=planned, staged=saved.staged, full=saved.full, first=saved.first, second=saved.second)
+            step.git(wt, "update-ref", planned, saved.second)
+            ref = planned   # reported only once published
             try:
-                target.write_bytes(content)
-            except OSError as exc:
-                return Discarded(False, error=f"writing {target}: {exc}")
-            if not target.is_file() or not target.stat().st_size:
-                return Discarded(False, error=f"{target} is empty")
-            patch = str(target)
-        finally:
-            index.unlink(missing_ok=True)
-    for path in glob.glob(str(Path(wt) / CODEX_DIR)):
-        shutil.rmtree(path, ignore_errors=True)
-    for args in (("reset", "--hard", "HEAD"), ("clean", "-fd")):
-        done = _git(wt, *args)
-        if done.returncode:
-            return Discarded(False, patch, _failed(done, f"git {' '.join(args)}"))
-    entries, error = _dirty(wt)
-    if entries is None:
-        return Discarded(False, patch, error)
-    if entries:
-        return Discarded(False, patch, f"the worktree is still dirty after the reset: {entries[0]}")
-    now = _git(wt, "rev-parse", "HEAD")
-    if now.returncode or now.stdout != head.stdout:
-        return Discarded(False, patch, "HEAD moved during the discard")
-    return Discarded(True, patch)
+                patch = export(wt, log, step, entry["head"], saved)
+            except restart.Failed as exc:
+                note = f"the patch was not exported: {exc}"
+            sub = verify(wt, step, entry, saved, exclude)
+            if sub:
+                error = f"the submodule {sub} has uncommitted edits; nothing was deleted"
+                return Discarded(False, patch, error, ref, note, found, superproject_only=True)
+        for path in glob.glob(str(Path(wt) / CODEX_DIR)):
+            shutil.rmtree(path, ignore_errors=True)
+        if saved is not None:
+            step.git(wt, "reset", "--hard", "--no-recurse-submodules", "HEAD")
+            clean_untracked(wt, step, provisioned)
+        entries = dirty(wt, step.raw, provisioned)
+        if entries:
+            return Discarded(False, patch, f"the worktree is still dirty after the reset: {entries[0]}", ref, note, found)
+        if step.git(wt, "rev-parse", "HEAD") != entry["head"]:
+            return Discarded(False, patch, "HEAD moved during the discard", ref, note, found)
+    except restart.TrackedProvisioned as exc:
+        return Discarded(False, error=f"{exc}; nothing was deleted", edits=True)
+    except restart.Failed as exc:
+        return Discarded(False, patch, str(exc), ref, note, found)
+    return Discarded(True, patch, "", ref, note, found)

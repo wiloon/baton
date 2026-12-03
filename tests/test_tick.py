@@ -63,6 +63,10 @@ class FakeGH:
 
 @pytest.fixture
 def env(worktree, tmp_path, monkeypatch):
+    return make_env(worktree, tmp_path, monkeypatch)
+
+
+def make_env(worktree, tmp_path, monkeypatch):
     for name in ("state", "ctx", "logs"):
         (tmp_path / name).mkdir(exist_ok=True)
     values = {"STATE": str(tmp_path / "state"), "CTX": str(tmp_path / "ctx"), "LOGS": str(tmp_path / "logs"),
@@ -79,6 +83,10 @@ def env(worktree, tmp_path, monkeypatch):
 
 @pytest.fixture
 def ctx(env, worktree, monkeypatch):
+    return make_ctx(env, worktree, monkeypatch)
+
+
+def make_ctx(env, worktree, monkeypatch):
     fake = FakeGH()
     monkeypatch.setattr(tick.pr_helpers, "gh", fake)   # the one module every baton module shares
     monkeypatch.setattr(tick.merge, "remove_worktree", lambda repo, wt: fake.calls.append(["remove-worktree", str(wt)]) or True)
@@ -1636,6 +1644,10 @@ def assert_dev_base(devrun, base, fetch):
 
 @pytest.fixture
 def devrun(ctx, worktree, monkeypatch):
+    return make_devrun(ctx, monkeypatch)
+
+
+def make_devrun(ctx, monkeypatch):
     """dev.run(): a real clone and bare origin, stubbed spec, agent and verify."""
     issue = "300"
     wt_root = Path(ctx.env["WT_ROOT"])
@@ -1661,7 +1673,7 @@ def devrun(ctx, worktree, monkeypatch):
     monkeypatch.setattr(dev.after_merge, "file_pr_bugs", lambda pr, issue: state.filed.append((pr, issue)))
     state.body = Path(ctx.env["STATE"], "scratch", "dev-300.pr.md")
     state.go = lambda **extra: (lambda t: (t, t.item(lambda: dev.run(t, issue))))(ctx.make(**extra))
-    yield state
+    return state
 
 
 def body_of(call):
@@ -1771,6 +1783,10 @@ def interrupted_run(log, rc=1, status="failure", commit=False):
 
 @pytest.fixture
 def redo(devrun, monkeypatch, tmp_path):
+    return make_redo(devrun, monkeypatch, tmp_path)
+
+
+def make_redo(devrun, monkeypatch, tmp_path):
     """Two dev vendors: codex is picked first, and claude once codex is ineligible."""
     picks = []
 
@@ -1831,14 +1847,6 @@ def test_an_interrupted_run_with_no_other_vendor_hands_off_without_a_redo(redo, 
     assert rc == 80 and _reasons(seen) == ["dev_run_failed"] and len(redo.runs) == 1 and len(redo.picks) == 1
     assert "first-dev.uncommitted.patch" in seen["notices"][-1][1] and "no other vendor" in seen["notices"][-1][1]
     assert not redo.gh.ran("issue", "comment")
-
-
-def test_a_failed_archive_hands_off_with_the_edits_in_place(redo, monkeypatch):
-    seen = _watch_handoffs(monkeypatch)
-    redo.script = [interrupted_run(redo.logs / "missing" / "first-dev.jsonl")]
-    t, rc = redo.go()
-    assert rc == 80 and _reasons(seen) == ["dev_run_failed"] and len(redo.runs) == 1
-    assert (Path(redo.runs[0]["cwd"]) / "half.txt").is_file()
 
 
 def test_a_deferred_redo_resumes_on_a_clean_tree_with_the_first_vendor_still_ineligible(redo, monkeypatch):
@@ -2644,9 +2652,76 @@ def test_the_worktree_gets_the_agents_env_files(devrun, worktree):
     source = Path(devrun.env["HOME"], ".config/baton/env-files/sub/.env.local")
     source.parent.mkdir(parents=True)
     source.write_text("KEY=1\n")
-    devrun.script = [implements()]
+    seen = []
+
+    def launch(cwd, output):
+        seen.append((Path(cwd, "sub/.env.local").read_text(),
+                     sh(cwd, "git", "status", "--porcelain", "--untracked-files=all")))
+        Path(cwd, "new.txt").write_text("new\n")
+        sh(cwd, "git", "add", "new.txt")
+        sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "work")
+        return implements(commit=False)(cwd, output)
+
+    devrun.script = [launch]
     devrun.go()
+    assert seen == [("KEY=1\n", "?? sub/.env.local")]
+    assert devrun.gh.ran("pr", "create")
     assert Path(devrun.env["WT_ROOT"], "agent-300/sub/.env.local").read_text() == "KEY=1\n"
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["untracked", "accidentally-staged"])
+def test_discard_preserves_provisioned_files_and_the_owners_global_ignores(redo, worktree, tmp_path, monkeypatch, staged):
+    repo = worktree.repo
+    (repo / ".worktreeinclude").write_text("sub/.env.*\n")
+    sh(repo, "git", "add", ".worktreeinclude")
+    sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "include")
+    sh(repo, "git", "push", "-q", "origin", "main")
+    excludes = tmp_path / "global-excludes"
+    excludes.write_text("owner.cache\n")
+    global_config = tmp_path / "global-config"
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    sh(repo, "git", "config", "--global", "core.excludesFile", str(excludes))
+
+    source = tmp_path / "env"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub/.env.*").write_text("KEY=1\n")
+    first = Path(redo.env["WT_ROOT"], "agent-300")
+    sibling = tmp_path / "sibling"
+    for path in (first, sibling):
+        branch = "agent/issue-300" if path == first else "sibling"
+        sh(repo, "git", "worktree", "add", "-qb", branch, str(path), "HEAD")
+    dev.copy_env_files(first, source)
+    (sibling / "sub").mkdir()
+    (sibling / "sub/.env.*").write_text("other\n")
+    (first / "owner.cache").write_text("keep me\n")
+    assert sh(sibling, "git", "status", "--porcelain", "--untracked-files=all") == "?? sub/.env.*"
+
+    def interrupted(cwd, output):
+        assert Path(cwd, "sub/.env.*").read_text() == "KEY=1\n"
+        assert sh(cwd, "git", "status", "--porcelain", "--untracked-files=all") == "?? sub/.env.*"
+        Path(cwd, "sub/.env.other").write_text("should be backed up and cleaned\n")
+        if staged:
+            sh(cwd, "git", "add", "--", ":(literal)sub/.env.*")
+        return interrupted_run(redo.logs / "provisioned.jsonl")(cwd, output)
+
+    seen = _watch_handoffs(monkeypatch)
+    redo.script = [interrupted, implements(commit=False)]
+    redo.go()
+    refs = sh(repo, "git", "for-each-ref", "--format=%(refname)", "refs/baton/backup/issue-300").splitlines()
+    assert (first / "owner.cache").read_text() == "keep me\n"
+    assert (first / "sub/.env.*").read_text() == "KEY=1\n"
+    status = sh(first, "git", "status", "--porcelain", "--untracked-files=all")
+    if staged:
+        assert len(redo.runs) == 1 and not refs
+        assert "provisioned file is tracked" in seen["notices"][-1][1]
+        assert "A  sub/.env.*" in status and "?? sub/.env.other" in status
+    else:
+        assert len(redo.runs) == 2
+        ref, = refs
+        saved = sh(repo, "git", "ls-tree", "-r", "--name-only", ref).splitlines()
+        assert "sub/.env.other" in saved
+        assert not {"owner.cache", "sub/.env.*"} & set(saved)
+        assert status == "?? sub/.env.*"
 
 
 def test_opening_a_pr_files_its_side_bugs_before_the_review(devrun, monkeypatch):
