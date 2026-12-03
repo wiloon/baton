@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted (amended by ADR 0023)
 ---
 
 # An interrupted run resumes once, then redoes with another vendor
@@ -44,3 +44,6 @@ advisor decision point, so ADR 0008's terms for enabling a decision point live d
 A run that does write its own result line, success or failure, keeps today's path, including
 its decision point and the existing advisor policy: one advisor action per reason and episode
 (ADR 0014).
+
+ADR 0023 amends step 2: the uncommitted part is saved as a Git backup, and the patch is an
+export of it.
