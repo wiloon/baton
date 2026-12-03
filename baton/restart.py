@@ -86,28 +86,52 @@ def _git(cwd, *args, **env):
     return done.stdout.strip()
 
 
-def save_uncommitted(tick, issue, wt, head):
-    """Save WT's uncommitted work as two commits on HEAD: the staged changes, and on top of them
-    the unstaged and untracked (not ignored) files."""
-    status = git(wt, "status", "--porcelain")
-    if status is None:
-        raise Failed(f"cannot read the status of {Path(wt).name}")
-    if not status:
-        return
-    staged = _git(wt, "write-tree")
-    index = Path(wt, _git(wt, "rev-parse", "--git-path", "index"))
+class Snapshot:
+    """The two commits of an uncommitted work: STAGED and FULL are their trees, FIRST (the staged
+    changes, on HEAD) and SECOND (the unstaged and untracked files, on FIRST) the commits."""
+
+    def __init__(self, staged, full, first, second):
+        self.staged, self.full, self.first, self.second = staged, full, first, second
+
+
+def snapshot(wt, head, run=_git, exclude=()):
+    """Create, publishing nothing, the commits that keep WT's uncommitted work: the staged changes
+    on HEAD, and on top of them the unstaged and untracked (not ignored) files. None when there is
+    nothing to save. RUN(wt, *args, **env) runs one git command and returns its stdout (Failed on
+    error); EXCLUDE are pathspecs left out of the status and of the second commit."""
+    paths = ("--", ".", *(f":(exclude){path}" for path in exclude)) if exclude else ()
+    if not run(wt, "status", "--porcelain", "--untracked-files=all", *paths):
+        return None
+    staged = run(wt, "write-tree")
+    full = scratch_tree(wt, run, exclude)
+    first = run(wt, "commit-tree", staged, "-p", head, "-m", "baton backup: staged changes")
+    second = run(wt, "commit-tree", full, "-p", first, "-m", "baton backup: unstaged and untracked changes")
+    return Snapshot(staged, full, first, second)
+
+
+def scratch_tree(wt, run, exclude=()):
+    """The tree of everything in WT that is not ignored, from a scratch copy of the real index."""
+    index = Path(wt, run(wt, "rev-parse", "--git-path", "index"))
     scratch = index.with_name(f"{index.name}.baton-backup")
+    paths = ("--", ".", *(f":(exclude){path}" for path in exclude)) if exclude else ()
     try:
         scratch.write_bytes(index.read_bytes())
-        _git(wt, "add", "-A", GIT_INDEX_FILE=str(scratch))
-        full = _git(wt, "write-tree", GIT_INDEX_FILE=str(scratch))
+        run(wt, "add", "-A", *paths, GIT_INDEX_FILE=str(scratch))
+        return run(wt, "write-tree", GIT_INDEX_FILE=str(scratch))
     except OSError as exc:
         raise Failed(f"cannot copy the index of {wt}: {exc}") from exc
     finally:
         scratch.unlink(missing_ok=True)
-    first = _git(wt, "commit-tree", staged, "-p", head, "-m", "baton backup: staged changes")
-    second = _git(wt, "commit-tree", full, "-p", first, "-m", "baton backup: unstaged and untracked changes")
-    save(tick, issue, second, f"uncommitted changes of {Path(wt).name} (staged in its parent)")
+
+
+def save_uncommitted(tick, issue, wt, head):
+    """Save WT's uncommitted work as two commits on HEAD: the staged changes, and on top of them
+    the unstaged and untracked (not ignored) files."""
+    if git(wt, "status", "--porcelain") is None:
+        raise Failed(f"cannot read the status of {Path(wt).name}")
+    saved = snapshot(wt, head)
+    if saved:
+        save(tick, issue, saved.second, f"uncommitted changes of {Path(wt).name} (staged in its parent)")
 
 
 def save_tip(tick, issue, branch, heads=None):
@@ -133,6 +157,28 @@ def holder(repo_dir, branch):
     return None
 
 
+def scan(tick, issue):
+    """Read-only: (scope, heads, closed, reset) of the issue's worktrees. HEADS is {worktree: HEAD},
+    RESET {worktree: (HEAD, PR number)} the ones built on a closed PR. Raises Failed."""
+    root = Path(tick.wt_root)
+    scope = (root / f"{names.WORKTREE}{issue}", root / f"{names.LEGACY_WORKTREE}{issue}")
+    heads, reset = {}, {}
+    for wt in scope:
+        if wt.is_dir():
+            head = git(wt, "rev-parse", "HEAD")
+            if not head or not SHA.fullmatch(head):
+                raise Failed(f"cannot read the HEAD of {wt.name}")
+            heads[wt] = head
+    closed = None
+    if any(outside_main(tick.repo_dir, head) for head in heads.values()):
+        closed = closed_heads(tick, issue)
+    for wt, head in heads.items():
+        pr = built_on(tick.repo_dir, head, closed) if closed else None
+        if pr:
+            reset[wt] = (head, pr)
+    return scope, heads, closed, reset
+
+
 def fresh_start(tick, issue):
     """Reset the issue's worktrees built on a closed PR. Returns the (branch, worktree) to use, or
     None after logging why nothing (or nothing more) was changed.
@@ -141,24 +187,8 @@ def fresh_start(tick, issue):
     on a closed PR is saved (HEAD and uncommitted work) and removed, every other one is resumed.
     Without an active worktree afterwards, the branch `setup_worktree` moves is saved first when it
     holds work. Everything is saved before the first removal."""
-    root = Path(tick.wt_root)
-    scope = (root / f"{names.WORKTREE}{issue}", root / f"{names.LEGACY_WORKTREE}{issue}")
-    reset = {}
     try:
-        heads = {}
-        for wt in scope:
-            if wt.is_dir():
-                head = git(wt, "rev-parse", "HEAD")
-                if not head or not SHA.fullmatch(head):
-                    raise Failed(f"cannot read the HEAD of {wt.name}")
-                heads[wt] = head
-        closed = None
-        if any(outside_main(tick.repo_dir, head) for head in heads.values()):
-            closed = closed_heads(tick, issue)
-        for wt, head in heads.items():
-            pr = built_on(tick.repo_dir, head, closed) if closed else None
-            if pr:
-                reset[wt] = (head, pr)
+        scope, heads, closed, reset = scan(tick, issue)
         legacy = scope[1]
         if legacy in heads and legacy not in reset:
             branch, wt = f"{names.LEGACY_BRANCH}{issue}", legacy

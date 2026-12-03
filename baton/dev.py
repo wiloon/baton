@@ -15,7 +15,7 @@ import subprocess
 import time
 
 from . import advisor, after_merge, agents, base_note, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
-from . import intake
+from . import intake, recovery_step
 from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, Resume, git, push, strip_markers
 
 REPLY_CAP = 60000
@@ -290,64 +290,56 @@ def resume_opening(tick, path):
         return 1
 
 
-class Handoff(Exception):
-    """The interruption recovery ends with a handoff to the owner (the message is its text)."""
-
-
-class Interruptions:
-    """The recovery record of one issue (#435): the runs that ended without a result line (or
-    deferred a redo) with their saved patches. It survives a deferral, so the next tick goes
-    straight to the redo, and is cleared when the step ends with a result or hands off."""
-
-    def __init__(self, path):
-        self.path = Path(path)
-        try:
-            runs = json.loads(self.path.read_text())
-        except (OSError, ValueError):
-            runs = []
-        self.runs = runs if isinstance(runs, list) else []
-
-    def save(self):
-        partial = self.path.with_name(self.path.name + ".tmp")
-        partial.write_text(json.dumps(self.runs))
-        os.replace(partial, self.path)   # atomic: a stop between two runs never leaves half a record
-
-    def clear(self):
-        self.runs = []
-        self.path.unlink(missing_ok=True)
-
-    def vendors(self):
-        return tuple(dict.fromkeys(run["vendor"] for run in self.runs if run.get("kind") == "interrupted"))
-
-    def terminal(self):
-        """The recovery already ended in a handoff: no vendor is picked for it again."""
-        return any(run.get("final") for run in self.runs)
-
-    def add(self, kind, vendor, model, log, patch, final=False):
-        self.runs.append({"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch,
-                          "final": final})
-        self.save()
-
-    def describe(self):
-        lines = []
-        for run in self.runs:
-            ended = ("was interrupted without a result line" if run["kind"] == "interrupted"
-                     else "was deferred after editing")
-            saved = f"its uncommitted edits are saved in {run['patch']}" if run["patch"] else "no uncommitted edits"
-            lines.append(f"- {run['vendor']} ({run['model']}) {ended} (log {run['log']}): {saved}")
-        return "\n".join(lines)
+Handoff, Interruptions = recovery_step.Handoff, recovery_step.Interruptions
 
 
 def discard_run(tick, issue, wt, record, kind, vendor, model, log, final=False):
-    """Step 2: archive the uncommitted part, reset the tree, remember the run. Handoff when it fails."""
-    done = discard.discard(wt, log or str(tick.ctx / f"issue-{issue}-{vendor}.jsonl"))
+    """Step 2: back up the uncommitted part, reset the tree, remember the run. Handoff when it fails."""
+    step = recovery_step.Step(record, issue, wt)
+    log = log or str(tick.ctx / f"issue-{issue}-{vendor}.jsonl")
+    try:
+        step.begin(kind, vendor, model, log, final)
+    except restart.Failed as exc:
+        raise Handoff(f"Discarding {vendor}'s interrupted run could not start: {exc}. "
+                      f"No other vendor was started.\n{record.describe()}")
+    done = discard.discard(wt, log, step)
     tick.log(f"#{issue}: {vendor} run {kind}: "
              + (f"uncommitted edits saved to {done.patch}" if done.patch else "no uncommitted edits")
+             + (f" (backup {done.backup})" if done.backup else "")
+             + (f"; {done.note}" if done.note else "")
              + ("; worktree reset" if done.ok else f"; discard failed ({done.error})"))
-    record.add(kind, vendor, model, log, done.patch, final=final or not done.ok)
+    try:
+        step.finish(kind, vendor, model, log, done.patch, final or not done.ok, done.backup)
+    except restart.Failed as exc:
+        raise Handoff(f"Recording {vendor}'s interrupted run failed: {exc}. No other vendor was started.")
     if not done.ok:
         raise Handoff(f"Discarding {vendor}'s interrupted run failed: {done.error}. "
                       f"No other vendor was started.\n{record.describe()}")
+
+
+def discard_evidence(run):
+    """What the runner can confirm, read-only, of an unfinished discard."""
+    wt = run.get("worktree") or ""
+    ref = run.get("ref")
+    if ref and git(wt, "rev-parse", "--verify", "-q", ref):
+        return f"saved in {ref}"
+    if run.get("clean"):
+        return "no uncommitted edits were found"
+    status = git(wt, "status", "--porcelain") if Path(wt).is_dir() else None
+    now = ("the worktree could not be read" if status is None
+           else "the worktree has uncommitted edits" if status else "the worktree is clean")
+    return f"no backup confirmed; {now}"
+
+
+def clean_check(wt):
+    """Handoff unless WT is clean: no first run or redo launches on an unverified tree."""
+    try:
+        entries = discard.dirty(wt)
+    except restart.Failed as exc:
+        raise Handoff(f"The clean check of {wt} failed: {exc}. No vendor was started.")
+    if entries:
+        raise Handoff(f"The worktree {wt} is not clean ({len(entries)} uncommitted entries, e.g. {entries[0]}): "
+                      f"the clean check failed. No vendor was started.")
 
 
 def end_interrupted(tick, issue, record, title, text):
@@ -702,6 +694,39 @@ def run(tick, issue):
                                feedback=waiting["continuation"]["feedback"], pending=waiting)
     if waiting is not None:
         return 80
+    # The record is read before anything can change the worktree (#487): an unfinished discard, an
+    # unreadable record or a closed-PR worktree hands off here, and fresh_start never runs.
+    record = tick.state / f"dev-interrupted-{issue}.json"
+    try:
+        interruptions = Interruptions(record)
+    except Handoff as exc:
+        result = stop(tick, issue, "dev_run_failed", f"#{issue}: interruption record unreadable", f"{exc} {url}")
+        if result == 80:
+            record.replace(record.with_name(record.name + ".unreadable"))
+        return result
+    if interruptions.runs:   # a saved recovery: end it before anything else when it cannot go on
+        stale = ""
+        if interruptions.unfinished():
+            stale = ("A discard of an interrupted run did not finish. The runner never resumes it: nothing was "
+                     "changed in the worktree and no vendor was started.")
+        elif interruptions.terminal():
+            stale = "The interruption recovery already ended without a result."
+        else:
+            try:
+                closed = restart.scan(tick, issue)[3]
+            except restart.Failed as exc:
+                tick.log(f"#{issue}: closed-PR check stopped, nothing changed: {exc}; retrying next tick")
+                return 1
+            if closed:
+                stale = ("The interrupted runs belong to a worktree built on a closed PR "
+                         f"(#{next(iter(closed.values()))[1]}). Recovery does not continue on a replacement tree.")
+            elif interruptions.vendors() and not tick.has_alternate("dev", tick.all_vendors(),
+                                                                    interruptions.vendors(), env=env):
+                stale = "No other vendor is eligible for the redo of the interrupted run."
+        if stale:
+            last = interruptions.runs[-1]["vendor"]
+            text = f"{stale}\n{interruptions.describe(discard_evidence)}"
+            return end_interrupted(tick, issue, interruptions, f"#{issue}: {last} stopped", f"{text} {url}")
     # Work built on a PR the owner closed is saved and set aside before anything else runs (#303).
     started = restart.fresh_start(tick, issue)
     if started is None:
@@ -744,20 +769,8 @@ def run(tick, issue):
     evidence = base_note.evidence(wt, fetch)
     picker = dict(mode="contrib", candidates=tick.all_vendors(), issue=issue)
     binding = lambda: live_issue_binding(tick, env, wt, issue, branch)
-    interruptions = Interruptions(tick.state / f"dev-interrupted-{issue}.json")
     # After an interrupted run the next vendor is a redo: the interrupted one stays out (#435).
-    # The saved interruption is read before any grant, so a grant's vendor never decides the redo.
-    if interruptions.runs:   # a saved recovery: end it before any vendor is picked when it cannot go on
-        stale = ""
-        if interruptions.terminal():
-            stale = "The interruption recovery already ended without a result."
-        elif interruptions.vendors() and not tick.has_alternate("dev", tick.all_vendors(), interruptions.vendors(),
-                                                                env=env):
-            stale = "No other vendor is eligible for the redo of the interrupted run."
-        if stale:
-            last = interruptions.runs[-1]["vendor"]
-            text = f"{stale}\n{interruptions.describe()}"
-            return end_interrupted(tick, issue, interruptions, f"#{issue}: {last} stopped", f"{text} {url}")
+    # The saved interruption was read before any grant, so a grant's vendor never decides the redo.
     pending = recovery.resume(
         env, issue, issue, lambda reason: reason.startswith("dev_") and reason != "dev_verify_failed",
         binding, lambda text: stop(tick, issue, "dev_run_failed", f"#{issue} needs you", text), role="dev",
@@ -815,6 +828,7 @@ def run(tick, issue):
         return implement()
 
     def implement():
+        clean_check(wt)   # a first run or redo starts only on a tree verified clean in this tick
         start = git(wt, "rev-parse", "HEAD")
         Path(body).unlink(missing_ok=True)
         session.run_process(["rm", "-rf", shots])

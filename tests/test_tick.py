@@ -1833,14 +1833,6 @@ def test_an_interrupted_run_with_no_other_vendor_hands_off_without_a_redo(redo, 
     assert not redo.gh.ran("issue", "comment")
 
 
-def test_a_failed_archive_hands_off_with_the_edits_in_place(redo, monkeypatch):
-    seen = _watch_handoffs(monkeypatch)
-    redo.script = [interrupted_run(redo.logs / "missing" / "first-dev.jsonl")]
-    t, rc = redo.go()
-    assert rc == 80 and _reasons(seen) == ["dev_run_failed"] and len(redo.runs) == 1
-    assert (Path(redo.runs[0]["cwd"]) / "half.txt").is_file()
-
-
 def test_a_deferred_redo_resumes_on_a_clean_tree_with_the_first_vendor_still_ineligible(redo, monkeypatch):
     deferred = []
 

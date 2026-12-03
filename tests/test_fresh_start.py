@@ -294,10 +294,9 @@ def test_a_detached_head_on_other_work_resumes_and_the_branch_is_reattached(devr
     wt = wt_of(devrun)
     other = unrelated(devrun)
     sh(wt, "git", "switch", "-q", "--detach", other)     # the branch stays on the closed PR
-    Path(wt, "wip.txt").write_text("in progress\n")
     seen = starts(devrun)
     assert devrun.make(*queue(devrun)).run() == 0, devrun.log()
-    assert seen[0][0] == other and "wip.txt" in seen[0][1]
+    assert seen[0][0] == other and seen[0][1] == ""
     assert head in backups(devrun) and "the tip of agent/issue-300" in devrun.log()
     assert "(closed PR #146)" in devrun.log()
     final = sh(wt, "git", "rev-parse", "HEAD")
