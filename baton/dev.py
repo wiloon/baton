@@ -16,7 +16,7 @@ import time
 
 from . import advisor, after_merge, agents, base_note, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
 from . import intake, recovery_step
-from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, Resume, git, push, strip_markers
+from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, Resume, child_env, git, push, strip_markers
 
 REPLY_CAP = 60000
 INTERRUPTED_RESUME_NOTE = ("Continue the interrupted turn under the instructions already given. Finish the task, "
@@ -328,12 +328,21 @@ def discard_evidence(run):
     """What the runner can confirm, read-only, of an unfinished discard."""
     wt = run.get("worktree") or ""
     ref = run.get("ref")
-    if ref and git(wt, "rev-parse", "--verify", "-q", ref):
-        return f"saved in {ref}"
+    if ref:
+        found = session.run_process(["git", "-C", wt, "rev-parse", "--verify", "-q", "--end-of-options", ref],
+                                    capture_output=True, env=child_env())
+        if found.returncode == 0:
+            return f"saved in {ref}"
+        if found.returncode != 1:
+            error = found.stderr.decode(errors="replace").strip() or f"exit {found.returncode}"
+            raise restart.Failed(f"git rev-parse failed in {wt}: {error}")
     if run.get("clean"):
         return "no uncommitted edits were found"
-    status = (git(wt, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
-              if Path(wt).is_dir() else None)
+    status = None
+    if Path(wt).is_dir():
+        paths = restart.pathspecs(restart.provisioned_excludes(wt))
+        status = restart._git(wt, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
+                              "--ignore-submodules=none", *paths)
     now = ("the worktree could not be read" if status is None
            else "the worktree has uncommitted edits" if status else "the worktree is clean")
     return f"no backup confirmed; {now}"
@@ -707,6 +716,7 @@ def run(tick, issue):
     record = tick.state / f"dev-interrupted-{issue}.json"
     try:
         interruptions = Interruptions(record)
+        unfinished = interruptions.describe(discard_evidence) if interruptions.unfinished() else ""
     except Handoff as exc:
         result = stop(tick, issue, "dev_run_failed", f"#{issue}: interruption record unreadable", f"{exc} {url}")
         if result == 80:
@@ -715,7 +725,7 @@ def run(tick, issue):
     scanned = None
     if interruptions.runs:   # a saved recovery: end it before anything else when it cannot go on
         stale = ""
-        if interruptions.unfinished():
+        if unfinished:
             stale = ("A discard of an interrupted run did not finish. The runner never resumes it: nothing was "
                      "changed in the worktree and no vendor was started.")
         elif interruptions.terminal():
@@ -735,7 +745,7 @@ def run(tick, issue):
                 stale = "No other vendor is eligible for the redo of the interrupted run."
         if stale:
             last = interruptions.runs[-1]["vendor"]
-            text = f"{stale}\n{interruptions.describe(discard_evidence)}"
+            text = f"{stale}\n{unfinished or interruptions.describe()}"
             return end_interrupted(tick, issue, interruptions, f"#{issue}: {last} stopped", f"{text} {url}")
     # Work built on a PR the owner closed is saved and set aside before anything else runs (#303).
     started = restart.fresh_start(tick, issue, scanned) if scanned else restart.fresh_start(tick, issue)

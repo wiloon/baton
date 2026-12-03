@@ -326,6 +326,17 @@ def test_an_invalid_record_is_not_read_as_empty(redo, monkeypatch, no_fresh_star
     assert not redo.runs and _reasons(seen) == ["dev_run_failed"]
 
 
+def test_a_ref_that_git_cannot_encode_hands_off_as_unreadable(redo, monkeypatch, no_fresh_start):
+    seen = _watch_handoffs(monkeypatch)
+    path = record_path(redo)
+    path.write_text(json.dumps([{"kind": "interrupted", "vendor": "codex", "log": "a", "state": "in-progress",
+                                 "worktree": str(redo.repo), "branch": "main", "head": "h", "ref": "refs/x\ud800"}]))
+    _, rc = redo.go()
+    assert rc == 80 and not redo.runs and _reasons(seen) == ["dev_run_failed"]
+    assert f"The interruption record {path} is unreadable" in seen["notices"][-1][1]
+    assert not path.exists() and path.with_name(path.name + ".unreadable").is_file()
+
+
 CORRUPT = {
     "not-json": b"garbage",
     "invalid-utf8": b"\xff\xfe[{",

@@ -10,6 +10,7 @@ A record that shows an unfinished step is never resumed: the next tick hands off
 """
 import json
 from pathlib import Path
+from subprocess import SubprocessError
 
 from . import restart, session, statefile
 from .common import child_env
@@ -85,8 +86,12 @@ class Interruptions:
         lines = []
         for run in self.runs:
             if run.get("state") == "in-progress":
+                try:
+                    evidence = probe(run) if probe else "state unknown"
+                except (OSError, ValueError, SubprocessError, restart.Failed) as exc:
+                    raise Handoff(f"The interruption record {self.path} is unreadable: {exc}") from exc
                 lines.append(f"- {run['vendor']} ({run.get('model', 'unknown')}) was interrupted and its discard "
-                             f"did not finish (log {run['log']}): {probe(run) if probe else 'state unknown'}")
+                             f"did not finish (log {run['log']}): {evidence}")
                 continue
             ended = ("was interrupted without a result line" if run["kind"] == "interrupted"
                      else "was deferred after editing")
