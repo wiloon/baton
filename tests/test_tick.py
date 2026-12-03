@@ -4641,6 +4641,19 @@ def test_the_handoff_names_a_pr_found_by_listing(after_failed_opening):
     assert "PR #7" in comment[comment.index("--body") + 1] and not path.exists()
 
 
+def test_the_handoff_names_a_pr_found_by_history(after_failed_opening, monkeypatch):
+    ctx = after_failed_opening
+    path = save_record(ctx)
+    ctx.gh.answers["pr list"] = []
+    set_branch_history(ctx, "agent/issue-5", [[
+        rest_pr(146, "agent/issue-5", merged_at="2025-01-01T00:00:00Z", sha=OPEN_HEAD, body="Refs #5")
+    ]])
+    monkeypatch.setattr(tick.Tick, "record_merged_settlement", lambda self, pr, issue: False)
+    assert ctx.make().run() == 0
+    comment, = ctx.gh.ran("issue", "comment", "5")
+    assert "PR #146" in comment[comment.index("--body") + 1] and not path.exists()
+
+
 @pytest.mark.parametrize("drop", ["issue", "branch"])
 def test_the_handoff_keeps_the_known_pr_when_another_required_key_is_missing(after_failed_opening, drop):
     ctx = after_failed_opening
