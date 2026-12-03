@@ -37,6 +37,7 @@ def clean_file(path):
 def copy_env_files(wt, env_files):
     """The agent's copies of the untracked env files a worktree needs (.worktreeinclude)."""
     include = wt / ".worktreeinclude"
+    copied = []
     for line in include.read_text().splitlines() if include.is_file() else ():
         name = line.strip()
         if not name or name.startswith("#"):
@@ -45,29 +46,9 @@ def copy_env_files(wt, env_files):
         if src.is_file():
             (wt / name).parent.mkdir(parents=True, exist_ok=True)
             (wt / name).write_bytes(src.read_bytes())
-            hide_from_git(wt, name)
-
-
-def hide_from_git(wt, name):
-    """Keep a runner-provisioned env file out of Git's change set (status, backups, clean checks),
-    for this worktree only: a per-worktree core.excludesFile, never the shared info/exclude."""
-    def git_out(*args):
-        done = session.run_process(["git", "-C", str(wt), *args], capture_output=True, text=True)
-        return None if done.returncode else done.stdout.strip()
-    gitdir = git_out("rev-parse", "--absolute-git-dir")
-    if not gitdir:
-        return
-    exclude = Path(gitdir, "baton-exclude")
-    literal = "/" + re.sub(r"([\\*?\[\]!#\s])", r"\\\1", name)   # match the copied path literally
-    try:
-        known = exclude.read_text().splitlines() if exclude.is_file() else []
-        if literal not in known:
-            exclude.write_text("\n".join([*known, literal]) + "\n")
-    except OSError:
-        return
-    if git_out("config", "extensions.worktreeConfig", "true") is None:
-        return
-    git_out("config", "--worktree", "core.excludesFile", str(exclude))
+            copied.append(Path(name).as_posix())
+    if copied:
+        restart.remember_provisioned(wt, copied)
 
 
 def setup_worktree(tick, wt, branch, issue):
@@ -104,7 +85,8 @@ def check_result(tick, dev, outcome, wt, base, body):
         Path(body).write_text(md.strip_wrapping_fence(Path(body).read_text()))
         if not re.search(r"[^\s]", Path(body).read_text().split("\n", 1)[0]):
             return f"{dev}'s PR description has no title on its first line ({body})"
-        if git(wt, "status", "--porcelain"):
+        paths = restart.pathspecs(restart.provisioned_excludes(wt))
+        if git(wt, "status", "--porcelain", *paths):
             return f"{dev} left uncommitted or untracked files"
         return ""
     if outcome.startswith("RESULT: blocked"):

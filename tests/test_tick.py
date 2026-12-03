@@ -2639,32 +2639,62 @@ def test_the_worktree_gets_the_agents_env_files(devrun, worktree):
     seen = []
 
     def launch(cwd, output):
-        seen.append((Path(cwd, "sub/.env.local").read_text(), sh(cwd, "git", "status", "--porcelain")))
-        return implements()(cwd, output)
+        seen.append((Path(cwd, "sub/.env.local").read_text(),
+                     sh(cwd, "git", "status", "--porcelain", "--untracked-files=all")))
+        Path(cwd, "new.txt").write_text("new\n")
+        sh(cwd, "git", "add", "new.txt")
+        sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "work")
+        return implements(commit=False)(cwd, output)
 
     devrun.script = [launch]
     devrun.go()
-    assert seen == [("KEY=1\n", "")]   # the worker launches with the file, and Git does not see it
+    assert seen == [("KEY=1\n", "?? sub/.env.local")]
+    assert devrun.gh.ran("pr", "create")
     assert Path(devrun.env["WT_ROOT"], "agent-300/sub/.env.local").read_text() == "KEY=1\n"
 
 
-def test_a_provisioned_env_file_stays_visible_in_a_sibling_worktree(worktree, tmp_path):
+def test_discard_preserves_provisioned_files_and_the_owners_global_ignores(redo, worktree, tmp_path, monkeypatch):
     repo = worktree.repo
     (repo / ".worktreeinclude").write_text("sub/.env.*\n")
+    sh(repo, "git", "add", ".worktreeinclude")
+    sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "include")
+    sh(repo, "git", "push", "-q", "origin", "main")
+    excludes = tmp_path / "global-excludes"
+    excludes.write_text("owner.cache\n")
+    global_config = tmp_path / "global-config"
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    sh(repo, "git", "config", "--global", "core.excludesFile", str(excludes))
+
     source = tmp_path / "env"
     (source / "sub").mkdir(parents=True)
     (source / "sub/.env.*").write_text("KEY=1\n")
-    first, second = tmp_path / "wt1", tmp_path / "wt2"
-    for path in (first, second):
-        sh(repo, "git", "worktree", "add", "-q", "-b", path.name, str(path), "HEAD")
-        (path / ".worktreeinclude").write_text("sub/.env.*\n")
+    first = Path(redo.env["WT_ROOT"], "agent-300")
+    sibling = tmp_path / "sibling"
+    for path in (first, sibling):
+        branch = "agent/issue-300" if path == first else "sibling"
+        sh(repo, "git", "worktree", "add", "-qb", branch, str(path), "HEAD")
     dev.copy_env_files(first, source)
-    (second / "sub").mkdir()
-    (second / "sub/.env.*").write_text("other\n")
-    (first / "sub/.env.other").write_text("x\n")
-    assert "sub/.env.*" not in sh(first, "git", "status", "--porcelain")
-    assert "sub/.env.other" in sh(first, "git", "status", "--porcelain", "--untracked-files=all")  # literal match only
-    assert "sub/.env.*" in sh(second, "git", "status", "--porcelain", "--untracked-files=all")
+    (sibling / "sub").mkdir()
+    (sibling / "sub/.env.*").write_text("other\n")
+    (first / "owner.cache").write_text("keep me\n")
+    assert sh(sibling, "git", "status", "--porcelain", "--untracked-files=all") == "?? sub/.env.*"
+
+    def interrupted(cwd, output):
+        assert Path(cwd, "sub/.env.*").read_text() == "KEY=1\n"
+        assert sh(cwd, "git", "status", "--porcelain", "--untracked-files=all") == "?? sub/.env.*"
+        Path(cwd, "sub/.env.other").write_text("should be backed up and cleaned\n")
+        return interrupted_run(redo.logs / "provisioned.jsonl")(cwd, output)
+
+    redo.script = [interrupted, implements(commit=False)]
+    redo.go()
+    assert len(redo.runs) == 2
+    ref, = sh(repo, "git", "for-each-ref", "--format=%(refname)", "refs/baton/backup/issue-300").splitlines()
+    saved = sh(repo, "git", "ls-tree", "-r", "--name-only", ref).splitlines()
+    assert "sub/.env.other" in saved
+    assert not {"owner.cache", "sub/.env.*"} & set(saved)
+    assert (first / "owner.cache").read_text() == "keep me\n"
+    assert (first / "sub/.env.*").read_text() == "KEY=1\n"
+    assert sh(first, "git", "status", "--porcelain", "--untracked-files=all") == "?? sub/.env.*"
 
 
 def test_opening_a_pr_files_its_side_bugs_before_the_review(devrun, monkeypatch):

@@ -9,6 +9,7 @@ patch. Every git command and record write goes through the `Step` (#487).
 
 from dataclasses import dataclass
 import glob
+import os
 from pathlib import Path
 import shutil
 
@@ -38,10 +39,13 @@ def _plain(wt, *args, **env):
     return done.stdout
 
 
-def dirty(wt, raw=_plain):
+def dirty(wt, raw=_plain, exclude=None):
     """The porcelain lines of uncommitted edits, less the Codex artifact directory. Raises
     restart.Failed. RAW(wt, *args) runs git (a Step's, inside a discard)."""
-    out = raw(wt, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none")
+    if exclude is None:
+        exclude = restart.provisioned_excludes(wt)
+    out = raw(wt, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none",
+              *restart.pathspecs(exclude))
     entries = [e for e in out.decode(errors="replace").split("\0") if e]
     return [e for e in entries if not e[3:].startswith(".baton-codex-")]
 
@@ -89,19 +93,30 @@ def same_head(wt, step, entry):
             and step.git(wt, "rev-parse", "HEAD") == entry["head"])
 
 
-def verify(wt, step, entry, saved):
+def verify(wt, step, entry, saved, exclude):
     """Raise Failed unless the worktree still equals the backup and the entry's branch and HEAD,
     checked before the tree comparison and again after it."""
     if not same_head(wt, step, entry):
         raise restart.Failed("the branch or HEAD changed after the backup; nothing was deleted")
     if (step.git(wt, "write-tree") != saved.staged
-            or restart.scratch_tree(wt, step.git, (CODEX_DIR,)) != saved.full):
+            or restart.scratch_tree(wt, step.git, exclude) != saved.full):
         raise restart.Failed("the worktree changed after the backup; nothing was deleted")
     sub = dirty_submodules(wt, step.raw)
     if sub:
         raise restart.Failed(f"the submodule {sub[0]} has uncommitted edits a backup cannot hold; nothing was deleted")
     if not same_head(wt, step, entry):
         raise restart.Failed("the branch or HEAD changed during the comparison; nothing was deleted")
+
+
+def clean_untracked(wt, step, provisioned):
+    if not provisioned:
+        step.git(wt, "clean", "-fd")
+        return
+    # An exclude on its own can still let git clean remove an entire untracked parent directory.
+    files = step.raw(wt, "ls-files", "--others", "--exclude-standard", "-z", *restart.pathspecs(provisioned))
+    paths = [f":(top,literal){os.fsdecode(path)}" for path in files.split(b"\0") if path]
+    if paths:
+        step.git(wt, "clean", "-fd", "--", *paths, *provisioned)
 
 
 def discard(wt, log, step):
@@ -111,9 +126,11 @@ def discard(wt, log, step):
     found = False
     try:
         entry = step.entry
+        provisioned = restart.provisioned_excludes(wt, step.git)
+        exclude = (f":(exclude){CODEX_DIR}", *provisioned)
         unstage_artifacts(wt, step)
-        found = bool(dirty(wt, step.raw))   # known before the snapshot, so a failed one still reports edits
-        saved = restart.snapshot(wt, entry["head"], step.git, (CODEX_DIR,))
+        found = bool(dirty(wt, step.raw, provisioned))   # known before the snapshot, so a failed one still reports edits
+        saved = restart.snapshot(wt, entry["head"], step.git, exclude)
         if saved is not None:
             found = True
             sub = dirty_submodules(wt, step.raw)
@@ -130,13 +147,13 @@ def discard(wt, log, step):
                 patch = export(wt, log, step, entry["head"], saved)
             except restart.Failed as exc:
                 note = f"the patch was not exported: {exc}"
-            verify(wt, step, entry, saved)
+            verify(wt, step, entry, saved, exclude)
         for path in glob.glob(str(Path(wt) / CODEX_DIR)):
             shutil.rmtree(path, ignore_errors=True)
         if saved is not None:
-            for args in (("reset", "--hard", "--no-recurse-submodules", "HEAD"), ("clean", "-fd")):
-                step.git(wt, *args)
-        entries = dirty(wt, step.raw)
+            step.git(wt, "reset", "--hard", "--no-recurse-submodules", "HEAD")
+            clean_untracked(wt, step, provisioned)
+        entries = dirty(wt, step.raw, provisioned)
         if entries:
             return Discarded(False, patch, f"the worktree is still dirty after the reset: {entries[0]}", ref, note, found)
         if step.git(wt, "rev-parse", "HEAD") != entry["head"]:

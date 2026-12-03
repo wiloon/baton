@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from . import names
+from . import names, statefile
 from .common import child_env, git
 
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -86,6 +86,29 @@ def _git(cwd, *args, **env):
     return done.stdout.strip()
 
 
+def provisioned_path(wt, run=_git):
+    return Path(run(wt, "rev-parse", "--absolute-git-dir"), "baton-provisioned")
+
+
+def provisioned_excludes(wt, run=_git):
+    """Literal pathspecs for the env files Baton copied into this worktree."""
+    path = provisioned_path(wt, run)
+    try:
+        return tuple(f":(top,literal,exclude){name}" for name in path.read_text().splitlines())
+    except FileNotFoundError:
+        return ()
+    except (OSError, UnicodeError) as exc:
+        raise Failed(f"cannot read provisioned paths of {wt}: {exc}") from exc
+
+
+def remember_provisioned(wt, names):
+    statefile.replace(provisioned_path(wt), "\n".join(names) + "\n")
+
+
+def pathspecs(exclude):
+    return ("--", ".", *exclude) if exclude else ()
+
+
 class Snapshot:
     """The two commits of an uncommitted work: STAGED and FULL are their trees, FIRST (the staged
     changes, on HEAD) and SECOND (the unstaged and untracked files, on FIRST) the commits."""
@@ -99,7 +122,7 @@ def snapshot(wt, head, run=_git, exclude=()):
     on HEAD, and on top of them the unstaged and untracked (not ignored) files. None when there is
     nothing to save. RUN(wt, *args, **env) runs one git command and returns its stdout (Failed on
     error); EXCLUDE are pathspecs left out of the status and of the second commit."""
-    paths = ("--", ".", *(f":(exclude){path}" for path in exclude)) if exclude else ()
+    paths = pathspecs(exclude)
     if not run(wt, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", *paths):
         return None
     staged = run(wt, "write-tree")
@@ -113,10 +136,9 @@ def scratch_tree(wt, run, exclude=()):
     """The tree of everything in WT that is not ignored, from a scratch copy of the real index."""
     index = Path(wt, run(wt, "rev-parse", "--git-path", "index"))
     scratch = index.with_name(f"{index.name}.baton-backup")
-    paths = ("--", ".", *(f":(exclude){path}" for path in exclude)) if exclude else ()
     try:
         scratch.write_bytes(index.read_bytes())
-        run(wt, "add", "-A", *paths, GIT_INDEX_FILE=str(scratch))
+        run(wt, "add", "-A", *pathspecs(exclude), GIT_INDEX_FILE=str(scratch))
         return run(wt, "write-tree", GIT_INDEX_FILE=str(scratch))
     except OSError as exc:
         raise Failed(f"cannot copy the index of {wt}: {exc}") from exc
@@ -129,7 +151,7 @@ def save_uncommitted(tick, issue, wt, head):
     the unstaged and untracked (not ignored) files."""
     if git(wt, "status", "--porcelain") is None:
         raise Failed(f"cannot read the status of {Path(wt).name}")
-    saved = snapshot(wt, head)
+    saved = snapshot(wt, head, exclude=provisioned_excludes(wt))
     if saved:
         save(tick, issue, saved.second, f"uncommitted changes of {Path(wt).name} (staged in its parent)")
 
