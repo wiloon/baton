@@ -4641,6 +4641,19 @@ def test_the_handoff_names_a_pr_found_by_listing(after_failed_opening):
     assert "PR #7" in comment[comment.index("--body") + 1] and not path.exists()
 
 
+@pytest.mark.parametrize("drop", ["issue", "branch"])
+def test_the_handoff_keeps_the_known_pr_when_another_required_key_is_missing(after_failed_opening, drop):
+    ctx = after_failed_opening
+    path = save_record(ctx, pr="7")
+    record = json.loads(path.read_text())
+    del record[drop]
+    path.write_text(json.dumps(record))
+    assert ctx.make().run() == 0
+    comment, = ctx.gh.ran("issue", "comment", "5")
+    body = comment[comment.index("--body") + 1]
+    assert "PR #7" in body and ("agent/issue-5" in body) == (drop == "issue")
+
+
 def test_a_record_too_deeply_nested_to_parse_is_handed_off_and_the_tick_goes_on(after_failed_opening):
     ctx = after_failed_opening
     path = save_record(ctx)

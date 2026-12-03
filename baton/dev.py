@@ -290,12 +290,13 @@ def reconcile_opening(tick, path, known):
     """(rc, None) when the record is settled, (None, intent) when finish_opening is to run; raises on any failure.
     KNOWN receives the branch and PR number found so far, for the handoff."""
     intent = json.loads(path.read_text())
+    if isinstance(intent, dict):
+        if isinstance(intent.get("branch"), str):
+            known["branch"] = intent["branch"]
+        if isinstance(intent.get("pr"), (str, int)) and not isinstance(intent["pr"], bool):
+            known["pr"] = str(intent["pr"] or "")
     issue = str(intent["issue"])
     branch = intent["branch"]
-    if isinstance(branch, str):
-        known["branch"] = branch
-    if isinstance(intent.get("pr"), (str, int)):
-        known["pr"] = str(intent.get("pr") or "")
     wt = names.worktree_for(tick.wt_root, branch)
     if (not issue.isdecimal() or path != opening_path(tick, issue)
             or names.issue_of(branch) != issue or intent["wt"] != str(wt)
@@ -330,6 +331,9 @@ def reconcile_opening(tick, path, known):
             if len(matches) != 1:
                 raise ValueError("expected exactly one open PR for saved branch")
             matched = matches[0]
+            matched_pr = str(matched.get("number") or "")
+            if matched_pr:
+                known["pr"] = matched_pr
             if matched.get("merged_at"):
                 matched_pr = str(matched["number"])
                 if not tick.record_merged_settlement(matched_pr, issue):
