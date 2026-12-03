@@ -1157,7 +1157,21 @@ def test_real_cli_nested_init_model_is_read():
 
 
 def test_a_denied_agy_run_without_a_result_line_is_interrupted_and_not_retried(agy_runner):
-    agy_runner.plan(stream=stream("half way", denied=[{"tool": "read_file", "path": "/outside/x"}]))
+    agy_runner.plan(stream=stream("half way", denied=[{"tool": "read_file", "path": "/outside/x"}]),
+                    dirty=True)
     out = agy_runner.run("dev", recover_interrupt=True)
     assert (out["status"], out["interrupted"], out["denial_retried"]) == ("failure", True, False)
+    assert out["resume"]["session_id"] == "c1"
+    assert (agy_runner.worktree / "stray.txt").exists()
     assert agy_runner.calls() == ["agy"]
+
+
+def test_an_interrupted_agy_denial_retry_cannot_offer_a_resume(agy_runner):
+    denied = [{"tool": "read_file", "path": "/outside/x"}]
+    agy_runner.plans(dict(stream=stream(denied=denied), dirty=True),
+                     dict(stream=stream("half way", conversation="c2", status="ERROR")))
+    out = agy_runner.run("dev", recover_interrupt=True)
+    assert (out["status"], out["interrupted"], out["denial_retried"]) == ("failure", True, True)
+    assert not out.get("resume")
+    assert not (agy_runner.worktree / "stray.txt").exists()
+    assert agy_runner.calls() == ["agy", "agy"]

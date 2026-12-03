@@ -5,7 +5,7 @@ import re
 
 from . import credentials, scratch
 from .common import (MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, child_env,
-                     events, has_result_line, last_result, outcome_line, read, run_cli)
+                     events, has_result_line, last_result, outcome_line, read, resumable, run_cli)
 
 ID = "claude"
 DISPLAY_NAME = "Claude"
@@ -218,8 +218,9 @@ def run(req):
     # limits writes to the worktree and the repository's scratch directory.
     context = ["--add-dir", req.context_dir] if req.context_dir else []
     effort = ["--effort", req.effort] if req.effort else []
+    resume = ["--resume", req.resume.session_id] if req.resume else []
     rc = run_cli(["claude", "-p", req.prompt,
-                  "--model", req.model, *fallback, *context, *effort,
+                  "--model", req.model, *fallback, *context, *effort, *resume,
                   "--max-budget-usd", req.budget,
                   "--setting-sources", "user",
                   "--settings", req.settings,
@@ -236,9 +237,17 @@ def run(req):
     if not outcome and result.get("subtype") == "error_max_budget_usd":
         outcome = f"RESULT: failed budget ${req.budget} exceeded (log {req.log})"
     used = usage(result)
+    no_result = not has_result_line(final)
+    model = main_model(text)
+    resume_data = None
+    if req.recover_interrupt and not req.resume and no_result:
+        init = next((row for _, row in events(text) if isinstance(row, dict)
+                     and (row.get("type"), row.get("subtype")) == ("system", "init")), {})
+        resume_data = resumable(init.get("session_id") or result.get("session_id"),
+                                model or (init.get("model") if not req.fallback else ""))
     return Run(rc, outcome or f"RESULT: failed rc={rc} (log {req.log})", final, used,
-               f"{outcome or 'no result line'} {used} effort={req.effort or 'default'}", model=main_model(text),
-               no_result_line=not has_result_line(final))
+               f"{outcome or 'no result line'} {used} effort={req.effort or 'default'}", model=model,
+               no_result_line=no_result, resume=resume_data)
 
 
 def reconnect_row(row):

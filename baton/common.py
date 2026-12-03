@@ -42,6 +42,14 @@ READONLY_ROLES = {"review", "screenshot_review", "spec_review"}
 NETWORK_ROLES = {"dev", "fix"}
 
 
+@dataclass(frozen=True)
+class Resume:
+    """The session and model of the specific CLI invocation that was interrupted."""
+    session_id: str
+    model: str
+    artifacts: str = ""
+
+
 @dataclass
 class Request:
     vendor: str
@@ -67,6 +75,7 @@ class Request:
     scratch: str = ""       # Claude: the repository's scratch directory, for guard.sh
     skills_dir: str = ""    # Codex: the Matt skills as plain files
     recover_interrupt: bool = False  # the caller recovers an interrupted run itself (#435)
+    resume: Resume | None = None
     otel: bool = False      # a telemetry run is open: Codex exports to the loopback collector
     env: dict = field(default_factory=dict)   # extra environment for this CLI child only
 
@@ -100,6 +109,8 @@ class Run:
     # The CLI's own final message held no RESULT:/SPEC: line, before any outcome was invented
     # (`RESULT: failed rc=…`) or rewritten (#435). An interrupted run, if it also failed.
     no_result_line: bool = False
+    resume: Resume | None = None
+    restore_head: str = ""  # Agy's deferred writable failure cleanup
 
 
 AUTHOR_MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
@@ -184,6 +195,15 @@ def events(text):
             yield line, json.loads(line)
         except ValueError:
             yield line, None
+
+
+def resumable(session_id, model):
+    """Use only explicit CLI ids and pinned models, never flags or a latest-session lookup."""
+    if (isinstance(session_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id)
+            and isinstance(model, str) and model.lower() not in ("auto", "unknown")
+            and AUTHOR_MODEL.fullmatch(model)):
+        return Resume(session_id, model)
+    return None
 
 
 def last_result(text):

@@ -282,7 +282,8 @@ def test_a_minimal_config_runs_a_tick_end_to_end(bound, monkeypatch, tmp_path):
     monkeypatch.setattr(tick.Tick, "review_loop", lambda self, *args, **kw: reviews.append(args[0]) or 0)
     runs = []
 
-    def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None):
+    def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, *, recover_interrupt):
+        assert recover_interrupt
         runs.append((vendor, role))
         Path(cwd, "new.txt").write_text("new\n")
         sh(cwd, "git", "add", "-A")

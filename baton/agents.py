@@ -25,7 +25,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import agy_cli, claude_cli, codex_cli, cursor_cli, stub_cli
-from .common import CANNOT_START, Request, events, read
+from .common import CANNOT_START, Request, Resume, events, read
 
 ADAPTERS = {mod.ID: mod for mod in (claude_cli, cursor_cli, codex_cli, agy_cli, stub_cli)}
 CATALOG = frozenset(ADAPTERS)
@@ -66,6 +66,8 @@ class RunResult:
     denial: list | None = None  # adapter signal: denial-ended SUCCESS; see common.Run (#315)
     no_result_line: bool = False  # the CLI's raw final message had no result line (#435)
     launched: bool = True   # the vendor CLI process started (#435)
+    resume: Resume | None = None
+    restore_head: str = ""
 
     @property
     def exit_code(self):
@@ -187,7 +189,8 @@ def run(req, cooldown_hours=COOLDOWN_HOURS):
                         or (r.rc == 127 and diagnostic.startswith(CANNOT_START)))
     return RunResult(status, r.outcome, r.reply, r.usage, str(req.log), r.rc, r.rc in (124, 137), until,
                      r.summary, adapter.reported_model(r), getattr(r, "denial", None),
-                     getattr(r, "no_result_line", False), launched)
+                     getattr(r, "no_result_line", False), launched,
+                     getattr(r, "resume", None), getattr(r, "restore_head", ""))
 
 
 def main(argv=None):
