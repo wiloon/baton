@@ -1296,6 +1296,15 @@ class Tick:
             self.log("could not list open PRs; not starting new work")
         return prs
 
+    def open_launch(self, issue):
+        """Whether the issue's interruption record holds an open launch or cannot be read: dev.run hands
+        off on both, so no vendor is needed for the issue (#490)."""
+        from . import recovery_step
+        try:
+            return bool(recovery_step.Interruptions(self.state / f"dev-interrupted-{issue}.json").launches())
+        except recovery_step.Handoff:
+            return True
+
     def runnable(self, candidates, branches):
         """The CANDIDATES that can start now, in order: no open PR on BRANCHES, nothing pending,
         not tried already in this tick, and a vendor for their next step."""
@@ -1319,7 +1328,7 @@ class Tick:
             if payload is None:
                 continue
             if not (spec.accept_pending(self.env, issue, listed=payload["comments"])
-                    or recovery.path(self.env, issue, issue).exists()):
+                    or recovery.path(self.env, issue, issue).exists() or self.open_launch(issue)):
                 role = spec.role_from(payload["comments"], self.env)
                 try:
                     self.pick_vendor(role, "contrib", self.all_vendors(), issue=issue)
