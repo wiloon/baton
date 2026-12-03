@@ -13,10 +13,11 @@ import pytest
 
 from baton import agents, dev, recovery_step, restart, session
 from baton import tick as tick_module
-from conftest import sh
+from conftest import make_worktree, sh
 from test_fresh_start import closed_pr, queue, wt_of
 from test_tick import (DONE, _reasons, _watch_handoffs, ctx, devrun, env, implements,  # noqa: F401
-                       interrupted_run, issue, label_event, label_history, redo, rest_pr, set_branch_history)
+                       interrupted_run, issue, label_event, label_history, make_ctx, make_devrun, make_env,
+                       make_redo, redo, rest_pr, set_branch_history)
 
 BACKUPS = "refs/baton/backup/issue-300"
 
@@ -66,6 +67,10 @@ def quiet(log):
 
 @pytest.fixture
 def fault(monkeypatch):
+    return record_faults(monkeypatch)
+
+
+def record_faults(monkeypatch):
     """Install a hook on the recovery step's entry; returns a recorder with .calls and .at."""
     state = type("Fault", (), {})()
     state.calls, state.at, state.on_label = [], None, {}
@@ -82,11 +87,8 @@ def fault(monkeypatch):
     return state
 
 
-@pytest.fixture
-def below(redo, monkeypatch):
-    """The redo fixture with the production dispatch: scripted outcomes enter below it, as the
-    vendor CLI's result (`agents.run`), so the interruption verdict, log path and bookkeeping are
-    the production ones."""
+def use_production_dispatch(redo, monkeypatch):
+    """Script the vendor CLI at agents.run to exercise the real dispatch and interruption verdict."""
     monkeypatch.setattr(dev.dispatch, "dispatch", redo.real_dispatch)
     monkeypatch.setattr(agents, "preflight", lambda *a, **k: None)
 
@@ -101,7 +103,18 @@ def below(redo, monkeypatch):
                                 model=done.get("model", ""), no_result_line=bool(done.get("interrupted")))
 
     monkeypatch.setattr(agents, "run", run)
-    return redo
+
+
+@contextlib.contextmanager
+def fresh_recovery(root):
+    root.mkdir()
+    with pytest.MonkeyPatch.context() as patch:
+        worktree = make_worktree(root)
+        env = make_env(worktree, root, patch)
+        ctx = make_ctx(env, worktree, patch)
+        redo = make_redo(make_devrun(ctx, patch), patch, root)
+        use_production_dispatch(redo, patch)
+        yield redo, record_faults(patch), patch
 
 
 def tick_stopped(redo):
@@ -118,17 +131,10 @@ SCENARIOS = {
                                          edits(redo.logs / "second-dev.jsonl", rc=75, status="quota", tag="redo", **kw)],
 }
 VARIANTS = ("plain", "staged-then-changed")
-# The step calls of an uninterrupted run of each (scenario, variant): the stop range of the test below.
-# The counting test runs each one and fails when its count differs, so the table cannot drift.
-CALLS = {(s, v): {"first": 31, "interrupted-redo": 62, "deferred-redo": 62}[s] for s in SCENARIOS for v in VARIANTS}
 
 
-@pytest.mark.parametrize("variant", VARIANTS)
-@pytest.mark.parametrize("scenario", sorted(SCENARIOS))
-def test_every_git_command_of_a_discard_goes_through_the_step_and_the_stop_range_covers_them(
-        below, fault, monkeypatch, scenario, variant):
-    """Counted where every module's git runs (`subprocess.run`): none is made around the step."""
-    redo = below
+def measure_discard_calls(redo, fault, monkeypatch, scenario, variant):
+    """Record each step call and catch any Git command that bypasses the step during a discard."""
     bypassed, window = [], {"open": False, "armed": False}
     real = subprocess.run
 
@@ -147,10 +153,11 @@ def test_every_git_command_of_a_discard_goes_through_the_step_and_the_stop_range
     previous = recovery_step.FAULT
     monkeypatch.setattr(recovery_step, "FAULT", lambda i, label: (previous(i, label), watch(i, label)))
     redo.script = SCENARIOS[scenario](redo, staged_then_changed=variant != "plain") + [implements()]
-    redo.go()
+    _, rc = redo.go()
     assert not bypassed, bypassed
-    assert len(fault.calls) == CALLS[scenario, variant], f"{len(fault.calls)} calls: update CALLS"
+    assert rc == (75 if scenario == "deferred-redo" else 80), redo.log()
     assert fault.calls[0] == "git branch" and "write finish" in fault.calls
+    return fault.calls
 
 
 def holds(redo, wt, trees):
@@ -163,18 +170,24 @@ def holds(redo, wt, trees):
         and sh(redo.repo, "git", "rev-parse", f"{ref}~1^{{tree}}") == trees["staged"] for ref in refs(redo))
 
 
-@pytest.mark.parametrize("variant", ["plain", "staged-then-changed"])
-@pytest.mark.parametrize("scenario, stop", [(name, at) for name in sorted(SCENARIOS) for at in range(1, max(CALLS[name, v] for v in VARIANTS) + 1)])
+@pytest.mark.parametrize("variant", VARIANTS)
+@pytest.mark.parametrize("scenario", sorted(SCENARIOS))
 def test_a_runner_stop_at_any_call_of_a_discard_loses_nothing_and_never_launches_on_a_dirty_tree(
-        below, fault, monkeypatch, scenario, variant, stop):
-    if stop > CALLS[scenario, variant]:
-        pytest.skip("beyond this variant's calls")
-    redo = below
+        tmp_path, subtests, scenario, variant):
+    with fresh_recovery(tmp_path / "dry-run") as (redo, fault, patch):
+        calls = measure_discard_calls(redo, fault, patch, scenario, variant)
+    for stop, label in enumerate(calls, start=1):
+        with subtests.test(stop=stop, call=label), fresh_recovery(tmp_path / f"stop-{stop}") as (redo, fault, patch):
+            check_discard_stop(redo, fault, patch, scenario, variant, calls[:stop])
+
+
+def check_discard_stop(redo, fault, monkeypatch, scenario, variant, expected_calls):
     seen = _watch_handoffs(monkeypatch)
     original = []
     redo.script = SCENARIOS[scenario](redo, original=original, staged_then_changed=variant != "plain")
-    fault.at = stop
+    fault.at = len(expected_calls)
     tick_stopped(redo)
+    assert fault.calls == expected_calls
     fault.at = None
     runs = json.loads(record_path(redo).read_text()) if record_path(redo).is_file() else []
     unfinished = [run for run in runs if run.get("state") == "in-progress"]
@@ -182,18 +195,18 @@ def test_a_runner_stop_at_any_call_of_a_discard_loses_nothing_and_never_launches
     wt = Path(redo.runs[0]["cwd"])
     # (a) after the stop, and again after the next tick: the run's two trees, in the worktree or in a backup
     if owner >= 0:
-        assert holds(redo, wt, original[owner]), (refs(redo), stop)
+        assert holds(redo, wt, original[owner]), refs(redo)
     launches, launched = len(redo.runs), []
 
     def launch(cwd, output):
-        launched.append(sh(cwd, "git", "status", "--porcelain"))
+        launched.append(sh(cwd, "git", "status", "--porcelain", "--untracked-files=all"))
         return implements()(cwd, output)
 
     redo.script = [launch, launch]
     seen["events"].clear()
     redo.go()
     if owner >= 0:
-        assert holds(redo, wt, original[owner]), (refs(redo), stop)
+        assert holds(redo, wt, original[owner]), refs(redo)
     assert set(launched) <= {""}, launched                                         # (c)
     if unfinished:                                                                 # (b)
         entry, = unfinished
