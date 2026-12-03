@@ -33,6 +33,7 @@ class Interruptions:
         except (OSError, ValueError):
             runs = []
         self.runs = runs if isinstance(runs, list) else []
+        self.ended = []
 
     def save(self):
         partial = self.path.with_name(self.path.name + ".tmp")
@@ -43,6 +44,13 @@ class Interruptions:
         self.runs = []
         self.path.unlink(missing_ok=True)
 
+    def end(self):
+        """The step ended with a result line: the recovery is over. The file goes; the runs stay readable
+        on this object (their logs and patches) for a handoff that follows."""
+        self.ended, runs = list(self.runs), self.runs
+        self.clear()
+        return runs
+
     def vendors(self):
         return tuple(dict.fromkeys(run["vendor"] for run in self.runs if run.get("kind") == "interrupted"))
 
@@ -50,9 +58,22 @@ class Interruptions:
         """The recovery already ended in a handoff: no vendor is picked for it again."""
         return any(run.get("final") for run in self.runs)
 
-    def add(self, kind, vendor, model, log, patch, final=False):
-        self.runs.append({"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch,
-                          "final": final})
+    def pending(self):
+        """A run recorded before its edits were discarded: a stop left its uncommitted part in the tree."""
+        return next((run for run in self.runs if not run.get("discarded", True)), None)
+
+    def authors(self):
+        """The vendors whose retained commits were recorded while the recovery went on."""
+        return tuple(dict.fromkeys(name for run in self.runs for name in run.get("authors", ())))
+
+    def add(self, kind, vendor, model, log, patch, final=False, **more):
+        run = {"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch, "final": final, **more}
+        self.runs.append(run)
+        self.save()
+        return run
+
+    def update(self, run, **fields):
+        run.update(fields)
         self.save()
 
     def describe(self):

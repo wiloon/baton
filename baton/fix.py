@@ -63,6 +63,8 @@ class Runner:
     reviewed_model = ""   # the model that review ran on
     redo = False          # the worker run is the redo of an interrupted one (#435)
     interruptions = None  # the item's recovery record, set by dispatch_fixer
+    entry = None          # the record's run for the worker run now going (#435)
+    run_start = ""        # HEAD when that worker run began
 
     @session.scoped
     def __init__(self, env=None, hooks=None, pr=0, round=""):
@@ -579,8 +581,13 @@ class Runner:
         out = dispatch.dispatch(vendor, role, prompt, tag, str(wt), settings, output, env, self.hooks, **extra)
         if out["rc"] == 75:
             if recover and self.redo:   # quota, busy or auth after editing is no interruption: clean up first
-                self.discard_run(wt, "deferred", vendor, out)
+                self.retire(wt, self.entry, "deferred", out)
             raise Deferred(vendor, out["defer"])
+        if recover and out.get("interrupted") and not self.redo:
+            # Saved before any wait or resume: a stop from here on finds the run, its resume spent.
+            self.entry = self.interruptions.add(
+                "interrupted", vendor, out.get("model") or "unknown", out.get("log", ""), "",
+                discarded=False, start=self.run_start)
         if recover and out.get("interrupted") and not self.redo and out.get("resume"):
             from . import handoff as owner_handoff
             resume = Resume(**out["resume"])
@@ -596,19 +603,32 @@ class Runner:
                     shutil.rmtree(resume.artifacts, ignore_errors=True)
         if recover and out.get("interrupted"):
             raise Interrupted(vendor, out)
+        if recover and self.interruptions is not None:
+            self.interruptions.end()   # a result line ends the recovery, whatever the result says
         return out
 
-    def discard_run(self, wt, kind, vendor, out, final=False):
-        """Step 2: archive the uncommitted part, reset the tree, remember the run. Handoff when it fails."""
-        model = out.get("model") or "unknown"
-        done = discard.discard(wt, out.get("log") or str(Path(self.ctx, f"pr-{self.pr}-{vendor}.jsonl")))
+    def retire(self, wt, entry, kind, out=None, final=False):
+        """Step 2: keep the run's commits (and their authors), archive the uncommitted part, reset the tree,
+        and settle the run's record. Handoff when the discard fails."""
+        vendor = entry["vendor"]
+        out = out or {}
+        model = out.get("model") or entry.get("model") or "unknown"
+        log = out.get("log") or entry.get("log") or ""
+        if entry.get("start") and self.head(wt) != entry["start"]:   # the commits keep their vendor's attribution
+            self.record(self.pr, vendor, wt, entry["start"], model, "")
+        done = discard.discard(wt, log or str(Path(self.ctx, f"pr-{self.pr}-{vendor}.jsonl")))
         notify.log(f"PR #{self.pr}: {vendor} run {kind}: "
                    + (f"uncommitted edits saved to {done.patch}" if done.patch else "no uncommitted edits")
                    + ("; worktree reset" if done.ok else f"; discard failed ({done.error})"))
-        self.interruptions.add(kind, vendor, model, out.get("log", ""), done.patch, final=final or not done.ok)
+        self.interruptions.update(entry, kind=kind, model=model, log=log, patch=done.patch, discarded=done.ok,
+                                  final=final or not done.ok, authors=list(self.attempt_authors))
         if not done.ok:
             raise discard.Handoff(f"Discarding {vendor}'s interrupted run failed: {done.error}. "
                                   f"No other vendor was started.\n{self.interruptions.describe()}")
+
+    def interruption_active(self, pr):
+        """A recovery of the interrupted worker run is saved for PR (it ends on a result line)."""
+        return bool(discard.Interruptions(Path(self.state, f"fix-interrupted-{pr}.json")).runs)
 
     def redo_vendor(self, pr, tried):
         """The vendor for the redo, picked by the fixer's normal rules without the interrupted ones."""
@@ -1908,21 +1928,27 @@ class Runner:
         self.partial_note = ""   # an earlier attempt's partial text stays in its run log
         scope = {"owner_triggered": self.owner_triggered}
         record = self.interruptions = discard.Interruptions(Path(self.state, f"fix-interrupted-{pr}.json"))
+        for author in record.authors():   # the commits kept from the earlier runs stay theirs
+            self.add_author(author)
         with self.dispatching(pr, wt):
             while True:
-                tried = record.vendors()
-                self.redo = bool(tried)
                 try:
                     if record.terminal():
                         raise discard.Handoff("The interruption recovery already ended without a result.\n"
                                               + record.describe())
+                    if (left := record.pending()) is not None:   # a stop left this run's edits in the tree
+                        self.retire(wt, left, "deferred" if left["kind"] == "redo" else "interrupted")
+                    tried = record.vendors()
+                    self.redo = bool(tried)
                     if fixer in tried:   # a deferred redo continues on a later tick: not the interrupted vendor
-                        if not pick.alternates(self.env, "fixer", self.retry_picker(pr)["candidates"], ineligible=tried):
+                        if not self.alternates(pr, tried):
                             raise discard.Handoff("No other vendor is eligible for the redo of the interrupted run.\n"
                                                   + record.describe())
                         fixer = self.redo_vendor(pr, tried)
                         self.last_fixer = fixer
-                    start = self.head(wt)
+                    start = self.run_start = self.head(wt)
+                    self.entry = (record.add("redo", fixer, "", "", "", discarded=False, start=start)
+                                  if self.redo else None)
                     try:
                         if agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY:
                             rc = self.reply_fix(pr, wt, fixer, source, feedback, head, **scope)
@@ -1931,7 +1957,7 @@ class Runner:
                             record.clear()
                             return rc
                     except Interrupted as stopped:
-                        fixer = self.after_interruption(pr, wt, stopped, start, record)
+                        fixer = self.after_interruption(pr, wt, stopped, record)
                         continue
                 except discard.Handoff as stopped:
                     return self.end_interrupted(pr, f"PR #{pr} fix failed ({fixer})", f"{stopped} {self.url(pr)}", record)
@@ -1945,20 +1971,21 @@ class Runner:
     def url(self, pr):
         return f"https://github.com/{self.repo}/pull/{pr}"
 
-    def after_interruption(self, pr, wt, stopped, start, record):
+    def alternates(self, pr, tried):
+        """The vendors that could redo the run, by the live pick's own eligibility rules (exclusions included)."""
+        return pick.alternates(self.env, "fixer", self.retry_picker(pr)["candidates"], ineligible=tried,
+                               exclude=getattr(self, "retry_exclusions", ()))
+
+    def after_interruption(self, pr, wt, stopped, record):
         """Steps 2 and 3: keep the interrupted vendor's commits, discard its uncommitted part, then
         pick the vendor of the redo (once). Raises Handoff when no redo can follow."""
-        vendor, out = stopped.vendor, stopped.out
-        model = out.get("model") or "unknown"
-        if self.head(wt) != start:   # the commits keep the interrupted vendor's attribution
-            self.record(pr, vendor, wt, start, model, "")
+        vendor = stopped.vendor
         redo = self.redo
-        self.discard_run(wt, "interrupted", vendor, out, final=redo)
+        self.retire(wt, self.entry, "interrupted", stopped.out, final=redo)
         if redo:
             raise discard.Handoff(f"Two vendors were interrupted without a result line.\n{record.describe()}")
         tried = record.vendors()
-        candidates = self.retry_picker(pr)["candidates"]
-        if not pick.alternates(self.env, "fixer", candidates, ineligible=tried):
+        if not self.alternates(pr, tried):
             raise discard.Handoff(f"{vendor} was interrupted and no other vendor is eligible for a redo.\n"
                                   f"{record.describe()}")
         alternate = self.redo_vendor(pr, tried)
@@ -2121,7 +2148,11 @@ def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered
         runner.clear_cursor_request(pr)
         recovery.clear(runner.env, runner.env.runtime.issue or pr, pr)
         return rc
-    if (record["state"] == "progressed" and not agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY
+    if runner.interruption_active(pr):
+        # A deferred redo of an interrupted run is still owed: the worker's commits are not a finished
+        # step, and the grant's budget goes on into the redo.
+        runner.max_verify = budget.get("verify_repairs", runner.max_verify)
+    elif (record["state"] == "progressed" and not agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY
             and runner.head(wt) != head):
         return runner.finish_progressed(pr, wt, fixer, head, budget)
     if record["reason"] == "fix_task_invalid":

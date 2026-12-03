@@ -60,15 +60,17 @@ def choose(env, role, current, mode, candidates, *, pr="", exclude="", issue="",
 
 
 @session.scoped
-def alternates(env, role, candidates, *, ineligible=()):
-    """The vendors that could run ROLE by configuration alone, without INELIGIBLE: the same candidate
-    rules as `choose`, availability ignored. Empty means no redo vendor exists (a one-vendor setup)."""
+def alternates(env, role, candidates, *, ineligible=(), exclude=()):
+    """The vendors that could run ROLE by configuration alone, without INELIGIBLE and EXCLUDE (which the
+    live pick never runs): the same candidate rules as `choose`, availability ignored. Empty means no
+    redo vendor exists (a one-vendor setup, or the others are excluded)."""
     env = session.resolve(env)
     vendor_role = ROUTE_ROLE.get(role, role)
     allowed = set(env.config.for_role(vendor_role))
     if not allowed and vendor_role not in ROLES:
         allowed = set(env.config.declared())
-    return vendors.static_candidates(role, [vendor for vendor in candidates if vendor in allowed], ineligible)
+    kept = [vendor for vendor in candidates if vendor in allowed and vendor not in set(exclude)]
+    return vendors.static_candidates(role, kept, ineligible)
 
 
 @session.scoped

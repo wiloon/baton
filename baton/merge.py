@@ -203,7 +203,9 @@ class Merger:
         except Deferred as deferred:
             # Category-1 push waits keep the repair; a maintenance drain keeps the merge step (#337);
             # a vendor deferral still hands the head off (#151).
-            if deferred.vendor == "handoff-retry" or deferred.reason.startswith(MAINTENANCE_PREFIX):
+            # A deferred redo of an interrupted run continues next tick with the merge step kept.
+            if (deferred.vendor == "handoff-retry" or deferred.reason.startswith(MAINTENANCE_PREFIX)
+                    or runner.interruption_active(pr)):
                 raise
             rc = 75
         if rc == 75:

@@ -811,6 +811,26 @@ def test_a_reply_fixer_blocked_by_its_vendor_hands_the_head_off_without_marking_
     assert not Path(repair.env["STATE"], f"ci-fix-{PR}-{HEAD}").exists()
 
 
+def test_a_ci_repair_whose_interruption_redo_is_deferred_keeps_the_merge_step(repair, monkeypatch):
+    """#435: the redo of an interrupted repair run waits for its vendor; the next tick continues it."""
+    from baton import fix as fix_module
+    from baton.common import Deferred
+
+    record = Path(repair.env["STATE"], f"fix-interrupted-{PR}.json")
+    record.write_text(json.dumps([{"kind": "interrupted", "vendor": "claude", "model": "m", "log": "a.jsonl",
+                                   "patch": "", "final": False, "discarded": True}]))
+    monkeypatch.setattr(merge.fix, "fix_pr", REAL_FIX_PR)
+    monkeypatch.setattr(merge.pick, "choose", lambda *a, **k: "codex")
+
+    def blocked(self, vendor, *args, **kwargs):
+        raise Deferred(vendor, "quota exhausted")
+    monkeypatch.setattr(fix_module.Runner, "agent", blocked)
+    with pytest.raises(merge.Deferred):
+        repair.merger().ci_fix_round(str(repair.wt))
+    assert record.is_file() and not Path(repair.env["STATE"], f"ci-fix-{PR}-{HEAD}").exists()
+    assert not any("handing off this head" in line for line in repair.log())
+
+
 def test_a_ci_repair_deferred_for_maintenance_keeps_the_merge_step(repair, monkeypatch):
     """#337: the real fix run and dispatch; maintenance re-raises and finish_review keeps the checkpoint."""
     import json, time

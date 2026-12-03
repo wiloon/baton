@@ -3567,6 +3567,10 @@ def interrupted_fix(run, monkeypatch):
         run.agent_calls.append((vendor, role, tag, output))
         Path(cwd, "a.txt").write_text(f"{vendor} edit\n")
         Path(cwd, f"{vendor}-new.txt").write_text("new\n")
+        if plan.get("commit"):   # edits the vendor committed before it stopped
+            sh(cwd, "git", "add", "-A")
+            sh(cwd, "git", "commit", "-q", "-m", f"{vendor} work")
+            Path(cwd, f"{vendor}-late.txt").write_text("late\n")
         log = Path(env_ctx(), f"{tag}.jsonl")
         log.write_text("{}\n")
         if mode == "defer":
@@ -3652,10 +3656,107 @@ def test_a_failed_archive_hands_off_with_the_edits_in_place_and_no_redo(interrup
     assert "claude-new.txt" in _porcelain(run)
 
 
-def test_a_one_vendor_pool_hands_off_without_a_redo(interrupted_fix, monkeypatch):
+def test_a_pool_whose_other_vendors_are_all_excluded_hands_off_without_a_redo(interrupted_fix, monkeypatch):
+    """The live pick never runs an excluded vendor, so it would defer for ever: the check must agree."""
     run = interrupted_fix
     run.agent({"interrupt": "cut"})
-    monkeypatch.setattr(fix.pick, "alternates", lambda *a, **k: [])
+    others = tuple(v for v in fix.pick.all_vendors(session.resolve(os.environ)) if v != "claude")
+    assert others
+    monkeypatch.setattr(fix.Runner, "retry_exclusions", others, raising=False)
     assert run.fix("claude")["rc"] == 1 and run.labelled() and len(run.dispatch_calls) == 1
     assert _porcelain(run) == ""
+    assert not _record(run).exists()
+
+
+def test_a_stop_during_the_resume_neither_resumes_twice_nor_starts_fresh_on_the_edits(interrupted_fix, monkeypatch):
+    run = interrupted_fix
+    run.agent({"interrupt": "cut", "resume": True}, {"commit": True})
+    real = fix.dispatch.dispatch
+
+    def stopped(*args, **kwargs):
+        if kwargs.get("recovery") == "resume":
+            raise RuntimeError("the runner stopped")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(fix.dispatch, "dispatch", stopped)
+    with pytest.raises(RuntimeError):
+        run.fix("claude")
+    saved = json.loads(_record(run).read_text())
+    assert [(r["kind"], r["vendor"], r["discarded"]) for r in saved] == [("interrupted", "claude", False)]
+    assert "claude-new.txt" in _porcelain(run)   # the stop left the edits in the tree
+    monkeypatch.setattr(fix.dispatch, "dispatch", real)
+    assert run.fix("claude")["rc"] == 0
+    first, redo = run.dispatch_calls
+    assert redo["vendor"] != "claude" and redo["recovery"] == "redo" and "resume" not in redo
+    assert "claude-new.txt" in Path(env_ctx(), f"{first['tag']}.uncommitted.patch").read_text()
+    assert not (run.worktree / "claude-new.txt").exists() and not _record(run).exists()
+
+
+def test_a_stop_in_the_redo_discards_its_edits_before_the_redo_goes_on(interrupted_fix, monkeypatch):
+    run = interrupted_fix
+    run.agent({"interrupt": "cut"}, {"interrupt": "cut"})
+    real = fix.dispatch.dispatch
+    seen = []
+
+    def stopped(*args, **kwargs):
+        if kwargs.get("recovery") == "redo":
+            seen.append(args[0])
+            raise RuntimeError("the runner stopped")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(fix.dispatch, "dispatch", stopped)
+    with pytest.raises(RuntimeError):
+        run.fix("claude")
+    saved = json.loads(_record(run).read_text())
+    assert [(r["kind"], r["discarded"]) for r in saved] == [("interrupted", True), ("redo", False)]
+    run.worktree.joinpath(f"{seen[0]}-half.txt").write_text("half\n")   # what the stopped redo left behind
+    monkeypatch.setattr(fix.dispatch, "dispatch", real)
+    run.agent({"commit": True})
+    assert run.fix("claude")["rc"] == 0
+    assert not (run.worktree / f"{seen[0]}-half.txt").exists() and not _record(run).exists()
+    assert list(Path(env_ctx()).glob("*.uncommitted.patch"))
+
+
+def test_a_deferred_redo_keeps_both_vendors_commits_attributed(interrupted_fix):
+    run = interrupted_fix
+    run.agent({"interrupt": "cut", "commit": True}, {"interrupt": "defer", "commit": True})
+    assert run.fix("claude")["rc"] == 75
+    authors = Path(os.environ["STATE"], f"pr-{PR}-authors")
+    assert "claude" in authors.read_text().split()
+    run.agent({"commit": True})
+    out = run.fix("claude")
+    redo = out["fixer"]
+    assert out["rc"] == 0 and redo != "claude"
+    assert set(out["authors"]) >= {"claude", redo}
+    assert set(authors.read_text().split()) >= {"claude", redo}
+
+
+def test_an_authorized_retry_after_a_redo_failure_starts_fresh(interrupted_fix, monkeypatch):
+    """A redo that ends with a result line ends the recovery: a retry dispatched by the same run is no second redo."""
+    run = interrupted_fix
+    seen = []
+    real = fix.Runner.recover
+
+    def recover(self, *args, **kwargs):
+        seen.append(_record(run).exists())
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(fix.Runner, "recover", recover)
+    run.agent({"interrupt": "cut"}, {"outcome": "RESULT: failed boom", "commit": False})
+    run.fix("claude")
+    assert seen == [False]
+
+
+def test_a_deferred_redo_of_a_granted_retry_runs_before_the_worker_commits_are_verified(advised_fix, interrupted_fix):
+    """The grant's retry commits, is interrupted and its redo defers: the next tick runs the redo."""
+    run = advised_fix
+    run.advice = [{"action": "retry_step", "reason": "transient worker failure",
+                   "evidence": ["Decision point: fix_run_failed"]}]
+    run.agent({"outcome": "RESULT: failed boom", "commit": False}, {"interrupt": "cut", "commit": True},
+              {"interrupt": "defer"})
+    assert run.fix("claude")["rc"] == 75
+    assert _record(run).is_file()
+    run.agent({"commit": True})
+    out = run.fix("claude")
+    assert out["rc"] == 0 and len(run.advice_calls) == 1
+    redo = [c for c in run.dispatch_calls if c.get("recovery") == "redo"]
+    assert len(redo) == 2 and redo[-1]["vendor"] != "claude"   # the deferred redo ran again, not skipped
+    assert not _record(run).exists()
 
