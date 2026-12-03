@@ -94,16 +94,22 @@ class TrackedProvisioned(Failed):
     """A provisioned file entered the index and must stay out of a backup."""
 
 
-def provisioned_excludes(wt, run=_git, *, require_untracked=False):
-    """Literal pathspecs for the env files Baton copied into this worktree."""
-    path = provisioned_path(wt, run)
+def provisioned_names(wt, run=_git):
+    """The env files Baton copied into this worktree, as paths from its top."""
     try:
-        names = path.read_text().splitlines()
+        return provisioned_path(wt, run).read_text().splitlines()
     except FileNotFoundError:
-        return ()
+        return []
     except (OSError, UnicodeError) as exc:
         raise Failed(f"cannot read provisioned paths of {wt}: {exc}") from exc
-    if require_untracked and names:
+
+
+def provisioned_excludes(wt, run=_git, *, require_untracked=False):
+    """Literal pathspecs for the env files Baton copied into this worktree."""
+    names = provisioned_names(wt, run)
+    if not names:
+        return ()
+    if require_untracked:
         if run(wt, "ls-files", "--", *(f":(top,literal){name}" for name in names)):
             raise TrackedProvisioned(f"a provisioned file is tracked in {wt}")
     return tuple(f":(top,literal,exclude){name}" for name in names)
@@ -159,7 +165,26 @@ def save_uncommitted(tick, issue, wt, head):
     the unstaged and untracked (not ignored) files."""
     if git(wt, "status", "--porcelain") is None:
         raise Failed(f"cannot read the status of {Path(wt).name}")
-    saved = snapshot(wt, head, exclude=provisioned_excludes(wt, require_untracked=True))
+    names = provisioned_names(wt)
+    literal = tuple(f":(top,literal){name}" for name in names)
+    tracked = git(wt, "ls-tree", "-r", "--name-only", head, "--", *literal) if names else ""
+    if tracked is None:
+        raise Failed(f"cannot list the tracked files of {Path(wt).name}")
+    changed = set()
+    if names:   # the tree write-tree makes is what a backup keeps: it leaves out `git add -N` entries
+        changed.update(_git(wt, "diff-tree", "-r", "--name-only", "--no-renames", head, _git(wt, "write-tree"),
+                            "--", *literal).splitlines())
+    saved = None if changed else snapshot(wt, head, exclude=provisioned_excludes(wt))
+    if saved and names:
+        for tree in (saved.staged, saved.full):
+            changed.update(_git(wt, "diff-tree", "-r", "--name-only", "--no-renames", head, tree,
+                                "--", *literal).splitlines())
+    if changed:
+        raise TrackedProvisioned(f"the backup of {Path(wt).name} would change the provisioned file(s) "
+                                 f"{', '.join(sorted(changed))}")
+    if tracked:
+        tick.log(f"#{issue}: {Path(wt).name} tracks the provisioned file(s) {', '.join(tracked.splitlines())}; "
+                 "the backup keeps them as HEAD has them")
     if saved:
         save(tick, issue, saved.second, f"uncommitted changes of {Path(wt).name} (staged in its parent)")
 
