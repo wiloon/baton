@@ -569,9 +569,23 @@ def test_dev_and_fix_prompts_ask_for_a_commit_at_each_green_step(name):
 def test_spec_revision_prompt_commits_adr_edits_without_a_final_ci_run(vendor):
     prompt = reviser_prompt(vendor)
     assert MILESTONE not in prompt
-    assert "commit each ADR edit once the checks that apply to it pass" in prompt
+    assert "commit each ADR edit as soon as it is complete" in prompt
+    assert "one commit is fine" not in prompt
+    assert "a check you are not permitted to run is reported as not run and does not block the commit" in prompt
     assert "there is no final CI run in this role" in prompt
     assert "changes only the issue body needs no commit" in prompt
+
+
+def test_agy_spec_prompt_lets_an_unrunnable_check_not_block_the_adr_commit():
+    prompt = reviser_prompt("agy")
+    assert "A check that needs another command is reported as not run." in prompt
+    assert "does not block the commit" in prompt
+
+
+def test_shared_commit_prompt_lets_the_last_milestone_commit_satisfy_the_pre_ci_commit():
+    partial = (BIN / "partials" / "milestone-commits.md").read_text()
+    assert "in addition to" not in partial
+    assert "last milestone commit" in partial
 
 
 def test_the_shared_commit_prompt_makes_no_promise_about_interrupted_runs():

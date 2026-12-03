@@ -22,9 +22,9 @@ The worktree {{WORKTREE}} is on branch `{{BRANCH}}` (`main` plus ADR revisions f
    - **Runner sections:** `## E2E gate` is exactly one line (targets and options, or `none`) with nothing after it. The runner refuses an accept of a body that breaks it, and the point comes back to you.
    {{> checks-rules}}
    {{> checks-keep}}
-   - **ADRs:** edit them in the worktree, then commit (`docs(adr): …`, one commit is fine). Match the ADR's language. Every ADR edit follows these rules:
+   - **ADRs:** edit them in the worktree, then commit (`docs(adr): …`). Match the ADR's language. Every ADR edit follows these rules:
      {{> adr-rules}}
-   - **Commits:** commit each ADR edit once the checks that apply to it pass (a format or link check, when the repository has one); there is no final CI run in this role. A revision that changes only the issue body needs no commit, because the body and reply go to scratch.
+   - **Commits:** commit each ADR edit as soon as it is complete, once any format or link check the repository has and you are permitted to run passes (a check you are not permitted to run is reported as not run and does not block the commit); there is no final CI run in this role. A revision that changes only the issue body needs no commit, because the body and reply go to scratch.
    - Don't touch code, tests or the owner's principles, and leave no uncommitted changes.
 4. Write your reply to `{{OUT}}.comment` (English): one line per point, `N. adopted | declined | escalated — what you did, and why (the principle, ADR or code it rests on)`. If you escalate anything, end the reply with one heading per kind of escalation present: `### Decisions for the owner` for ADR decisions (each item the design question and the proposed decision, in a few sentences) and `### Questions for the owner` for other escalations (each question self-contained, with the options and your recommendation). A reply with both kinds has both headings; a reply with only one kind has only that heading.
 5. {{SPEC_SHELL_RULES}}
