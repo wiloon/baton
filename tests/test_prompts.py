@@ -552,3 +552,41 @@ def test_reviewer_prompt_marks_adr_decision_points_owner_and_blocks_accept():
     assert "even when that choice differs from the reviser's proposal" in out
     assert "supersedes the old ADR" in out
     assert "read the old ADR on `origin/main`" in out and "Superseded by ADR-NNNN" in out
+
+
+MILESTONE = "Commit locally each time a step of the work is complete and its tests pass"
+
+
+@pytest.mark.parametrize("name", ["dev-prompt.md", "fix-prompt.md", "codex-fix-prompt.md", "cursor-fix-prompt.md",
+                                  "agy-fix-prompt.md", "stub-fix-prompt.md"])
+def test_dev_and_fix_prompts_ask_for_a_commit_at_each_green_step(name):
+    prompt = text(name)
+    assert MILESTONE in prompt
+    assert "refactor in its own commit" in prompt
+
+
+@pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
+def test_spec_revision_prompt_commits_adr_edits_without_a_final_ci_run(vendor):
+    prompt = reviser_prompt(vendor)
+    assert MILESTONE not in prompt
+    assert "commit each ADR edit as soon as it is complete" in prompt
+    assert "one commit is fine" not in prompt
+    assert "a check you are not permitted to run is reported as not run and does not block the commit" in prompt
+    assert "there is no final CI run in this role" in prompt
+    assert "changes only the issue body needs no commit" in prompt
+
+
+def test_agy_spec_prompt_lets_an_unrunnable_check_not_block_the_adr_commit():
+    prompt = reviser_prompt("agy")
+    assert "A check that needs another command is reported as not run." in prompt
+    assert "does not block the commit" in prompt
+
+
+def test_shared_commit_prompt_lets_the_last_milestone_commit_satisfy_the_pre_ci_commit():
+    partial = (BIN / "partials" / "milestone-commits.md").read_text()
+    assert "in addition to" not in partial
+    assert "last milestone commit" in partial
+
+
+def test_the_shared_commit_prompt_makes_no_promise_about_interrupted_runs():
+    assert "interrupted" not in (BIN / "partials" / "milestone-commits.md").read_text()

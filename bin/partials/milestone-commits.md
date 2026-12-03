@@ -1,0 +1,1 @@
+Commit locally each time a step of the work is complete and its tests pass (for example one acceptance item or one review finding), and put a refactor in its own commit. Everything must be committed before the final CI run; the last milestone commit satisfies that when it already holds every change, so make no extra commit. You decide when a step is complete.
