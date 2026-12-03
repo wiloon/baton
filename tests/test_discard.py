@@ -63,3 +63,25 @@ def test_an_untracked_nested_repository_fails_the_clean_check(repo, tmp_path):
     sh(nested, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "n")
     result = discard.discard(repo, tmp_path / "logs" / "run.jsonl")
     assert not result.ok and "still dirty" in result.error and (nested / "f.txt").is_file()
+
+
+def test_an_untracked_edit_is_archived_even_when_git_hides_untracked_files(repo, tmp_path):
+    sh(repo, "git", "config", "status.showUntrackedFiles", "no")
+    (repo / "new.txt").write_text("brand new\n")
+    result = discard.discard(repo, tmp_path / "logs" / "run.jsonl")
+    assert result.ok and "brand new" in Path(result.patch).read_text()
+    assert not (repo / "new.txt").exists()
+
+
+def test_a_staged_change_with_a_restored_working_copy_is_archived_too(repo, tmp_path):
+    (repo / "second.txt").write_text("base\n")
+    sh(repo, "git", "add", "-A")
+    sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "second")
+    (repo / "tracked.txt").write_text("staged only\n")
+    sh(repo, "git", "add", "tracked.txt")
+    (repo / "tracked.txt").write_text("one\n")   # the working copy is back at HEAD
+    (repo / "second.txt").write_text("base\nworking edit\n")
+    result = discard.discard(repo, tmp_path / "logs" / "run.jsonl")
+    text = Path(result.patch).read_text()
+    assert result.ok and "+staged only" in text and "+working edit" in text
+    assert sh(repo, "git", "status", "--porcelain") == ""

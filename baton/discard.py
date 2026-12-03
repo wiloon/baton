@@ -33,7 +33,7 @@ def _failed(done, what):
 
 def _dirty(wt):
     """The porcelain lines of uncommitted edits, less the Codex artifact directory; None when git failed."""
-    done = _git(wt, "status", "--porcelain", "-z")
+    done = _git(wt, "status", "--porcelain", "-z", "--untracked-files=all")
     if done.returncode:
         return None, _failed(done, "git status")
     entries = [e for e in done.stdout.decode(errors="replace").split("\0") if e]
@@ -67,10 +67,17 @@ def discard(wt, log):
             diff = _git(wt, "diff", "--cached", "--binary", "HEAD", env=scratch)
             if diff.returncode:
                 return Discarded(False, error=_failed(diff, "git diff"))
-            if not diff.stdout:
+            # A change staged and then undone in the working copy is only in the real index.
+            staged = _git(wt, "diff", "--cached", "--binary", "HEAD")
+            if staged.returncode:
+                return Discarded(False, error=_failed(staged, "git diff --cached"))
+            content = diff.stdout
+            if staged.stdout:
+                content = b"# staged changes\n" + staged.stdout + b"\n# working tree changes\n" + diff.stdout
+            if not content.strip():
                 return Discarded(False, error="git diff produced an empty patch for uncommitted edits")
             try:
-                target.write_bytes(diff.stdout)
+                target.write_bytes(content)
             except OSError as exc:
                 return Discarded(False, error=f"writing {target}: {exc}")
             if not target.is_file() or not target.stat().st_size:
