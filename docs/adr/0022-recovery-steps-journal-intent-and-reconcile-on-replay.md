@@ -7,10 +7,11 @@ status: accepted (amended by ADR 0023)
 The runner can stop at any point, and a step that touches the outside world (a vendor run that
 edits the worktree, `git reset --hard`, writing a patch, counting contributions) cannot be made
 atomic with the record that says it happened. Each worker so far invents its own checkpoint file
-and stage order (`pr-opening-*`, `dev-interrupted-*`, `fix-interrupted-*`, the conflict-fix merge
-state), and review keeps finding new crash windows in them: PR #479 (ADR 0015 for the fix worker)
-reached its review limit on a redo restarted without a recorded outcome, a patch path lost after
-the reset, and contributions counted twice on replay.
+and stage order (`pr-opening-*`, `dev-interrupted-*`, the conflict-fix merge and publish state),
+and review keeps finding new crash windows in them: PR #479 (ADR 0015 for the fix worker), which
+added a `fix-interrupted-*` checkpoint and is unmerged, reached its review limit on a redo
+restarted without a recorded outcome, a patch path lost after the reset, and contributions counted
+twice when its `retire` step was replayed.
 
 We put these rules in one shared recovery-step module that every worker uses, instead of
 per-worker checkpoints:
