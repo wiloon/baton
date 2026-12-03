@@ -1,6 +1,7 @@
 """baton.tick and baton.dev: the tick's order, the item boundary and the dev run, around
 a real git clone, a fake `gh` and stubs for the agent runs. Ported from tests/cooldown.sh (the
 production item boundary) and the control flow of python -m baton."""
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -1861,24 +1862,61 @@ def test_a_deferred_redo_resumes_on_a_clean_tree_with_the_first_vendor_still_ine
     assert redo.runs[1]["options"]["recovery"] == "redo" and redo.picks[-1] == ("codex",)
 
 
-def test_a_deferred_redo_after_an_advisor_granted_retry_settles_the_grant(redo, monkeypatch):
-    settled = []
-    monkeypatch.setattr(dev.recovery, "settle", lambda *a, **k: settled.append(1))
-    calls = []
+def test_an_interrupted_granted_retry_is_redone_by_the_alternate_while_its_vendor_is_unavailable(
+        redo, advised_dev, monkeypatch):
+    """A real saved grant: codex fails, the advisor grants codex a retry, the retry is interrupted
+    without a commit and the alternate is busy. On the next tick codex is unavailable, and claude
+    still redoes it: the saved interruption, not the grant's vendor, decides the redo (#476 review)."""
+    from baton import recovery
+    advised_dev.action = "retry_step"
+    tick_no, picks = [1], []
 
     def pick_vendor(self, role, mode, cands, **kwargs):
-        calls.append(kwargs.get("ineligible", ()))
-        if kwargs.get("ineligible") and len(calls) == 2:
+        picks.append(kwargs.get("ineligible", ()))
+        if kwargs.get("ineligible") and tick_no[0] == 1:
             raise Deferred("pool", "claude is busy")
         return "claude" if kwargs.get("ineligible") else "codex"
 
+    def choose(env, role, current, mode, candidates, **kwargs):   # the grant's own vendor selection
+        if tick_no[0] == 2:
+            raise Deferred("codex", "codex quota is spent")
+        return "codex"
+
     monkeypatch.setattr(tick.Tick, "pick_vendor", pick_vendor)
-    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl")]
+    monkeypatch.setattr(recovery.pick, "choose", choose)
+    redo.script = [lambda cwd, out: {**DONE, "outcome": "RESULT: failed boom", "reply": "x"},
+                   interrupted_run(redo.logs / "retry-dev.jsonl")]
     redo.go()
-    assert settled == [1]
+    assert [r["vendor"] for r in redo.runs] == ["codex", "codex"] and len(advised_dev.advice_calls) == 1
+    assert recovery.load(advised_dev.make().env, "300", "300")["state"] == "granted"   # settled, not dispatched
+    assert Path(redo.env["STATE"], "dev-interrupted-300.json").is_file()
+    tick_no[0] = 2
     redo.script = [implements()]
-    redo.go()
-    assert [r["vendor"] for r in redo.runs] == ["codex", "claude"] and calls[-1] == ("codex",)
+    t, rc = redo.go()
+    assert rc == 80 and [r["vendor"] for r in redo.runs] == ["codex", "codex", "claude"]
+    assert redo.runs[2]["options"]["recovery"] == "redo" and picks[-1] == ("codex",)
+    assert redo.gh.ran("pr", "create") and len(advised_dev.advice_calls) == 1
+
+
+def test_a_failed_handoff_keeps_the_terminal_record_and_the_next_tick_hands_off_again(redo, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    real_stop = dev.stop
+
+    def crashing_stop(*a, **k):   # the runner stops in the middle of the handoff
+        raise RuntimeError("runner stopped")
+
+    monkeypatch.setattr(dev, "stop", crashing_stop)
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl"), interrupted_run(redo.logs / "second-dev.jsonl")]
+    with contextlib.suppress(RuntimeError):
+        redo.go()
+    record = Path(redo.env["STATE"], "dev-interrupted-300.json")
+    assert len(redo.runs) == 2 and record.is_file()
+    assert json.loads(record.read_text())[-1]["final"]
+    monkeypatch.setattr(dev, "stop", real_stop)
+    picks = len(redo.picks)
+    t, rc = redo.go()
+    assert rc == 80 and len(redo.runs) == 2 and len(redo.picks) == picks   # no third vendor
+    assert "dev_run_failed" in _reasons(seen) and not record.exists()
 
 
 def test_a_saved_terminal_recovery_hands_off_before_any_vendor_is_picked(redo, monkeypatch):

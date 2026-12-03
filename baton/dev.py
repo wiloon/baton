@@ -350,6 +350,16 @@ def discard_run(tick, issue, wt, record, kind, vendor, model, log, final=False):
                       f"No other vendor was started.\n{record.describe()}")
 
 
+def end_interrupted(tick, issue, record, title, text):
+    """Hand an ended interruption recovery to the owner. The record is cleared only once the handoff
+    succeeded: a failed or cut-short handoff leaves it, so the next tick hands off again instead of
+    starting another vendor."""
+    result = stop(tick, issue, "dev_run_failed", title, text)
+    if result == 80:
+        record.clear()
+    return result
+
+
 def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload, resume_note, hooks, env, evidence,
                    *, redo=False, record=None):
     """Implementer dispatch and outcome check; returns fail text or '' when ready. REDO: the first
@@ -734,20 +744,9 @@ def run(tick, issue):
     evidence = base_note.evidence(wt, fetch)
     picker = dict(mode="contrib", candidates=tick.all_vendors(), issue=issue)
     binding = lambda: live_issue_binding(tick, env, wt, issue, branch)
-    pending = recovery.resume(
-        env, issue, issue, lambda reason: reason.startswith("dev_") and reason != "dev_verify_failed",
-        binding, lambda text: stop(tick, issue, "dev_run_failed", f"#{issue} needs you", text), role="dev", **picker)
-    if pending is None:
-        pending = recovery.resume(
-            env, issue, issue, lambda reason: reason == "dev_verify_failed", binding,
-            lambda text: stop(tick, issue, "dev_verify_failed", f"#{issue} needs you", text), role="dev", local=True)
-    if pending is False:
-        return 80
-    attempts = load_attempts(tick, issue)
-    if pending and pending[0]["remaining_budget"].get("base_sha"):
-        base = pending[0]["remaining_budget"]["base_sha"]   # a verification retry checks the same base
     interruptions = Interruptions(tick.state / f"dev-interrupted-{issue}.json")
     # After an interrupted run the next vendor is a redo: the interrupted one stays out (#435).
+    # The saved interruption is read before any grant, so a grant's vendor never decides the redo.
     if interruptions.runs:   # a saved recovery: end it before any vendor is picked when it cannot go on
         stale = ""
         if interruptions.terminal():
@@ -758,8 +757,20 @@ def run(tick, issue):
         if stale:
             last = interruptions.runs[-1]["vendor"]
             text = f"{stale}\n{interruptions.describe()}"
-            interruptions.clear()
-            return stop(tick, issue, "dev_run_failed", f"#{issue}: {last} stopped", f"{text} {url}")
+            return end_interrupted(tick, issue, interruptions, f"#{issue}: {last} stopped", f"{text} {url}")
+    pending = recovery.resume(
+        env, issue, issue, lambda reason: reason.startswith("dev_") and reason != "dev_verify_failed",
+        binding, lambda text: stop(tick, issue, "dev_run_failed", f"#{issue} needs you", text), role="dev",
+        local=bool(interruptions.vendors()), **picker)   # a pending redo picks below, without the grant's vendor
+    if pending is None:
+        pending = recovery.resume(
+            env, issue, issue, lambda reason: reason == "dev_verify_failed", binding,
+            lambda text: stop(tick, issue, "dev_verify_failed", f"#{issue} needs you", text), role="dev", local=True)
+    if pending is False:
+        return 80
+    attempts = load_attempts(tick, issue)
+    if pending and pending[0]["remaining_budget"].get("base_sha"):
+        base = pending[0]["remaining_budget"]["base_sha"]   # a verification retry checks the same base
     tried = interruptions.vendors()
     dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
                                   **({"ineligible": tried} if tried else {})) if tried or not pending else pending[1]
@@ -844,8 +855,8 @@ def run(tick, issue):
             try:
                 reason, fail = implement()
             except Handoff as handoff:
-                interruptions.clear()
-                return stop(tick, issue, "dev_run_failed", f"#{issue}: {dev_vendor} stopped", f"{handoff} {url}")
+                return end_interrupted(tick, issue, interruptions, f"#{issue}: {dev_vendor} stopped",
+                                       f"{handoff} {url}")
             if not reason:
                 break
             title = f"#{issue}: {dev_vendor} stopped"
