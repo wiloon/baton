@@ -11,8 +11,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, changed, child_env, events, git, read,
-                     restore, run_cli, strip_markers)
+from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, changed, child_env, events, git, outcome_line,
+                     read, restore, run_cli, strip_markers)
 
 ID = "codex"
 DISPLAY_NAME = "Codex"
@@ -348,7 +348,8 @@ def run(req):
             outcome = f"RESULT: failed {what[req.role]}"
     text = read(req.log)
     used = usage(text)
-    return Run(rc, outcome, final, used, f"{outcome} {used} {model(text)}")
+    return Run(rc, outcome, final, used, f"{outcome} {used} {model(text)}",
+               no_result_line=not outcome_line(final, ("RESULT", "SPEC", "REVIEW")))
 
 
 def _nonempty(path):

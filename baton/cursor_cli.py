@@ -299,7 +299,7 @@ def run(req):
             Path(req.output).unlink(missing_ok=True)
     # cursor-agent names no model, so the request does (ADR 0004 exception).
     model = req.model if req.model and req.model.lower() != "auto" else "unknown"
-    return Run(rc, outcome, reply, used, summary, model=model)
+    return Run(rc, outcome, reply, used, summary, model=model, no_result_line=not outcome_line(reply, KINDS))
 
 
 def reconnect_row(row):

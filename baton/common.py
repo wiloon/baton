@@ -66,6 +66,7 @@ class Request:
     context_dir: str = ""   # Claude: the runner's ctx directory, where prompts point at context files (#53)
     scratch: str = ""       # Claude: the repository's scratch directory, for guard.sh
     skills_dir: str = ""    # Codex: the Matt skills as plain files
+    recover_interrupt: bool = False  # the caller recovers an interrupted run itself (#435)
     otel: bool = False      # a telemetry run is open: Codex exports to the loopback collector
     env: dict = field(default_factory=dict)   # extra environment for this CLI child only
 
@@ -96,6 +97,9 @@ class Run:
     # None: not a denial-ended SUCCESS run. A list (possibly empty of quotable detail) means the
     # CLI exited 0 with status SUCCESS and non-empty denied_actions; dispatch may retry once (#315).
     denial: list | None = None
+    # The CLI's own final message held no RESULT:/SPEC: line, before any outcome was invented
+    # (`RESULT: failed rc=…`) or rewritten (#435). An interrupted run, if it also failed.
+    no_result_line: bool = False
 
 
 AUTHOR_MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,80}")

@@ -500,4 +500,4 @@ def run(req):
         denial = None
     verified = model if rc == 0 and not why and result else ""
     return Run(rc, outcome, reply, used, f"{outcome} {used} model={verified or req.model}", model=verified,
-               denial=denial)
+               denial=denial, no_result_line=not outcome_line(reply, KINDS))
