@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0023)
+status: accepted (amended by ADR 0023 and ADR 0024)
 ---
 
 # Recovery steps journal their intent and reconcile with the worktree on replay
@@ -33,3 +33,4 @@ has to change several records together, or state needs querying across items, th
 storage can move to SQLite without changing the workers.
 
 ADR 0023 amends rule 2 for the dev worker's discard: it is not continued after a stop.
+ADR 0024 amends its scope: PR opening and the conflict fix keep their own records.
