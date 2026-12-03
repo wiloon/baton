@@ -2082,8 +2082,9 @@ def test_opening_recovery_rejects_mismatched_head(devrun, monkeypatch):
         "state": "OPEN", "headRefName": "agent/issue-300", "headRefOid": "0" * 40,
         "baseRefName": "main", "isCrossRepository": False, "isDraft": False,
         "author": {"login": "owner"}, "body": "Refs #300", "labels": []}
-    assert devrun.make().pending_openings() == 1
-    assert path.exists() and not devrun.loops
+    assert devrun.make().pending_openings() is None   # the tick goes on
+    assert not path.exists() and len(stuck_records(devrun, "300")) == 1 and not devrun.loops
+    assert ready_for_human(devrun, 300)
 
 
 def test_opening_recovery_waits_for_the_repository_lock(devrun, monkeypatch):
@@ -3439,9 +3440,9 @@ def test_failed_record_write_keeps_intent_or_checkpoint(ctx, monkeypatch, mode):
 
     ctx.make().run()
     if mode == "numbered_intent_and_checkpoint":
-        assert intent_path.exists()
-    else:
-        assert ctx.path("review-pending-7").exists()
+        # the failed settlement write is inside the recovery boundary: the record is set aside (#502)
+        assert not intent_path.exists() and len(stuck_records(ctx)) == 1
+    assert ctx.path("review-pending-7").exists()
 
 
 def test_failed_settlement_keeps_record_without_blocking_other_work(ctx, monkeypatch):
@@ -3634,8 +3635,9 @@ def test_numberless_intent_retained_on_failed_mismatched_or_ambiguous_history(ct
             "not-a-page",
         ])
 
-    assert ctx.make().run() == 1
-    assert intent_path.exists()
+    assert ctx.make().run() == 0
+    assert not intent_path.exists() and len(stuck_records(ctx)) == 1
+    assert ready_for_human(ctx, 5)
 
 
 def test_malformed_second_page_does_not_release_label(ctx, monkeypatch):
@@ -4416,5 +4418,270 @@ def test_dev_discards_the_interrupted_edits_when_the_resume_is_unavailable(devru
     assert "work left by the first invocation" in patch.read_text()
     assert not list(wt.glob(".baton-codex-*"))
     assert not devrun.gh.ran("pr", "create")
+
+
+# --- an unreconcilable PR-opening record hands off and never stops the tick (#502) -------------------
+OPEN_HEAD, OPEN_BASE = "a" * 40, "b" * 40
+
+
+def stuck_records(ctx, issue="5"):
+    return sorted(Path(ctx.env["STATE"]).glob(f"pr-opening-{issue}.json.stuck-*"))
+
+
+def ready_for_human(ctx, n):
+    return [c for c in ctx.gh.ran("issue", "edit", str(n)) if "ready-for-human" in c]
+
+
+def save_record(ctx, **fields):
+    wt = Path(ctx.env["WT_ROOT"]) / "agent-5"
+    path = dev.opening_path(ctx.make(), "5")
+    dev.save_opening(path, {"issue": "5", "branch": "agent/issue-5", "wt": str(wt), "vendor": "codex",
+                            "model": "gpt-x", "head": OPEN_HEAD, "base": OPEN_BASE, **fields})
+    return path
+
+
+def open_pr_view(ctx, head=OPEN_HEAD):
+    ctx.gh.answers["pr view"] = {
+        "state": "OPEN", "headRefName": "agent/issue-5", "headRefOid": head, "baseRefName": "main",
+        "isCrossRepository": False, "isDraft": False, "author": {"login": "owner"},
+        "body": "<!-- baton-task issue=5 completion=partial -->\nRefs #5", "labels": []}
+
+
+@pytest.fixture
+def after_failed_opening(ctx, monkeypatch):
+    """Issue 5 has the record, issue 12 is the next eligible item."""
+    ctx.started = []
+    monkeypatch.setattr(dev, "run", lambda t, n: ctx.started.append(n) or 80)
+    monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "plan")
+    wip(ctx, n=5, ready=[issue(12)])
+    ctx.gh.answers["issue view"] = {"title": "T", "body": "B", "comments": []}
+    ctx.gh.answers["api repos/owner/app/issues/5/comments"] = [[]]   # the handoff reads the history first
+    ctx.seen = _watch_handoffs(monkeypatch)
+    return ctx
+
+
+def break_head(ctx):
+    path = save_record(ctx, pr="7")
+    open_pr_view(ctx, head="0" * 40)
+    return path
+
+
+def break_worktree(ctx):
+    path = save_record(ctx, pr="7")
+    open_pr_view(ctx)
+    return path
+
+
+def break_json(ctx):
+    path = save_record(ctx)
+    path.write_text("{not json")
+    return path
+
+
+def break_branch(ctx):
+    return save_record(ctx, branch=None)
+
+
+def break_read(ctx):
+    path = save_record(ctx)
+    set_branch_history(ctx, "agent/issue-5", [], fail=True)
+    return path
+
+
+BREAKS = {"head": break_head, "worktree": break_worktree, "json": break_json,
+          "branch": break_branch, "read": break_read}
+
+
+@pytest.mark.parametrize("kind", list(BREAKS))
+def test_a_failed_opening_recovery_is_set_aside_handed_off_and_the_tick_goes_on(after_failed_opening, kind):
+    ctx = after_failed_opening
+    path = BREAKS[kind](ctx)
+    assert ctx.make().run() == 0
+    assert not path.exists() and len(stuck_records(ctx)) == 1
+    assert len(ready_for_human(ctx, 5)) == 1 and _reasons(ctx.seen) == ["pr_opening_unreconciled"]
+    comment, = ctx.gh.ran("issue", "comment", "5")
+    body = comment[comment.index("--body") + 1]
+    assert stuck_records(ctx)[0].name in body and "remove ready-for-human" in body
+    assert ("agent/issue-5" in body) == (kind not in ("json", "branch"))   # the branch, when the record has one
+    assert ctx.started == ["12"]
+
+
+def test_a_failed_label_write_still_sets_the_record_aside_and_is_never_replayed(after_failed_opening):
+    ctx = after_failed_opening
+    break_head(ctx)
+    ctx.gh.fails.add("issue edit")
+    assert ctx.make().run() == 0
+    assert len(stuck_records(ctx)) == 1 and ctx.started == ["12"]
+    assert len(ctx.gh.ran("issue", "comment", "5")) == 1 and len(ctx.seen["notices"]) == 1
+    calls, notices = len(ctx.gh.calls), len(ctx.seen["notices"])
+    assert ctx.make().run() == 0
+    assert not [c for c in ctx.gh.calls[calls:] if c[:3] in (["issue", "comment", "5"], ["issue", "edit", "5"])]
+    assert len(ctx.seen["notices"]) == notices and ctx.started == ["12", "12"]
+
+
+def test_a_handoff_that_raises_still_sets_the_record_aside(after_failed_opening, monkeypatch):
+    ctx = after_failed_opening
+    break_head(ctx)
+    monkeypatch.setattr(dev, "stop", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert ctx.make().run() == 0
+    assert len(stuck_records(ctx)) == 1 and ctx.started == ["12"]
+
+
+def test_a_failed_rename_sends_no_handoff_and_leaves_the_record_live(after_failed_opening, monkeypatch):
+    ctx = after_failed_opening
+    path = break_head(ctx)
+    real = Path.rename
+
+    def rename(self, target):
+        if self.name.startswith("pr-opening-"):
+            raise OSError("read-only")
+        return real(self, target)
+    monkeypatch.setattr(Path, "rename", rename)
+    assert ctx.make().run() == 0
+    assert path.exists() and not stuck_records(ctx) and ctx.started == ["12"]
+    assert not ctx.gh.ran("issue", "comment", "5") and not ready_for_human(ctx, 5) and not ctx.seen["notices"]
+
+
+def test_a_second_set_aside_record_does_not_overwrite_the_first(after_failed_opening, monkeypatch):
+    ctx = after_failed_opening
+    monkeypatch.setattr(dev, "stuck_stamp", lambda: "20261203T000000Z")
+    first = Path(ctx.env["STATE"]) / "pr-opening-5.json.stuck-20261203T000000Z"
+    first.write_text("earlier evidence")
+    break_head(ctx)
+    assert ctx.make().run() == 0
+    assert first.read_text() == "earlier evidence" and len(stuck_records(ctx)) == 2
+
+
+def add_worktree(ctx):
+    wt = Path(ctx.env["WT_ROOT"]) / "agent-5"
+    Path(ctx.env["WT_ROOT"]).mkdir(exist_ok=True)
+    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "agent/issue-5", str(wt), "origin/main")
+    return sh(wt, "git", "rev-parse", "HEAD")
+
+
+def test_a_record_with_malformed_attempts_is_handed_off_not_recovered(after_failed_opening):
+    ctx = after_failed_opening
+    head = add_worktree(ctx)
+    path = save_record(ctx, pr="7", head=head, attempts=[None])
+    open_pr_view(ctx, head=head)
+    assert ctx.make().run() == 0
+    assert not path.exists() and len(stuck_records(ctx)) == 1 and ready_for_human(ctx, 5)
+    assert not ctx.path("pr-7-authors").exists() and not ctx.path("pr-7-contrib").exists()
+    assert ctx.started == ["12"]
+
+
+@pytest.mark.parametrize("extra", [{}, {"attempts": None}])
+def test_a_legacy_record_without_attempts_still_recovers(after_failed_opening, extra):
+    ctx = after_failed_opening
+    head = add_worktree(ctx)
+    path = save_record(ctx, pr="7", head=head, **extra)
+    open_pr_view(ctx, head=head)
+    ctx.make().pending_openings()
+    assert not path.exists() and not stuck_records(ctx) and ctx.path("pr-7-authors").exists()
+
+
+def test_a_non_numeric_record_name_is_skipped_and_the_tick_goes_on(after_failed_opening):
+    ctx = after_failed_opening
+    odd = ctx.path("pr-opening-x.json")
+    odd.write_text("{}")
+    assert ctx.make().run() == 0
+    assert odd.exists() and not ctx.gh.ran("issue", "comment") and ctx.started == ["12"]
+
+
+@pytest.mark.parametrize("name", ["pr-opening-12.json", "pr-opening-12.json.stuck-20261203T000000Z"])
+def test_a_tick_does_not_start_an_issue_over_a_live_or_set_aside_record(ctx, monkeypatch, name):
+    launched = []
+    monkeypatch.setattr(dev, "run_dev_worker", lambda *a, **k: launched.append(a) or 80)
+    monkeypatch.setattr(dev, "resume_opening", lambda t, path: 0)   # the live record stays for dev.run to see
+    monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "plan")
+    ctx.gh.answers["issue list"] = lambda args: [] if ("agent-wip" in args or "claude-found" in args) else [issue(12)]
+    label_history(ctx, 12, [label_event(1, "owner")])
+    record = ctx.path(name)
+    record.write_text('{"issue": "12"}\n')
+    ctx.make().run()
+    assert record.read_bytes() == b'{"issue": "12"}\n'
+    assert not launched and "not started, the PR-opening record" in ctx.log()
+    assert not ctx.gh.ran("pr", "create")
+
+
+def open_pr_list(ctx):
+    """PR 7 of issue 5 is open with no pipeline label."""
+    ctx.gh.answers["pr list"] = lambda args: [] if "--label" in args else [
+        {"number": 7, "headRefName": "agent/issue-5", "labels": []}]
+
+
+def test_a_failed_rename_leaves_an_open_pr_without_a_second_stalled_handoff(after_failed_opening, monkeypatch):
+    ctx = after_failed_opening
+    break_head(ctx)
+    open_pr_list(ctx)
+    real = Path.rename
+    monkeypatch.setattr(Path, "rename", lambda self, target: (_ for _ in ()).throw(OSError("ro"))
+                        if self.name.startswith("pr-opening-") else real(self, target))
+    assert ctx.make().run() == 0
+    assert "pr_stalled" not in _reasons(ctx.seen) and not ctx.seen["notices"] and not ready_for_human(ctx, 5)
+
+
+def test_a_failed_label_write_leaves_an_open_pr_without_a_second_stalled_handoff(after_failed_opening):
+    ctx = after_failed_opening
+    break_head(ctx)
+    open_pr_list(ctx)
+    ctx.gh.fails.add("issue edit")
+    assert ctx.make().run() == 0
+    assert len(stuck_records(ctx)) == 1 and _reasons(ctx.seen) == ["pr_opening_unreconciled"]
+    assert len(ctx.gh.ran("issue", "comment", "5")) == 1
+
+
+def test_the_handoff_names_a_pr_found_by_listing(after_failed_opening):
+    ctx = after_failed_opening
+    path = save_record(ctx)
+    ctx.gh.answers["pr list"] = lambda args: [{"number": 7}] if "--head" in args else []
+    open_pr_view(ctx, head="0" * 40)
+    assert ctx.make().run() == 0
+    comment, = ctx.gh.ran("issue", "comment", "5")
+    assert "PR #7" in comment[comment.index("--body") + 1] and not path.exists()
+
+
+def test_the_handoff_names_a_pr_found_by_history(after_failed_opening, monkeypatch):
+    ctx = after_failed_opening
+    path = save_record(ctx)
+    ctx.gh.answers["pr list"] = []
+    set_branch_history(ctx, "agent/issue-5", [[
+        rest_pr(146, "agent/issue-5", merged_at="2025-01-01T00:00:00Z", sha=OPEN_HEAD, body="Refs #5")
+    ]])
+    monkeypatch.setattr(tick.Tick, "record_merged_settlement", lambda self, pr, issue: False)
+    assert ctx.make().run() == 0
+    comment, = ctx.gh.ran("issue", "comment", "5")
+    assert "PR #146" in comment[comment.index("--body") + 1] and not path.exists()
+
+
+@pytest.mark.parametrize("drop", ["issue", "branch"])
+def test_the_handoff_keeps_the_known_pr_when_another_required_key_is_missing(after_failed_opening, drop):
+    ctx = after_failed_opening
+    path = save_record(ctx, pr="7")
+    record = json.loads(path.read_text())
+    del record[drop]
+    path.write_text(json.dumps(record))
+    assert ctx.make().run() == 0
+    comment, = ctx.gh.ran("issue", "comment", "5")
+    body = comment[comment.index("--body") + 1]
+    assert "PR #7" in body and ("agent/issue-5" in body) == (drop == "issue")
+
+
+def test_a_record_too_deeply_nested_to_parse_is_handed_off_and_the_tick_goes_on(after_failed_opening):
+    ctx = after_failed_opening
+    path = save_record(ctx)
+    path.write_text("[" * 100000)
+    assert ctx.make().run() == 0
+    assert not path.exists() and len(stuck_records(ctx)) == 1 and ctx.started == ["12"]
+    assert len(ctx.gh.ran("issue", "comment", "5")) == 1
+
+
+def test_a_closed_pr_with_malformed_attempts_is_handed_off_not_deleted(after_failed_opening):
+    ctx = after_failed_opening
+    path = save_record(ctx, pr="7", attempts=[None])
+    open_pr_view(ctx)
+    ctx.gh.answers["pr view"]["state"] = "CLOSED"
+    assert ctx.make().run() == 0
+    assert not path.exists() and len(stuck_records(ctx)) == 1 and ready_for_human(ctx, 5)
 
 

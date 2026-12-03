@@ -153,6 +153,7 @@ REASONS = {
     "spec_adr_head_moved": Reason(4, "direct"),
     "fix_needs_info": Reason(4, "direct"),
     "dev_blocked": Reason(4, "direct"),
+    "pr_opening_unreconciled": Reason(4, "direct"),
     "spec_questions": Reason(2, "live", ("answer_spec_questions",)),
 }
 
