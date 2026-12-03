@@ -346,7 +346,7 @@ def test_cursor_offers_the_interrupted_session_and_resumes_it_on_the_same_route(
     env.plan(stream=cursor_session("half way"), rc=1)   # cursor-agent reports "Auto" even for a pinned model
     r = env.run("cursor", "dev", model=model, recover_interrupt=True)
     assert r.resume == common.Resume("cur-1", model)
-    assert r.model in ("", "unknown") or r.model == model   # attribution is not the resume route
+    assert r.model == ("unknown" if model == "auto" else model)   # attribution is not the resume route
     env.plan(stream=cursor_stream("done\nRESULT: ready"))
     env.run("cursor", "dev", model=model, resume=r.resume)
     args = env.args()
