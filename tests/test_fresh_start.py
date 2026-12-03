@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from baton import common, dev, handoff, session
+from baton import common, dev, handoff, restart, session
 from conftest import sh
 from test_tick import (DONE, ctx, devrun, env, implements, issue, label_event, label_history,  # noqa: F401
                        rest_pr, set_branch_history)
@@ -400,3 +400,133 @@ def test_the_push_never_forces_without_a_lease(devrun, monkeypatch):
     assert devrun.make(*queue(devrun)).run() == 0, devrun.log()
     push, = calls
     assert "--force" not in push and f"--force-with-lease=refs/heads/{BRANCH}:" in " ".join(push)
+
+
+# --- a committed provisioned env file (#497) ----------------------------------------------------------------------------
+def tracked_env(devrun, path="cfg/.env"):
+    """A closed-PR worktree whose HEAD tracks PATH, recorded as provisioned. Returns the worktree."""
+    closed_pr(devrun)
+    wt = wt_of(devrun)
+    Path(wt, path).parent.mkdir(parents=True, exist_ok=True)
+    commit(wt, path, "KEY=1\n", "commit the env file")
+    restart.remember_provisioned(wt, [path])
+    return wt
+
+
+def fresh(devrun):
+    started = restart.fresh_start(devrun.make(), "300")
+    return started and started[1]   # the worktree to use, or None when stopped
+
+
+def saved_commits(devrun):
+    return [sha for sha in backups(devrun)
+            if sh(devrun.repo, "git", "log", "-1", "--format=%s", sha).startswith("baton backup")]
+
+
+def test_a_clean_worktree_with_a_committed_provisioned_file_is_replaced_and_the_log_names_it(devrun):
+    wt = tracked_env(devrun)
+    head = sh(wt, "git", "rev-parse", "HEAD")
+    assert fresh(devrun) == wt and not wt.exists()
+    log = devrun.log()
+    assert "fresh start stopped" not in log and "cfg/.env" in log and "removed agent-300" in log
+    assert head in backups(devrun) and not saved_commits(devrun)
+
+
+def test_unstaged_edits_to_a_committed_provisioned_file_keep_heads_version_in_both_backups(devrun):
+    wt = tracked_env(devrun)
+    dirty(wt)
+    Path(wt, "cfg/.env").write_text("SECRET=2\n")
+    assert fresh(devrun) == wt and not wt.exists()
+    second, = saved_commits(devrun)   # only the second commit is a ref; the first is its parent
+    for sha in (second, f"{second}^"):
+        assert sh(devrun.repo, "git", "show", f"{sha}:cfg/.env") == "KEY=1"
+    assert_dirty_saved(devrun)
+
+
+@pytest.mark.parametrize("change", ["edit", "rm"])
+def test_a_staged_change_to_a_committed_provisioned_file_stops_the_fresh_start(devrun, change):
+    wt = tracked_env(devrun)
+    Path(wt, "other.txt").write_text("edit\n")
+    if change == "edit":
+        Path(wt, "cfg/.env").write_text("SECRET=2\n")
+        sh(wt, "git", "add", "cfg/.env")
+    else:
+        sh(wt, "git", "rm", "-q", "--cached", "cfg/.env")
+    assert fresh(devrun) is None
+    assert "fresh start stopped" in devrun.log() and "cfg/.env" in devrun.log()
+    assert wt.is_dir() and Path(wt, "other.txt").exists()
+    assert sh(wt, "git", "rev-parse", "HEAD") in backups(devrun) and not saved_commits(devrun)
+
+
+def test_a_staged_edit_as_the_only_change_still_stops_the_fresh_start(devrun):
+    wt = tracked_env(devrun)
+    Path(wt, "cfg/.env").write_text("SECRET=2\n")
+    sh(wt, "git", "add", "cfg/.env")
+    assert fresh(devrun) is None
+    assert "fresh start stopped" in devrun.log() and "cfg/.env" in devrun.log()
+    assert wt.is_dir() and sh(wt, "git", "rev-parse", "HEAD") in backups(devrun) and not saved_commits(devrun)
+
+
+def test_replacing_the_directory_of_a_committed_provisioned_file_stops_the_fresh_start(devrun):
+    wt = tracked_env(devrun, "config/.env")
+    sh(wt, "rm", "-rf", "config")
+    Path(wt, "config").write_text("now a file\n")
+    assert fresh(devrun) is None
+    assert "fresh start stopped" in devrun.log() and "config/.env" in devrun.log()
+    assert wt.is_dir() and not saved_commits(devrun)
+
+
+def test_an_untracked_provisioned_file_stays_out_of_the_backup(devrun):
+    closed_pr(devrun)
+    wt = wt_of(devrun)
+    Path(wt, ".env.local").write_text("KEY=1\n")
+    restart.remember_provisioned(wt, [".env.local"])
+    dirty(wt)
+    assert fresh(devrun) == wt and not wt.exists()
+    second, = saved_commits(devrun)
+    for sha in (second, f"{second}^"):
+        assert ".env.local" not in sh(devrun.repo, "git", "ls-tree", "-r", "--name-only", sha)
+    assert_dirty_saved(devrun)
+
+
+def provisioned_new(devrun):
+    closed_pr(devrun)
+    wt = wt_of(devrun)
+    Path(wt, ".env.local").write_text("KEY=1\n")
+    restart.remember_provisioned(wt, [".env.local"])
+    return wt
+
+
+def test_a_newly_staged_provisioned_file_stops_the_fresh_start(devrun):
+    wt = provisioned_new(devrun)
+    sh(wt, "git", "add", ".env.local")
+    assert fresh(devrun) is None
+    assert "fresh start stopped" in devrun.log() and ".env.local" in devrun.log()
+    assert wt.is_dir() and sh(wt, "git", "status", "--porcelain") == "A  .env.local"
+    assert sh(wt, "git", "rev-parse", "HEAD") in backups(devrun) and not saved_commits(devrun)
+
+
+@pytest.mark.parametrize("other_edits", [False, True], ids=["alone", "with-other-edits"])
+def test_an_intent_to_add_provisioned_file_does_not_stop_the_fresh_start(devrun, other_edits):
+    wt = provisioned_new(devrun)
+    sh(wt, "git", "add", "-N", ".env.local")
+    if other_edits:
+        dirty(wt)
+    assert fresh(devrun) == wt and not wt.exists()
+    assert "fresh start stopped" not in devrun.log()
+    if other_edits:
+        second, = saved_commits(devrun)
+        for sha in (second, f"{second}^"):
+            assert ".env.local" not in sh(devrun.repo, "git", "ls-tree", "-r", "--name-only", sha)
+    else:
+        assert not saved_commits(devrun)
+
+
+def test_a_staged_rename_between_provisioned_paths_names_both_in_the_log(devrun):
+    wt = tracked_env(devrun, "one.env")
+    restart.remember_provisioned(wt, ["one.env", "two.env"])
+    sh(wt, "git", "mv", "one.env", "two.env")
+    assert fresh(devrun) is None
+    log = devrun.log()
+    assert "fresh start stopped" in log and "one.env" in log and "two.env" in log
+    assert wt.is_dir() and not saved_commits(devrun)
