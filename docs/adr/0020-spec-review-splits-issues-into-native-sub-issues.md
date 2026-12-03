@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Spec review splits a large issue into native sub-issues that inherit its authorization
