@@ -143,6 +143,22 @@ def test_a_dirty_submodule_is_never_reset_and_the_discard_hands_off(repo, tmp_pa
     assert (mod / "f.txt").read_text() == "unsaved submodule edit\n"
 
 
+def test_a_provisioned_file_committed_in_head_hands_the_discard_off_and_deletes_nothing(repo, tmp_path):
+    (repo / ".env.local").write_text("KEY=1\n")
+    git(repo, "add", ".env.local")
+    git(repo, "commit", "-q", "-m", "commit the env file")
+    from baton import restart
+    restart.remember_provisioned(repo, [".env.local"])
+    (repo / ".env.local").write_text("SECRET=2\n")
+    (repo / "tracked.txt").write_text("edited\n")
+    (repo / "new.txt").write_text("new\n")
+    result = discarded(repo, tmp_path / "logs" / "run.jsonl")
+    assert not result.ok and result.edits and "nothing was deleted" in result.error
+    assert result.backup == "" and not list((tmp_path / "logs").iterdir())
+    assert (repo / ".env.local").read_text() == "SECRET=2\n"
+    assert (repo / "tracked.txt").read_text() == "edited\n" and (repo / "new.txt").is_file()
+
+
 def test_a_head_move_during_the_tree_comparison_is_caught_before_the_reset(repo, tmp_path, monkeypatch):
     (repo / "tracked.txt").write_text("changed\n")
     seen = {"n": 0}

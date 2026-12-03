@@ -167,14 +167,18 @@ def save_uncommitted(tick, issue, wt, head):
         raise Failed(f"cannot read the status of {Path(wt).name}")
     names = provisioned_names(wt)
     literal = tuple(f":(top,literal){name}" for name in names)
-    tracked = git(wt, "ls-files", "--", *literal) if names else ""
+    tracked = git(wt, "ls-tree", "-r", "--name-only", head, "--", *literal) if names else ""
     if tracked is None:
         raise Failed(f"cannot list the tracked files of {Path(wt).name}")
-    changed = set(_git(wt, "diff", "--cached", "--name-only", head, "--", *literal).splitlines()) if names else set()
+    changed = set()
+    if names:   # the tree write-tree makes is what a backup keeps: it leaves out `git add -N` entries
+        changed.update(_git(wt, "diff-tree", "-r", "--name-only", "--no-renames", head, _git(wt, "write-tree"),
+                            "--", *literal).splitlines())
     saved = None if changed else snapshot(wt, head, exclude=provisioned_excludes(wt))
     if saved and names:
         for tree in (saved.staged, saved.full):
-            changed.update(_git(wt, "diff-tree", "-r", "--name-only", head, tree, "--", *literal).splitlines())
+            changed.update(_git(wt, "diff-tree", "-r", "--name-only", "--no-renames", head, tree,
+                                "--", *literal).splitlines())
     if changed:
         raise TrackedProvisioned(f"the backup of {Path(wt).name} would change the provisioned file(s) "
                                  f"{', '.join(sorted(changed))}")

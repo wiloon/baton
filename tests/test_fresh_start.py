@@ -425,9 +425,11 @@ def saved_commits(devrun):
 
 def test_a_clean_worktree_with_a_committed_provisioned_file_is_replaced_and_the_log_names_it(devrun):
     wt = tracked_env(devrun)
+    head = sh(wt, "git", "rev-parse", "HEAD")
     assert fresh(devrun) == wt and not wt.exists()
     log = devrun.log()
     assert "fresh start stopped" not in log and "cfg/.env" in log and "removed agent-300" in log
+    assert head in backups(devrun) and not saved_commits(devrun)
 
 
 def test_unstaged_edits_to_a_committed_provisioned_file_keep_heads_version_in_both_backups(devrun):
@@ -481,14 +483,50 @@ def test_an_untracked_provisioned_file_stays_out_of_the_backup(devrun):
     restart.remember_provisioned(wt, [".env.local"])
     dirty(wt)
     assert fresh(devrun) == wt and not wt.exists()
-    for sha in saved_commits(devrun):
+    second, = saved_commits(devrun)
+    for sha in (second, f"{second}^"):
         assert ".env.local" not in sh(devrun.repo, "git", "ls-tree", "-r", "--name-only", sha)
+    assert_dirty_saved(devrun)
 
 
-def test_a_newly_staged_provisioned_file_stops_the_fresh_start(devrun):
+def provisioned_new(devrun):
     closed_pr(devrun)
     wt = wt_of(devrun)
     Path(wt, ".env.local").write_text("KEY=1\n")
     restart.remember_provisioned(wt, [".env.local"])
+    return wt
+
+
+def test_a_newly_staged_provisioned_file_stops_the_fresh_start(devrun):
+    wt = provisioned_new(devrun)
     sh(wt, "git", "add", ".env.local")
-    assert fresh(devrun) is None and "fresh start stopped" in devrun.log() and wt.is_dir()
+    assert fresh(devrun) is None
+    assert "fresh start stopped" in devrun.log() and ".env.local" in devrun.log()
+    assert wt.is_dir() and sh(wt, "git", "status", "--porcelain") == "A  .env.local"
+    assert sh(wt, "git", "rev-parse", "HEAD") in backups(devrun) and not saved_commits(devrun)
+
+
+@pytest.mark.parametrize("other_edits", [False, True], ids=["alone", "with-other-edits"])
+def test_an_intent_to_add_provisioned_file_does_not_stop_the_fresh_start(devrun, other_edits):
+    wt = provisioned_new(devrun)
+    sh(wt, "git", "add", "-N", ".env.local")
+    if other_edits:
+        dirty(wt)
+    assert fresh(devrun) == wt and not wt.exists()
+    assert "fresh start stopped" not in devrun.log()
+    if other_edits:
+        second, = saved_commits(devrun)
+        for sha in (second, f"{second}^"):
+            assert ".env.local" not in sh(devrun.repo, "git", "ls-tree", "-r", "--name-only", sha)
+    else:
+        assert not saved_commits(devrun)
+
+
+def test_a_staged_rename_between_provisioned_paths_names_both_in_the_log(devrun):
+    wt = tracked_env(devrun, "one.env")
+    restart.remember_provisioned(wt, ["one.env", "two.env"])
+    sh(wt, "git", "mv", "one.env", "two.env")
+    assert fresh(devrun) is None
+    log = devrun.log()
+    assert "fresh start stopped" in log and "one.env" in log and "two.env" in log
+    assert wt.is_dir() and not saved_commits(devrun)
