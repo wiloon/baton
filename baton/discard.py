@@ -112,8 +112,13 @@ def discard(wt, log, step):
     try:
         entry = step.entry
         unstage_artifacts(wt, step)
+        found = bool(dirty(wt, step.raw))   # known before the snapshot, so a failed one still reports edits
         saved = restart.snapshot(wt, entry["head"], step.git, (CODEX_DIR,))
-        found = saved is not None
+        if saved is not None:
+            found = True
+            sub = dirty_submodules(wt, step.raw)
+            if sub:   # before any ref is published: nothing is claimed saved
+                raise restart.Failed(f"the submodule {sub[0]} has uncommitted edits a backup cannot hold; nothing was deleted")
         if saved is None:
             step.note(clean=True)
         else:

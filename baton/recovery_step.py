@@ -56,10 +56,11 @@ class Interruptions:
             return False
         if any(key in run and not isinstance(run[key], bool) for key in ("final", "clean", "edits")):
             return False
-        state = run.get("state")
-        if state is None:
+        if any("\0" in value for value in run.values() if isinstance(value, str)):
+            return False
+        if "state" not in run:
             return True
-        return state == "in-progress" and all(isinstance(run.get(key), str) for key in ("worktree", "branch", "head"))
+        return run["state"] == "in-progress" and all(isinstance(run.get(key), str) for key in ("worktree", "branch", "head"))
 
     def save(self):
         statefile.replace(self.path, json.dumps(self.runs))

@@ -2648,6 +2648,25 @@ def test_the_worktree_gets_the_agents_env_files(devrun, worktree):
     assert Path(devrun.env["WT_ROOT"], "agent-300/sub/.env.local").read_text() == "KEY=1\n"
 
 
+def test_a_provisioned_env_file_stays_visible_in_a_sibling_worktree(worktree, tmp_path):
+    repo = worktree.repo
+    (repo / ".worktreeinclude").write_text("sub/.env.*\n")
+    source = tmp_path / "env"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub/.env.*").write_text("KEY=1\n")
+    first, second = tmp_path / "wt1", tmp_path / "wt2"
+    for path in (first, second):
+        sh(repo, "git", "worktree", "add", "-q", "-b", path.name, str(path), "HEAD")
+        (path / ".worktreeinclude").write_text("sub/.env.*\n")
+    dev.copy_env_files(first, source)
+    (second / "sub").mkdir()
+    (second / "sub/.env.*").write_text("other\n")
+    (first / "sub/.env.other").write_text("x\n")
+    assert "sub/.env.*" not in sh(first, "git", "status", "--porcelain")
+    assert "sub/.env.other" in sh(first, "git", "status", "--porcelain", "--untracked-files=all")  # literal match only
+    assert "sub/.env.*" in sh(second, "git", "status", "--porcelain", "--untracked-files=all")
+
+
 def test_opening_a_pr_files_its_side_bugs_before_the_review(devrun, monkeypatch):
     devrun.script = [implements()]
     seen = []

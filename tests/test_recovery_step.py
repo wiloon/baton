@@ -34,17 +34,17 @@ def refs(redo):
     return out.split("\n") if out else []
 
 
-def edits(log, rc=1, status="failure", original=None, staged_then_changed=False):
+def edits(log, rc=1, status="failure", original=None, staged_then_changed=False, tag="first"):
     """A vendor that edits the tree (tracked, untracked, optionally staged-then-changed) and dies.
     ORIGINAL collects the trees its edits leave, one entry per run."""
     def run(cwd, output):
         files = sh(cwd, "git", "ls-files").split("\n")
-        Path(cwd, files[0]).write_text("half-done edit\n")
-        Path(cwd, "half.txt").write_text("untracked\n")
+        Path(cwd, files[0]).write_text(f"half-done edit {tag}\n")
+        Path(cwd, "half.txt").write_text(f"untracked {tag}\n")
         if staged_then_changed:
-            Path(cwd, files[0]).write_text("staged version\n")
+            Path(cwd, files[0]).write_text(f"staged version {tag}\n")
             sh(cwd, "git", "add", files[0])
-            Path(cwd, files[0]).write_text("disk version\n")
+            Path(cwd, files[0]).write_text(f"disk version {tag}\n")
         if original is not None:
             original.append({"staged": sh(cwd, "git", "write-tree"),
                              "full": restart.scratch_tree(cwd, lambda c, *a, **e: restart._git(c, *a, **e))})
@@ -112,17 +112,21 @@ def tick_stopped(redo):
 
 SCENARIOS = {
     "first": lambda redo, **kw: [edits(redo.logs / "first-dev.jsonl", **kw)],
-    "interrupted-redo": lambda redo, **kw: [edits(redo.logs / "first-dev.jsonl", **kw),
-                                            edits(redo.logs / "second-dev.jsonl", **kw)],
-    "deferred-redo": lambda redo, **kw: [edits(redo.logs / "first-dev.jsonl", **kw),
-                                         edits(redo.logs / "second-dev.jsonl", rc=75, status="quota", **kw)],
+    "interrupted-redo": lambda redo, **kw: [edits(redo.logs / "first-dev.jsonl", tag="first", **kw),
+                                            edits(redo.logs / "second-dev.jsonl", tag="redo", **kw)],
+    "deferred-redo": lambda redo, **kw: [edits(redo.logs / "first-dev.jsonl", tag="first", **kw),
+                                         edits(redo.logs / "second-dev.jsonl", rc=75, status="quota", tag="redo", **kw)],
 }
-BOUND = {"first": 32, "interrupted-redo": 62, "deferred-redo": 62}   # just above each scenario's calls
+VARIANTS = ("plain", "staged-then-changed")
+# The step calls of an uninterrupted run of each (scenario, variant): the stop range of the test below.
+# The counting test runs each one and fails when its count differs, so the table cannot drift.
+CALLS = {(s, v): {"first": 31, "interrupted-redo": 62, "deferred-redo": 62}[s] for s in SCENARIOS for v in VARIANTS}
 
 
+@pytest.mark.parametrize("variant", VARIANTS)
 @pytest.mark.parametrize("scenario", sorted(SCENARIOS))
 def test_every_git_command_of_a_discard_goes_through_the_step_and_the_stop_range_covers_them(
-        below, fault, monkeypatch, scenario):
+        below, fault, monkeypatch, scenario, variant):
     """Counted where every module's git runs (`subprocess.run`): none is made around the step."""
     redo = below
     bypassed, window = [], {"open": False, "armed": False}
@@ -142,10 +146,10 @@ def test_every_git_command_of_a_discard_goes_through_the_step_and_the_stop_range
     monkeypatch.setattr(subprocess, "run", spy)
     previous = recovery_step.FAULT
     monkeypatch.setattr(recovery_step, "FAULT", lambda i, label: (previous(i, label), watch(i, label)))
-    redo.script = SCENARIOS[scenario](redo) + [implements()]
+    redo.script = SCENARIOS[scenario](redo, staged_then_changed=variant != "plain") + [implements()]
     redo.go()
     assert not bypassed, bypassed
-    assert BOUND[scenario] * 0.8 < len(fault.calls) < BOUND[scenario], f"{len(fault.calls)} calls: update BOUND"
+    assert len(fault.calls) == CALLS[scenario, variant], f"{len(fault.calls)} calls: update CALLS"
     assert fault.calls[0] == "git branch" and "write finish" in fault.calls
 
 
@@ -160,9 +164,11 @@ def holds(redo, wt, trees):
 
 
 @pytest.mark.parametrize("variant", ["plain", "staged-then-changed"])
-@pytest.mark.parametrize("scenario, stop", [(name, at) for name in sorted(SCENARIOS) for at in range(1, BOUND[name])])
+@pytest.mark.parametrize("scenario, stop", [(name, at) for name in sorted(SCENARIOS) for at in range(1, max(CALLS[name, v] for v in VARIANTS) + 1)])
 def test_a_runner_stop_at_any_call_of_a_discard_loses_nothing_and_never_launches_on_a_dirty_tree(
         below, fault, monkeypatch, scenario, variant, stop):
+    if stop > CALLS[scenario, variant]:
+        pytest.skip("beyond this variant's calls")
     redo = below
     seen = _watch_handoffs(monkeypatch)
     original = []
@@ -200,7 +206,12 @@ def test_a_runner_stop_at_any_call_of_a_discard_loses_nothing_and_never_launches
             assert f"saved in {planned}" in text
         else:
             assert "saved in refs/baton/backup" not in text
-            assert ("no uncommitted edits were found" in text) == bool(entry.get("clean"))
+            if entry.get("clean"):
+                assert "no uncommitted edits were found" in text
+            else:
+                now = "has uncommitted edits" if sh(wt, "git", "status", "--porcelain", "--untracked-files=all") \
+                    else "is clean"
+                assert f"no backup confirmed; the worktree {now}" in text, text
 
 
 def test_a_file_staged_in_one_version_and_changed_on_disk_is_backed_up_in_both(redo):
@@ -208,10 +219,10 @@ def test_a_file_staged_in_one_version_and_changed_on_disk_is_backed_up_in_both(r
     redo.go()
     ref, = refs(redo)
     name = sh(redo.runs[0]["cwd"], "git", "ls-files").split("\n")[0]
-    assert sh(redo.repo, "git", "show", f"{ref}~1:{name}") == "staged version"
-    assert sh(redo.repo, "git", "show", f"{ref}:{name}") == "disk version"
+    assert sh(redo.repo, "git", "show", f"{ref}~1:{name}") == "staged version first"
+    assert sh(redo.repo, "git", "show", f"{ref}:{name}") == "disk version first"
     patch = (redo.logs / "first-dev.uncommitted.patch").read_text()
-    assert "+staged version" in patch and "+disk version" in patch
+    assert "+staged version first" in patch and "+disk version first" in patch
 
 
 def test_an_edit_added_after_the_backup_stays_in_the_worktree_and_the_run_hands_off(redo, fault, monkeypatch):
@@ -321,6 +332,11 @@ CORRUPT = {
     "unknown-state": json.dumps([{"kind": "interrupted", "vendor": "codex", "log": "a", "state": "bogus"}]).encode(),
     "numeric-worktree": json.dumps([{"kind": "interrupted", "vendor": "codex", "log": "a", "state": "in-progress",
                                      "worktree": 5, "branch": "b", "head": "h"}]).encode(),
+    "null-state": json.dumps([{"kind": "interrupted", "vendor": "codex", "log": "a", "state": None}]).encode(),
+    "nul-ref": json.dumps([{"kind": "interrupted", "vendor": "codex", "log": "a", "state": "in-progress",
+                            "worktree": "w", "branch": "b", "head": "h", "ref": "refs/x\0y"}]).encode(),
+    "nul-worktree": json.dumps([{"kind": "interrupted", "vendor": "codex", "log": "a", "state": "in-progress",
+                                 "worktree": "w\0x", "branch": "b", "head": "h"}]).encode(),
     "unknown-kind": json.dumps([{"kind": "other", "vendor": "codex", "log": "a"}]).encode(),
 }
 
@@ -419,3 +435,36 @@ def test_a_failed_export_does_not_fail_the_discard(redo):
     t, rc = redo.go()
     assert rc == 80 and len(redo.runs) == 2 and len(refs(redo)) == 1
     assert "the patch was not exported" in redo.log()
+
+
+def test_a_failed_snapshot_after_the_edits_were_found_reports_no_backup_confirmed(redo, fault, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    redo.script = [edits(redo.logs / "first-dev.jsonl")]
+    fault.on_label = {"git commit-tree": (1, lambda: (_ for _ in ()).throw(restart.Failed("git commit-tree: injected")))}
+    redo.go()
+    text = seen["notices"][-1][1]
+    assert len(redo.runs) == 1 and refs(redo) == []
+    assert "no backup was confirmed" in text and "no uncommitted edits" not in text
+
+
+def test_a_dirty_submodule_is_reported_as_unsaved_and_no_backup_is_published(redo, monkeypatch, tmp_path):
+    seen = _watch_handoffs(monkeypatch)
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    sh(lib, "git", "init", "-q")
+    (lib / "a.txt").write_text("a\n")
+    sh(lib, "git", "add", "-A")
+    sh(lib, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "lib")
+
+    def vendor(cwd, output):
+        sh(cwd, "git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "sub")
+        sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "sub")
+        Path(cwd, "sub/a.txt").write_text("edited inside the submodule\n")
+        return quiet(redo.logs / "first-dev.jsonl")(cwd, output)
+
+    redo.script = [vendor]
+    redo.go()
+    text = seen["notices"][-1][1]
+    assert len(redo.runs) == 1 and refs(redo) == []
+    assert "submodule sub" in text and "a backup cannot hold" in text
+    assert "saved in" not in text and "no uncommitted edits" not in text

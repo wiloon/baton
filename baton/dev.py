@@ -49,20 +49,25 @@ def copy_env_files(wt, env_files):
 
 
 def hide_from_git(wt, name):
-    """Keep a runner-provisioned env file out of Git's change set (status, backups, clean checks)."""
-    where = session.run_process(["git", "-C", str(wt), "rev-parse", "--git-path", "info/exclude"],
-                                capture_output=True, text=True)
-    if where.returncode:
+    """Keep a runner-provisioned env file out of Git's change set (status, backups, clean checks),
+    for this worktree only: a per-worktree core.excludesFile, never the shared info/exclude."""
+    def git_out(*args):
+        done = session.run_process(["git", "-C", str(wt), *args], capture_output=True, text=True)
+        return None if done.returncode else done.stdout.strip()
+    gitdir = git_out("rev-parse", "--absolute-git-dir")
+    if not gitdir:
         return
-    exclude = Path(wt, where.stdout.strip())
-    line = f"/{name}"
+    exclude = Path(gitdir, "baton-exclude")
+    literal = "/" + re.sub(r"([\\*?\[\]!#\s])", r"\\\1", name)   # match the copied path literally
     try:
         known = exclude.read_text().splitlines() if exclude.is_file() else []
-        if line not in known:
-            exclude.parent.mkdir(parents=True, exist_ok=True)
-            exclude.write_text("\n".join([*known, line]) + "\n")
+        if literal not in known:
+            exclude.write_text("\n".join([*known, literal]) + "\n")
     except OSError:
-        pass
+        return
+    if git_out("config", "extensions.worktreeConfig", "true") is None:
+        return
+    git_out("config", "--worktree", "core.excludesFile", str(exclude))
 
 
 def setup_worktree(tick, wt, branch, issue):
