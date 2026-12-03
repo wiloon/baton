@@ -146,7 +146,7 @@ def measure_discard_calls(redo, fault, monkeypatch, scenario, variant):
         return real(args, *a, **k)
 
     def watch(index, label):
-        window["open"] = label != "write finish"
+        window["open"] = label not in ("write finish", "write launch", "write close launch")   # a launch is no discard
         window["armed"] = label.startswith("git")
 
     monkeypatch.setattr(subprocess, "run", spy)
@@ -156,7 +156,7 @@ def measure_discard_calls(redo, fault, monkeypatch, scenario, variant):
     _, rc = redo.go()
     assert not bypassed, bypassed
     assert rc == (75 if scenario == "deferred-redo" else 80), redo.log()
-    assert fault.calls[0] == "git branch" and "write finish" in fault.calls
+    assert fault.calls[0] == "write launch" and "git branch" in fault.calls and "write finish" in fault.calls
     return fault.calls
 
 
@@ -192,7 +192,7 @@ def check_discard_stop(redo, fault, monkeypatch, scenario, variant, expected_cal
     runs = json.loads(record_path(redo).read_text()) if record_path(redo).is_file() else []
     unfinished = [run for run in runs if run.get("state") == "in-progress"]
     owner = len(original) - 1   # the run whose discard was running (its edits are the last ones)
-    wt = Path(redo.runs[0]["cwd"])
+    wt = Path(redo.env["WT_ROOT"], "agent-300")   # a stop before the first launch has run nothing yet
     # (a) after the stop, and again after the next tick: the run's two trees, in the worktree or in a backup
     if owner >= 0:
         assert holds(redo, wt, original[owner]), refs(redo)

@@ -47,7 +47,10 @@ class Interruptions:
 
     @staticmethod
     def well_formed(run):
-        """A finished run (also the legacy shape, without `state`) or an in-progress one."""
+        """A finished run (also the legacy shape, without `state`), an in-progress one or an open launch."""
+        if isinstance(run, dict) and run.get("kind") == "launch":
+            return all(isinstance(run.get(key), str) and "\0" not in run[key]
+                       for key in ("role", "vendor", "tag", "started", "worktree", "branch", "head"))
         if not isinstance(run, dict) or not all(isinstance(run.get(key), str) for key in ("kind", "vendor", "log")):
             return False
         if run["kind"] not in ("interrupted", "deferred"):
@@ -70,6 +73,10 @@ class Interruptions:
         self.runs = []
         self.path.unlink(missing_ok=True)
 
+    def launches(self):
+        """The launches that did not close (#490): at most one is ever written."""
+        return [run for run in self.runs if run.get("kind") == "launch"]
+
     def vendors(self):
         return tuple(dict.fromkeys(run["vendor"] for run in self.runs if run.get("kind") == "interrupted"))
 
@@ -81,10 +88,21 @@ class Interruptions:
         """The runs whose discard began and did not finish."""
         return [run for run in self.runs if run.get("state") == "in-progress"]
 
-    def describe(self, probe=None):
+    def describe_launches(self):
+        """Only the open launches' recorded evidence: an earlier run's log never stands for them."""
+        return self.describe(only="launch")
+
+    def describe(self, probe=None, only=None):
         """One line per run. PROBE(run) names what the runner can confirm of an unfinished one."""
         lines = []
         for run in self.runs:
+            if only and run["kind"] != only:
+                continue
+            if run["kind"] == "launch":
+                lines.append(f"- {run['vendor']} launch '{run['role']}' (run tag {run['tag']}, started {run['started']}) "
+                             f"did not close; worktree {run['worktree']}, branch {run['branch'] or 'unknown'}, "
+                             f"start HEAD {run['head'] or 'unknown'}")
+                continue
             if run.get("state") == "in-progress":
                 try:
                     evidence = probe(run) if probe else "state unknown"
@@ -152,15 +170,47 @@ class Step:
         entry = {"kind": kind, "vendor": vendor, "model": model, "log": log, "final": final,
                  "state": "in-progress", "worktree": self.wt,
                  "branch": self.git(self.wt, "branch", "--show-current"), "head": self.git(self.wt, "rev-parse", "HEAD")}
-        self.record.runs.append(entry)
+        before = self.record.runs
+        # The write that takes a step over closes an open launch: it replaces the launch entry (#490).
+        self.record.runs = [run for run in before if run.get("kind") != "launch"] + [entry]
         self.open = True
         try:
             self.write("begin")
         except restart.Failed:
-            self.record.runs.pop()
+            self.record.runs = before   # a launch entry stays open
             self.open = False
             raise
         return entry
+
+    def launch(self, role, vendor, tag, started, branch, head):
+        """The launch entry, in one write before the dispatch; it replaces the open one of an earlier launch."""
+        entry = {"kind": "launch", "role": role, "vendor": vendor, "tag": tag, "started": started,
+                 "worktree": self.wt, "branch": branch, "head": head}
+        before = self.record.runs
+        self.record.runs = [run for run in before if run.get("kind") != "launch"] + [entry]
+        try:
+            self.write("launch")
+        except restart.Failed:
+            self.record.runs = before
+            raise
+
+    def close_launch(self):
+        """Remove the open launch entry in one write (a first run that deferred spent no interruption)."""
+        before = self.record.runs
+        self.record.runs = [run for run in before if run.get("kind") != "launch"]
+        if self.record.runs:
+            try:
+                self.write("close launch")
+            except restart.Failed:
+                self.record.runs = before
+                raise
+            return
+        self.enter("write close launch")
+        try:
+            self.record.path.unlink(missing_ok=True)
+        except OSError as exc:
+            self.record.runs = before
+            raise restart.Failed(f"removing {self.record.path}: {exc}") from exc
 
     @property
     def entry(self):

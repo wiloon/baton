@@ -368,10 +368,38 @@ def end_interrupted(tick, issue, record, title, text):
     """Hand an ended interruption recovery to the owner. The record is cleared only once the handoff
     succeeded: a failed or cut-short handoff leaves it, so the next tick hands off again instead of
     starting another vendor."""
-    result = stop(tick, issue, "dev_run_failed", title, text)
-    if result == 80:
-        record.clear()
+    return stop_retiring(tick, issue, title, text, record.clear)
+
+
+def stop_retiring(tick, issue, title, text, retire):
+    """Hand off, then RETIRE the record, but only once the label is set: a handoff whose label write
+    failed leaves agent-wip and no PR, so the record stays and the next tick hands off again (#490)."""
+    labelled = []
+    result = stop(tick, issue, "dev_run_failed", title, text,
+                  after_labels=lambda done: labelled.append(done.returncode == 0))
+    if result == 80 and labelled == [True]:
+        retire()
     return result
+
+
+def open_launch(tick, issue, wt, record, role, vendor, tag):
+    """Journal a launch before its dispatch (#490): it stays open until the write that takes the step over."""
+    if record is None:
+        return
+    head, branch = git(wt, "rev-parse", "HEAD") or "", git(wt, "branch", "--show-current") or ""
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        recovery_step.Step(record, issue, wt).launch(role, vendor, tag, started, branch, head)
+    except restart.Failed as exc:
+        raise Handoff(f"Recording the {role} launch of {vendor} failed: {exc}. No vendor was started.")
+
+
+def close_launch(issue, wt, record):
+    """A first run that deferred spent no interruption: its launch entry goes."""
+    try:
+        recovery_step.Step(record, issue, wt).close_launch()
+    except restart.Failed as exc:
+        raise Handoff(f"Closing the launch record failed: {exc}. No other vendor was started.")
 
 
 def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload, resume_note, hooks, env, evidence,
@@ -387,16 +415,21 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
     run_env = env.with_runtime(shots_dir=shots, pr_body_file=body)
     settings = str(tick.self_dir / "settings.json")
     tag = f"issue-{issue}-dev"
-    out = dispatch.dispatch(dev_vendor, "dev", prompt, f"{tag}-redo" if redo else tag, str(wt), settings, body,
+    first_tag = f"{tag}-redo" if redo else tag
+    open_launch(tick, issue, wt, record, "redo" if redo else "first", dev_vendor, first_tag)
+    out = dispatch.dispatch(dev_vendor, "dev", prompt, first_tag, str(wt), settings, body,
                             run_env, hooks, recover_interrupt=True, **({"recovery": "redo"} if redo else {}))
     if out["rc"] == 75:
         if redo:   # quota, busy or auth after editing is no interruption: clean up before deferring
             discard_run(tick, issue, wt, record, "deferred", dev_vendor, out.get("model") or "unknown", out.get("log", ""))
+        else:
+            close_launch(issue, wt, record)
         raise Deferred(dev_vendor, out["defer"])
     if data := (None if redo else out.get("resume")):
         resume = Resume(**data)
         try:
-            time.sleep(owner_handoff.DELAYS[0])
+            time.sleep(owner_handoff.DELAYS[0])   # the first launch's entry stays open through the delay
+            open_launch(tick, issue, wt, record, "resume", dev_vendor, f"{tag}-resume")
             resumed = dispatch.dispatch(
                 dev_vendor, "dev", INTERRUPTED_RESUME_NOTE, f"{tag}-resume", str(wt), settings, body,
                 run_env, hooks, continues_step=True, recover_interrupt=True, recovery="resume", resume=resume)
@@ -721,16 +754,21 @@ def run(tick, issue):
     record = tick.state / f"dev-interrupted-{issue}.json"
     try:
         interruptions = Interruptions(record)
-        unfinished = interruptions.describe(discard_evidence) if interruptions.unfinished() else ""
+        # An open launch is never probed: the vendor may have changed git config or hooks (#490).
+        unfinished = (interruptions.describe(discard_evidence)
+                      if interruptions.unfinished() and not interruptions.launches() else "")
     except Handoff as exc:
-        result = stop(tick, issue, "dev_run_failed", f"#{issue}: interruption record unreadable", f"{exc} {url}")
-        if result == 80:
-            record.replace(record.with_name(record.name + ".unreadable"))
-        return result
+        return stop_retiring(tick, issue, f"#{issue}: interruption record unreadable", f"{exc} {url}",
+                             lambda: record.replace(record.with_name(record.name + ".unreadable")))
     scanned = None
     if interruptions.runs:   # a saved recovery: end it before anything else when it cannot go on
         stale = ""
-        if unfinished:
+        if interruptions.launches():
+            stale = ("A dev launch did not close: the runner stopped during or right after it, so the vendor may "
+                     "have run. The runner never continues it: no vendor was started and nothing was run in the "
+                     "worktree. The worktree's state was not read because the run may have changed its git "
+                     f"control files. Run logs are in {tick.logs}.")
+        elif unfinished:
             stale = ("A discard of an interrupted run did not finish. The runner never resumes it: nothing was "
                      "changed in the worktree and no vendor was started.")
         elif interruptions.terminal():
@@ -750,7 +788,7 @@ def run(tick, issue):
                 stale = "No other vendor is eligible for the redo of the interrupted run."
         if stale:
             last = interruptions.runs[-1]["vendor"]
-            text = f"{stale}\n{unfinished or interruptions.describe()}"
+            text = f"{stale}\n{interruptions.describe_launches() if interruptions.launches() else unfinished or interruptions.describe()}"
             return end_interrupted(tick, issue, interruptions, f"#{issue}: {last} stopped", f"{text} {url}")
     # Work built on a PR the owner closed is saved and set aside before anything else runs (#303).
     started = restart.fresh_start(tick, issue, scanned) if scanned else restart.fresh_start(tick, issue)

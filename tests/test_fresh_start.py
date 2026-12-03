@@ -240,8 +240,12 @@ def test_a_stopped_replacement_resumes_on_the_next_run_without_a_reset(devrun, s
     replacement = sh(wt_of(devrun), "git", "rev-parse", "HEAD")
     saved = backups(devrun)
     devrun.make(*argv).run()
-    assert seen == [main, replacement], devrun.log()
     assert backups(devrun) == saved and devrun.log().count("removed agent-300") == 1
+    if stop == "crashed":   # an open launch hands off (#490): the vendor may have run, nothing is continued
+        assert seen == [main] and not devrun.gh.ran("pr", "create")
+        assert sh(wt_of(devrun), "git", "rev-parse", "HEAD") == replacement
+        return
+    assert seen == [main, replacement], devrun.log()
     assert devrun.gh.ran("pr", "create")
 
 
