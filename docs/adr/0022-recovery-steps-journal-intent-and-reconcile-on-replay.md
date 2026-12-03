@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Recovery steps journal their intent and reconcile with the worktree on replay
