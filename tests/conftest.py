@@ -59,9 +59,10 @@ def issue_snapshot_pages(*issues):
 
 # When baton works on itself, this suite runs inside a baton run (the verify hook, an agent's own
 # check) and inherits what that run hands its children: the real runner log, the hooks and CI
-# command, and the telemetry context. Tests must never see those (#73, #74).
+# command, the telemetry context and the Claude cache switch (FORCE_PROMPT_CACHING_5M, which the dispatch
+# tests assert absent from a child environment). Tests must never see those (#73, #74).
 INHERITED = ('RUNNER_LOG', 'RUNNER_LOG_LABEL', 'LOGS', 'VERIFY_TAG', 'VERIFY_ARTIFACTS', 'VERIFY_HOOK', 'GATE_HOOK',
-             'CI_COMMAND', 'E2E_GATE', 'TRACEPARENT', 'TRACESTATE')
+             'CI_COMMAND', 'E2E_GATE', 'TRACEPARENT', 'TRACESTATE', 'FORCE_PROMPT_CACHING_5M')
 INHERITED_PREFIXES = ('OTEL_', 'BATON_', 'CLAUDE_CODE_')
 for _key in [k for k in os.environ if k in INHERITED or k.startswith(INHERITED_PREFIXES)]:
     del os.environ[_key]
