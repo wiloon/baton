@@ -197,11 +197,12 @@ def events(text):
             yield line, None
 
 
-def resumable(session_id, model):
-    """Use only explicit CLI ids and pinned models, never flags or a latest-session lookup."""
+def resumable(session_id, model, allow_auto=False):
+    """Use only explicit CLI ids and pinned models, never flags or a latest-session lookup.
+    ALLOW_AUTO admits Cursor's own "auto" route, which names no model to pin."""
     if (isinstance(session_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id)
-            and isinstance(model, str) and model.lower() not in ("auto", "unknown")
-            and AUTHOR_MODEL.fullmatch(model)):
+            and isinstance(model, str) and model.lower() != "unknown"
+            and ((allow_auto and model == "auto") or (model.lower() != "auto" and AUTHOR_MODEL.fullmatch(model)))):
         return Resume(session_id, model)
     return None
 

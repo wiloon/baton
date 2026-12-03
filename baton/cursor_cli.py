@@ -305,7 +305,8 @@ def run(req):
     if req.recover_interrupt and not req.resume and no_result:
         init = next((row for _, row in events(text) if isinstance(row, dict)
                      and (row.get("type"), row.get("subtype")) == ("system", "init")), {})
-        resume_data = resumable(init.get("session_id") or result.get("session_id"), init.get("model") or model)
+        # cursor-agent reports "Auto" even for a pinned --model, so resume on the requested route.
+        resume_data = resumable(init.get("session_id") or result.get("session_id"), req.model, allow_auto=True)
     return Run(rc, outcome, reply, used, summary, model=model, no_result_line=no_result, resume=resume_data)
 
 

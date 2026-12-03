@@ -2,13 +2,14 @@
 failed one, and a step's same-vendor second attempt is shared between the denial retry and
 the recovery. Driven through the real dispatch.dispatch with a fake adapter."""
 import json
+import subprocess
 import time
 
 import pytest
 
 from baton import agents, claude_cli, common
 from test_dispatch import runner  # noqa: F401  (fixture)
-from test_agents import CODEX_STREAM, claude_stream, cursor_stream, env  # noqa: F401
+from test_agents import CODEX_STREAM, FULL, claude_stream, cursor_stream, env, lines, rollout  # noqa: F401
 
 
 class Fake:
@@ -289,3 +290,83 @@ def test_codex_reports_a_missing_result_line_despite_its_dirty_tree_rewrite(env)
     assert r.no_result_line is True
     env.plan(stream=CODEX_STREAM, last="RESULT: failed tests broke")
     assert env.run("codex", "dev").no_result_line is False
+
+
+def test_a_writable_codex_capacity_fallback_leaves_no_artifact_directory_behind(env):
+    rollout(env, model="gpt-6-sol")
+    out = env.root / "pr.md"
+    env.plan(stream=FULL, rc=1, by_model={"gpt-6-sol": dict(
+        stream=CODEX_STREAM, rc=0, last="done\nRESULT: ready", base="pr.md", artifacts={"": "body"})})
+    r = env.run("codex", "dev", prompt=f"write {out}", output=str(out), recover_interrupt=True,
+                fallback_models="gpt-6-sol")
+    assert (r.status, r.outcome, r.resume) == ("success", "RESULT: ready", None)
+    assert env.calls() == ["codex", "codex"]
+    assert not list(env.worktree.glob(".baton-codex-*"))
+
+
+def claude_session(text, *, session="cl-1", assistant_model=""):
+    message = {"content": [{"type": "text", "text": text}], **({"model": assistant_model} if assistant_model else {})}
+    return lines({"type": "system", "subtype": "init", "model": "claude-opus-5-5", "session_id": session},
+                 {"type": "assistant", "parent_tool_use_id": None, "message": message},
+                 {"type": "result", "subtype": "success", "is_error": False, "result": text, "usage": {}})
+
+
+@pytest.mark.parametrize("assistant_model, options, expected", [
+    ("claude-sonnet-5-5", {}, common.Resume("cl-1", "claude-sonnet-5-5")),
+    ("", {}, common.Resume("cl-1", "claude-opus-5-5")),
+    ("", {"fallback_models": "sonnet opus"}, None),   # init names the selection before a fallback
+    ("claude-sonnet-5-5", {"fallback_models": "sonnet opus"}, common.Resume("cl-1", "claude-sonnet-5-5")),
+])
+def test_claude_offers_the_interrupted_session_to_resume(env, assistant_model, options, expected):
+    env.plan(stream=claude_session("half way", assistant_model=assistant_model), rc=1)
+    assert env.run("claude", "dev", recover_interrupt=True, **options).resume == expected
+
+
+def test_claude_offers_no_resume_after_a_result_line_or_to_a_resume(env):
+    env.plan(stream=claude_session("done\nRESULT: ready"))
+    assert env.run("claude", "dev", recover_interrupt=True).resume is None
+    env.plan(stream=claude_session("half way"), rc=1)
+    assert env.run("claude", "dev", recover_interrupt=True, resume=common.Resume("cl-1", "opus")).resume is None
+    assert env.run("claude", "dev").resume is None
+
+
+def test_claude_resumes_the_session_on_the_pinned_model(env):
+    env.plan(stream=claude_stream("done\nRESULT: ready"))
+    env.run("claude", "dev", model="opus", resume=common.Resume("cl-1", "opus"))
+    args = env.args()
+    assert args[args.index("--resume") + 1] == "cl-1" and args[args.index("--model") + 1] == "opus"
+
+
+def cursor_session(*texts):
+    return cursor_stream(*texts).replace('"model": "Auto"', '"model": "Auto", "session_id": "cur-1"')
+
+
+@pytest.mark.parametrize("model", ["grok-4.7-high", "auto"])
+def test_cursor_offers_the_interrupted_session_and_resumes_it_on_the_same_route(env, model):
+    env.plan(stream=cursor_session("half way"), rc=1)   # cursor-agent reports "Auto" even for a pinned model
+    r = env.run("cursor", "dev", model=model, recover_interrupt=True)
+    assert r.resume == common.Resume("cur-1", model)
+    assert r.model in ("", "unknown") or r.model == model   # attribution is not the resume route
+    env.plan(stream=cursor_stream("done\nRESULT: ready"))
+    env.run("cursor", "dev", model=model, resume=r.resume)
+    args = env.args()
+    assert args[args.index("--resume") + 1] == "cur-1" and args[args.index("--model") + 1] == model
+
+
+def test_cursor_offers_no_resume_without_a_session_id(env):
+    env.plan(stream=cursor_stream("half way"), rc=1)
+    assert env.run("cursor", "dev", recover_interrupt=True).resume is None
+
+
+def hurt(head=None):
+    return common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, restore_head=head)
+
+
+@pytest.mark.parametrize("recovery, kept", [("", False), ("resume", True)])
+def test_a_busy_run_restores_its_head_unless_it_is_an_unavailable_recovery(runner, monkeypatch, recovery, kept):
+    wt = runner.worktree
+    head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    (wt / "stray.txt").write_text("edits of an earlier interrupted run\n")
+    install(monkeypatch, "codex", [(hurt(head), "overloaded_error: at capacity\n")], busy_rerun=False)
+    out = runner.run(vendor="codex", role="dev", recovery=recovery)
+    assert (out["rc"], (wt / "stray.txt").exists()) == (75, kept)

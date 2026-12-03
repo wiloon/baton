@@ -18,6 +18,7 @@ import argparse
 import datetime as d
 import json
 import re
+import shutil
 import sys
 import time
 from dataclasses import asdict, dataclass, replace
@@ -177,6 +178,9 @@ def run(req, cooldown_hours=COOLDOWN_HOURS):
     if status == "busy" and adapter.BUSY_RERUN and req.fallback and not adapter.work_started(read(req.log)):
         # The first attempt keeps its log beside the rerun's; telemetry reads the rerun's.
         req.log.replace(f"{req.log}.busy")
+        if r.resume and r.resume.artifacts:
+            # The deferred first run's artifact directory would read as uncommitted work in the rerun.
+            shutil.rmtree(r.resume.artifacts, ignore_errors=True)
         req = replace(req, model=req.fallback, fallback_models="")
         r = adapter.run(req)
         status, until = classify(req.vendor, r.rc, read(req.log), r.outcome, cooldown_hours)

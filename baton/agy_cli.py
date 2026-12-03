@@ -506,8 +506,7 @@ def run(req):
     verified = model if rc == 0 and not why and result else ""
     no_result = not has_result_line(reply)
     resume_data = None
-    if req.recover_interrupt and not req.resume and no_result:
-        resume_data = resumable(init_event(text).get("conversation_id") or result.get("conversation_id"),
-                                model or req.model)
+    if req.recover_interrupt and not req.resume and no_result and valid_model(model):
+        resume_data = resumable(init_event(text).get("conversation_id") or result.get("conversation_id"), model)
     return Run(rc, outcome, reply, used, f"{outcome} {used} model={verified or req.model}", model=verified,
                denial=denial, no_result_line=no_result, resume=resume_data, restore_head=restore_head)

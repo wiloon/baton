@@ -4095,3 +4095,46 @@ def test_an_expired_maintenance_flag_does_not_stop_the_tick(ctx, monkeypatch):
     assert "tick stops before the next item" not in ctx.log()
 
 
+def test_dev_keeps_the_failure_path_and_edits_when_the_resume_is_unavailable(devrun, monkeypatch, tmp_path):
+    def dispatched(*args, **kwargs):
+        out = devrun.real_dispatch(*args, **kwargs)
+        if kwargs.get("recovery") == "resume":
+            assert out["rc"] == 75
+            out["outcome"] = "RESULT: failed THE-UNAVAILABLE-RESUME"
+        return out
+
+    monkeypatch.setattr(dev.dispatch, "dispatch", dispatched)
+    monkeypatch.setattr(codex_cli, "preflight", lambda *_: None)
+    monkeypatch.setattr(handoff, "DELAYS", (0, 300))
+    session_id = "88d4584c-1dfa-48c0-abfe-b38f73f927da"
+    codex_home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    rollout = codex_home / "sessions" / f"rollout-test-{session_id}.jsonl"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-pinned"}}) + "\n")
+    commands = []
+
+    def codex(cmd, log, minutes, env, cwd=None):
+        commands.append(cmd)
+        wt = Path(cwd or cmd[cmd.index("-C") + 1])
+        started = json.dumps({"type": "thread.started", "thread_id": session_id}) + "\n"
+        if len(commands) == 1:
+            log.write_text(started)
+            (wt / "partial.txt").write_text("work left by the first invocation\n")
+            return 1
+        log.write_text(started + json.dumps(
+            {"type": "error", "message": "Selected model is at capacity. Please try a different model."}) + "\n")
+        return 1
+
+    monkeypatch.setattr(codex_cli, "run_cli", codex)
+    _, rc = devrun.go()
+    assert rc == 80   # dev's existing failure path, not a deferral
+    stopped = [" ".join(c) for c in devrun.gh.ran("issue", "comment") if "stopped:" in " ".join(c)]
+    assert len(stopped) == 1 and "THE-UNAVAILABLE-RESUME" not in stopped[0]   # the interrupted run is reported
+    assert len(commands) == 2 and "resume" in commands[1]
+    wt = Path(devrun.env["WT_ROOT"], "agent-300")
+    assert (wt / "partial.txt").read_text() == "work left by the first invocation\n"
+    assert not list(wt.glob(".baton-codex-*"))
+    assert not devrun.gh.ran("pr", "create")
+
+
