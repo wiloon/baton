@@ -219,7 +219,7 @@ def test_the_launch_entry_is_open_while_the_dispatch_runs(prod):
 
 def test_the_handoff_names_no_older_log_with_the_same_tag(prod, monkeypatch):
     seen = _watch_handoffs(monkeypatch)
-    old = prod.logs / "2026-01-01-000000-issue-300-dev-redo.jsonl"
+    old = Path(prod.env["LOGS"]) / "2026-01-01-000000-issue-300-dev-redo.jsonl"
     old.write_text("{}\n")
     deferred = {"kind": "deferred", "vendor": "codex", "model": "m", "log": str(old), "final": False,
                 "patch": "", "backup": "", "edits": False}
