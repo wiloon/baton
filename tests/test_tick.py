@@ -4589,12 +4589,73 @@ def test_a_non_numeric_record_name_is_skipped_and_the_tick_goes_on(after_failed_
 
 
 @pytest.mark.parametrize("name", ["pr-opening-12.json", "pr-opening-12.json.stuck-20261203T000000Z"])
-def test_dev_run_does_not_start_over_a_live_or_set_aside_record(ctx, name):
+def test_a_tick_does_not_start_an_issue_over_a_live_or_set_aside_record(ctx, monkeypatch, name):
+    launched = []
+    monkeypatch.setattr(dev, "run_dev_worker", lambda *a, **k: launched.append(a) or 80)
+    monkeypatch.setattr(dev, "resume_opening", lambda t, path: 0)   # the live record stays for dev.run to see
+    monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "plan")
+    ctx.gh.answers["issue list"] = lambda args: [] if ("agent-wip" in args or "claude-found" in args) else [issue(12)]
+    label_history(ctx, 12, [label_event(1, "owner")])
     record = ctx.path(name)
     record.write_text('{"issue": "12"}\n')
-    t = ctx.make()
-    assert dev.run(t, "12") == 0
+    ctx.make().run()
     assert record.read_bytes() == b'{"issue": "12"}\n'
-    assert "#12" in ctx.log() and not ctx.gh.calls
+    assert not launched and "not started, the PR-opening record" in ctx.log()
+    assert not ctx.gh.ran("pr", "create")
+
+
+def open_pr_list(ctx):
+    """PR 7 of issue 5 is open with no pipeline label."""
+    ctx.gh.answers["pr list"] = lambda args: [] if "--label" in args else [
+        {"number": 7, "headRefName": "agent/issue-5", "labels": []}]
+
+
+def test_a_failed_rename_leaves_an_open_pr_without_a_second_stalled_handoff(after_failed_opening, monkeypatch):
+    ctx = after_failed_opening
+    break_head(ctx)
+    open_pr_list(ctx)
+    real = Path.rename
+    monkeypatch.setattr(Path, "rename", lambda self, target: (_ for _ in ()).throw(OSError("ro"))
+                        if self.name.startswith("pr-opening-") else real(self, target))
+    assert ctx.make().run() == 0
+    assert "pr_stalled" not in _reasons(ctx.seen) and not ctx.seen["notices"] and not ready_for_human(ctx, 5)
+
+
+def test_a_failed_label_write_leaves_an_open_pr_without_a_second_stalled_handoff(after_failed_opening):
+    ctx = after_failed_opening
+    break_head(ctx)
+    open_pr_list(ctx)
+    ctx.gh.fails.add("issue edit")
+    assert ctx.make().run() == 0
+    assert len(stuck_records(ctx)) == 1 and _reasons(ctx.seen) == ["pr_opening_unreconciled"]
+    assert len(ctx.gh.ran("issue", "comment", "5")) == 1
+
+
+def test_the_handoff_names_a_pr_found_by_listing(after_failed_opening):
+    ctx = after_failed_opening
+    path = save_record(ctx)
+    ctx.gh.answers["pr list"] = lambda args: [{"number": 7}] if "--head" in args else []
+    open_pr_view(ctx, head="0" * 40)
+    assert ctx.make().run() == 0
+    comment, = ctx.gh.ran("issue", "comment", "5")
+    assert "PR #7" in comment[comment.index("--body") + 1] and not path.exists()
+
+
+def test_a_record_too_deeply_nested_to_parse_is_handed_off_and_the_tick_goes_on(after_failed_opening):
+    ctx = after_failed_opening
+    path = save_record(ctx)
+    path.write_text("[" * 100000)
+    assert ctx.make().run() == 0
+    assert not path.exists() and len(stuck_records(ctx)) == 1 and ctx.started == ["12"]
+    assert len(ctx.gh.ran("issue", "comment", "5")) == 1
+
+
+def test_a_closed_pr_with_malformed_attempts_is_handed_off_not_deleted(after_failed_opening):
+    ctx = after_failed_opening
+    path = save_record(ctx, pr="7", attempts=[None])
+    open_pr_view(ctx)
+    ctx.gh.answers["pr view"]["state"] = "CLOSED"
+    assert ctx.make().run() == 0
+    assert not path.exists() and len(stuck_records(ctx)) == 1 and ready_for_human(ctx, 5)
 
 

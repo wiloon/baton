@@ -250,12 +250,13 @@ def resume_opening(tick, path):
     if not (issue.isascii() and issue.isdecimal()):
         tick.log(f"PR opening record {path.name} has no issue number, skipped")
         return 0
+    known = {}
     try:
-        done, intent = reconcile_opening(tick, path)
+        done, intent = reconcile_opening(tick, path, known)
     except Deferred:
         raise
     except Exception as exc:
-        hand_off_opening(tick, path, issue, f"{type(exc).__name__}: {exc}")
+        hand_off_opening(tick, path, issue, f"{type(exc).__name__}: {exc}", known)
         return 0
     if intent is None:
         return done
@@ -266,7 +267,7 @@ def resume_opening(tick, path):
         return 1
 
 
-def hand_off_opening(tick, path, issue, failure):
+def hand_off_opening(tick, path, issue, failure, known):
     """Move the record aside first, then hand off once: nothing replays a GitHub write across ticks."""
     tick.log(f"PR opening recovery stopped for {path.name}: {failure}")
     try:
@@ -274,12 +275,7 @@ def hand_off_opening(tick, path, issue, failure):
     except OSError as exc:
         tick.log(f"#{issue}: could not set {path.name} aside, no handoff sent; retrying next tick: {exc}")
         return
-    pr, branch = "", ""
-    try:
-        saved = json.loads(stuck.read_text())
-        pr, branch = str(saved.get("pr") or ""), str(saved.get("branch") or "")
-    except (OSError, ValueError, AttributeError):
-        pass
+    pr, branch = known.get("pr", ""), known.get("branch", "")
     text = (f"Recovery of an interrupted PR creation for #{issue} failed: {failure}. "
             f"Branch {branch or 'unknown'}, PR {'#' + pr if pr else 'unknown'}. "
             f"The record was moved to {stuck}. To have baton retry, rename it back to {path.name} "
@@ -290,11 +286,16 @@ def hand_off_opening(tick, path, issue, failure):
         tick.log(f"#{issue}: handoff of {stuck.name} failed: {type(exc).__name__}: {exc}")
 
 
-def reconcile_opening(tick, path):
-    """(rc, None) when the record is settled, (None, intent) when finish_opening is to run; raises on any failure."""
+def reconcile_opening(tick, path, known):
+    """(rc, None) when the record is settled, (None, intent) when finish_opening is to run; raises on any failure.
+    KNOWN receives the branch and PR number found so far, for the handoff."""
     intent = json.loads(path.read_text())
     issue = str(intent["issue"])
     branch = intent["branch"]
+    if isinstance(branch, str):
+        known["branch"] = branch
+    if isinstance(intent.get("pr"), (str, int)):
+        known["pr"] = str(intent.get("pr") or "")
     wt = names.worktree_for(tick.wt_root, branch)
     if (not issue.isdecimal() or path != opening_path(tick, issue)
             or names.issue_of(branch) != issue or intent["wt"] != str(wt)
@@ -303,6 +304,7 @@ def reconcile_opening(tick, path):
             or not re.fullmatch(r"[a-f0-9]{40,64}", intent["base"])
             or not isinstance(intent["model"], str)):
         raise ValueError("saved branch identity is invalid")
+    check_attempts(intent.get("attempts"))
     pr = str(intent.get("pr") or "")
     if pr and (tick.state / f"review-pending-{pr}").exists():
         if not pr.isdecimal():
@@ -338,6 +340,7 @@ def reconcile_opening(tick, path):
         if len(listed) != 1:
             raise ValueError("expected exactly one open PR for saved branch")
         pr = str(listed[0]["number"])
+        known["pr"] = pr
     if not pr.isdecimal():
         raise ValueError("invalid PR number")
     remote = tick.gh_json("pr", "view", pr, "-R", tick.gh_repo, "--json",
@@ -366,7 +369,6 @@ def reconcile_opening(tick, path):
     if (not wt.is_dir() or git(wt, "branch", "--show-current") != branch
             or git(wt, "rev-parse", "HEAD") != intent["head"]):
         raise ValueError("saved worktree does not match")
-    check_attempts(intent.get("attempts"))
     intent["pr"] = pr
     save_opening(path, intent)
     tick.log(f"#{issue}: recovering PR #{pr} after interrupted creation")
