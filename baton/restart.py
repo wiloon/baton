@@ -90,15 +90,23 @@ def provisioned_path(wt, run=_git):
     return Path(run(wt, "rev-parse", "--absolute-git-dir"), "baton-provisioned")
 
 
-def provisioned_excludes(wt, run=_git):
+class TrackedProvisioned(Failed):
+    """A provisioned file entered the index and must stay out of a backup."""
+
+
+def provisioned_excludes(wt, run=_git, *, require_untracked=False):
     """Literal pathspecs for the env files Baton copied into this worktree."""
     path = provisioned_path(wt, run)
     try:
-        return tuple(f":(top,literal,exclude){name}" for name in path.read_text().splitlines())
+        names = path.read_text().splitlines()
     except FileNotFoundError:
         return ()
     except (OSError, UnicodeError) as exc:
         raise Failed(f"cannot read provisioned paths of {wt}: {exc}") from exc
+    if require_untracked and names:
+        if run(wt, "ls-files", "--", *(f":(top,literal){name}" for name in names)):
+            raise TrackedProvisioned(f"a provisioned file is tracked in {wt}")
+    return tuple(f":(top,literal,exclude){name}" for name in names)
 
 
 def remember_provisioned(wt, names):
@@ -151,7 +159,7 @@ def save_uncommitted(tick, issue, wt, head):
     the unstaged and untracked (not ignored) files."""
     if git(wt, "status", "--porcelain") is None:
         raise Failed(f"cannot read the status of {Path(wt).name}")
-    saved = snapshot(wt, head, exclude=provisioned_excludes(wt))
+    saved = snapshot(wt, head, exclude=provisioned_excludes(wt, require_untracked=True))
     if saved:
         save(tick, issue, saved.second, f"uncommitted changes of {Path(wt).name} (staged in its parent)")
 

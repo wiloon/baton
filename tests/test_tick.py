@@ -2669,7 +2669,8 @@ def test_the_worktree_gets_the_agents_env_files(devrun, worktree):
     assert Path(devrun.env["WT_ROOT"], "agent-300/sub/.env.local").read_text() == "KEY=1\n"
 
 
-def test_discard_preserves_provisioned_files_and_the_owners_global_ignores(redo, worktree, tmp_path, monkeypatch):
+@pytest.mark.parametrize("staged", [False, True], ids=["untracked", "accidentally-staged"])
+def test_discard_preserves_provisioned_files_and_the_owners_global_ignores(redo, worktree, tmp_path, monkeypatch, staged):
     repo = worktree.repo
     (repo / ".worktreeinclude").write_text("sub/.env.*\n")
     sh(repo, "git", "add", ".worktreeinclude")
@@ -2699,18 +2700,28 @@ def test_discard_preserves_provisioned_files_and_the_owners_global_ignores(redo,
         assert Path(cwd, "sub/.env.*").read_text() == "KEY=1\n"
         assert sh(cwd, "git", "status", "--porcelain", "--untracked-files=all") == "?? sub/.env.*"
         Path(cwd, "sub/.env.other").write_text("should be backed up and cleaned\n")
+        if staged:
+            sh(cwd, "git", "add", "--", ":(literal)sub/.env.*")
         return interrupted_run(redo.logs / "provisioned.jsonl")(cwd, output)
 
+    seen = _watch_handoffs(monkeypatch)
     redo.script = [interrupted, implements(commit=False)]
     redo.go()
-    assert len(redo.runs) == 2
-    ref, = sh(repo, "git", "for-each-ref", "--format=%(refname)", "refs/baton/backup/issue-300").splitlines()
-    saved = sh(repo, "git", "ls-tree", "-r", "--name-only", ref).splitlines()
-    assert "sub/.env.other" in saved
-    assert not {"owner.cache", "sub/.env.*"} & set(saved)
+    refs = sh(repo, "git", "for-each-ref", "--format=%(refname)", "refs/baton/backup/issue-300").splitlines()
     assert (first / "owner.cache").read_text() == "keep me\n"
     assert (first / "sub/.env.*").read_text() == "KEY=1\n"
-    assert sh(first, "git", "status", "--porcelain", "--untracked-files=all") == "?? sub/.env.*"
+    status = sh(first, "git", "status", "--porcelain", "--untracked-files=all")
+    if staged:
+        assert len(redo.runs) == 1 and not refs
+        assert "provisioned file is tracked" in seen["notices"][-1][1]
+        assert "A  sub/.env.*" in status and "?? sub/.env.other" in status
+    else:
+        assert len(redo.runs) == 2
+        ref, = refs
+        saved = sh(repo, "git", "ls-tree", "-r", "--name-only", ref).splitlines()
+        assert "sub/.env.other" in saved
+        assert not {"owner.cache", "sub/.env.*"} & set(saved)
+        assert status == "?? sub/.env.*"
 
 
 def test_opening_a_pr_files_its_side_bugs_before_the_review(devrun, monkeypatch):

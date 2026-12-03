@@ -44,7 +44,7 @@ def dirty(wt, raw=_plain, exclude=None):
     """The porcelain lines of uncommitted edits, less the Codex artifact directory. Raises
     restart.Failed. RAW(wt, *args) runs git (a Step's, inside a discard)."""
     if exclude is None:
-        exclude = restart.provisioned_excludes(wt)
+        exclude = restart.provisioned_excludes(wt, require_untracked=True)
     out = raw(wt, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none",
               *restart.pathspecs(exclude))
     entries = [e for e in out.decode(errors="replace").split("\0") if e]
@@ -126,7 +126,7 @@ def discard(wt, log, step):
     found = False
     try:
         entry = step.entry
-        provisioned = restart.provisioned_excludes(wt, step.git)
+        provisioned = restart.provisioned_excludes(wt, step.git, require_untracked=True)
         exclude = (f":(exclude){CODEX_DIR}", *provisioned)
         unstage_artifacts(wt, step)
         found = bool(dirty(wt, step.raw, provisioned))   # known before the snapshot, so a failed one still reports edits
@@ -161,6 +161,8 @@ def discard(wt, log, step):
             return Discarded(False, patch, f"the worktree is still dirty after the reset: {entries[0]}", ref, note, found)
         if step.git(wt, "rev-parse", "HEAD") != entry["head"]:
             return Discarded(False, patch, "HEAD moved during the discard", ref, note, found)
+    except restart.TrackedProvisioned as exc:
+        return Discarded(False, error=f"{exc}; nothing was deleted", edits=True)
     except restart.Failed as exc:
         return Discarded(False, patch, str(exc), ref, note, found)
     return Discarded(True, patch, "", ref, note, found)
