@@ -7,10 +7,12 @@ unverified tree and hand an unfinished discard off."""
 import contextlib
 import json
 from pathlib import Path
+import subprocess
 
 import pytest
 
-from baton import dev, recovery_step, restart, session
+from baton import agents, dev, recovery_step, restart, session
+from baton import tick as tick_module
 from conftest import sh
 from test_fresh_start import closed_pr, queue, wt_of
 from test_tick import (DONE, _reasons, _watch_handoffs, ctx, devrun, env, implements,  # noqa: F401
@@ -33,7 +35,8 @@ def refs(redo):
 
 
 def edits(log, rc=1, status="failure", original=None, staged_then_changed=False):
-    """A vendor that edits the tree (tracked, untracked, optionally staged-then-changed) and dies."""
+    """A vendor that edits the tree (tracked, untracked, optionally staged-then-changed) and dies.
+    ORIGINAL collects the trees its edits leave, one entry per run."""
     def run(cwd, output):
         files = sh(cwd, "git", "ls-files").split("\n")
         Path(cwd, files[0]).write_text("half-done edit\n")
@@ -43,8 +46,8 @@ def edits(log, rc=1, status="failure", original=None, staged_then_changed=False)
             sh(cwd, "git", "add", files[0])
             Path(cwd, files[0]).write_text("disk version\n")
         if original is not None:
-            original["staged"] = sh(cwd, "git", "write-tree")
-            original["full"] = restart.scratch_tree(cwd, lambda c, *a, **e: restart._git(c, *a, **e))
+            original.append({"staged": sh(cwd, "git", "write-tree"),
+                             "full": restart.scratch_tree(cwd, lambda c, *a, **e: restart._git(c, *a, **e))})
         if Path(log).parent.is_dir():
             Path(log).write_text("{}\n")
         return {**DONE, "rc": rc, "status": status, "outcome": "RESULT: failed rc=1", "reply": "",
@@ -79,6 +82,28 @@ def fault(monkeypatch):
     return state
 
 
+@pytest.fixture
+def below(redo, monkeypatch):
+    """The redo fixture with the production dispatch: scripted outcomes enter below it, as the
+    vendor CLI's result (`agents.run`), so the interruption verdict, log path and bookkeeping are
+    the production ones."""
+    monkeypatch.setattr(dev.dispatch, "dispatch", redo.real_dispatch)
+    monkeypatch.setattr(agents, "preflight", lambda *a, **k: None)
+
+    def run(req, cooldown_hours=None):
+        redo.runs.append({"vendor": req.vendor, "role": req.role, "cwd": str(req.cwd), "log": str(req.log),
+                          "options": {}})
+        done = redo.script.pop(0)(req.cwd, req.output) if redo.script else dict(DONE)
+        Path(req.log).parent.mkdir(parents=True, exist_ok=True)
+        Path(req.log).write_text("{}\n")
+        return agents.RunResult(status=done["status"], outcome=done["outcome"], reply=done["reply"], usage="",
+                                log=str(req.log), rc=done["rc"], killed=False, cooldown_until=None, summary="",
+                                model=done.get("model", ""), no_result_line=bool(done.get("interrupted")))
+
+    monkeypatch.setattr(agents, "run", run)
+    return redo
+
+
 def tick_stopped(redo):
     with contextlib.suppress(Stopped):
         return redo.go()
@@ -88,18 +113,20 @@ def tick_stopped(redo):
 SCENARIOS = {
     "first": lambda redo, **kw: [edits(redo.logs / "first-dev.jsonl", **kw)],
     "interrupted-redo": lambda redo, **kw: [edits(redo.logs / "first-dev.jsonl", **kw),
-                                            edits(redo.logs / "second-dev.jsonl")],
+                                            edits(redo.logs / "second-dev.jsonl", **kw)],
     "deferred-redo": lambda redo, **kw: [edits(redo.logs / "first-dev.jsonl", **kw),
-                                         edits(redo.logs / "second-dev.jsonl", rc=75, status="quota")],
+                                         edits(redo.logs / "second-dev.jsonl", rc=75, status="quota", **kw)],
 }
-CALLS = {"first": 25, "interrupted-redo": 50, "deferred-redo": 50}   # of the whole scenario
+BOUND = {"first": 32, "interrupted-redo": 62, "deferred-redo": 62}   # just above each scenario's calls
 
 
 @pytest.mark.parametrize("scenario", sorted(SCENARIOS))
-def test_the_number_of_calls_per_discard_matches_what_the_stop_test_covers(redo, fault, monkeypatch, scenario):
-    """Every git command of the discard goes through the step's entry: none is run around it."""
+def test_every_git_command_of_a_discard_goes_through_the_step_and_the_stop_range_covers_them(
+        below, fault, monkeypatch, scenario):
+    """Counted where every module's git runs (`subprocess.run`): none is made around the step."""
+    redo = below
     bypassed, window = [], {"open": False, "armed": False}
-    real = session.run_process
+    real = subprocess.run
 
     def spy(args, *a, **k):
         if window["open"] and args[0] == "git":
@@ -112,39 +139,44 @@ def test_the_number_of_calls_per_discard_matches_what_the_stop_test_covers(redo,
         window["open"] = label != "write finish"
         window["armed"] = label.startswith("git")
 
-    monkeypatch.setattr(session, "run_process", spy)
+    monkeypatch.setattr(subprocess, "run", spy)
     previous = recovery_step.FAULT
     monkeypatch.setattr(recovery_step, "FAULT", lambda i, label: (previous(i, label), watch(i, label)))
     redo.script = SCENARIOS[scenario](redo) + [implements()]
     redo.go()
     assert not bypassed, bypassed
-    assert len(fault.calls) == CALLS[scenario], f"{len(fault.calls)} calls: update CALLS and the stop range"
+    assert BOUND[scenario] * 0.8 < len(fault.calls) < BOUND[scenario], f"{len(fault.calls)} calls: update BOUND"
     assert fault.calls[0] == "git branch" and "write finish" in fault.calls
 
 
+def holds(redo, wt, trees):
+    """Nothing of the run's edits is lost: both its trees are still the worktree's, or one backup
+    holds the two of them."""
+    unchanged = (sh(wt, "git", "write-tree") == trees["staged"]
+                 and restart.scratch_tree(wt, restart._git) == trees["full"] and (wt / "half.txt").is_file())
+    return unchanged or any(
+        sh(redo.repo, "git", "rev-parse", f"{ref}^{{tree}}") == trees["full"]
+        and sh(redo.repo, "git", "rev-parse", f"{ref}~1^{{tree}}") == trees["staged"] for ref in refs(redo))
+
+
 @pytest.mark.parametrize("variant", ["plain", "staged-then-changed"])
-@pytest.mark.parametrize("scenario, stop", [(name, at) for name in sorted(SCENARIOS) for at in range(1, CALLS[name] + 1)])
+@pytest.mark.parametrize("scenario, stop", [(name, at) for name in sorted(SCENARIOS) for at in range(1, BOUND[name])])
 def test_a_runner_stop_at_any_call_of_a_discard_loses_nothing_and_never_launches_on_a_dirty_tree(
-        redo, fault, monkeypatch, scenario, variant, stop):
+        below, fault, monkeypatch, scenario, variant, stop):
+    redo = below
     seen = _watch_handoffs(monkeypatch)
-    original = {}
+    original = []
     redo.script = SCENARIOS[scenario](redo, original=original, staged_then_changed=variant != "plain")
     fault.at = stop
     tick_stopped(redo)
     fault.at = None
-    stopped_mid_step = any(run.get("state") == "in-progress" for run in
-                           (json.loads(record_path(redo).read_text()) if record_path(redo).is_file() else []))
+    runs = json.loads(record_path(redo).read_text()) if record_path(redo).is_file() else []
+    unfinished = [run for run in runs if run.get("state") == "in-progress"]
+    owner = len(original) - 1   # the run whose discard was running (its edits are the last ones)
     wt = Path(redo.runs[0]["cwd"])
-    # (a) the content is unchanged, or a backup holds both versions of it
-    unchanged = (sh(wt, "git", "write-tree") == original["staged"]
-                 and restart.scratch_tree(wt, restart._git) == original["full"]
-                 and (wt / "half.txt").is_file())
-    if not unchanged and sh(wt, "git", "status", "--porcelain") == "":
-        saved = [ref for ref in refs(redo)
-                 if sh(redo.repo, "git", "rev-parse", f"{ref}^{{tree}}") == original["full"]
-                 and sh(redo.repo, "git", "rev-parse", f"{ref}~1^{{tree}}") == original["staged"]]
-        assert saved, (refs(redo), stop)
-    # the next tick: clean launches only, and an unfinished discard hands off
+    # (a) after the stop, and again after the next tick: the run's two trees, in the worktree or in a backup
+    if owner >= 0:
+        assert holds(redo, wt, original[owner]), (refs(redo), stop)
     launches, launched = len(redo.runs), []
 
     def launch(cwd, output):
@@ -154,13 +186,21 @@ def test_a_runner_stop_at_any_call_of_a_discard_loses_nothing_and_never_launches
     redo.script = [launch, launch]
     seen["events"].clear()
     redo.go()
-    assert launched in ([], [""]) or set(launched) == {""}, launched          # (c)
-    if stopped_mid_step:                                                          # (b)
+    if owner >= 0:
+        assert holds(redo, wt, original[owner]), (refs(redo), stop)
+    assert set(launched) <= {""}, launched                                         # (c)
+    if unfinished:                                                                 # (b)
+        entry, = unfinished
         assert len(redo.runs) == launches and len(_reasons(seen)) == 1
         text = seen["notices"][-1][1]
-        assert "first-dev.jsonl" in text and ("saved in refs/baton/backup" in text or "no backup confirmed" in text
-                                              or "no uncommitted edits were found" in text)
-        assert (wt / "half.txt").is_file() or refs(redo) or sh(wt, "git", "status", "--porcelain") == ""
+        assert entry["log"] in text and redo.runs[owner]["log"] == entry["log"]
+        planned = entry.get("ref")
+        if planned and subprocess.run(["git", "-C", str(redo.repo), "rev-parse", "--verify", "-q", planned],
+                                      capture_output=True).returncode == 0:
+            assert f"saved in {planned}" in text
+        else:
+            assert "saved in refs/baton/backup" not in text
+            assert ("no uncommitted edits were found" in text) == bool(entry.get("clean"))
 
 
 def test_a_file_staged_in_one_version_and_changed_on_disk_is_backed_up_in_both(redo):
@@ -275,17 +315,66 @@ def test_an_invalid_record_is_not_read_as_empty(redo, monkeypatch, no_fresh_star
     assert not redo.runs and _reasons(seen) == ["dev_run_failed"]
 
 
-def test_a_failed_handoff_leaves_an_unreadable_record_and_the_next_tick_hands_off_again(redo, monkeypatch):
+CORRUPT = {
+    "not-json": b"garbage",
+    "invalid-utf8": b"\xff\xfe[{",
+    "unknown-state": json.dumps([{"kind": "interrupted", "vendor": "codex", "log": "a", "state": "bogus"}]).encode(),
+    "numeric-worktree": json.dumps([{"kind": "interrupted", "vendor": "codex", "log": "a", "state": "in-progress",
+                                     "worktree": 5, "branch": "b", "head": "h"}]).encode(),
+    "unknown-kind": json.dumps([{"kind": "other", "vendor": "codex", "log": "a"}]).encode(),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CORRUPT))
+def test_every_corrupt_record_hands_off_before_worktree_setup(redo, monkeypatch, no_fresh_start, name):
+    seen = _watch_handoffs(monkeypatch)
+    record_path(redo).write_bytes(CORRUPT[name])
+    t, rc = redo.go()
+    assert rc == 80 and not redo.runs and _reasons(seen) == ["dev_run_failed"]
+    assert str(record_path(redo)) in seen["notices"][-1][1]
+    assert not Path(redo.env["WT_ROOT"], "agent-300").exists()
+
+
+@pytest.mark.parametrize("name", sorted(CORRUPT))
+def test_a_failed_handoff_leaves_an_unreadable_record_and_the_next_tick_hands_off_again(redo, monkeypatch, name):
     seen = _watch_handoffs(monkeypatch)
     real_stop = dev.stop
     monkeypatch.setattr(dev, "stop", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("runner stopped")))
-    record_path(redo).write_text("garbage")
+    record_path(redo).write_bytes(CORRUPT[name])
     with contextlib.suppress(RuntimeError):
         redo.go()
-    assert record_path(redo).read_text() == "garbage"
+    assert record_path(redo).read_bytes() == CORRUPT[name]
     monkeypatch.setattr(dev, "stop", real_stop)
     t, rc = redo.go()
     assert rc == 80 and _reasons(seen) == ["dev_run_failed"] and not redo.runs
+
+
+def test_one_reading_of_the_pr_history_decides_the_handoff_and_the_removal(redo, monkeypatch):
+    """The history changing between two reads cannot remove the recovery worktree."""
+    head = closed_pr(redo)
+    wt = wt_of(redo)
+    record_path(redo).write_text(json.dumps([
+        {"kind": "interrupted", "vendor": "codex", "model": "m", "log": "a.jsonl", "patch": "", "final": False}]))
+    real, calls = tick_module.Tick.pr_history, []
+
+    def history(self, issue):
+        calls.append(issue)
+        return [] if len(calls) == 1 else real(self, issue)   # the PR closes between the reads
+
+    monkeypatch.setattr(tick_module.Tick, "pr_history", history)
+    redo.make(*queue(redo)).run()
+    assert len(calls) == 1 and wt.is_dir() and sh(wt, "git", "rev-parse", "HEAD") == head and refs(redo) == []
+
+
+def test_a_backup_that_could_not_be_published_is_never_named_as_one(redo, fault, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    redo.script = [edits(redo.logs / "first-dev.jsonl")]
+    fault.on_label = {"git update-ref": (1, lambda: (_ for _ in ()).throw(restart.Failed("git update-ref: injected")))}
+    redo.go()
+    assert refs(redo) == []
+    text = seen["notices"][-1][1]
+    assert len(redo.runs) == 1 and "no backup was confirmed" in text and "refs/baton/backup" not in text
+    assert "no uncommitted edits" not in text
 
 
 def test_an_unfinished_recovery_on_a_closed_pr_worktree_hands_off_before_fresh_start(redo, monkeypatch):

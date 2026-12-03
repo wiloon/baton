@@ -34,18 +34,32 @@ class Interruptions:
             text = self.path.read_text()
         except FileNotFoundError:
             return
-        except OSError as exc:
+        except (OSError, ValueError) as exc:   # ValueError: the bytes are not UTF-8
             raise Handoff(f"The interruption record {self.path} is unreadable: {exc}") from exc
         try:
             runs = json.loads(text)
         except ValueError as exc:
             raise Handoff(f"The interruption record {self.path} is unreadable: {exc}") from exc
-        valid = isinstance(runs, list) and all(
-            isinstance(run, dict) and all(isinstance(run.get(key), str) for key in ("kind", "vendor", "log"))
-            for run in runs)
-        if not valid:
+        if not (isinstance(runs, list) and all(self.well_formed(run) for run in runs)):
             raise Handoff(f"The interruption record {self.path} is unreadable: not a list of runs")
         self.runs = runs
+
+    @staticmethod
+    def well_formed(run):
+        """A finished run (also the legacy shape, without `state`) or an in-progress one."""
+        if not isinstance(run, dict) or not all(isinstance(run.get(key), str) for key in ("kind", "vendor", "log")):
+            return False
+        if run["kind"] not in ("interrupted", "deferred"):
+            return False
+        if any(key in run and not isinstance(run[key], str) for key in ("model", "patch", "backup", "ref", "worktree",
+                                                                          "branch", "head", "staged", "full", "first", "second")):
+            return False
+        if any(key in run and not isinstance(run[key], bool) for key in ("final", "clean", "edits")):
+            return False
+        state = run.get("state")
+        if state is None:
+            return True
+        return state == "in-progress" and all(isinstance(run.get(key), str) for key in ("worktree", "branch", "head"))
 
     def save(self):
         statefile.replace(self.path, json.dumps(self.runs))
@@ -75,7 +89,14 @@ class Interruptions:
                 continue
             ended = ("was interrupted without a result line" if run["kind"] == "interrupted"
                      else "was deferred after editing")
-            saved = f"its uncommitted edits are saved in {run['patch']}" if run.get("patch") else "no uncommitted edits"
+            if run.get("patch"):
+                saved = f"its uncommitted edits are saved in {run['patch']}"
+            elif run.get("backup"):
+                saved = "its uncommitted edits are saved in the backup (no patch was exported)"
+            elif run.get("edits"):
+                saved = "it had uncommitted edits and no backup was confirmed"
+            else:
+                saved = "no uncommitted edits"
             if run.get("backup"):
                 saved += f" (backup {run['backup']})"
             lines.append(f"- {run['vendor']} ({run.get('model', 'unknown')}) {ended} (log {run['log']}): {saved}")
@@ -140,10 +161,10 @@ class Step:
         self.entry.update(fields)
         self.write("note")
 
-    def finish(self, kind, vendor, model, log, patch, final, backup=""):
+    def finish(self, kind, vendor, model, log, patch, final, backup="", edits=False):
         """The outcome: the finished entry replaces the in-progress one in one write."""
         done = {"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch,
-                "final": final, "backup": backup}
+                "final": final, "backup": backup, "edits": edits}
         if self.open:
             self.record.runs[-1] = done
         else:

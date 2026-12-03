@@ -24,6 +24,7 @@ class Discarded:
     error: str = ""      # the failed operation and its error, when not ok
     backup: str = ""     # the backup ref, "" when there were no uncommitted edits
     note: str = ""       # a non-fatal problem (the patch export failed)
+    edits: bool = False  # uncommitted edits were found (saved or not)
 
 
 def _failed(done, what):
@@ -40,9 +41,26 @@ def _plain(wt, *args, **env):
 def dirty(wt, raw=_plain):
     """The porcelain lines of uncommitted edits, less the Codex artifact directory. Raises
     restart.Failed. RAW(wt, *args) runs git (a Step's, inside a discard)."""
-    out = raw(wt, "status", "--porcelain", "-z", "--untracked-files=all")
+    out = raw(wt, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none")
     entries = [e for e in out.decode(errors="replace").split("\0") if e]
     return [e for e in entries if not e[3:].startswith(".baton-codex-")]
+
+
+def dirty_submodules(wt, raw):
+    """The submodules with uncommitted edits inside them (tracked or untracked), whatever the Git
+    configuration hides. Their files are not part of a backup, which holds only the commit ID."""
+    out = raw(wt, "status", "--porcelain=v2", "-z", "--ignore-submodules=none")
+    found = []
+    for entry in out.decode(errors="replace").split("\0"):
+        fields = entry.split(" ", 8)
+        if len(fields) == 9 and fields[0] in ("1", "2") and fields[2].startswith("S") and fields[2][2:] != "..":
+            found.append(fields[8])
+    return found
+
+
+def unstage_artifacts(wt, step):
+    """Take the Codex artifact directory out of the index: it is deleted from disk, never kept."""
+    step.git(wt, "reset", "-q", "HEAD", "--", CODEX_DIR)
 
 
 def patch_path(log):
@@ -66,29 +84,43 @@ def export(wt, log, step, head, saved):
     return str(target)
 
 
+def same_head(wt, step, entry):
+    return (step.git(wt, "branch", "--show-current") == entry["branch"]
+            and step.git(wt, "rev-parse", "HEAD") == entry["head"])
+
+
 def verify(wt, step, entry, saved):
-    """Raise Failed unless the worktree still equals the backup and the entry's branch and HEAD."""
-    if (step.git(wt, "branch", "--show-current") != entry["branch"]
-            or step.git(wt, "rev-parse", "HEAD") != entry["head"]):
+    """Raise Failed unless the worktree still equals the backup and the entry's branch and HEAD,
+    checked before the tree comparison and again after it."""
+    if not same_head(wt, step, entry):
         raise restart.Failed("the branch or HEAD changed after the backup; nothing was deleted")
     if (step.git(wt, "write-tree") != saved.staged
             or restart.scratch_tree(wt, step.git, (CODEX_DIR,)) != saved.full):
         raise restart.Failed("the worktree changed after the backup; nothing was deleted")
+    sub = dirty_submodules(wt, step.raw)
+    if sub:
+        raise restart.Failed(f"the submodule {sub[0]} has uncommitted edits a backup cannot hold; nothing was deleted")
+    if not same_head(wt, step, entry):
+        raise restart.Failed("the branch or HEAD changed during the comparison; nothing was deleted")
 
 
 def discard(wt, log, step):
     """Back up, reset and verify WT, the in-progress entry of STEP being its intent. LOG is the
     interrupted run's log: the patch lands beside it. Failed errors become a not-ok result."""
     saved, ref, patch, note = None, "", "", ""
+    found = False
     try:
         entry = step.entry
+        unstage_artifacts(wt, step)
         saved = restart.snapshot(wt, entry["head"], step.git, (CODEX_DIR,))
+        found = saved is not None
         if saved is None:
             step.note(clean=True)
         else:
-            ref = restart.backup_ref(step.issue, saved.second)
-            step.note(ref=ref, staged=saved.staged, full=saved.full, first=saved.first, second=saved.second)
-            step.git(wt, "update-ref", ref, saved.second)
+            planned = restart.backup_ref(step.issue, saved.second)
+            step.note(ref=planned, staged=saved.staged, full=saved.full, first=saved.first, second=saved.second)
+            step.git(wt, "update-ref", planned, saved.second)
+            ref = planned   # reported only once published
             try:
                 patch = export(wt, log, step, entry["head"], saved)
             except restart.Failed as exc:
@@ -97,13 +129,13 @@ def discard(wt, log, step):
         for path in glob.glob(str(Path(wt) / CODEX_DIR)):
             shutil.rmtree(path, ignore_errors=True)
         if saved is not None:
-            for args in (("reset", "--hard", "HEAD"), ("clean", "-fd")):
+            for args in (("reset", "--hard", "--no-recurse-submodules", "HEAD"), ("clean", "-fd")):
                 step.git(wt, *args)
         entries = dirty(wt, step.raw)
         if entries:
-            return Discarded(False, patch, f"the worktree is still dirty after the reset: {entries[0]}", ref, note)
+            return Discarded(False, patch, f"the worktree is still dirty after the reset: {entries[0]}", ref, note, found)
         if step.git(wt, "rev-parse", "HEAD") != entry["head"]:
-            return Discarded(False, patch, "HEAD moved during the discard", ref, note)
+            return Discarded(False, patch, "HEAD moved during the discard", ref, note, found)
     except restart.Failed as exc:
-        return Discarded(False, patch, str(exc), ref, note)
-    return Discarded(True, patch, "", ref, note)
+        return Discarded(False, patch, str(exc), ref, note, found)
+    return Discarded(True, patch, "", ref, note, found)

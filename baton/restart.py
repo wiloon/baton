@@ -100,7 +100,7 @@ def snapshot(wt, head, run=_git, exclude=()):
     nothing to save. RUN(wt, *args, **env) runs one git command and returns its stdout (Failed on
     error); EXCLUDE are pathspecs left out of the status and of the second commit."""
     paths = ("--", ".", *(f":(exclude){path}" for path in exclude)) if exclude else ()
-    if not run(wt, "status", "--porcelain", "--untracked-files=all", *paths):
+    if not run(wt, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", *paths):
         return None
     staged = run(wt, "write-tree")
     full = scratch_tree(wt, run, exclude)
@@ -179,16 +179,18 @@ def scan(tick, issue):
     return scope, heads, closed, reset
 
 
-def fresh_start(tick, issue):
+def fresh_start(tick, issue, scanned=None):
     """Reset the issue's worktrees built on a closed PR. Returns the (branch, worktree) to use, or
     None after logging why nothing (or nothing more) was changed.
 
     Only `agent-N` and `cursor-N` are looked at, each by its own HEAD, detached or not: one built
     on a closed PR is saved (HEAD and uncommitted work) and removed, every other one is resumed.
     Without an active worktree afterwards, the branch `setup_worktree` moves is saved first when it
-    holds work. Everything is saved before the first removal."""
+    holds work. Everything is saved before the first removal. SCANNED is the `scan` result the
+    caller already judged (a saved recovery hands off on a closed PR): it is used as is, so one
+    reading of the PR history decides both the handoff and a removal."""
     try:
-        scope, heads, closed, reset = scan(tick, issue)
+        scope, heads, closed, reset = scanned or scan(tick, issue)
         legacy = scope[1]
         if legacy in heads and legacy not in reset:
             branch, wt = f"{names.LEGACY_BRANCH}{issue}", legacy

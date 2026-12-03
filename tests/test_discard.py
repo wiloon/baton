@@ -93,3 +93,79 @@ def test_a_staged_change_with_a_restored_working_copy_is_archived_too(repo, tmp_
     text = Path(result.patch).read_text()
     assert result.ok and "+staged only" in text and "+working edit" in text
     assert sh(repo, "git", "status", "--porcelain") == ""
+
+
+def git(wt, *args):
+    return sh(wt, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args)
+
+
+def test_a_staged_codex_artifact_alone_is_unstaged_so_the_redo_starts_with_a_clean_index(repo, tmp_path):
+    (repo / ".baton-codex-abc").mkdir()
+    (repo / ".baton-codex-abc" / "a.md").write_text("artifact\n")
+    git(repo, "add", "-f", ".baton-codex-abc")
+    result = discarded(repo, tmp_path / "logs" / "run.jsonl")
+    assert result.ok and not (repo / ".baton-codex-abc").exists()
+    assert git(repo, "diff", "--cached", "--name-only") == "" and git(repo, "status", "--porcelain") == ""
+
+
+def test_a_staged_codex_artifact_is_not_part_of_the_backup(repo, tmp_path):
+    (repo / "tracked.txt").write_text("changed\n")
+    (repo / ".baton-codex-abc").mkdir()
+    (repo / ".baton-codex-abc" / "a.md").write_text("artifact\n")
+    git(repo, "add", "-f", ".baton-codex-abc")
+    result = discarded(repo, tmp_path / "logs" / "run.jsonl")
+    assert result.ok and result.backup
+    assert git(repo, "ls-tree", "-r", "--name-only", result.backup) == "tracked.txt"
+    assert git(repo, "diff", "--cached", "--name-only") == ""
+
+
+def make_submodule(tmp_path, repo):
+    sub = tmp_path / "sub-origin"
+    sub.mkdir()
+    sh(sub, "git", "init", "-q")
+    (sub / "f.txt").write_text("sub\n")
+    sh(sub, "git", "add", "-A")
+    git(sub, "commit", "-q", "-m", "sub")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "mod")
+    git(repo, "commit", "-q", "-m", "add submodule")
+    return repo / "mod"
+
+
+@pytest.mark.parametrize("hide", [False, True])
+def test_a_dirty_submodule_is_never_reset_and_the_discard_hands_off(repo, tmp_path, hide):
+    mod = make_submodule(tmp_path, repo)
+    (mod / "f.txt").write_text("unsaved submodule edit\n")
+    sh(repo, "git", "config", "submodule.recurse", "true")
+    if hide:
+        sh(repo, "git", "config", "diff.ignoreSubmodules", "all")
+    result = discarded(repo, tmp_path / "logs" / "run.jsonl")
+    assert not result.ok and "submodule" in result.error
+    assert (mod / "f.txt").read_text() == "unsaved submodule edit\n"
+
+
+def test_a_head_move_during_the_tree_comparison_is_caught_before_the_reset(repo, tmp_path, monkeypatch):
+    (repo / "tracked.txt").write_text("changed\n")
+    seen = {"n": 0}
+
+    def hook(index, label):
+        if label == "git write-tree":
+            seen["n"] += 1
+            if seen["n"] == 4:   # the last comparison call of verify
+                git(repo, "commit", "-q", "--allow-empty", "-m", "moved")
+
+    monkeypatch.setattr(recovery_step, "FAULT", hook)
+    result = discarded(repo, tmp_path / "logs" / "run.jsonl")
+    assert not result.ok and "HEAD changed" in result.error
+    assert (repo / "tracked.txt").read_text() == "changed\n"
+
+
+def test_a_failed_backup_publication_is_not_reported_as_a_backup(repo, tmp_path, monkeypatch):
+    (repo / "tracked.txt").write_text("changed\n")
+
+    def hook(index, label):
+        if label == "git update-ref":
+            raise discard.restart.Failed("git update-ref: injected")
+
+    monkeypatch.setattr(recovery_step, "FAULT", hook)
+    result = discarded(repo, tmp_path / "logs" / "run.jsonl")
+    assert not result.ok and result.backup == "" and result.edits

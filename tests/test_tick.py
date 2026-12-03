@@ -2636,8 +2636,15 @@ def test_the_worktree_gets_the_agents_env_files(devrun, worktree):
     source = Path(devrun.env["HOME"], ".config/baton/env-files/sub/.env.local")
     source.parent.mkdir(parents=True)
     source.write_text("KEY=1\n")
-    devrun.script = [implements()]
+    seen = []
+
+    def launch(cwd, output):
+        seen.append((Path(cwd, "sub/.env.local").read_text(), sh(cwd, "git", "status", "--porcelain")))
+        return implements()(cwd, output)
+
+    devrun.script = [launch]
     devrun.go()
+    assert seen == [("KEY=1\n", "")]   # the worker launches with the file, and Git does not see it
     assert Path(devrun.env["WT_ROOT"], "agent-300/sub/.env.local").read_text() == "KEY=1\n"
 
 

@@ -45,6 +45,24 @@ def copy_env_files(wt, env_files):
         if src.is_file():
             (wt / name).parent.mkdir(parents=True, exist_ok=True)
             (wt / name).write_bytes(src.read_bytes())
+            hide_from_git(wt, name)
+
+
+def hide_from_git(wt, name):
+    """Keep a runner-provisioned env file out of Git's change set (status, backups, clean checks)."""
+    where = session.run_process(["git", "-C", str(wt), "rev-parse", "--git-path", "info/exclude"],
+                                capture_output=True, text=True)
+    if where.returncode:
+        return
+    exclude = Path(wt, where.stdout.strip())
+    line = f"/{name}"
+    try:
+        known = exclude.read_text().splitlines() if exclude.is_file() else []
+        if line not in known:
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            exclude.write_text("\n".join([*known, line]) + "\n")
+    except OSError:
+        pass
 
 
 def setup_worktree(tick, wt, branch, issue):
@@ -304,12 +322,14 @@ def discard_run(tick, issue, wt, record, kind, vendor, model, log, final=False):
                       f"No other vendor was started.\n{record.describe()}")
     done = discard.discard(wt, log, step)
     tick.log(f"#{issue}: {vendor} run {kind}: "
-             + (f"uncommitted edits saved to {done.patch}" if done.patch else "no uncommitted edits")
+             + (f"uncommitted edits saved to {done.patch}" if done.patch
+                else "uncommitted edits saved in the backup only" if done.backup
+                else "uncommitted edits found, no backup confirmed" if done.edits else "no uncommitted edits")
              + (f" (backup {done.backup})" if done.backup else "")
              + (f"; {done.note}" if done.note else "")
              + ("; worktree reset" if done.ok else f"; discard failed ({done.error})"))
     try:
-        step.finish(kind, vendor, model, log, done.patch, final or not done.ok, done.backup)
+        step.finish(kind, vendor, model, log, done.patch, final or not done.ok, done.backup, done.edits)
     except restart.Failed as exc:
         raise Handoff(f"Recording {vendor}'s interrupted run failed: {exc}. No other vendor was started.")
     if not done.ok:
@@ -325,7 +345,8 @@ def discard_evidence(run):
         return f"saved in {ref}"
     if run.get("clean"):
         return "no uncommitted edits were found"
-    status = git(wt, "status", "--porcelain") if Path(wt).is_dir() else None
+    status = (git(wt, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+              if Path(wt).is_dir() else None)
     now = ("the worktree could not be read" if status is None
            else "the worktree has uncommitted edits" if status else "the worktree is clean")
     return f"no backup confirmed; {now}"
@@ -704,6 +725,7 @@ def run(tick, issue):
         if result == 80:
             record.replace(record.with_name(record.name + ".unreadable"))
         return result
+    scanned = None
     if interruptions.runs:   # a saved recovery: end it before anything else when it cannot go on
         stale = ""
         if interruptions.unfinished():
@@ -713,7 +735,8 @@ def run(tick, issue):
             stale = "The interruption recovery already ended without a result."
         else:
             try:
-                closed = restart.scan(tick, issue)[3]
+                scanned = restart.scan(tick, issue)
+                closed = scanned[3]
             except restart.Failed as exc:
                 tick.log(f"#{issue}: closed-PR check stopped, nothing changed: {exc}; retrying next tick")
                 return 1
@@ -728,7 +751,7 @@ def run(tick, issue):
             text = f"{stale}\n{interruptions.describe(discard_evidence)}"
             return end_interrupted(tick, issue, interruptions, f"#{issue}: {last} stopped", f"{text} {url}")
     # Work built on a PR the owner closed is saved and set aside before anything else runs (#303).
-    started = restart.fresh_start(tick, issue)
+    started = restart.fresh_start(tick, issue, scanned) if scanned else restart.fresh_start(tick, issue)
     if started is None:
         return 1
     branch, wt = started
