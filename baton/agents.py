@@ -65,7 +65,7 @@ class RunResult:
     model: str = ""         # Codex rollout's actual model, never inferred from a requested alias
     denial: list | None = None  # adapter signal: denial-ended SUCCESS; see common.Run (#315)
     no_result_line: bool = False  # the CLI's raw final message had no result line (#435)
-    launched: bool = True   # the CLI process started (not a preflight stop or a launch OSError) (#435)
+    launched: bool = True   # the vendor CLI process started (#435)
 
     @property
     def exit_code(self):
@@ -178,7 +178,13 @@ def run(req, cooldown_hours=COOLDOWN_HOURS):
         req = replace(req, model=req.fallback, fallback_models="")
         r = adapter.run(req)
         status, until = classify(req.vendor, r.rc, read(req.log), r.outcome, cooldown_hours)
-    launched = not (r.rc == 127 and CANNOT_START in read(req.log))
+    # GNU timeout can start successfully and still fail its exec of the vendor.
+    # The vendor itself can also return 126/127, so require the wrapper's diagnostic.
+    launched = True
+    if r.rc in (126, 127):
+        diagnostic = read(req.log).partition("\n")[0]
+        launched = not (diagnostic.startswith("timeout: failed to run command ")
+                        or (r.rc == 127 and diagnostic.startswith(CANNOT_START)))
     return RunResult(status, r.outcome, r.reply, r.usage, str(req.log), r.rc, r.rc in (124, 137), until,
                      r.summary, adapter.reported_model(r), getattr(r, "denial", None),
                      getattr(r, "no_result_line", False), launched)

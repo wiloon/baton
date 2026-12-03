@@ -160,6 +160,31 @@ def test_a_cli_that_never_launched_is_not_interrupted(runner, monkeypatch):
     assert (out["status"], flags(out), len(fake.requests)) == ("failure", (False, False), 1)
 
 
+@pytest.mark.parametrize("rc", [126, 127])
+@pytest.mark.parametrize("denial_first", [False, True])
+def test_timeout_vendor_launch_failure_does_not_spend_an_attempt(runner, monkeypatch, rc, denial_first):
+    # The wrapper emits the same diagnostic whether exec failed with EACCES or ENOENT.
+    timeout = runner.root / "fake" / "timeout"
+    timeout.write_text(
+        f"#!/bin/sh\necho \"timeout: failed to run command 'claude': exec failed\" >&2\nexit {rc}\n")
+    if denial_first:
+        def run_with_denial_first(req):
+            monkeypatch.setattr(claude_cli, "run", original)
+            return with_result(denial=["rm x"])[0]
+
+        original = claude_cli.run
+        monkeypatch.setattr(claude_cli, "run", run_with_denial_first)
+    out = dev(runner, recover_interrupt=True)
+    assert (out["status"], flags(out)) == ("failure", (False, False))
+
+
+@pytest.mark.parametrize("rc", [126, 127])
+def test_rc_alone_does_not_make_an_exited_cli_a_launch_failure(runner, rc):
+    runner.plan(claude={"rc": rc})
+    out = dev(runner, recover_interrupt=True)
+    assert out["interrupted"]
+
+
 def test_a_denial_retry_that_stops_at_the_preflight_is_not_reported_as_retried(runner, monkeypatch):
     fake = install(monkeypatch, "claude", [with_result("RESULT: failed x", denial=["rm x"])])
     answers = iter([None, None, "RESULT: failed claude is logged out"])
