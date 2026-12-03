@@ -30,3 +30,5 @@ cover several records at once, but no database can cover a git reset or a vendor
 is where the crash windows are, and `statefile` already makes each record atomic. If a step later
 has to change several records together, or state needs querying across items, the module's
 storage can move to SQLite without changing the workers.
+
+ADR 0023 amends rule 2 for the dev worker's discard: it is not continued after a stop.
