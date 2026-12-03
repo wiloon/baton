@@ -5,7 +5,7 @@ import re
 
 from . import credentials, scratch
 from .common import (MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, child_env,
-                     events, last_result, outcome_line, read, run_cli)
+                     events, has_result_line, last_result, outcome_line, read, run_cli)
 
 ID = "claude"
 DISPLAY_NAME = "Claude"
@@ -238,7 +238,7 @@ def run(req):
     used = usage(result)
     return Run(rc, outcome or f"RESULT: failed rc={rc} (log {req.log})", final, used,
                f"{outcome or 'no result line'} {used} effort={req.effort or 'default'}", model=main_model(text),
-               no_result_line=not outcome_line(final, KINDS))
+               no_result_line=not has_result_line(final))
 
 
 def reconnect_row(row):

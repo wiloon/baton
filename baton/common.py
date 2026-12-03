@@ -168,6 +168,15 @@ def outcome_line(text, kinds):
     return found
 
 
+RESULT_LINE = re.compile(r"\s*(?:RESULT|SPEC): ")
+CANNOT_START = "baton: cannot start"
+
+
+def has_result_line(text):
+    """True when a line of TEXT itself is a `RESULT:` or `SPEC:` line, not prose that mentions one (#435)."""
+    return any(RESULT_LINE.match(line) for line in strip_markers(text).split("\n"))
+
+
 def events(text):
     """Every stream-json line of a log as (line, object); non-JSON lines give None."""
     for line in text.split("\n"):
@@ -247,7 +256,7 @@ def run_cli(cmd, log, minutes, env, cwd=None):
             return subprocess.run(["timeout", "--kill-after=60", f"{minutes}m", *cmd], cwd=cwd, env=env,
                                   stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode
         except OSError as e:
-            out.write(f"baton: cannot start {cmd[0]}: {e}\n")
+            out.write(f"{CANNOT_START} {cmd[0]}: {e}\n")
             return 127
 
 

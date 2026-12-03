@@ -17,7 +17,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from .common import Run, changed, child_env, events, git, outcome_line, read, restore, run_cli
+from .common import Run, changed, child_env, events, git, has_result_line, outcome_line, read, restore, run_cli
 
 ID = "agy"
 DISPLAY_NAME = "Antigravity"
@@ -500,4 +500,4 @@ def run(req):
         denial = None
     verified = model if rc == 0 and not why and result else ""
     return Run(rc, outcome, reply, used, f"{outcome} {used} model={verified or req.model}", model=verified,
-               denial=denial, no_result_line=not outcome_line(reply, KINDS))
+               denial=denial, no_result_line=not has_result_line(reply))

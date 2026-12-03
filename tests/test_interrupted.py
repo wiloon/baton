@@ -1,6 +1,9 @@
 """#435: dispatch tells an interrupted run (the CLI ended without a RESULT/SPEC line) from a
 failed one, and a step's same-vendor second attempt is shared between the denial retry and
 the recovery. Driven through the real dispatch.dispatch with a fake adapter."""
+import json
+import time
+
 import pytest
 
 from baton import agents, claude_cli, common
@@ -120,9 +123,57 @@ def test_git_control_tampering_is_not_interrupted(runner, monkeypatch):
     assert dev(runner, recover_interrupt=True)["interrupted"] is False
 
 
-def test_an_admission_failure_and_a_deferral_are_not_interrupted(runner):
-    out = runner.run(vendor="nope", recover_interrupt=True)
-    assert (out["interrupted"], out["denial_retried"]) == (False, False)
+def flags(out):
+    return (out["interrupted"], out["denial_retried"])
+
+
+def test_an_admission_failure_is_not_interrupted(runner):
+    assert flags(runner.run(vendor="nope", recover_interrupt=True)) == (False, False)
+
+
+def test_a_vendor_cooldown_defers_with_both_flags_false(runner, monkeypatch):
+    fake = install(monkeypatch, "claude", [cut_off(no_result_line=True)])
+    (runner.state_dir / "claude-cooldown-until").write_text("1999999999\n")
+    out = dev(runner, recover_interrupt=True)
+    assert (out["rc"], flags(out), len(fake.requests)) == (75, (False, False), 0)
+
+
+def test_maintenance_defers_with_both_flags_false(runner, monkeypatch):
+    fake = install(monkeypatch, "claude", [cut_off(no_result_line=True)])
+    (runner.state_dir / "maintenance").write_text(
+        json.dumps({"expires": time.time() + 600, "reason": "reboot", "id": "t"}))
+    out = dev(runner, recover_interrupt=True)
+    assert (out["rc"], flags(out), len(fake.requests)) == (75, (False, False), 0)
+
+
+def test_a_failed_preflight_is_not_interrupted(runner, monkeypatch):
+    fake = install(monkeypatch, "claude", [cut_off(no_result_line=True)])
+    monkeypatch.setattr(agents, "preflight", lambda *_: "RESULT: failed claude is logged out")
+    out = dev(runner, recover_interrupt=True)
+    assert (out["status"], flags(out), len(fake.requests)) == ("auth", (False, False), 0)
+
+
+def test_a_cli_that_never_launched_is_not_interrupted(runner, monkeypatch):
+    log = f"{common.CANNOT_START} claude: No such file or directory\n"
+    fake = install(monkeypatch, "claude", [(common.Run(127, "RESULT: failed rc=127", "", no_result_line=True), log)])
+    out = dev(runner, recover_interrupt=True)
+    assert (out["status"], flags(out), len(fake.requests)) == ("failure", (False, False), 1)
+
+
+def test_a_denial_retry_that_stops_at_the_preflight_is_not_reported_as_retried(runner, monkeypatch):
+    fake = install(monkeypatch, "claude", [with_result("RESULT: failed x", denial=["rm x"])])
+    answers = iter([None, None, "RESULT: failed claude is logged out"])
+    monkeypatch.setattr(agents, "preflight", lambda *_: next(answers))
+    out = dev(runner)
+    assert (out["status"], flags(out), len(fake.requests)) == ("auth", (False, False), 1)
+
+
+def test_a_denial_retry_whose_cli_cannot_start_is_not_reported_as_retried(runner, monkeypatch):
+    log = f"{common.CANNOT_START} claude: No such file or directory\n"
+    fake = install(monkeypatch, "claude", [with_result("RESULT: failed x", denial=["rm x"]),
+                                           (common.Run(127, "RESULT: failed rc=127", ""), log)])
+    out = dev(runner)
+    assert (out["denial_retried"], len(fake.requests)) == (False, 2)
 
 
 def test_an_interrupted_run_with_denial_metadata_gets_no_denial_retry(runner, monkeypatch):
@@ -158,6 +209,12 @@ def test_attempt_spent_strips_the_fallback_model(runner, monkeypatch):
     assert (out["rc"], len(fake.requests), fake.requests[0].fallback_models) == (75, 1, "")
 
 
+def test_a_busy_resume_starts_one_cli_and_defers(runner, monkeypatch):
+    fake = install(monkeypatch, "codex", [busy_run(), with_result()], fallback="gpt-fallback", busy_rerun=True)
+    out = runner.run(vendor="codex", role="dev", recovery="resume")
+    assert (out["rc"], len(fake.requests), fake.requests[0].fallback_models) == (75, 1, "")
+
+
 def test_a_first_busy_run_still_falls_back(runner, monkeypatch):
     fake = install(monkeypatch, "codex", [busy_run(), with_result("RESULT: ready")], fallback="gpt-fallback",
                    busy_rerun=True)
@@ -179,6 +236,18 @@ def test_claude_reports_a_missing_result_line(env):
     assert env.run("claude", "dev").no_result_line is True
     env.plan(stream=claude_stream("done\nRESULT: ready"))
     assert env.run("claude", "dev").no_result_line is False
+
+
+@pytest.mark.parametrize("final", ["I never reached RESULT: ready", "REVIEW: pass", "VERDICT: fine", ""])
+def test_prose_or_an_unrelated_verdict_is_not_a_result_line(env, final):
+    env.plan(stream=CODEX_STREAM, last=final, rc=1)
+    assert env.run("codex", "dev").no_result_line is True
+
+
+@pytest.mark.parametrize("final", ["RESULT: failed tests broke", "work\nSPEC: ready", "  RESULT: ready"])
+def test_a_result_or_spec_line_is_a_result_line(env, final):
+    env.plan(stream=CODEX_STREAM, last=final)
+    assert env.run("codex", "dev").no_result_line is False
 
 
 def test_cursor_reports_a_missing_result_line(env):

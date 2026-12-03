@@ -1154,3 +1154,10 @@ def test_real_cli_nested_init_model_is_read():
     legacy = '{"event":"init","conversation_id":"c","model":"gemini-4-neon-medium"}\n'
     assert agy_cli.reported(legacy)[0] == "gemini-4-neon-medium"
     assert agy_cli.log_model({"event": "init", "init": {}}) == (True, None)
+
+
+def test_a_denied_agy_run_without_a_result_line_is_interrupted_and_not_retried(agy_runner):
+    agy_runner.plan(stream=stream("half way", denied=[{"tool": "read_file", "path": "/outside/x"}]))
+    out = agy_runner.run("dev", recover_interrupt=True)
+    assert (out["status"], out["interrupted"], out["denial_retried"]) == ("failure", True, False)
+    assert agy_runner.calls() == ["agy"]

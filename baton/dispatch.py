@@ -212,7 +212,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
 
     def one(prompt_text, run_minutes, retry=""):
         # A second attempt carries no fallback model, so the busy rerun cannot start a third CLI.
-        second = attempt_spent or (retry and recover_interrupt)
+        second = attempt_spent or recovery == "resume" or (retry and recover_interrupt)
         run_options = {**options, "fallback_models": ""} if second else options
         run_log = _run_log_path(logs, tag, suffix, retry=retry)
         mark = f" retry={retry}" if retry else ""
@@ -258,7 +258,8 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         hooks.end(run, ran.status, str(run_log))
         # Interrupted: the CLI ran, failed with no result line of its own, and was not stopped by
         # a limit of the runner's (timeout, Claude's budget) or by tampering (#435).
-        interrupted = (recover_interrupt and ran.status == "failure" and ran.no_result_line and not ran.killed
+        interrupted = (recover_interrupt and ran.status == "failure" and ran.launched and ran.no_result_line
+                       and not ran.killed
                        and not tampered and not ran.outcome.startswith("RESULT: failed budget $"))
         if interrupted:
             notify.log(f"{tag}: {vendor} run interrupted: ended without a result line (log {run_log})")
@@ -287,8 +288,9 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
     _remove_new_paths(shots_dir, before_shots)
     _remove_new_paths(pr_body, before_body)
     settle.count_run(state, vendor)
-    second, _, _ = one(denial_retry_note(quotes) + prompt, remaining, retry="denied")
-    second["denial_retried"] = True
+    second, second_ran, _ = one(denial_retry_note(quotes) + prompt, remaining, retry="denied")
+    # Only a second CLI that started spent the step's second attempt.
+    second["denial_retried"] = bool(second_ran and second_ran.launched)
     return second
 
 
