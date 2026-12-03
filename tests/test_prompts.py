@@ -539,6 +539,8 @@ def test_reviser_prompt_sends_adr_decisions_to_the_owner():
     assert "git show origin/main:docs/adr/" in out
     assert "even when it differs from your proposal" in out
     assert "supersedes the old one" in out and "Superseded by ADR-NNNN" in out
+    assert "names the rules it amends" in out and "(amended by ADR NNNN)" in out
+    assert "amends it instead" in out
     assert "one heading per kind of escalation present" in out
     assert "implementation choice" in out
 
@@ -552,6 +554,8 @@ def test_reviewer_prompt_marks_adr_decision_points_owner_and_blocks_accept():
     assert "even when that choice differs from the reviser's proposal" in out
     assert "supersedes the old ADR" in out
     assert "read the old ADR on `origin/main`" in out and "Superseded by ADR-NNNN" in out
+    assert "or amends named rules of it" in out and "(amended by ADR NNNN)" in out
+    assert "Either form resolves the point" in out
 
 
 MILESTONE = "Commit locally each time a step of the work is complete and its tests pass"
