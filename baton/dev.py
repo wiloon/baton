@@ -308,7 +308,9 @@ class Interruptions:
         self.runs = runs if isinstance(runs, list) else []
 
     def save(self):
-        self.path.write_text(json.dumps(self.runs))
+        partial = self.path.with_name(self.path.name + ".tmp")
+        partial.write_text(json.dumps(self.runs))
+        os.replace(partial, self.path)   # atomic: a stop between two runs never leaves half a record
 
     def clear(self):
         self.runs = []
@@ -317,8 +319,13 @@ class Interruptions:
     def vendors(self):
         return tuple(dict.fromkeys(run["vendor"] for run in self.runs if run.get("kind") == "interrupted"))
 
-    def add(self, kind, vendor, model, log, patch):
-        self.runs.append({"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch})
+    def terminal(self):
+        """The recovery already ended in a handoff: no vendor is picked for it again."""
+        return any(run.get("final") for run in self.runs)
+
+    def add(self, kind, vendor, model, log, patch, final=False):
+        self.runs.append({"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch,
+                          "final": final})
         self.save()
 
     def describe(self):
@@ -331,13 +338,13 @@ class Interruptions:
         return "\n".join(lines)
 
 
-def discard_run(tick, issue, wt, record, kind, vendor, model, log):
+def discard_run(tick, issue, wt, record, kind, vendor, model, log, final=False):
     """Step 2: archive the uncommitted part, reset the tree, remember the run. Handoff when it fails."""
     done = discard.discard(wt, log or str(tick.ctx / f"issue-{issue}-{vendor}.jsonl"))
     tick.log(f"#{issue}: {vendor} run {kind}: "
              + (f"uncommitted edits saved to {done.patch}" if done.patch else "no uncommitted edits")
              + ("; worktree reset" if done.ok else f"; discard failed ({done.error})"))
-    record.add(kind, vendor, model, log, done.patch)
+    record.add(kind, vendor, model, log, done.patch, final=final or not done.ok)
     if not done.ok:
         raise Handoff(f"Discarding {vendor}'s interrupted run failed: {done.error}. "
                       f"No other vendor was started.\n{record.describe()}")
@@ -741,10 +748,21 @@ def run(tick, issue):
         base = pending[0]["remaining_budget"]["base_sha"]   # a verification retry checks the same base
     interruptions = Interruptions(tick.state / f"dev-interrupted-{issue}.json")
     # After an interrupted run the next vendor is a redo: the interrupted one stays out (#435).
-    dev_vendor = pending[1] if pending else tick.pick_vendor("dev", "contrib", tick.all_vendors(),
-                                                            issue=issue, env=env,
-                                                            **({"ineligible": interruptions.vendors()}
-                                                               if interruptions.vendors() else {}))
+    if interruptions.runs:   # a saved recovery: end it before any vendor is picked when it cannot go on
+        stale = ""
+        if interruptions.terminal():
+            stale = "The interruption recovery already ended without a result."
+        elif interruptions.vendors() and not tick.has_alternate("dev", tick.all_vendors(), interruptions.vendors(),
+                                                                env=env):
+            stale = "No other vendor is eligible for the redo of the interrupted run."
+        if stale:
+            last = interruptions.runs[-1]["vendor"]
+            text = f"{stale}\n{interruptions.describe()}"
+            interruptions.clear()
+            return stop(tick, issue, "dev_run_failed", f"#{issue}: {last} stopped", f"{text} {url}")
+    tried = interruptions.vendors()
+    dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
+                                  **({"ineligible": tried} if tried else {})) if tried or not pending else pending[1]
 
     def ask(reason, title, detail, *, budget=None, local=False, before_labels=None):
         return recovery.request(
@@ -769,14 +787,19 @@ def run(tick, issue):
         nonlocal dev_vendor
         interrupted = dev_vendor
         discard_run(tick, issue, wt, interruptions, "interrupted", interrupted,
-                    out.get("model") or "unknown", out.get("log", ""))
+                    out.get("model") or "unknown", out.get("log", ""), final=redo)
         if redo:
             raise Handoff(f"Two vendors were interrupted without a result line.\n{interruptions.describe()}")
         tried = interruptions.vendors()
         if not tick.has_alternate("dev", tick.all_vendors(), tried, env=env):
             raise Handoff(f"{interrupted} was interrupted and no other vendor is eligible for a redo.\n"
                           f"{interruptions.describe()}")
-        dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env, ineligible=tried)
+        try:
+            dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
+                                          ineligible=tried)
+        except Deferred:   # the retry's grant was consumed by the run that just ended: settle it
+            recovery.settle(env, issue, issue, binding)
+            raise
         tick.log(f"#{issue}: redoing the interrupted {interrupted} run with {dev_vendor}")
         return implement()
 
