@@ -88,10 +88,16 @@ class Interruptions:
         """The runs whose discard began and did not finish."""
         return [run for run in self.runs if run.get("state") == "in-progress"]
 
-    def describe(self, probe=None):
+    def describe_launches(self):
+        """Only the open launches' recorded evidence: an earlier run's log never stands for them."""
+        return self.describe(only="launch")
+
+    def describe(self, probe=None, only=None):
         """One line per run. PROBE(run) names what the runner can confirm of an unfinished one."""
         lines = []
         for run in self.runs:
+            if only and run["kind"] != only:
+                continue
             if run["kind"] == "launch":
                 lines.append(f"- {run['vendor']} launch '{run['role']}' (run tag {run['tag']}, started {run['started']}) "
                              f"did not close; worktree {run['worktree']}, branch {run['branch'] or 'unknown'}, "

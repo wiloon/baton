@@ -219,13 +219,35 @@ def test_the_launch_entry_is_open_while_the_dispatch_runs(prod):
 
 def test_the_handoff_names_no_older_log_with_the_same_tag(prod, monkeypatch):
     seen = _watch_handoffs(monkeypatch)
-    old = prod.logs / "2026-01-01-000000-issue-300-dev.jsonl"
+    old = prod.logs / "2026-01-01-000000-issue-300-dev-redo.jsonl"
     old.write_text("{}\n")
-    inner, _ = instrument(monkeypatch, kill=(1,))
-    go_killed(prod)
-    monkeypatch.setattr(agents, "run", inner)
-    text = next_tick_hands_off(prod, monkeypatch, seen, role="first", tag="issue-300-dev")
+    deferred = {"kind": "deferred", "vendor": "codex", "model": "m", "log": str(old), "final": False,
+                "patch": "", "backup": "", "edits": False}
+    launch = {"kind": "launch", "role": "redo", "vendor": "claude", "tag": "issue-300-dev-redo", "started": "t",
+              "worktree": str(Path(prod.env["WT_ROOT"], "agent-300")), "branch": "agent/issue-300", "head": "h"}
+    record_path(prod).write_text(json.dumps([deferred, launch]))   # the redo stopped before it made a log
+    text = next_tick_hands_off(prod, monkeypatch, seen, role="redo", tag="issue-300-dev-redo", vendor="claude")
     assert old.name not in text and str(prod.env["LOGS"]) in text
+
+
+def test_a_stop_during_the_resume_delay_keeps_the_first_launch_open(prod, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    instrument(monkeypatch, resume=(1,))
+    monkeypatch.setattr(handoff, "DELAYS", (7, 300))
+    real_sleep = dev.time.sleep
+
+    def sleep(seconds):
+        if seconds == 7:
+            raise Killed
+        real_sleep(seconds)
+
+    monkeypatch.setattr(dev.time, "sleep", sleep)
+    prod.script = [edits(prod.logs / "first-dev.jsonl")]
+    go_killed(prod)
+    record = json.loads(record_path(prod).read_text())
+    assert [(run["kind"], run["role"]) for run in record] == [("launch", "first")]
+    monkeypatch.setattr(dev.time, "sleep", real_sleep)
+    next_tick_hands_off(prod, monkeypatch, seen, role="first", tag="issue-300-dev", vendor="codex")
 
 
 def label_fails(redo):
@@ -269,16 +291,19 @@ def test_a_failed_label_write_keeps_an_unreadable_record_at_its_name(prod, monke
     assert not prod.runs
 
 
-def test_a_scheduled_tick_selects_an_issue_with_an_open_launch_while_no_vendor_is_available(ctx, monkeypatch):
-    issues(ctx, ready=[issue(12)])
-    no_vendor_blocked(monkeypatch)
+def test_a_scheduled_tick_hands_off_an_open_launch_while_no_vendor_is_available(prod, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    issues(prod, ready=[issue(300)])
+    launch = {"kind": "launch", "role": "first", "vendor": "codex", "tag": "issue-300-dev", "started": "t",
+              "worktree": str(Path(prod.env["WT_ROOT"], "agent-300")), "branch": "agent/issue-300", "head": "h"}
+    record_path(prod).write_text(json.dumps([launch]))
     monkeypatch.setattr(tick_module.Tick, "pick_vendor",
                         lambda self, *a, **k: (_ for _ in ()).throw(Deferred("pool", "quota")))
-    assert ctx.make().next_issue() == ""
-    launch = {"kind": "launch", "role": "first", "vendor": "codex", "tag": "issue-12-dev", "started": "t",
-              "worktree": "/w", "branch": "b", "head": "h"}
-    ctx.path("dev-interrupted-12.json").write_text(json.dumps([launch]))
-    assert ctx.make().next_issue() == "12"
+    launched = len(prod.runs)
+    assert prod.make().pick_issue() is not None
+    assert len(prod.runs) == launched
+    assert _reasons(seen) == ["dev_run_failed"] and "issue-300-dev" in seen["notices"][-1][1]
+    assert not record_path(prod).exists()
 
 
 def test_a_scheduled_tick_selects_an_issue_with_an_unreadable_record(ctx, monkeypatch):

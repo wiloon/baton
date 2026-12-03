@@ -428,8 +428,8 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
     if data := (None if redo else out.get("resume")):
         resume = Resume(**data)
         try:
+            time.sleep(owner_handoff.DELAYS[0])   # the first launch's entry stays open through the delay
             open_launch(tick, issue, wt, record, "resume", dev_vendor, f"{tag}-resume")
-            time.sleep(owner_handoff.DELAYS[0])
             resumed = dispatch.dispatch(
                 dev_vendor, "dev", INTERRUPTED_RESUME_NOTE, f"{tag}-resume", str(wt), settings, body,
                 run_env, hooks, continues_step=True, recover_interrupt=True, recovery="resume", resume=resume)
@@ -788,7 +788,7 @@ def run(tick, issue):
                 stale = "No other vendor is eligible for the redo of the interrupted run."
         if stale:
             last = interruptions.runs[-1]["vendor"]
-            text = f"{stale}\n{unfinished or interruptions.describe()}"
+            text = f"{stale}\n{interruptions.describe_launches() if interruptions.launches() else unfinished or interruptions.describe()}"
             return end_interrupted(tick, issue, interruptions, f"#{issue}: {last} stopped", f"{text} {url}")
     # Work built on a PR the owner closed is saved and set aside before anything else runs (#303).
     started = restart.fresh_start(tick, issue, scanned) if scanned else restart.fresh_start(tick, issue)
