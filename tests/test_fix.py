@@ -3546,3 +3546,116 @@ def test_the_runners_own_late_comment_is_not_stale_but_anything_beside_it_is(adv
         assert result["rc"] == 1
         _assert_handoff(advised_fix, STALE)
 
+
+# --- An interrupted fix run: resume once, then discard and redo with another vendor (#435) --------
+
+@pytest.fixture
+def interrupted_fix(run, monkeypatch):
+    """The fix worker with a stub whose plans can be `interrupt`: the run edits a tracked and an untracked
+    file, ends without a result line and returns its log. `resume` adds the session to resume;
+    `defer` makes it end quota instead."""
+    monkeypatch.setattr(fix.time, "sleep", lambda *_: None)
+    base, calls = run.dispatch_agent, []
+
+    def dispatch_(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **kw):
+        calls.append({"vendor": vendor, "tag": tag, **kw})
+        plan = run.plans[0] if run.plans else {}
+        mode = plan.get("interrupt")
+        if not mode:
+            return base(vendor, role, prompt, tag, cwd, settings, output, env, hooks, **kw)
+        run.plans.pop(0)
+        run.agent_calls.append((vendor, role, tag, output))
+        Path(cwd, "a.txt").write_text(f"{vendor} edit\n")
+        Path(cwd, f"{vendor}-new.txt").write_text("new\n")
+        log = Path(env_ctx(), f"{tag}.jsonl")
+        log.write_text("{}\n")
+        if mode == "defer":
+            return {"rc": 75, "status": "quota", "outcome": "", "reply": None, "model": "m", "defer": "quota",
+                    "log": str(log), "interrupted": False}
+        out = {"rc": 1, "status": "failure", "outcome": "RESULT: failed rc=1", "reply": "", "model": "m",
+               "defer": "", "log": str(log), "interrupted": True}
+        if plan.get("resume"):
+            out["resume"] = {"session_id": "s1", "model": "m"}
+        return out
+
+    run.dispatch_calls = calls
+    monkeypatch.setattr(fix.dispatch, "dispatch", dispatch_)
+    return run
+
+
+def _porcelain(run):
+    return sh(run.worktree, "git", "status", "--porcelain")
+
+
+def _record(run):
+    return Path(os.environ["STATE"], f"fix-interrupted-{PR}.json")
+
+
+def _comments_text(run):
+    return " ".join(c[c.index("--body") + 1] for c in run.fake_gh.calls() if c[:2] == ["pr", "comment"])
+
+
+def test_an_interrupted_fix_run_is_resumed_once_on_its_session(interrupted_fix):
+    run = interrupted_fix
+    run.agent({"interrupt": "cut", "resume": True}, {"commit": True})
+    assert run.fix("claude")["rc"] == 0
+    first, resumed = run.dispatch_calls
+    assert resumed["vendor"] == "claude" and resumed["recovery"] == "resume" and resumed["resume"].session_id == "s1"
+    assert resumed["continues_step"] and not _record(run).exists()
+    assert not list(Path(env_ctx()).glob("*.uncommitted.patch"))
+
+
+def test_an_interrupted_fix_run_without_a_session_is_discarded_and_redone_by_another_vendor(interrupted_fix):
+    run = interrupted_fix
+    run.agent({"interrupt": "cut"}, {"commit": True})
+    assert run.fix("claude")["rc"] == 0
+    first, redo = run.dispatch_calls
+    assert first["vendor"] == "claude" and redo["vendor"] != "claude"
+    assert redo["recovery"] == "redo" and redo["recover_interrupt"] and "resume" not in redo
+    patch = Path(env_ctx(), f"{first['tag']}.uncommitted.patch").read_text()
+    assert "claude edit" in patch and "claude-new.txt" in patch
+    assert any("interrupted" in line for line in run.runner_log()) and not _record(run).exists()
+    assert not (run.worktree / "claude-new.txt").exists()
+
+
+def test_a_second_interruption_hands_off_naming_both_runs(interrupted_fix):
+    run = interrupted_fix
+    run.agent({"interrupt": "cut"}, {"interrupt": "cut"})
+    assert run.fix("claude")["rc"] == 1 and run.labelled()
+    assert len(run.dispatch_calls) == 2 and _porcelain(run) == ""
+    text = _comments_text(run)
+    for call in run.dispatch_calls:
+        assert f"{call['tag']}.jsonl" in text and f"{call['tag']}.uncommitted.patch" in text
+    assert not _record(run).exists()
+
+
+def test_a_redo_that_ends_quota_after_editing_is_archived_reset_and_deferred(interrupted_fix):
+    run = interrupted_fix
+    run.agent({"interrupt": "cut"}, {"interrupt": "defer"})
+    assert run.fix("claude")["rc"] == 75
+    assert _porcelain(run) == "" and len(list(Path(env_ctx()).glob("*.uncommitted.patch"))) == 2
+    assert _record(run).is_file()
+    run.agent({"commit": True})
+    assert run.fix("claude")["rc"] == 0
+    after = run.dispatch_calls[2:]
+    assert [c["vendor"] != "claude" and c["recovery"] == "redo" and "resume" not in c for c in after] == [True]
+    assert not _record(run).exists()
+
+
+def test_a_failed_archive_hands_off_with_the_edits_in_place_and_no_redo(interrupted_fix, monkeypatch):
+    run = interrupted_fix
+    run.agent({"interrupt": "cut"}, {"commit": True})
+    monkeypatch.setattr(fix.discard, "discard", lambda wt, log: fix.discard.Discarded(False, error="disk full"))
+    assert run.fix("claude")["rc"] == 1 and run.labelled()
+    assert len(run.dispatch_calls) == 1
+    assert "disk full" in _comments_text(run)
+    assert "claude-new.txt" in _porcelain(run)
+
+
+def test_a_one_vendor_pool_hands_off_without_a_redo(interrupted_fix, monkeypatch):
+    run = interrupted_fix
+    run.agent({"interrupt": "cut"})
+    monkeypatch.setattr(fix.pick, "alternates", lambda *a, **k: [])
+    assert run.fix("claude")["rc"] == 1 and run.labelled() and len(run.dispatch_calls) == 1
+    assert _porcelain(run) == ""
+

@@ -21,12 +21,23 @@ import re
 import subprocess
 import sys
 import tempfile
+import shutil
 import time
 
-from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors
-from .common import Deferred, Exhausted, child_env, git, outcome_line, push, strip_markers
+from . import agents, base_note, design_findings, discard, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors
+from .common import Deferred, Exhausted, Resume, child_env, git, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
+INTERRUPTED_RESUME_NOTE = ("Continue the interrupted turn under the instructions already given. Finish the task, "
+                           "write the requested output files, and end with the required RESULT line.")
+
+
+class Interrupted(Exception):
+    """A fix worker run ended without a result line, after its resume (if any) (#435)."""
+
+    def __init__(self, vendor, out):
+        super().__init__(f"{vendor} was interrupted")
+        self.vendor, self.out = vendor, out
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
 PUSH_SUPERSEDED = 80
 UNCONFIRMED_DESCRIPTION = "The runner could not confirm whether the description edit landed"
@@ -50,6 +61,8 @@ class Runner:
     review_round_fix = False   # set by the review loop: retry alternates rank by burn rate (#428)
     round_reviewer = ""   # set with it: the vendor whose findings these are, the last-resort fixer
     reviewed_model = ""   # the model that review ran on
+    redo = False          # the worker run is the redo of an interrupted one (#435)
+    interruptions = None  # the item's recovery record, set by dispatch_fixer
 
     @session.scoped
     def __init__(self, env=None, hooks=None, pr=0, round=""):
@@ -547,8 +560,9 @@ class Runner:
     def render(self, template, adapter=None, **pairs):
         return prompts.render(self.self_dir / template, list(pairs.items()), env=self.env, adapter=adapter)
 
-    def agent(self, vendor, role, prompt, tag, wt, output="", env=None, *, continues_step=False):
-        """One agent run; Deferred when the vendor cannot run now."""
+    def agent(self, vendor, role, prompt, tag, wt, output="", env=None, *, continues_step=False, recover=False):
+        """One agent run; Deferred when the vendor cannot run now. RECOVER: the worker run of a fix
+        step; a run that ends without a result line is resumed once, then Interrupted (#435)."""
         extra = {"continues_step": True} if continues_step else {}
         env = env or self.env
         if role == "fix" and vendor == self.round_reviewer:
@@ -556,11 +570,52 @@ class Runner:
             model = vendors.reviewer_fix_model(vendor, self.reviewed_model, tier, env.runtime.fix_followup, env.config)
             # With no distinct model the route and its fallbacks stay, so the fix still runs.
             env = env.with_runtime(fix_model=model, fix_avoid_model=self.reviewed_model if model else "")
-        out = dispatch.dispatch(vendor, role, prompt, tag, str(wt), str(self.self_dir / "settings.json"), output,
-                                env, self.hooks, **extra)
+        settings = str(self.self_dir / "settings.json")
+        if recover:
+            extra["recover_interrupt"] = True
+            if self.redo:
+                extra["recovery"] = "redo"
+                tag = f"{tag}-redo"   # the interrupted run keeps its log
+        out = dispatch.dispatch(vendor, role, prompt, tag, str(wt), settings, output, env, self.hooks, **extra)
         if out["rc"] == 75:
+            if recover and self.redo:   # quota, busy or auth after editing is no interruption: clean up first
+                self.discard_run(wt, "deferred", vendor, out)
             raise Deferred(vendor, out["defer"])
+        if recover and out.get("interrupted") and not self.redo and out.get("resume"):
+            from . import handoff as owner_handoff
+            resume = Resume(**out["resume"])
+            try:
+                time.sleep(owner_handoff.DELAYS[0])
+                resumed = dispatch.dispatch(vendor, role, INTERRUPTED_RESUME_NOTE, f"{tag}-resume", str(wt), settings,
+                                            output, env, self.hooks, continues_step=True, recover_interrupt=True,
+                                            recovery="resume", resume=resume)
+                if resumed["rc"] != 75:   # an unavailable resume goes to the discard below
+                    out = resumed
+            finally:
+                if resume.artifacts:
+                    shutil.rmtree(resume.artifacts, ignore_errors=True)
+        if recover and out.get("interrupted"):
+            raise Interrupted(vendor, out)
         return out
+
+    def discard_run(self, wt, kind, vendor, out, final=False):
+        """Step 2: archive the uncommitted part, reset the tree, remember the run. Handoff when it fails."""
+        model = out.get("model") or "unknown"
+        done = discard.discard(wt, out.get("log") or str(Path(self.ctx, f"pr-{self.pr}-{vendor}.jsonl")))
+        notify.log(f"PR #{self.pr}: {vendor} run {kind}: "
+                   + (f"uncommitted edits saved to {done.patch}" if done.patch else "no uncommitted edits")
+                   + ("; worktree reset" if done.ok else f"; discard failed ({done.error})"))
+        self.interruptions.add(kind, vendor, model, out.get("log", ""), done.patch, final=final or not done.ok)
+        if not done.ok:
+            raise discard.Handoff(f"Discarding {vendor}'s interrupted run failed: {done.error}. "
+                                  f"No other vendor was started.\n{self.interruptions.describe()}")
+
+    def redo_vendor(self, pr, tried):
+        """The vendor for the redo, picked by the fixer's normal rules without the interrupted ones."""
+        picker = self.retry_picker(pr)
+        return pick.choose(self.env, "fixer", "", picker["mode"], picker["candidates"], pr=picker["pr"],
+                           issue=picker["issue"] or "", exclude=" ".join(getattr(self, "retry_exclusions", ())),
+                           round_reviewer=picker["round_reviewer"], ineligible=tried)
 
     # --- verify, with repair runs ---
     def e2e_gate(self, kind, number):
@@ -1317,7 +1372,7 @@ class Runner:
                                                    REPLY_FILE=str(fix_file),
                                                    FIX_SCOPE=fix_scope(fixer, owner_triggered), FEEDBACK=feedback,
                                                    PR_DESCRIPTION_FILE=str(description), SHOTS_NOTE=shots_note),
-                         f"pr-{pr}-fix{f'-{self.round}' if self.round else ''}", wt, str(fix_file), env)
+                         f"pr-{pr}-fix{f'-{self.round}' if self.round else ''}", wt, str(fix_file), env, recover=True)
         outcome, model = out["outcome"], out["model"] or "unknown"
         # Suppress failed replies from adapters with denied GitHub access. Partial commits still reach the owner.
         if not (adapter.GITHUB_ACCESS == "denied" and outcome.startswith("RESULT: failed")):
@@ -1595,7 +1650,7 @@ class Runner:
                 WORKTREE=str(wt), BRANCH=branch, SOURCE=source, FEEDBACK_FILE=str(feedback_file),
                 FIX_SCOPE=fix_scope(fixer, owner_triggered),
                 SHOTS_DIR=str(shots), PR_BODY_FILE=str(request)), f"pr-{pr}-{fixer}-fix", wt,
-                env=self.env.with_runtime(shots_dir=str(shots), pr_body_file=str(request)))
+                env=self.env.with_runtime(shots_dir=str(shots), pr_body_file=str(request)), recover=True)
             outcome, reply_raw = out["outcome"], out["reply"] or ""
             model = out["model"] or "unknown"
             self.reply = reply_raw
@@ -1852,14 +1907,71 @@ class Runner:
         self.last_fixer = fixer
         self.partial_note = ""   # an earlier attempt's partial text stays in its run log
         scope = {"owner_triggered": self.owner_triggered}
+        record = self.interruptions = discard.Interruptions(Path(self.state, f"fix-interrupted-{pr}.json"))
         with self.dispatching(pr, wt):
-            if not agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY:
-                return self.fix_pr(pr, wt, fixer, source, feedback, head, **scope)
-            rc = self.reply_fix(pr, wt, fixer, source, feedback, head, **scope)
-            if rc == 75:   # a short block reported by return value, e.g. a description update
-                recovery.settle(self.env, self.env.runtime.issue or pr, pr, lambda: self.retry_binding(wt, pr))
+            while True:
+                tried = record.vendors()
+                self.redo = bool(tried)
+                try:
+                    if record.terminal():
+                        raise discard.Handoff("The interruption recovery already ended without a result.\n"
+                                              + record.describe())
+                    if fixer in tried:   # a deferred redo continues on a later tick: not the interrupted vendor
+                        if not pick.alternates(self.env, "fixer", self.retry_picker(pr)["candidates"], ineligible=tried):
+                            raise discard.Handoff("No other vendor is eligible for the redo of the interrupted run.\n"
+                                                  + record.describe())
+                        fixer = self.redo_vendor(pr, tried)
+                        self.last_fixer = fixer
+                    start = self.head(wt)
+                    try:
+                        if agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY:
+                            rc = self.reply_fix(pr, wt, fixer, source, feedback, head, **scope)
+                        else:
+                            rc = self.fix_pr(pr, wt, fixer, source, feedback, head, **scope)
+                            record.clear()
+                            return rc
+                    except Interrupted as stopped:
+                        fixer = self.after_interruption(pr, wt, stopped, start, record)
+                        continue
+                except discard.Handoff as stopped:
+                    return self.end_interrupted(pr, f"PR #{pr} fix failed ({fixer})", f"{stopped} {self.url(pr)}", record)
+                record.clear()   # the step ended with a result line: the recovery is over
+                if rc == 75:   # a short block reported by return value, e.g. a description update
+                    recovery.settle(self.env, self.env.runtime.issue or pr, pr, lambda: self.retry_binding(wt, pr))
+                break
         self.hooks.fix(fixer, self.round or 0, self.reply)
         return rc
+
+    def url(self, pr):
+        return f"https://github.com/{self.repo}/pull/{pr}"
+
+    def after_interruption(self, pr, wt, stopped, start, record):
+        """Steps 2 and 3: keep the interrupted vendor's commits, discard its uncommitted part, then
+        pick the vendor of the redo (once). Raises Handoff when no redo can follow."""
+        vendor, out = stopped.vendor, stopped.out
+        model = out.get("model") or "unknown"
+        if self.head(wt) != start:   # the commits keep the interrupted vendor's attribution
+            self.record(pr, vendor, wt, start, model, "")
+        redo = self.redo
+        self.discard_run(wt, "interrupted", vendor, out, final=redo)
+        if redo:
+            raise discard.Handoff(f"Two vendors were interrupted without a result line.\n{record.describe()}")
+        tried = record.vendors()
+        candidates = self.retry_picker(pr)["candidates"]
+        if not pick.alternates(self.env, "fixer", candidates, ineligible=tried):
+            raise discard.Handoff(f"{vendor} was interrupted and no other vendor is eligible for a redo.\n"
+                                  f"{record.describe()}")
+        alternate = self.redo_vendor(pr, tried)
+        notify.log(f"PR #{pr}: redoing the interrupted {vendor} run with {alternate}")
+        self.last_fixer = alternate
+        return alternate
+
+    def end_interrupted(self, pr, title, text, record):
+        """Hand an ended interruption recovery to the owner; the record goes once the handoff succeeded."""
+        result = self.handoff(pr, "fix_run_failed", title, text)
+        if result == 1:
+            record.clear()
+        return result
 
     def finish_progressed(self, pr, wt, fixer, head, budget):
         """Continue a completed worker step (its commits and reply exist) with its verification."""

@@ -290,52 +290,7 @@ def resume_opening(tick, path):
         return 1
 
 
-class Handoff(Exception):
-    """The interruption recovery ends with a handoff to the owner (the message is its text)."""
-
-
-class Interruptions:
-    """The recovery record of one issue (#435): the runs that ended without a result line (or
-    deferred a redo) with their saved patches. It survives a deferral, so the next tick goes
-    straight to the redo, and is cleared when the step ends with a result or hands off."""
-
-    def __init__(self, path):
-        self.path = Path(path)
-        try:
-            runs = json.loads(self.path.read_text())
-        except (OSError, ValueError):
-            runs = []
-        self.runs = runs if isinstance(runs, list) else []
-
-    def save(self):
-        partial = self.path.with_name(self.path.name + ".tmp")
-        partial.write_text(json.dumps(self.runs))
-        os.replace(partial, self.path)   # atomic: a stop between two runs never leaves half a record
-
-    def clear(self):
-        self.runs = []
-        self.path.unlink(missing_ok=True)
-
-    def vendors(self):
-        return tuple(dict.fromkeys(run["vendor"] for run in self.runs if run.get("kind") == "interrupted"))
-
-    def terminal(self):
-        """The recovery already ended in a handoff: no vendor is picked for it again."""
-        return any(run.get("final") for run in self.runs)
-
-    def add(self, kind, vendor, model, log, patch, final=False):
-        self.runs.append({"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch,
-                          "final": final})
-        self.save()
-
-    def describe(self):
-        lines = []
-        for run in self.runs:
-            ended = ("was interrupted without a result line" if run["kind"] == "interrupted"
-                     else "was deferred after editing")
-            saved = f"its uncommitted edits are saved in {run['patch']}" if run["patch"] else "no uncommitted edits"
-            lines.append(f"- {run['vendor']} ({run['model']}) {ended} (log {run['log']}): {saved}")
-        return "\n".join(lines)
+Handoff, Interruptions = discard.Handoff, discard.Interruptions   # shared with the fix worker
 
 
 def discard_run(tick, issue, wt, record, kind, vendor, model, log, final=False):

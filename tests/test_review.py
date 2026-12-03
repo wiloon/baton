@@ -2,6 +2,7 @@
 stubs for the agent runs and the fix run (its own tests: tests/test_fix.py). Ported from the
 review-loop parts of tests/roles.sh and tests/cooldown.sh."""
 from dataclasses import replace
+import contextlib
 import hashlib
 import json
 import os
@@ -356,7 +357,9 @@ def test_reloading_one_alias_changes_review_and_fix_cli_models(loop, monkeypatch
         hooks = review.telemetry.from_env(env, issue="297", pr=PR)
         rv = review.Review(env, hooks, PR, loop.wt, "297", "")
         rv.run_review(1, "", "claude")
-        fix_pr_run(review.fix.Runner(env, hooks, PR, "1"), PR, loop.wt, "claude", "reviewer", "fix it")
+        with contextlib.suppress(Deferred):   # the cut-off fix run is redone by a vendor that is cooling down
+            fix_pr_run(review.fix.Runner(env, hooks, PR, "1"), PR, loop.wt, "claude", "reviewer", "fix it")
+        Path(loop.env["STATE"], f"fix-interrupted-{PR}.json").unlink(missing_ok=True)
     assert calls == ["sonnet", "sonnet", "claude-sonnet-4-6", "claude-sonnet-4-6"]
 
 
@@ -3363,7 +3366,7 @@ def test_a_landed_ci_repair_advances_the_approved_head_across_restart(loop, monk
     choose = merge.pick.choose
     monkeypatch.setattr(merge.pick, "choose", lambda *a, **kw: "claude" if a[1] == "fixer" else choose(*a, **kw))
 
-    def worker(vendor, role, prompt, tag, cwd, *args):
+    def worker(vendor, role, prompt, tag, cwd, *args, **_):
         if role != "fix":
             return real_dispatch(vendor, role, prompt, tag, cwd, *args)
         workers.append(vendor)

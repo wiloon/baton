@@ -799,7 +799,7 @@ def test_a_reply_fixer_blocked_by_its_vendor_hands_the_head_off_without_marking_
     monkeypatch.setattr(merge.pick, "choose", lambda *a, **k: "cursor")
     ran = []
 
-    def blocked(self, vendor, role, prompt, tag, wt, output="", env=None):
+    def blocked(self, vendor, role, prompt, tag, wt, output="", env=None, **_):
         ran.append(vendor)
         raise Deferred(vendor, "quota exhausted")
 
@@ -876,7 +876,7 @@ def test_a_reply_fixers_refused_description_edit_keeps_the_repair_and_writes_no_
             return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, input=input, limit=limit)
 
-    def cursor_agent(self, vendor, role, prompt, tag, wt, output="", env=None):
+    def cursor_agent(self, vendor, role, prompt, tag, wt, output="", env=None, **_):
         assert vendor == "cursor"
         Path(wt, "repair.txt").write_text("x\n")
         sh(wt, "git", "add", "-A")
@@ -950,7 +950,7 @@ def test_a_ci_repair_push_that_exhausts_retries_hands_off_once_at_the_merge_gate
     monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
     workers, pushes, reasons = [], [], []
 
-    def repair(vendor, role, prompt, tag, cwd, *args):
+    def repair(vendor, role, prompt, tag, cwd, *args, **_):
         workers.append((vendor, role))
         (Path(cwd) / "repair.txt").write_text("CI repair\n")
         sh(cwd, "git", "add", "repair.txt")

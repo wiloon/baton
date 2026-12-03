@@ -1137,7 +1137,7 @@ def test_a_second_tick_finishes_a_deferred_description_edit(ctx, worktree, monke
             handoffs.append(args)
         return ""
 
-    def agent(vendor, role, prompt, tag, cwd, settings, output, env, hooks):
+    def agent(vendor, role, prompt, tag, cwd, settings, output, env, hooks, **_):
         agent_calls.append(vendor)
         if vendor == "cursor":
             if agent_calls == ["cursor", "codex", "cursor"]:
@@ -1268,7 +1268,7 @@ def test_a_second_tick_finishes_a_deferred_description_edit(ctx, worktree, monke
 def test_tick_discards_a_directory_request_after_a_fix_needs_info(ctx, worktree, monkeypatch, macos_unlink):
     request = Path(ctx.env["CTX"], "pr-11-body.md")
 
-    def agent(*args):
+    def agent(*args, **_):
         request.mkdir()
         (request / "draft").write_text("Unfinished.")
         return {**DONE, "outcome": "RESULT: needs-info", "reply": "1. Which option?"}
@@ -2880,7 +2880,7 @@ def test_a_forced_fix_push_without_a_label_is_resumed_by_the_scheduler(ctx, work
     clock, workers, pushes = [1_000], [], []
     monkeypatch.setattr(handoff, "clock", lambda: clock[0])
 
-    def worker(vendor, role, prompt, tag, cwd, *args):
+    def worker(vendor, role, prompt, tag, cwd, *args, **_):
         workers.append(vendor)
         sh(cwd, "git", "commit", "-qm", "Worker fix", "--allow-empty")
         return {"rc": 0, "outcome": "RESULT: fixed", "reply": "", "model": "test"}
@@ -4053,7 +4053,7 @@ def test_tick_resumes_a_saved_review_in_a_detached_worktree_and_pushes_to_head_b
         "verdict_round": 1, "verdict_digest": hashlib.sha256(posted.encode()).hexdigest(),
     })
 
-    def stub_dispatch(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None):
+    def stub_dispatch(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **_):
         if role == "fix":
             Path(cwd, "fix.txt").write_text("fixed\n")
             sh(cwd, "git", "add", "-A")
