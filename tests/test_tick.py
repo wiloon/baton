@@ -63,6 +63,10 @@ class FakeGH:
 
 @pytest.fixture
 def env(worktree, tmp_path, monkeypatch):
+    return make_env(worktree, tmp_path, monkeypatch)
+
+
+def make_env(worktree, tmp_path, monkeypatch):
     for name in ("state", "ctx", "logs"):
         (tmp_path / name).mkdir(exist_ok=True)
     values = {"STATE": str(tmp_path / "state"), "CTX": str(tmp_path / "ctx"), "LOGS": str(tmp_path / "logs"),
@@ -79,6 +83,10 @@ def env(worktree, tmp_path, monkeypatch):
 
 @pytest.fixture
 def ctx(env, worktree, monkeypatch):
+    return make_ctx(env, worktree, monkeypatch)
+
+
+def make_ctx(env, worktree, monkeypatch):
     fake = FakeGH()
     monkeypatch.setattr(tick.pr_helpers, "gh", fake)   # the one module every baton module shares
     monkeypatch.setattr(tick.merge, "remove_worktree", lambda repo, wt: fake.calls.append(["remove-worktree", str(wt)]) or True)
@@ -1636,6 +1644,10 @@ def assert_dev_base(devrun, base, fetch):
 
 @pytest.fixture
 def devrun(ctx, worktree, monkeypatch):
+    return make_devrun(ctx, monkeypatch)
+
+
+def make_devrun(ctx, monkeypatch):
     """dev.run(): a real clone and bare origin, stubbed spec, agent and verify."""
     issue = "300"
     wt_root = Path(ctx.env["WT_ROOT"])
@@ -1661,7 +1673,7 @@ def devrun(ctx, worktree, monkeypatch):
     monkeypatch.setattr(dev.after_merge, "file_pr_bugs", lambda pr, issue: state.filed.append((pr, issue)))
     state.body = Path(ctx.env["STATE"], "scratch", "dev-300.pr.md")
     state.go = lambda **extra: (lambda t: (t, t.item(lambda: dev.run(t, issue))))(ctx.make(**extra))
-    yield state
+    return state
 
 
 def body_of(call):
@@ -1771,6 +1783,10 @@ def interrupted_run(log, rc=1, status="failure", commit=False):
 
 @pytest.fixture
 def redo(devrun, monkeypatch, tmp_path):
+    return make_redo(devrun, monkeypatch, tmp_path)
+
+
+def make_redo(devrun, monkeypatch, tmp_path):
     """Two dev vendors: codex is picked first, and claude once codex is ineligible."""
     picks = []
 
