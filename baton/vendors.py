@@ -463,10 +463,19 @@ def selection_details(state, pool, candidates, chosen, role, *, area="", now=Non
     return '; '.join(parts)
 
 
+def static_candidates(role, candidates, ineligible=()):
+    """The candidates that may run ROLE by configuration alone (availability ignored), less INELIGIBLE.
+    The live pick and the redo's empty-pool check both use this."""
+    eligible = _role_eligible(role)
+    return [vendor for vendor in candidates if vendor in eligible and vendor not in ineligible]
+
+
 def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool",
          now=None, review=False, fixed_by="", area="", other_model="", pr_state=None,
-         spec_followup=False, pinned=False, tier="standard", avoid_author="", round_reviewer=""):
-    """TIER: the step's route tier, which sets the model same-vendor eligibility is judged on.
+         spec_followup=False, pinned=False, tier="standard", avoid_author="", round_reviewer="",
+         ineligible=()):
+    """INELIGIBLE: vendors that may not run this pick at all, fallbacks included (#435; EXCLUDE keeps
+    its softer meaning). TIER: the step's route tier, which sets the model same-vendor eligibility is judged on.
     ROUND_REVIEWER: in a rate pick, the vendor whose findings are to be fixed; it runs only when no
     other can, after the same wait for short blocks as a same-vendor review (ADR 0002).
     STATE: the machine's cooldowns and quota; PR_STATE (default STATE): the repository's PR
@@ -476,8 +485,8 @@ def pick(state, pool, role, candidates, current="", pr="", exclude=(), by="pool"
     config = session.resolve().config
     vendor_role = _vendor_role(role)
     eligible = _role_eligible(role)
-    candidates = [vendor for vendor in candidates if vendor in eligible]
-    if current and current in config.declared() and current not in eligible:
+    candidates = static_candidates(role, candidates, ineligible)
+    if current and (current in ineligible or current in config.declared() and current not in eligible):
         current = ""
     extra = list(config.extra())
     prefer, prefer_label = preference(role, area)
