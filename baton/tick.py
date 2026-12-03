@@ -298,9 +298,14 @@ class Tick:
         return spec.Spec(self.env.with_runtime(issue=str(issue)), self.hooks(issue), str(issue)).loop(
             issue_payload=payload)
 
-    def pick_vendor(self, role, mode, candidates, pr="", issue="", exclude="", current="agent", env=None):
+    def pick_vendor(self, role, mode, candidates, pr="", issue="", exclude="", current="agent", env=None,
+                    ineligible=()):
         return pick.choose(env or self.env, role, current, mode, candidates, pr=str(pr), issue=str(issue),
-                           exclude=exclude)
+                           exclude=exclude, ineligible=ineligible)
+
+    def has_alternate(self, role, candidates, ineligible, env=None):
+        """Whether any vendor but INELIGIBLE could run ROLE by configuration (availability ignored)."""
+        return bool(pick.alternates(env or self.env, role, candidates, ineligible=ineligible))
 
     def all_vendors(self):
         return pick.all_vendors(self.env)

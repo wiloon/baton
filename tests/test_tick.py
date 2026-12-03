@@ -1,6 +1,7 @@
 """baton.tick and baton.dev: the tick's order, the item boundary and the dev run, around
 a real git clone, a fake `gh` and stubs for the agent runs. Ported from tests/cooldown.sh (the
 production item boundary) and the control flow of python -m baton."""
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -1651,7 +1652,8 @@ def devrun(ctx, worktree, monkeypatch):
     monkeypatch.setattr(fix.Runner, "verify", lambda self, *a: state.verify if state.verify else verify(self, *a))
 
     def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **options):
-        state.runs.append({"vendor": vendor, "role": role, "tag": tag, "prompt": prompt, "cwd": cwd, "output": output, "env": env})
+        state.runs.append({"vendor": vendor, "role": role, "tag": tag, "prompt": prompt, "cwd": cwd, "output": output, "env": env,
+                           "options": options})
         return state.script.pop(0)(cwd, output) if state.script else dict(DONE)
     state.real_dispatch = dev.dispatch.dispatch
     monkeypatch.setattr(dev.dispatch, "dispatch", agent)
@@ -1748,6 +1750,207 @@ def test_dev_resumes_the_interrupted_codex_session_and_opens_the_pr(devrun, monk
     assert len(commands) == 2
     assert devrun.gh.ran("pr", "create")
     assert not artifact.parent.exists()
+
+
+def interrupted_run(log, rc=1, status="failure", commit=False):
+    """A vendor that edited the tree (one tracked, one untracked file) and then died without a result line."""
+    def run(cwd, output):
+        if commit:
+            Path(cwd, "kept.txt").write_text("kept\n")
+            sh(cwd, "git", "add", "-A")
+            sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "kept")
+        tracked = sh(cwd, "git", "ls-files").split("\n")[0]
+        Path(cwd, tracked).write_text("half-done edit\n")
+        Path(cwd, "half.txt").write_text("untracked\n")
+        if Path(log).parent.is_dir():
+            Path(log).write_text("{}\n")
+        return {**DONE, "rc": rc, "status": status, "outcome": "RESULT: failed rc=1", "reply": "",
+                "interrupted": rc == 1, "log": str(log), "defer": "quota" if rc == 75 else ""}
+    return run
+
+
+@pytest.fixture
+def redo(devrun, monkeypatch, tmp_path):
+    """Two dev vendors: codex is picked first, and claude once codex is ineligible."""
+    picks = []
+
+    def pick_vendor(self, role, mode, cands, **kwargs):
+        picks.append(kwargs.get("ineligible", ()))
+        if "claude" in kwargs.get("ineligible", ()) and "codex" in kwargs.get("ineligible", ()):
+            raise AssertionError("no vendor is left")
+        return "claude" if "codex" in kwargs.get("ineligible", ()) else "codex"
+
+    monkeypatch.setattr(tick.Tick, "pick_vendor", pick_vendor)
+    monkeypatch.setattr(tick.Tick, "has_alternate", lambda self, role, cands, ineligible, env=None: True)
+    devrun.picks, devrun.logs = picks, tmp_path
+    return devrun
+
+
+def test_an_interrupted_dev_run_is_discarded_and_redone_by_another_vendor(redo, monkeypatch):
+    rows, started = [], []
+    real_save = dev.save_opening
+    monkeypatch.setattr(dev, "save_opening", lambda path, data: (
+        rows.append([list(r) for r in data]) if "dev-attempts" in str(path) else None, real_save(path, data))[1])
+    committing = implements()
+
+    def second(cwd, output):
+        started.append(sh(cwd, "git", "status", "--porcelain"))   # the redo starts on a clean tree
+        return committing(cwd, output)
+
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl", commit=True), second]
+    t, rc = redo.go()
+    assert started == [""] and [row[0] for row in rows[-1]] == ["codex", "claude"]
+    assert rc == 80
+    assert [r["vendor"] for r in redo.runs] == ["codex", "claude"]
+    assert redo.runs[1]["options"]["recovery"] == "redo" and redo.runs[1]["options"]["recover_interrupt"]
+    assert redo.picks[-1] == ("codex",)
+    patch = (redo.logs / "first-dev.uncommitted.patch").read_text()
+    assert "half-done edit" in patch and "half.txt" in patch
+    assert redo.gh.ran("pr", "create")
+    assert not Path(redo.env["STATE"], "dev-interrupted-300.json").exists()
+    assert "codex run interrupted" in redo.log() and "worktree reset" in redo.log()
+
+
+def test_a_second_interruption_hands_off_naming_both_runs(redo, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl"), interrupted_run(redo.logs / "second-dev.jsonl")]
+    t, rc = redo.go()
+    assert rc == 80 and _reasons(seen) == ["dev_run_failed"] and len(redo.runs) == 2
+    text = seen["notices"][-1][1]
+    assert "first-dev.jsonl" in text and "second-dev.jsonl" in text
+    assert "first-dev.uncommitted.patch" in text and "second-dev.uncommitted.patch" in text
+    assert (redo.logs / "second-dev.uncommitted.patch").is_file()
+    assert sh(redo.runs[0]["cwd"], "git", "status", "--porcelain") == ""
+
+
+def test_an_interrupted_run_with_no_other_vendor_hands_off_without_a_redo(redo, monkeypatch):
+    monkeypatch.setattr(tick.Tick, "has_alternate", lambda self, role, cands, ineligible, env=None: False)
+    seen = _watch_handoffs(monkeypatch)
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl")]
+    t, rc = redo.go()
+    assert rc == 80 and _reasons(seen) == ["dev_run_failed"] and len(redo.runs) == 1 and len(redo.picks) == 1
+    assert "first-dev.uncommitted.patch" in seen["notices"][-1][1] and "no other vendor" in seen["notices"][-1][1]
+    assert not redo.gh.ran("issue", "comment")
+
+
+def test_a_failed_archive_hands_off_with_the_edits_in_place(redo, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    redo.script = [interrupted_run(redo.logs / "missing" / "first-dev.jsonl")]
+    t, rc = redo.go()
+    assert rc == 80 and _reasons(seen) == ["dev_run_failed"] and len(redo.runs) == 1
+    assert (Path(redo.runs[0]["cwd"]) / "half.txt").is_file()
+
+
+def test_a_deferred_redo_resumes_on_a_clean_tree_with_the_first_vendor_still_ineligible(redo, monkeypatch):
+    deferred = []
+
+    def pick_vendor(self, role, mode, cands, **kwargs):
+        redo.picks.append(kwargs.get("ineligible", ()))
+        if kwargs.get("ineligible") and not deferred:
+            deferred.append(1)
+            raise Deferred("pool", "claude is busy")
+        return "claude" if kwargs.get("ineligible") else "codex"
+
+    monkeypatch.setattr(tick.Tick, "pick_vendor", pick_vendor)
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl")]
+    redo.go()
+    assert len(redo.runs) == 1 and (redo.logs / "first-dev.uncommitted.patch").is_file()
+    assert Path(redo.env["STATE"], "dev-interrupted-300.json").is_file()
+    redo.script = [implements()]
+    t, rc = redo.go()
+    assert rc == 80 and [r["vendor"] for r in redo.runs] == ["codex", "claude"]
+    assert redo.runs[1]["options"]["recovery"] == "redo" and redo.picks[-1] == ("codex",)
+
+
+def test_an_interrupted_granted_retry_is_redone_by_the_alternate_while_its_vendor_is_unavailable(
+        redo, advised_dev, monkeypatch):
+    """A real saved grant: codex fails, the advisor grants codex a retry, the retry is interrupted
+    without a commit and the alternate is busy. On the next tick codex is unavailable, and claude
+    still redoes it: the saved interruption, not the grant's vendor, decides the redo (#476 review)."""
+    from baton import recovery
+    advised_dev.action = "retry_step"
+    tick_no, picks = [1], []
+
+    def pick_vendor(self, role, mode, cands, **kwargs):
+        picks.append(kwargs.get("ineligible", ()))
+        if kwargs.get("ineligible") and tick_no[0] == 1:
+            raise Deferred("pool", "claude is busy")
+        return "claude" if kwargs.get("ineligible") else "codex"
+
+    def choose(env, role, current, mode, candidates, **kwargs):   # the grant's own vendor selection
+        if tick_no[0] == 2:
+            raise Deferred("codex", "codex quota is spent")
+        return "codex"
+
+    monkeypatch.setattr(tick.Tick, "pick_vendor", pick_vendor)
+    monkeypatch.setattr(recovery.pick, "choose", choose)
+    redo.script = [lambda cwd, out: {**DONE, "outcome": "RESULT: failed boom", "reply": "x"},
+                   interrupted_run(redo.logs / "retry-dev.jsonl")]
+    redo.go()
+    assert [r["vendor"] for r in redo.runs] == ["codex", "codex"] and len(advised_dev.advice_calls) == 1
+    assert recovery.load(advised_dev.make().env, "300", "300")["state"] == "granted"   # settled, not dispatched
+    assert Path(redo.env["STATE"], "dev-interrupted-300.json").is_file()
+    tick_no[0] = 2
+    redo.script = [implements()]
+    t, rc = redo.go()
+    assert rc == 80 and [r["vendor"] for r in redo.runs] == ["codex", "codex", "claude"]
+    assert redo.runs[2]["options"]["recovery"] == "redo" and picks[-1] == ("codex",)
+    assert redo.gh.ran("pr", "create") and len(advised_dev.advice_calls) == 1
+
+
+def test_a_failed_handoff_keeps_the_terminal_record_and_the_next_tick_hands_off_again(redo, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    real_stop = dev.stop
+
+    def crashing_stop(*a, **k):   # the runner stops in the middle of the handoff
+        raise RuntimeError("runner stopped")
+
+    monkeypatch.setattr(dev, "stop", crashing_stop)
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl"), interrupted_run(redo.logs / "second-dev.jsonl")]
+    with contextlib.suppress(RuntimeError):
+        redo.go()
+    record = Path(redo.env["STATE"], "dev-interrupted-300.json")
+    assert len(redo.runs) == 2 and record.is_file()
+    assert json.loads(record.read_text())[-1]["final"]
+    monkeypatch.setattr(dev, "stop", real_stop)
+    picks = len(redo.picks)
+    t, rc = redo.go()
+    assert rc == 80 and len(redo.runs) == 2 and len(redo.picks) == picks   # no third vendor
+    assert "dev_run_failed" in _reasons(seen) and not record.exists()
+
+
+def test_a_saved_terminal_recovery_hands_off_before_any_vendor_is_picked(redo, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    Path(redo.env["STATE"], "dev-interrupted-300.json").write_text(json.dumps([
+        {"kind": "interrupted", "vendor": "codex", "model": "m", "log": "a.jsonl", "patch": "", "final": False},
+        {"kind": "interrupted", "vendor": "claude", "model": "m", "log": "b.jsonl", "patch": "", "final": True}]))
+    t, rc = redo.go()
+    assert rc == 80 and _reasons(seen) == ["dev_run_failed"] and not redo.runs and not redo.picks
+    assert not Path(redo.env["STATE"], "dev-interrupted-300.json").exists()
+
+
+def test_a_saved_redo_with_no_alternate_left_hands_off(redo, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    monkeypatch.setattr(tick.Tick, "has_alternate", lambda self, role, cands, ineligible, env=None: False)
+    Path(redo.env["STATE"], "dev-interrupted-300.json").write_text(json.dumps([
+        {"kind": "interrupted", "vendor": "codex", "model": "m", "log": "a.jsonl", "patch": "", "final": False}]))
+    t, rc = redo.go()
+    assert rc == 80 and _reasons(seen) == ["dev_run_failed"] and not redo.runs and not redo.picks
+
+
+def test_a_redo_that_defers_after_editing_is_archived_and_reset_first(redo):
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl"), interrupted_run(redo.logs / "redo-dev.jsonl", rc=75, status="quota")]
+    redo.go()
+    assert len(redo.runs) == 2 and (redo.logs / "redo-dev.uncommitted.patch").is_file()
+    assert sh(redo.runs[0]["cwd"], "git", "status", "--porcelain") == ""
+    assert Path(redo.env["STATE"], "dev-interrupted-300.json").is_file()
+
+
+def test_a_redo_that_ends_with_its_own_result_clears_the_record(redo):
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl"),
+                   lambda cwd, out: {**DONE, "outcome": "RESULT: failed boom", "reply": "x"}]
+    redo.go()
+    assert len(redo.runs) == 2 and not Path(redo.env["STATE"], "dev-interrupted-300.json").exists()
 
 
 def re_context(prompt):
@@ -4095,7 +4298,8 @@ def test_an_expired_maintenance_flag_does_not_stop_the_tick(ctx, monkeypatch):
     assert "tick stops before the next item" not in ctx.log()
 
 
-def test_dev_keeps_the_failure_path_and_edits_when_the_resume_is_unavailable(devrun, monkeypatch, tmp_path):
+def test_dev_discards_the_interrupted_edits_when_the_resume_is_unavailable(devrun, monkeypatch, tmp_path):
+    monkeypatch.setattr(tick.Tick, "has_alternate", lambda self, role, cands, ineligible, env=None: False)
     def dispatched(*args, **kwargs):
         out = devrun.real_dispatch(*args, **kwargs)
         if kwargs.get("recovery") == "resume":
@@ -4128,12 +4332,13 @@ def test_dev_keeps_the_failure_path_and_edits_when_the_resume_is_unavailable(dev
 
     monkeypatch.setattr(codex_cli, "run_cli", codex)
     _, rc = devrun.go()
-    assert rc == 80   # dev's existing failure path, not a deferral
-    stopped = [" ".join(c) for c in devrun.gh.ran("issue", "comment") if "stopped:" in " ".join(c)]
-    assert len(stopped) == 1 and "THE-UNAVAILABLE-RESUME" not in stopped[0]   # the interrupted run is reported
+    assert rc == 80   # the interruption hands off: no other vendor is eligible
+    assert not devrun.gh.ran("issue", "comment")   # an interrupted run posts no failure note
     assert len(commands) == 2 and "resume" in commands[1]
     wt = Path(devrun.env["WT_ROOT"], "agent-300")
-    assert (wt / "partial.txt").read_text() == "work left by the first invocation\n"
+    assert not (wt / "partial.txt").exists() and sh(wt, "git", "status", "--porcelain") == ""
+    patch, = Path(devrun.env["LOGS"]).glob("*.uncommitted.patch")
+    assert "work left by the first invocation" in patch.read_text()
     assert not list(wt.glob(".baton-codex-*"))
     assert not devrun.gh.ran("pr", "create")
 
