@@ -58,6 +58,20 @@ def test_dev_prompt_asks_for_as_many_acceptance_items_as_one_pr_holds():
     assert "Implement the next safely deployable slice" not in prompt
 
 
+HUMAN_ONLY = "real credentials, a third-party account or a person's judgement"
+
+
+def test_every_dev_review_and_fix_prompt_carries_the_human_only_rule():
+    vendors = ("", "codex-", "cursor-", "agy-", "stub-")
+    names = ["dev-prompt.md"] + [f"{v}{kind}-prompt.md" for v in vendors for kind in ("review", "fix")]
+    for name in names:
+        prompt = text(name)
+        assert HUMAN_ONLY in prompt and "`## Checks to verify`" in prompt, name
+        if "review" in name:
+            assert "is not \"an acceptance criterion of the issue not met\"" in prompt, name
+            assert "`partial` for it is the wrong task relation" in prompt, name
+
+
 def test_dev_prompt_keeps_closing_keywords_to_its_own_issue():
     assert "To mention another issue, write its number without one" in text("dev-prompt.md")
 
