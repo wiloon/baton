@@ -106,7 +106,9 @@ the others are out for the week, logged out, or resting past `same_vendor_wait_m
 ([ADR 0002](docs/adr/0002-same-vendor-review-waits-for-short-blocks.md)). From the rest it takes the one
 with the highest required burn rate (the headroom under its cap divided by the time to its
 weekly reset), so quota about to reset is used first. `[preferences]` only breaks ties. Quota readings come
-from the vendors' CLIs, refreshed by a one-turn probe run when older than `quota_stale_minutes`.
+from the vendors' CLIs, refreshed by a one-turn probe run when older than `quota_stale_minutes`. A vendor resting for a quota
+failure is probed every `quota_cooldown_probe_minutes` (default 30), and the rest ends early when the
+probe shows its quota back.
 
 The fixer of a review round's findings is the vendor with the highest burn rate among all that may
 fix, pool and extra alike, even when it wrote the PR; rates within 5% follow the fixer preference,
