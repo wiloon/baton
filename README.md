@@ -166,6 +166,14 @@ Fork PRs require maintainer review and are not run by baton's unattended agent p
 
 See the [orchestration landscape review](docs/research/agent-orchestration-landscape.md) for
 existing alternatives, replacement criteria and the proposed boundary for model-assisted scheduling.
+The [prior-art review](docs/research/prior-art-recovery-and-execution.md) maps baton's recovery
+work to durable execution (Temporal) and its execution model to one-pod-per-run designs (Kelos,
+Agent Sandbox).
+
+**Acknowledgement.** baton's planned pod-based execution layer (#538) follows the approach of
+[Kelos](https://github.com/kelos-dev/kelos) (Apache-2.0): one throwaway pod per agent run with a
+fresh clone. Designs taken from other projects are credited in the ADR or PR that adopts them;
+any copied code keeps its notice and is listed in [NOTICE](NOTICE).
 
 ## Requirements
 
