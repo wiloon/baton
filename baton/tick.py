@@ -44,7 +44,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, dev, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -555,7 +555,20 @@ class Tick:
         for shots in sorted(glob.glob(str(self.ctx / "pr-*-shots"))):
             if os.path.isdir(shots):
                 n = os.path.basename(shots).removeprefix("pr-").removesuffix("-shots")
-                if self.state_of("pr", n) in ("MERGED", "CLOSED"):
+                info = self.gh_json("pr", "view", n, "-R", self.gh_repo, "--json", "state,mergedAt")
+                info = info if isinstance(info, dict) else {}
+                state = str(info.get("state") or "")
+                if state == "MERGED":   # the digest sends them after ctx is emptied (ADR 0031)
+                    try:
+                        merged_at = digest.epoch(str(info.get("mergedAt") or "").strip())
+                    except ValueError:
+                        merged_at = None
+                    if merged_at is None:
+                        if digest.enabled(self.env):
+                            continue   # keep the only copy until a later tick reads the merge time
+                    elif not digest.spool(self.env, n, merged_at, self.clock()):
+                        continue   # the copy failed: the ctx shots stay for the next tick
+                if state in ("MERGED", "CLOSED"):
                     session.run_process(["rm", "-rf", shots])
 
     # --- by hand: python -m baton scan [N] | python -m baton file-scan DRAFT ---------------------------------
@@ -1549,6 +1562,11 @@ def housekeeping(first):
                 advisor.digest(first.env)   # the daily owner digest of advisor decisions (#17)
         except Exception as error:   # a digest never stops the tick
             notify.append(config.paths.logs, f"advisor digest failed: {type(error).__name__}")
+        try:
+            with session_bound(first.env):
+                digest.run(first.env, first.clock())   # the daily Telegram digest (ADR 0031)
+        except Exception as error:   # a digest never stops the tick
+            notify.append(config.paths.logs, f"digest failed: {type(error).__name__}")
         # Upgrade the old global cooldown as Claude-only; retain today's Claude counter.
         old, new = runner_state / "cooldown-until", vendors.state_path_cooldown(runner_state, "claude")
         with statefile.locked(runner_state):   # a cooldown written in between would be overwritten

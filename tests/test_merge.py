@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from baton import advisor, ci, merge, notify, pick, pr as pr_helpers
+from baton import advisor, ci, digest, merge, notify, pick, pr as pr_helpers
 from baton.config import Advisor
 from conftest import sh, watch_retirement
 from test_notify import PNG, Telegram
@@ -90,6 +90,14 @@ def test_the_merged_pr_loses_its_screenshots_and_its_task_is_recovered(run):
     assert not shots.exists()
     # Closes #297 and the issue still open: GitHub's transition is pending, so no marker yet.
     assert not Path(run.env["STATE"], f"task-merged-pr-{PR}").exists()
+
+
+def test_the_merge_offers_the_shots_to_the_digest_before_deleting_them(run, monkeypatch):
+    shots = Path(run.env["CTX"], f"pr-{PR}-shots")
+    seen = []
+    monkeypatch.setattr(digest, "spool", lambda env, pr, merged_at, now=None: seen.append((str(pr), shots.is_dir())))
+    run.go()
+    assert seen == [(str(PR), True)] and not shots.exists()
 
 
 def test_a_ci_failure_gets_one_repair_round_then_merges_when_green(run):

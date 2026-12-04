@@ -455,7 +455,7 @@ def typed_legacy_test_inputs(request, monkeypatch, tmp_path):
     Without LOGS, the logs directory is the test's own, never the one under HOME (#380).
     """
     if request.path.name in (
-        'test_config.py', 'test_initialization.py', 'test_bootstrap.py', 'test_repos.py',
+        'test_config.py', 'test_initialization.py', 'test_bootstrap.py', 'test_repos.py', 'test_digest.py',
         'test_integrations.py', 'test_maintenance.py',
     ) or ('telemetry' in str(request.path) and request.path.name != 'test_task_hooks.py'):
         return

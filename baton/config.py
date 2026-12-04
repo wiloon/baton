@@ -266,6 +266,16 @@ class Telegram:
     (#447) is a forum topic of that chat; unset posts to the chat itself."""
     env_file: Path
     message_thread_id: int | None = None
+    # ADR 0031: HH:MM, host local time, of the daily digest of merged PRs and issues to verify;
+    # "" sends none. digest_when_empty: "none" sends nothing for an empty window, "line" one line.
+    digest_at: str = ""
+    digest_when_empty: str = "none"
+
+    def __post_init__(self):
+        if self.digest_at and not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", self.digest_at):
+            raise ConfigError("telegram.digest_at: expected HH:MM or an empty string")
+        if self.digest_when_empty not in ("none", "line"):
+            raise ConfigError('telegram.digest_when_empty: expected "none" or "line"')
 
 
 @dataclass(frozen=True)

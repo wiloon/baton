@@ -378,6 +378,9 @@ enable_claudeai_mcp_servers = false
 # [telegram]                notifications go to this chat as well as runner.log
 # env_file = "~/.config/baton/telegram.env"   # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 # message_thread_id = 2     # optional forum topic of that chat; omit to post to the chat itself
+# digest_at = "09:00"       # optional, host local time: one daily digest of the merged PRs (with their
+#                           # screenshots) and the needs-verify and follow-up issues; unset sends none
+# digest_when_empty = "none"  # "none": send nothing for an empty window; "line": one line with the open counts
 
 # Optional evidence analysis: share review quota/preference policy, restricted to Opus/Sol/Grok 4.7.
 # Declared [vendors.*] tables determine which CLI vendors are enabled and which roles they run.
