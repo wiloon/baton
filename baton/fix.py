@@ -24,7 +24,7 @@ import tempfile
 import time
 
 from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors
-from .common import Deferred, Exhausted, child_env, git, outcome_line, push, strip_markers
+from .common import Deferred, Exhausted, RestoreFailed, child_env, git, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
@@ -2039,8 +2039,12 @@ def result(rc, **extra):
 @session.scoped
 def run(command, args, env=None, feedback=""):
     env = session.resolve(env)
-    runner = Runner(env, pr=args.pr if command != "verify" else (args.number if args.kind == "pr" else 0),
-                    round=env.runtime.round if env.runtime.round != "0" else "")
+    kind, number = (args.kind, args.number) if command == "verify" else ("pr", args.pr)
+    issue = number if kind == "issue" else env.runtime.issue
+    pr = number if kind == "pr" else 0
+    round = env.runtime.round if env.runtime.round != "0" else ""
+    hooks = telemetry.from_env(env, issue=issue, pr=pr, round=round)
+    runner = Runner(env, hooks=hooks, pr=pr, round=round)
     try:
         if command == "verify":
             rc, failure, rounds = runner.verify(args.wt, args.base, args.vendor, args.kind, args.number)
@@ -2052,6 +2056,10 @@ def run(command, args, env=None, feedback=""):
         return result(rc, fixer=runner.last_fixer, authors=runner.attempt_authors)
     except Deferred as deferred:
         return result(75, defer_vendor=deferred.vendor, defer=deferred.reason)
+    except RestoreFailed as failure:
+        from . import handoff as owner_handoff
+        owner_handoff.run_restore_failed(env, failure, kind=kind, number=number, hooks=hooks, episode=issue)
+        return result(1, failure=str(failure))
 
 
 def main(argv=None):

@@ -11,7 +11,7 @@ import time
 import types
 
 from . import dev, dispatch, handoff as owner_handoff, notify, recovery_step
-from .common import Deferred, Resume
+from .common import Deferred, RestoreFailed, Resume
 
 Handoff, Interruptions = recovery_step.Handoff, recovery_step.Interruptions
 PREFIX = "fix-interrupted-"
@@ -96,9 +96,17 @@ def run(runner, pr, wt, vendor, prompt, tag, output, env, settings, hooks):
     raises Deferred (rc 75 of a first run) or Handoff (the discard ran, or could not)."""
     record = Interruptions(record_path(runner.state, pr))
     issue = runner.env.runtime.issue or pr
-    dev.open_launch(None, issue, wt, record, "first", vendor, tag)
-    out = dispatch.dispatch(vendor, "fix", prompt, tag, str(wt), settings, output, env, hooks,
-                            recover_interrupt=True)
+
+    def launch(role, prompt, tag, **options):
+        dev.open_launch(None, issue, wt, record, role, vendor, tag)
+        try:
+            return dispatch.dispatch(vendor, "fix", prompt, tag, str(wt), settings, output, env, hooks,
+                                     recover_interrupt=True, **options)
+        except RestoreFailed:
+            record.clear()
+            raise
+
+    out = launch("first", prompt, tag)
     if out["rc"] == 75:
         dev.close_launch(issue, wt, record)
         raise Deferred(vendor, out["defer"])
@@ -109,10 +117,8 @@ def run(runner, pr, wt, vendor, prompt, tag, output, env, settings, hooks):
         resume = Resume(**data)
         try:
             time.sleep(owner_handoff.DELAYS[0])   # the first launch's entry stays open through the delay
-            dev.open_launch(None, issue, wt, record, "resume", vendor, f"{tag}-resume")
-            resumed = dispatch.dispatch(vendor, "fix", dev.INTERRUPTED_RESUME_NOTE, f"{tag}-resume", str(wt),
-                                        settings, output, env, hooks, continues_step=True,
-                                        recover_interrupt=True, recovery="resume", resume=resume)
+            resumed = launch("resume", dev.INTERRUPTED_RESUME_NOTE, f"{tag}-resume", continues_step=True,
+                             recovery="resume", resume=resume)
         finally:
             if resume.artifacts:
                 shutil.rmtree(resume.artifacts, ignore_errors=True)

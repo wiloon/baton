@@ -486,17 +486,14 @@ def run(req):
     used = usage(result) if result else ""
     outcome = outcome_line(reply, KINDS)
     denial = None
-    restore_head = ""
+    discard = False
     why = failure(req, result, model) if rc == 0 else ""
     if why:
         outcome = f"RESULT: failed {why}"
         if result.get("status") == "SUCCESS" and result.get("denied_actions"):
             denial = denial_items(result, text)
-        if head and not req.readonly:
-            if req.recover_interrupt:
-                restore_head = head
-            else:
-                restore(req.cwd, head)
+        if not req.readonly:
+            discard = True   # dispatch restores the recorded state once the git controls are verified (#454)
     else:
         outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
     if req.readonly and head and changed(req.cwd, head):
@@ -509,4 +506,4 @@ def run(req):
     if req.recover_interrupt and not req.resume and no_result and valid_model(model):
         resume_data = resumable(init_event(text).get("conversation_id") or result.get("conversation_id"), model)
     return Run(rc, outcome, reply, used, f"{outcome} {used} model={verified or req.model}", model=verified,
-               denial=denial, no_result_line=no_result, resume=resume_data, restore_head=restore_head)
+               denial=denial, no_result_line=no_result, resume=resume_data, discard=discard)

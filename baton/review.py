@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, scratch, tiers, vendors
-from .common import Deferred, Exhausted, PROFILE_MARKER, changed, git, restore, strip_markers
+from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, strip_markers
 from . import recovery as task_recovery
 
 REPLY_CAP = 60000
@@ -1616,6 +1616,9 @@ def run(args, env=None, note=""):
         return fix.result(review.loop(note, args.fixer, args.reviewer))
     except Deferred as deferred:
         return fix.result(75, defer_vendor=deferred.vendor, defer=deferred.reason)
+    except RestoreFailed as failure:
+        owner_handoff.run_restore_failed(env, failure, kind="pr", number=args.pr, hooks=hooks, episode=args.issue)
+        return fix.result(1, failure=str(failure))
 
 
 def main(argv=None):

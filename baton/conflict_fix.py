@@ -8,7 +8,7 @@ from os import fsdecode, fsencode
 from pathlib import Path
 
 from . import agents, fix, notify, pick, pr as pr_helpers, session, statefile, vendors
-from .common import Deferred, Exhausted, MAINTENANCE_PREFIX, git, push, restore
+from .common import Deferred, Exhausted, MAINTENANCE_PREFIX, RestoreFailed, git, push, restore
 
 SIDE_CHARS = 12000   # per side of the conflict in the fixer's prompt
 PUBLISH_FAILED = object()   # the publish was handed off; finish the merge checkpoint
@@ -183,10 +183,14 @@ class ConflictFix:
         if self.marker.exists():
             return self.fail("this PR head and base head were already conflict-fixed once")
         statefile.replace(self.merge_state, json.dumps(dict(wt=wt, head=self.head, base_head=self.base_head)))
+        trusted = True
         try:
             return self.merge_base()
+        except RestoreFailed:
+            trusted = False
+            raise
         finally:
-            if not git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+            if trusted and not git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
                 self.merge_state.unlink(missing_ok=True)
 
     def merge_base(self):

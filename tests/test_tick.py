@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from baton import codex_cli, dev, fix, git_retry, handoff, merge, notify, pick, review, scan, spec, tick
+from baton import agents, codex_cli, dev, fix, git_retry, handoff, merge, notify, pick, review, scan, spec, tick
 from baton.common import Deferred, MAINTENANCE_PREFIX
 from baton.session import resolve as resolve_session
 from conftest import in_flight, issue_snapshot_pages, sh
@@ -465,6 +465,58 @@ def test_an_agent_fix_label_runs_the_fix_then_the_review(ctx, worktree, monkeypa
     assert args[0] == "20" and args[3:] == ("agent", "pool", "codex", "297") and "<feedback>\nplease rename\n</feedback>" in args[2]
     assert len(ctx.gh.ran("pr", "edit", "20", "-R", "owner/app", "--remove-label", "agent-fix")) == 1
     assert "PR #20: commit abc1234 has no known vendor; not counted" in ctx.log()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_fix_restore_failure_retires_the_launch_and_hands_off_once(ctx, worktree, failed_restore, monkeypatch, resume):
+    from baton.common import Resume
+
+    real_fix = tick.Tick.fix_pr
+    fix_ctx(ctx, worktree, monkeypatch, fixer="claude")
+    monkeypatch.setattr(tick.Tick, "fix_pr", real_fix)
+    monkeypatch.setattr(tick.fix_interrupt.time, "sleep", lambda _: None)
+    record = ctx.path("fix-interrupted-20.json")
+    labels = {"agent-fix"}
+    seen = _watch_handoffs(monkeypatch)
+    requests = []
+    ctx.gh.answers["pr list"] = lambda args: (
+        [{"number": 20, "headRefName": worktree.branch}] if "agent-fix" in args and "agent-fix" in labels else [])
+    ctx.gh.answers["api repos/owner/app/issues/20/comments"] = "[[]]"
+
+    def run(req, cooldown_hours):
+        requests.append(req)
+        assert record.exists()
+        if resume and len(requests) == 1:
+            return agents.RunResult(status="failure", rc=1, outcome="RESULT: failed no result", reply="",
+                                    usage="", log=str(req.log), model="m", cooldown_until=None,
+                                    summary="", killed=False, no_result_line=True, resume=Resume("session", "m"))
+        assert bool(req.resume) == resume
+        (req.cwd / "fix.txt").write_text("fix\n")
+        sh(req.cwd, "git", "add", "fix.txt")
+        sh(req.cwd, "git", "commit", "-qm", "fix")
+        failed_restore.armed = True
+        return agents.RunResult(status="success", rc=0, outcome="RESULT: fixed", reply="",
+                                usage="", log=str(req.log), model="m", cooldown_until=None, summary="", killed=False)
+
+    def edit(args):
+        if "ready-for-human" in args:
+            assert not record.exists()
+            labels.remove("agent-fix")
+        return ""
+
+    monkeypatch.setattr(agents, "run", run)
+    ctx.gh.answers["pr edit"] = edit
+    ctx.make("pr", "20").run()
+    assert failed_restore.detected and not failed_restore.git
+    assert _reasons(seen) == ["run_restore_failed"] and len(requests) == 1 + resume
+    assert not ctx.path("pr-20-author-models").exists() and not ctx.loops
+    comment, = ctx.gh.ran("pr", "comment", "20")
+    assert failed_restore.check in body_of(comment)
+    failed_restore.detected = False
+    notices, edits = seen["notices"].copy(), ctx.gh.ran("pr", "edit")
+    ctx.make().run()
+    assert seen["notices"] == notices and ctx.gh.ran("pr", "edit") == edits
+    assert ctx.gh.ran("pr", "comment") == [comment] and len(requests) == 1 + resume
 
 
 def test_a_waiting_fix_push_resumes_with_its_saved_fixer_before_any_read_or_notice(ctx, worktree, monkeypatch):
@@ -1746,6 +1798,50 @@ def body_of(call):
     return call[call.index("--body") + 1]
 
 
+def test_dev_restore_failure_closes_the_launch_and_hands_off_once(devrun, failed_restore, monkeypatch):
+    monkeypatch.setattr(dev.dispatch, "dispatch", devrun.real_dispatch)
+    record = devrun.path("dev-interrupted-300.json")
+    labels = [{"name": "ready-for-agent"}]
+    candidate = {"number": 300, "author": {"login": "owner"}, "labels": labels, "blockedBy": []}
+    devrun.gh.answers["issue list"] = lambda args: [candidate] if "ready-for-agent" in args else []
+    devrun.gh.answers["pr list"] = lambda args: "" if "--jq" in args else []
+    devrun.gh.answers["issue view"].update(state="OPEN", labels=labels)
+    devrun.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
+    monkeypatch.setattr(tick.Tick, "owner_ready", lambda self, issue: True)
+    seen = _watch_handoffs(monkeypatch)
+    calls = []
+
+    def run(req, cooldown_hours):
+        calls.append(req.role)
+        assert record.exists()
+        implements()(req.cwd, devrun.body)
+        failed_restore.armed = True
+        return agents.RunResult(status="success", rc=0, outcome="RESULT: ready", reply="",
+                                usage="", log=str(req.log), cooldown_until=None, model="m", summary="", killed=False)
+
+    def edit(args):
+        if "ready-for-human" in args:
+            assert not record.exists()
+            labels[:] = [{"name": "ready-for-human"}]
+        return ""
+
+    monkeypatch.setattr(agents, "run", run)
+    devrun.gh.answers["issue edit"] = edit
+    devrun.make("300").run()
+    assert failed_restore.detected and not failed_restore.git
+    assert _reasons(seen) == ["run_restore_failed"]
+    comment, = devrun.gh.ran("issue", "comment", "300")
+    assert failed_restore.check in body_of(comment)
+    assert not devrun.path("dev-attempts-300.json").exists()
+    assert not devrun.gh.ran("pr", "create") and calls == ["dev"]
+    writes = [c for c in devrun.gh.calls if c[:2] in (["issue", "edit"], ["issue", "comment"])]
+    notices = seen["notices"].copy()
+    failed_restore.detected = False
+    devrun.make().run()
+    assert [c for c in devrun.gh.calls if c[:2] in (["issue", "edit"], ["issue", "comment"])] == writes
+    assert seen["notices"] == notices and calls == ["dev"]
+
+
 def implements(title="Add the thing", body="Summary\n\nRefs #300", commit=True, fence=False):
     def run(cwd, output):
         if commit:
@@ -2293,6 +2389,52 @@ def test_a_dev_verify_retry_still_red_comments_only_its_explanation(advised_dev,
               if c[:2] == ["issue", "comment"] or c[:2] == ["issue", "edit"] and "ready-for-human" in c]
     assert [c[1] for c in writes] == ["comment", "edit"]
     assert "baton-handoff" not in body_of(writes[0])
+
+
+def test_dev_does_not_read_or_record_the_author_range_of_an_untrusted_verify_retry(
+        advised_dev, failed_restore, monkeypatch):
+    advised_dev.action = "retry_step"
+    advised_dev.script = [implements()]
+    advised_dev.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
+    seen = _watch_handoffs(monkeypatch)
+    attempts = advised_dev.path("dev-attempts-300.json")
+    before_retry = []
+
+    def verify(runner, wt, base, vendor, kind, number, *, repairs=None, **kwargs):
+        if repairs is None:
+            return 1, "lint broke", 1
+        return REAL_VERIFY(runner, wt, base, vendor, kind, number, repairs=repairs, **kwargs)
+
+    def run(req, cooldown_hours):
+        assert req.role == "fix"
+        before_retry.append(attempts.read_text())
+        (req.cwd / "repair.txt").write_text("repair\n")
+        sh(req.cwd, "git", "add", "repair.txt")
+        sh(req.cwd, "git", "commit", "-qm", "repair")
+        failed_restore.armed = True
+        return agents.RunResult(status="success", rc=0, outcome="RESULT: fixed", reply="",
+                                usage="", log=str(req.log), cooldown_until=None, model="m", summary="", killed=False)
+
+    real_process = dev.session.run_process
+
+    def process(args, **kwargs):
+        if Path(args[0]).name == "verify.sh":
+            return subprocess.CompletedProcess(args, 1, "", "lint broke")
+        return real_process(args, **kwargs)
+
+    def dispatch_worker(vendor, role, *args, **kwargs):
+        if role == "dev":
+            return advised_dev.script.pop(0)(args[2], args[4])
+        return advised_dev.real_dispatch(vendor, role, *args, **kwargs)
+
+    monkeypatch.setattr(fix.Runner, "verify", verify)
+    monkeypatch.setattr(dev.session, "run_process", process)
+    monkeypatch.setattr(dev.dispatch, "dispatch", dispatch_worker)
+    monkeypatch.setattr(agents, "run", run)
+    advised_dev.go()
+    assert failed_restore.detected and not failed_restore.git
+    assert _reasons(seen) == ["run_restore_failed"] and len(advised_dev.advice_calls) == 1
+    assert before_retry == [attempts.read_text()] and not advised_dev.gh.ran("pr", "create")
 
 
 def test_a_failed_dev_verify_note_still_labels_and_notifies(advised_dev, monkeypatch):

@@ -68,7 +68,7 @@ class RunResult:
     no_result_line: bool = False  # the CLI's raw final message had no result line (#435)
     launched: bool = True   # the vendor CLI process started (#435)
     resume: Resume | None = None
-    restore_head: str = ""
+    discard: bool = False
 
     @property
     def exit_code(self):
@@ -194,7 +194,7 @@ def run(req, cooldown_hours=COOLDOWN_HOURS):
     return RunResult(status, r.outcome, r.reply, r.usage, str(req.log), r.rc, r.rc in (124, 137), until,
                      r.summary, adapter.reported_model(r), getattr(r, "denial", None),
                      getattr(r, "no_result_line", False), launched,
-                     getattr(r, "resume", None), getattr(r, "restore_head", ""))
+                     getattr(r, "resume", None), getattr(r, "discard", False))
 
 
 def main(argv=None):
