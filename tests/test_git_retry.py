@@ -311,6 +311,18 @@ def test_the_intake_fetch_takes_its_timeout_in_total_against_a_held_lock(repo, t
     assert all(began + left <= 120 for began, left in calls)
 
 
+def test_time_passing_before_the_first_attempt_shrinks_its_timeout(monkeypatch):
+    now, calls = [1000.0], []
+
+    def ticking():   # every read of the clock costs 5 s
+        now[0] += 5
+        return now[0] - 5
+    monkeypatch.setattr(git_retry, "clock", ticking)
+    monkeypatch.setattr(session, "run_process", lambda argv, **kw: calls.append(kw["timeout"]) or subprocess.CompletedProcess(argv, 0, "", ""))
+    git_retry.run(["git", "-C", "/r", "fetch"], timeout=120)
+    assert calls == [115.0]
+
+
 def test_the_time_spent_logging_a_retry_is_charged_to_the_budget(repo, tmp_path, monkeypatch):
     push_new_commit(repo, tmp_path)
     lock_file(repo)
@@ -345,13 +357,14 @@ def bypasses(source):
         return [n.value for node in nodes for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
     def forwarded(call, name):
-        """Words passed through the *NAME parameter of the function around CALL, from its callers."""
+        """The words each caller passes through the *NAME parameter of the function around CALL."""
         outer = parents.get(call)
         while outer is not None and not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
             outer = parents.get(outer)
         if outer is None or outer.args.vararg is None or outer.args.vararg.arg != name:
             return []
-        return strings(c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == outer.name)
+        return [strings(c.args) for c in ast.walk(tree)
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == outer.name]
 
     found = []
     for node in ast.walk(tree):
@@ -364,14 +377,17 @@ def bypasses(source):
         argv = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "args"), None)
         if not isinstance(argv, (ast.List, ast.Tuple)):
             continue
-        words = [e.value for e in argv.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-        if "git" not in words[:6]:
-            continue
+        variants = [[]]   # the literal words, with each *NAME expanded in place by every caller's words
         for e in argv.elts:
-            if isinstance(e, ast.Starred) and isinstance(e.value, ast.Name):
-                words += forwarded(node, e.value.id)
-        if "fetch" in words or any(a == "worktree" and b in WORKTREE_CHANGES for a, b in zip(words, words[1:])):
-            found.append(node.lineno)
+            if isinstance(e, ast.Constant) and isinstance(e.value, str):
+                variants = [v + [e.value] for v in variants]
+            elif isinstance(e, ast.Starred) and isinstance(e.value, ast.Name):
+                variants = [v + w for v in variants for w in forwarded(node, e.value.id) or [[]]]
+        for words in variants:
+            if "git" in words[:6] and ("fetch" in words or any(
+                    a == "worktree" and b in WORKTREE_CHANGES for a, b in zip(words, words[1:]))):
+                found.append(node.lineno)
+                break
     return found
 
 
@@ -384,7 +400,8 @@ def bypasses(source):
     'from .session import run_process\nrun_process(["git", "worktree", "remove", p])',
     'import subprocess\nsubprocess.run(args=["git", "fetch"])',
     'from . import session\ndef run(*args):\n    return session.run_process(["git", "-C", d, *args])\nrun("fetch", "-q")',
-    'from . import session\ndef run(*args):\n    return session.run_process(["git", *args])\nrun("worktree", "add", p)'])
+    'from . import session\ndef run(*args):\n    return session.run_process(["git", *args])\nrun("worktree", "add", p)',
+    'from . import session\ndef run(*args):\n    return session.run_process(["git", "worktree", *args, "--force", p])\nrun("remove")'])
 def test_the_bypass_guard_flags_representative_bypasses(source):
     assert bypasses(source)
 
