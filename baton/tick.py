@@ -1349,6 +1349,8 @@ class Tick:
             return True
         if pr in owner_handoff.operation_episodes(self.env, owner_handoff.RETRY_REASONS):
             return True
+        if dev.opening_records(self, issue):
+            return True  # a live or set-aside PR-opening record owns the issue (#502)
         return recovery.path(self.env, issue, issue).exists() or any(state.glob(f"recovery-*-{pr}.json"))
 
     def hand_off_stalled(self, wip, prs, with_owner):

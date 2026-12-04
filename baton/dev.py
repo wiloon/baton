@@ -212,90 +212,171 @@ def _matches_closed_intent(tick, item, intent, issue):
     return tick.matches_merged_issue(item, issue)
 
 
+def stuck_stamp():
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def set_aside(path):
+    """Rename the record to pr-opening-<issue>.json.stuck-<UTC>; an earlier .stuck file is never overwritten."""
+    stamp = stuck_stamp()
+    for n in range(1000):
+        target = path.with_name(f"{path.name}.stuck-{stamp}" + (f"-{n}" if n else ""))
+        if not target.exists():
+            path.rename(target)
+            return target
+    raise OSError(f"no free .stuck name for {path.name}")
+
+
+def opening_records(tick, issue):
+    """The live record and the set-aside ones of ISSUE."""
+    live = opening_path(tick, issue)
+    return [live] * live.exists() + sorted(tick.state.glob(f"{live.name}.stuck-*"))
+
+
+def check_attempts(attempts):
+    """ValueError unless ATTEMPTS is absent, null or a list of [vendor, model, start, end] rows."""
+    if attempts is None:
+        return
+    if not isinstance(attempts, list) or not all(
+            isinstance(row, list) and len(row) == 4 and row[0] in agents.ADAPTERS
+            and all(isinstance(part, str) for part in row[1:]) for row in attempts):
+        raise ValueError("saved attempts are malformed")
+
+
 def resume_opening(tick, path):
-    """Reconcile a saved creation intent with GitHub before resuming its review."""
+    """Reconcile a saved creation intent with GitHub before resuming its review. A recovery that
+    cannot finish sets the record aside and hands the issue off, once (#502); the tick goes on."""
+    issue = path.name.removeprefix("pr-opening-").removesuffix(".json")
+    if not (issue.isascii() and issue.isdecimal()):
+        tick.log(f"PR opening record {path.name} has no issue number, skipped")
+        return 0
+    known = {}
     try:
-        intent = json.loads(path.read_text())
-        issue = str(intent["issue"])
-        branch = intent["branch"]
-        wt = names.worktree_for(tick.wt_root, branch)
-        if (not issue.isdecimal() or path != opening_path(tick, issue)
-                or names.issue_of(branch) != issue or intent["wt"] != str(wt)
-                or intent["vendor"] not in agents.ADAPTERS
-                or not re.fullmatch(r"[a-f0-9]{40,64}", intent["head"])
-                or not re.fullmatch(r"[a-f0-9]{40,64}", intent["base"])
-                or not isinstance(intent["model"], str)):
-            raise ValueError("saved branch identity is invalid")
-        pr = str(intent.get("pr") or "")
-        if pr and (tick.state / f"review-pending-{pr}").exists():
-            if not pr.isdecimal():
-                raise ValueError("invalid PR number")
-            remote = tick.gh_json("pr", "view", pr, "-R", tick.gh_repo, "--json",
-                                  "state,headRefName,baseRefName,isCrossRepository,author,body")
-            if isinstance(remote, dict) and remote.get("state") == "MERGED" and _matches_merged_view(tick, remote, branch, issue):
-                if not tick.record_merged_settlement(pr, issue):
-                    raise OSError("could not write settlement record")
-                tick.settle_recorded_merge(pr, issue)
-            path.unlink(missing_ok=True)
-            return 0
-        if not pr:
-            listed = tick.gh_json("pr", "list", "-R", tick.gh_repo, "--state", "open", "--head", branch,
-                                  "--json", "number")
-            if listed is None:
-                raise ValueError("expected exactly one open PR for saved branch")
-            if len(listed) == 0:
-                history = pr_helpers.branch_history(tick.gh_repo, branch)
-                if history is None:
-                    raise ValueError("expected exactly one open PR for saved branch")
-                matches = [item for item in history if _matches_closed_intent(tick, item, intent, issue)]
-                if len(matches) != 1:
-                    raise ValueError("expected exactly one open PR for saved branch")
-                matched = matches[0]
-                if matched.get("merged_at"):
-                    matched_pr = str(matched["number"])
-                    if not tick.record_merged_settlement(matched_pr, issue):
-                        raise OSError("could not write settlement record")
-                    tick.settle_recorded_merge(matched_pr, issue)
-                path.unlink(missing_ok=True)
-                return 0
-            if len(listed) != 1:
-                raise ValueError("expected exactly one open PR for saved branch")
-            pr = str(listed[0]["number"])
-        if not pr.isdecimal():
-            raise ValueError("invalid PR number")
-        remote = tick.gh_json("pr", "view", pr, "-R", tick.gh_repo, "--json",
-                              "state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,author,body,labels")
-        if not isinstance(remote, dict):
-            raise ValueError("could not read PR from GitHub")
-        if remote.get("state") == "MERGED":
-            if _matches_merged_view(tick, remote, branch, issue):
-                if not tick.record_merged_settlement(pr, issue):
-                    raise OSError("could not write settlement record")
-                tick.settle_recorded_merge(pr, issue)
-            path.unlink(missing_ok=True)
-            return 0
-        if remote.get("state") == "CLOSED":
-            path.unlink(missing_ok=True)
-            return 0
-        related_issue, _ = pr_contract.relation(remote)
-        if (remote.get("state") != "OPEN" or remote.get("headRefName") != branch
-                or remote.get("headRefOid") != intent["head"] or remote.get("baseRefName") != "main"
-                or remote.get("isCrossRepository") is not False or remote.get("isDraft") is not False
-                or (remote.get("author") or {}).get("login") != tick.owner or related_issue != issue):
-            raise ValueError("PR identity, HEAD or task relation does not match saved intent")
-        if any(label.get("name") == "ready-for-human" for label in remote.get("labels") or []):
-            path.unlink(missing_ok=True)
-            return 0
-        if (not wt.is_dir() or git(wt, "branch", "--show-current") != branch
-                or git(wt, "rev-parse", "HEAD") != intent["head"]):
-            raise ValueError("saved worktree does not match")
-        intent["pr"] = pr
-        save_opening(path, intent)
-        tick.log(f"#{issue}: recovering PR #{pr} after interrupted creation")
+        done, intent = reconcile_opening(tick, path, known)
+    except Deferred:
+        raise
+    except Exception as exc:
+        hand_off_opening(tick, path, issue, f"{type(exc).__name__}: {exc}", known)
+        return 0
+    if intent is None:
+        return done
+    try:
         return finish_opening(tick, intent, path)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         tick.log(f"PR opening recovery stopped for {path.name}: {exc}")
         return 1
+
+
+def hand_off_opening(tick, path, issue, failure, known):
+    """Move the record aside first, then hand off once: nothing replays a GitHub write across ticks."""
+    tick.log(f"PR opening recovery stopped for {path.name}: {failure}")
+    try:
+        stuck = set_aside(path)
+    except OSError as exc:
+        tick.log(f"#{issue}: could not set {path.name} aside, no handoff sent; retrying next tick: {exc}")
+        return
+    pr, branch = known.get("pr", ""), known.get("branch", "")
+    text = (f"Recovery of an interrupted PR creation for #{issue} failed: {failure}. "
+            f"Branch {branch or 'unknown'}, PR {'#' + pr if pr else 'unknown'}. "
+            f"The record was moved to {stuck}. To have baton retry, rename it back to {path.name} "
+            f"and remove ready-for-human; to drop the recovery, delete it.")
+    try:
+        stop(tick, issue, "pr_opening_unreconciled", f"#{issue}: PR opening could not be reconciled", text)
+    except Exception as exc:
+        tick.log(f"#{issue}: handoff of {stuck.name} failed: {type(exc).__name__}: {exc}")
+
+
+def reconcile_opening(tick, path, known):
+    """(rc, None) when the record is settled, (None, intent) when finish_opening is to run; raises on any failure.
+    KNOWN receives the branch and PR number found so far, for the handoff."""
+    intent = json.loads(path.read_text())
+    if isinstance(intent, dict):
+        if isinstance(intent.get("branch"), str):
+            known["branch"] = intent["branch"]
+        if isinstance(intent.get("pr"), (str, int)) and not isinstance(intent["pr"], bool):
+            known["pr"] = str(intent["pr"] or "")
+    issue = str(intent["issue"])
+    branch = intent["branch"]
+    wt = names.worktree_for(tick.wt_root, branch)
+    if (not issue.isdecimal() or path != opening_path(tick, issue)
+            or names.issue_of(branch) != issue or intent["wt"] != str(wt)
+            or intent["vendor"] not in agents.ADAPTERS
+            or not re.fullmatch(r"[a-f0-9]{40,64}", intent["head"])
+            or not re.fullmatch(r"[a-f0-9]{40,64}", intent["base"])
+            or not isinstance(intent["model"], str)):
+        raise ValueError("saved branch identity is invalid")
+    check_attempts(intent.get("attempts"))
+    pr = str(intent.get("pr") or "")
+    if pr and (tick.state / f"review-pending-{pr}").exists():
+        if not pr.isdecimal():
+            raise ValueError("invalid PR number")
+        remote = tick.gh_json("pr", "view", pr, "-R", tick.gh_repo, "--json",
+                              "state,headRefName,baseRefName,isCrossRepository,author,body")
+        if isinstance(remote, dict) and remote.get("state") == "MERGED" and _matches_merged_view(tick, remote, branch, issue):
+            if not tick.record_merged_settlement(pr, issue):
+                raise OSError("could not write settlement record")
+            tick.settle_recorded_merge(pr, issue)
+        path.unlink(missing_ok=True)
+        return 0, None
+    if not pr:
+        listed = tick.gh_json("pr", "list", "-R", tick.gh_repo, "--state", "open", "--head", branch,
+                              "--json", "number")
+        if listed is None:
+            raise ValueError("expected exactly one open PR for saved branch")
+        if len(listed) == 0:
+            history = pr_helpers.branch_history(tick.gh_repo, branch)
+            if history is None:
+                raise ValueError("expected exactly one open PR for saved branch")
+            matches = [item for item in history if _matches_closed_intent(tick, item, intent, issue)]
+            if len(matches) != 1:
+                raise ValueError("expected exactly one open PR for saved branch")
+            matched = matches[0]
+            matched_pr = str(matched.get("number") or "")
+            if matched_pr:
+                known["pr"] = matched_pr
+            if matched.get("merged_at"):
+                matched_pr = str(matched["number"])
+                if not tick.record_merged_settlement(matched_pr, issue):
+                    raise OSError("could not write settlement record")
+                tick.settle_recorded_merge(matched_pr, issue)
+            path.unlink(missing_ok=True)
+            return 0, None
+        if len(listed) != 1:
+            raise ValueError("expected exactly one open PR for saved branch")
+        pr = str(listed[0]["number"])
+        known["pr"] = pr
+    if not pr.isdecimal():
+        raise ValueError("invalid PR number")
+    remote = tick.gh_json("pr", "view", pr, "-R", tick.gh_repo, "--json",
+                          "state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,author,body,labels")
+    if not isinstance(remote, dict):
+        raise ValueError("could not read PR from GitHub")
+    if remote.get("state") == "MERGED":
+        if _matches_merged_view(tick, remote, branch, issue):
+            if not tick.record_merged_settlement(pr, issue):
+                raise OSError("could not write settlement record")
+            tick.settle_recorded_merge(pr, issue)
+        path.unlink(missing_ok=True)
+        return 0, None
+    if remote.get("state") == "CLOSED":
+        path.unlink(missing_ok=True)
+        return 0, None
+    related_issue, _ = pr_contract.relation(remote)
+    if (remote.get("state") != "OPEN" or remote.get("headRefName") != branch
+            or remote.get("headRefOid") != intent["head"] or remote.get("baseRefName") != "main"
+            or remote.get("isCrossRepository") is not False or remote.get("isDraft") is not False
+            or (remote.get("author") or {}).get("login") != tick.owner or related_issue != issue):
+        raise ValueError("PR identity, HEAD or task relation does not match saved intent")
+    if any(label.get("name") == "ready-for-human" for label in remote.get("labels") or []):
+        path.unlink(missing_ok=True)
+        return 0, None
+    if (not wt.is_dir() or git(wt, "branch", "--show-current") != branch
+            or git(wt, "rev-parse", "HEAD") != intent["head"]):
+        raise ValueError("saved worktree does not match")
+    intent["pr"] = pr
+    save_opening(path, intent)
+    tick.log(f"#{issue}: recovering PR #{pr} after interrupted creation")
+    return None, intent
 
 
 Handoff, Interruptions = recovery_step.Handoff, recovery_step.Interruptions
@@ -730,7 +811,10 @@ def accepted(plan):
 
 
 def run(tick, issue):
-    env, repo = tiers.carry(tick.env.with_runtime(issue=str(issue)), "dev", issue), tick.gh_repo
+    if held := opening_records(tick, issue):
+        tick.log(f"#{issue}: not started, the PR-opening record {held[0].name} exists (#502)")
+        return 0
+    env, repo =tiers.carry(tick.env.with_runtime(issue=str(issue)), "dev", issue), tick.gh_repo
     branch, wt = names.for_issue(tick.wt_root, issue)
     body = str(scratch.path(env.dirs, "dev", issue))
     shots = str(tick.ctx / f"issue-{issue}-shots")

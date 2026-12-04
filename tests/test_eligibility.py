@@ -144,6 +144,15 @@ def test_list_repository_detects_in_flight_from_local_state_alone(tmp_path):
     assert listing.in_flight and not listing.failed
 
 
+def test_a_set_aside_opening_record_is_not_in_flight(tmp_path):
+    (tmp_path / "pr-opening-3.json.stuck-20261203T000000Z").write_text("{}")
+    gh = FakeGH()
+    gh.answers["issue list"] = []
+    gh.answers["pr list"] = []
+    listing = eligibility.list_repository(gh, "acme/app", tmp_path, owner="alice", cap=1)
+    assert not listing.in_flight and not listing.failed
+
+
 def test_list_repository_marks_a_failed_listing(tmp_path):
     gh = FakeGH()
     gh.answers["issue list"] = None
