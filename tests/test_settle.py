@@ -110,6 +110,26 @@ def test_a_quota_cooldown_ends_when_the_saved_windows_reset(gh, tmp_path):
     assert f"t: cursor quota windows reset by epoch {now + 3 * 3600}, before the error text's {now + 86400}" in log(tmp_path)
 
 
+def test_an_analyst_or_advisor_quota_failure_rests_only_until_the_saved_reset(tmp_path):
+    from baton import quota, vendor_policy
+    state = tmp_path / "state"
+    now = int(time.time())
+    quota.record(str(state), "cursor", {"seven_day": {"used": 0.996, "resets_at": now + 3 * 3600}}, now)
+    vendor_policy.observe_failure(str(state), "cursor", {"state": "quota", "cooldown_until": now + 86400}, now)
+    assert (state / "cursor-cooldown-until").read_text() == f"{now + 3 * 3600}\n"
+
+
+def test_an_auth_failure_without_a_usable_deadline_records_the_login_and_no_cooldown(tmp_path):
+    from baton import quota, vendor_policy
+    state = tmp_path / "state"
+    state.mkdir()
+    now = int(time.time())
+    for until in (None, now - 5):
+        vendor_policy.observe_failure(str(state), "codex", {"state": "auth", "cooldown_until": until}, now)
+    assert not (state / "codex-cooldown-until").exists()
+    assert quota.credential_expired(str(state), "codex")
+
+
 def test_a_quota_cooldown_waits_for_every_window(gh, tmp_path):
     """The latest window reset bounds the cooldown; a missing window leaves the error text's deadline."""
     from baton import quota

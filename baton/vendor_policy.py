@@ -23,10 +23,15 @@ class Availability:
     horizon: str = ''
 
 
+def cooldown_path(state, vendor):
+    """The one place a vendor's cooldown file path is built."""
+    return Path(state) / f'{vendor}-cooldown-until'
+
+
 def cooldown_until(state, vendor, now):
     """The epoch VENDOR's cooldown ends at, or None when it is not resting."""
     try:
-        value = (Path(state) / f'{vendor}-cooldown-until').read_text().splitlines()[0]
+        value = cooldown_path(state, vendor).read_text().splitlines()[0]
     except (OSError, IndexError):
         return None
     return int(value) if value.isdecimal() and now < int(value) else None
@@ -34,7 +39,7 @@ def cooldown_until(state, vendor, now):
 
 def rest(state, vendor, deadline):
     """Write VENDOR's cooldown until DEADLINE, unless a later one is already there."""
-    path = Path(state) / f'{vendor}-cooldown-until'
+    path = cooldown_path(state, vendor)
     new = str(deadline)
     with statefile.locked(state):
         try:
@@ -43,6 +48,17 @@ def rest(state, vendor, deadline):
             existing = ''
         if not (existing.isdecimal() and new.isdecimal() and int(existing) > int(new)):
             statefile.replace(path, new + '\n')
+
+
+def rest_failed(state, vendor, kind, deadline, now):
+    """The one entry point for a failed run's cooldown: KIND is auth, quota or busy and
+    DEADLINE the end parsed from the failure (an epoch, string or int; may be empty).
+    A quota end is bounded by the saved window resets; callers record this run's windows
+    first. Rests until the returned end, whatever wall-clock now says."""
+    if kind == 'quota':
+        deadline = quota.quota_deadline(state, vendor, deadline, now)
+    rest(state, vendor, deadline)
+    return deadline
 
 
 def cooldown(state, vendor, now):
@@ -115,4 +131,4 @@ def observe_failure(state, vendor, result, now):
         quota.credential(state, vendor, 'auth_expired', now)
     until = result.get('cooldown_until')
     if result['state'] in ('auth', 'quota', 'busy') and type(until) is int and until > now:
-        rest(state, vendor, until)
+        rest_failed(state, vendor, result['state'], until, now)
