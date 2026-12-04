@@ -252,6 +252,19 @@ def horizon(snap, cap, five_hour_max, now):
     return ""
 
 
+def quota_deadline(state, vendor, deadline, now):
+    """The cooldown end for a quota failure: DEADLINE (an epoch string, parsed from the vendor's
+    error text) unless the saved quota already has every required window resetting sooner. The
+    reset times the vendor reports for its windows win over the error text ("resets in 1 day"),
+    since vendors move them. A wrong early end costs one more quota failure, which rests again."""
+    status, snap, _ = _parse(state, vendor)
+    resets = [_used(snap, name, now)[1] for name in _required(vendor)]
+    if status or not resets or None in resets:
+        return deadline
+    bound = int(max(resets))
+    return str(bound) if not str(deadline).isdecimal() or bound < int(deadline) else deadline
+
+
 def preference_order(vendors, prefer=()):
     """VENDORS with the PREFER ones first, in PREFER's order; the rest keep their order."""
     first = [v for v in dict.fromkeys(prefer or ()) if v in vendors]

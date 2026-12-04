@@ -108,3 +108,17 @@ def test_selection_explains_extra_policy_and_quota_pace(tmp_path):
     assert extra.startswith('week=unknown') and 'rate=unknown' in extra and 'gate=open' in extra
     blocked = full.split('codex[pool] ')[1]
     assert blocked.startswith('week=96.0%') and 'rate=unknown gate=week 96% >= cap 95%' in blocked
+    assert ' 5h=unknown ' in result and ' 5h=none ' in extra   # codex reports a 5-hour window, cursor none
+
+
+def test_selection_shows_the_five_hour_window(tmp_path):
+    env = session.create(config.load(ROOT / 'config.example.toml'))
+    token = session.bind(env)
+    try:
+        vendors.quota.record(str(tmp_path), 'codex', {'seven_day': {'used': .5, 'resets_at': 1000 + 6 * 86400},
+                                                      'five_hour': {'used': .88, 'resets_at': 1000 + 7200}}, 1000)
+        result = vendors.selection_details(str(tmp_path), ['codex'], ['codex'], 'codex', 'dev', now=1000)
+    finally:
+        session._active.reset(token)
+    # (cap 0.95 - 0.5) / 6 days = 7.5%/d, times 1 - (0.88 - 0.7)
+    assert 'reset_in=518400s 5h=88.0% 5h_reset_in=7200s rate=6.15%/d gate=open' in result

@@ -81,6 +81,10 @@ def settle(state, vendor, status, rc, log, tag, deadline="", outcome="", credent
         record_credential(state, vendor, "auth_expired" if status == "auth" else "authenticated")
     record_quota(state, vendor, log)
     cooldown = Path(state, f"{vendor}-cooldown-until")
+    if status == "quota":
+        parsed, deadline = deadline, quota.quota_deadline(state, vendor, deadline, time.time())
+        if deadline != parsed:
+            notify.log(f"{tag}: {vendor} quota windows reset by epoch {deadline}, before the error text's {parsed or 'none'}")
     if status in ("auth", "quota", "busy"):
         vendor_policy.rest(state, vendor, deadline)
     if status == "auth":
