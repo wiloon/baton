@@ -25,7 +25,9 @@ SLOT_FILE = "digest-slot"
 SPOOL = "digest-shots"
 OMITTED = "omitted"
 MESSAGE_MAX = 4000   # Telegram's limit is 4096 characters
-LIMIT = 500          # PRs and issues read per repository and kind
+LIMIT = 500          # issues read per repository and kind
+PAGE = 100           # pulls per API page
+MAX_PAGES = 10
 
 
 @dataclass
@@ -102,17 +104,19 @@ def _copy(env, pr):
 
 def spool(env, pr, merged_at, now=None):
     """Before the ctx shots of the merged PR are deleted: keep them for the digest when the PR's
-    merge falls in a window not yet claimed. Never raises into the caller."""
+    merge falls in a window not yet claimed. Never raises into the caller; False when the copy failed."""
     try:
         env = session.resolve(env)
         if not enabled(env):
-            return
+            return True
         now = time.time() if now is None else now
         with statefile.locked(env.config.paths.state):
             if merged_at >= window_start(env, now):
                 _copy(env, pr)
+        return True
     except Exception as error:   # a spool failure never stops a merge or a cleanup
         notify.append(env.config.paths.logs, f"digest spool failed for PR #{pr}: {type(error).__name__}")
+        return False
 
 
 def _gh(env, repo, *args):
@@ -139,17 +143,35 @@ class Section:
 
 def _read(env, repo, start, end, now):
     """One repository's part of the digest: raises when GitHub cannot be read."""
-    since = time.strftime("%F", time.gmtime(start - 86400))
-    prs = _gh(env, repo, "pr", "list", "--state", "merged", "--search", f"merged:>={since}",
-              "--limit", str(LIMIT), "--json", "number,title,url,mergedAt,body,headRefName")
-    merged = [p for p in prs if p.get("mergedAt") and start <= epoch(p["mergedAt"]) < end]
-    issues = {}
-    for label in ("needs-verify", "follow-up"):
-        issues[label] = _gh(env, repo, "issue", "list", "--state", "all", "--label", label,
-                            "--limit", str(LIMIT), "--json", "number,title,url,createdAt,state")
+    merged = _merged(repo, start, end)
+    fields = "number,title,url,createdAt,state"
+    issues = {label: _gh(env, repo, "issue", "list", "--state", "all", "--label", label, "--limit", str(LIMIT),
+                         "--json", fields) for label in ("needs-verify", "follow-up")}
     opened = lambda label: [i for i in issues[label] if start <= epoch(i["createdAt"]) < end]
-    open_verify = [epoch(i["createdAt"]) for i in issues["needs-verify"] if i.get("state") == "OPEN"]
+    # the open count and the oldest age come from the open issues alone: closed ones must not crowd them out
+    open_verify = [epoch(i["createdAt"]) for i in _gh(env, repo, "issue", "list", "--state", "open", "--label",
+                                                       "needs-verify", "--limit", str(LIMIT), "--json", fields)]
     return merged, opened("needs-verify"), opened("follow-up"), len(open_verify), (now - min(open_verify) if open_verify else None)
+
+
+def _merged(repo, start, end):
+    """PRs merged in [start, end), from the pulls API ordered by update time (the search index lags a fresh merge).
+    A merged PR's updated_at is not before its merged_at, so a page whose last PR was updated before START is the end."""
+    found = []
+    for page in range(1, MAX_PAGES + 1):
+        result = pr_helpers.gh("api", f"repos/{repo.gh_repo}/pulls?state=closed&sort=updated&direction=desc"
+                                      f"&per_page={PAGE}&page={page}")
+        if result.returncode != 0:
+            raise RuntimeError(f"gh api pulls failed for {repo.gh_repo}")
+        items = json.loads(result.stdout or "[]")
+        for p in items:
+            if p.get("merged_at") and start <= epoch(p["merged_at"]) < end:
+                found.append({"number": p["number"], "title": p["title"], "url": p["html_url"],
+                              "mergedAt": p["merged_at"], "body": p.get("body") or "",
+                              "headRefName": (p.get("head") or {}).get("ref", "")})
+        if len(items) < PAGE or (items and epoch(items[-1]["updated_at"]) < start):
+            return found
+    raise RuntimeError(f"gh api pulls for {repo.gh_repo}: {MAX_PAGES} pages never reached the window start")
 
 
 def relation_line(pr):

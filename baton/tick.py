@@ -555,11 +555,19 @@ class Tick:
         for shots in sorted(glob.glob(str(self.ctx / "pr-*-shots"))):
             if os.path.isdir(shots):
                 n = os.path.basename(shots).removeprefix("pr-").removesuffix("-shots")
-                state = self.state_of("pr", n)
+                info = self.gh_json("pr", "view", n, "-R", self.gh_repo, "--json", "state,mergedAt")
+                info = info if isinstance(info, dict) else {}
+                state = str(info.get("state") or "")
                 if state == "MERGED":   # the digest sends them after ctx is emptied (ADR 0031)
-                    merged = self.gh("pr", "view", n, "-R", self.gh_repo, "--json", "mergedAt", "--jq", ".mergedAt")
-                    if merged and merged.strip():
-                        digest.spool(self.env, n, digest.epoch(merged.strip()), self.clock())
+                    try:
+                        merged_at = digest.epoch(str(info.get("mergedAt") or "").strip())
+                    except ValueError:
+                        merged_at = None
+                    if merged_at is None:
+                        if digest.enabled(self.env):
+                            continue   # keep the only copy until a later tick reads the merge time
+                    elif not digest.spool(self.env, n, merged_at, self.clock()):
+                        continue   # the copy failed: the ctx shots stay for the next tick
                 if state in ("MERGED", "CLOSED"):
                     session.run_process(["rm", "-rf", shots])
 

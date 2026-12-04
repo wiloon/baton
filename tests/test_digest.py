@@ -36,6 +36,7 @@ class World:
         self.prs = {APP: [], SHOP: []}
         self.issues = {APP: [], SHOP: []}
         self.fail_issues = False
+        self.unindexed = set()
 
     def pr(self, repo, number, title, merged, body="", branch="agent/issue-5", state="MERGED"):
         self.prs[repo].append({"number": number, "title": title, "url": f"https://github.com/{repo}/pull/{number}",
@@ -48,19 +49,39 @@ class World:
                                   "createdAt": stamp(created), "state": state})
 
     def gh(self, *args, **kwargs):
-        repo = args[args.index("-R") + 1]
         out = ""
+        if args[0] == "api":   # the pulls API: current, newest update first, paged
+            path, _, query = args[1].partition("?")
+            repo = path.removeprefix("repos/").removesuffix("/pulls")
+            q = urllib.parse.parse_qs(query)
+            per, page = int(q["per_page"][0]), int(q["page"][0])
+            closed = sorted(self.prs[repo], key=lambda p: p["mergedAt"] or "", reverse=True)
+            out = json.dumps([{"number": p["number"], "title": p["title"], "html_url": p["url"],
+                               "merged_at": p["mergedAt"], "updated_at": p["mergedAt"] or "1970-01-01T00:00:00Z",
+                               "body": p["body"], "head": {"ref": p["headRefName"]}}
+                              for p in closed[(page - 1) * per:page * per] if p["state"] in ("MERGED", "CLOSED")])
+            return subprocess.CompletedProcess(args, 0, out, "")
+        repo = args[args.index("-R") + 1]
         if args[:2] == ("pr", "list"):
-            out = json.dumps([p for p in self.prs[repo] if p["state"] == "MERGED"])
+            # the search index lags: a PR in self.unindexed is missing whenever --search is used
+            out = json.dumps([p for p in self.prs[repo] if p["state"] == "MERGED"
+                              and not ("--search" in args and p["number"] in self.unindexed)])
         elif args[:2] == ("issue", "list"):
             if self.fail_issues:
                 return subprocess.CompletedProcess(args, 1, "", "boom")
             label = args[args.index("--label") + 1]
-            out = json.dumps([i for i in self.issues[repo] if label in [l["name"] for l in i["labels"]]])
+            wanted = args[args.index("--state") + 1]
+            found = [i for i in self.issues[repo] if label in [l["name"] for l in i["labels"]]
+                     and wanted in ("all", i["state"].lower())]
+            found.sort(key=lambda i: i["createdAt"], reverse=True)   # newest created first, capped like gh
+            out = json.dumps(found[:int(args[args.index("--limit") + 1])])
         elif args[:2] == ("pr", "view"):
             found = [p for p in self.prs[repo] if str(p["number"]) == args[2]]
-            field = args[args.index("--jq") + 1].lstrip(".")
-            out = (found[0][field] or "") if found else ""
+            if "--jq" in args:
+                field = args[args.index("--jq") + 1].lstrip(".")
+                out = (found[0][field] or "") if found else ""
+            else:
+                out = json.dumps({"state": found[0]["state"], "mergedAt": found[0]["mergedAt"] or ""}) if found else ""
         return subprocess.CompletedProcess(args, 0, out, "")
 
 
@@ -289,10 +310,13 @@ def test_a_failed_send_is_not_retried_and_leaves_no_spool_behind(host):
     app = host.build().sessions[0]
     host.world.pr(APP, 7, "Doomed", at(4, "02:00"))
     shots(app, 7)
-    host.telegram.fail = [400] * 20
+    host.telegram.fail = [OSError("down")] * 20   # a transport failure: telegram() answers False
     host.housekeeping()
     tries = len(host.telegram.requests)
+    assert tries and {host.telegram.method(i) for i in range(tries)} == {"sendMessage"}   # no album follows
+    assert "digest: sendMessage failed" in (host.config.paths.logs / "runner.log").read_text()
     assert slot_value(host) == at(4, "09:00") and not list(host.spool(app).glob("pr-*"))
+    host.telegram.fail = []
     host.housekeeping()
     assert len(host.telegram.requests) == tries
 
@@ -372,5 +396,35 @@ def test_the_spool_is_untouched_when_the_digest_is_not_configured(host):
 def test_the_advisor_digest_state_is_a_different_file(host):
     host.build()
     host.housekeeping()
-    assert host.slot.name == "digest-slot" and host.slot != host.config.paths.state / "advisor" / "digest-last"
-    assert advisor.DIGEST_SECONDS
+    stamp_file = host.config.paths.state / "advisor" / "digest-last"
+    assert slot_value(host) == at(4, "09:00")
+    assert stamp_file.is_file() and stamp_file != host.slot and stamp_file.read_text().strip() != host.slot.read_text().strip()
+
+
+def test_a_pr_the_search_index_has_not_caught_up_with_is_still_listed(host):
+    host.build()
+    host.world.pr(APP, 7, "Fresh merge", at(4, "08:59"))
+    host.world.unindexed = {7}
+    host.housekeeping()
+    assert "Fresh merge" in "\n".join(host.texts())
+
+
+def test_the_oldest_open_needs_verify_is_found_behind_newer_closed_ones(host, monkeypatch):
+    host.build()
+    monkeypatch.setattr(digest, "LIMIT", 3)
+    host.world.issue(APP, 30, "needs-verify", at(1, "09:00"))
+    for n in range(31, 36):
+        host.world.issue(APP, n, "needs-verify", at(2, "09:00") + n, state="CLOSED")
+    host.world.issue(APP, 36, "needs-verify", at(3, "12:00"))
+    host.world.issue(APP, 41, "follow-up", at(4, "05:00"))
+    host.housekeeping()
+    assert "open needs-verify: 2, oldest 3d" in "\n".join(host.texts())
+
+
+def test_a_merge_time_that_cannot_be_read_keeps_the_ctx_shots(host):
+    app = host.build().sessions[0]
+    host.world.pr(APP, 7, "Unreadable", None)
+    host.world.prs[APP][0]["state"] = "MERGED"   # merged, but mergedAt came back empty
+    shots(app, 7)
+    cleanup(host, 0)
+    assert (app.dirs.ctx / "pr-7-shots").is_dir()
