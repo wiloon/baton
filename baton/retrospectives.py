@@ -18,7 +18,7 @@ import time
 import uuid
 
 from . import analyst_pool, maintenance, statefile, vendor_policy, quota
-from .config import ConfigError, load
+from .config import ConfigError, default_config_path, load
 from .retrospective_analyst import ANALYZER_VERSION, analyze, prompt_for
 from .retrospective_evidence import (EvidenceError, Ledger, VERSION, VOLATILE_POSTMERGE, digest, encoded, eligible,
                                      evidence, markdown, material, source_digest)
@@ -298,7 +298,7 @@ def run(config, state, root, output, repo='', pipeline='', retry=False, held=Fal
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=Path(__file__).resolve().parents[1] / 'config.toml')
+    parser.add_argument('--config', type=Path, default=default_config_path())
     parser.add_argument('--state', type=Path, help='Source runner state (read-only telemetry)')
     parser.add_argument('--work-state', type=Path, help='Independent retrospective journal and lock')
     parser.add_argument('--output', type=Path, help='Report root (defaults to WORK_STATE/reports)')

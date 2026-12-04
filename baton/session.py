@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 import os
 
-from .config import Config, ConfigError, Repo, RepoDirs, load, repo_dirs
+from .config import Config, ConfigError, Repo, RepoDirs, default_config_path, load, repo_dirs
 from .initialization import Runtime, child_environment, skills_directory, cache_directories
 
 
@@ -66,7 +66,7 @@ def resolve(value=None):
         return value
     current = _active.get()
     if current is None:
-        current = create(load(Path(__file__).resolve().parents[1] / 'config.toml'))
+        current = create(load(default_config_path()))
         bind(current)
     return current
 
