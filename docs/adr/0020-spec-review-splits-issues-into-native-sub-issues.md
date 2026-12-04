@@ -1,5 +1,5 @@
 ---
-status: superseded in part by ADR-0021 (parents and authorization)
+status: accepted (amended by ADR 0021)
 ---
 
 # Spec review splits a large issue into native sub-issues that inherit its authorization
@@ -25,3 +25,7 @@ inherits nothing, and removing the parent's label stops sub-issues that have not
 every piece by hand would put the owner back in the loop for work already approved as a whole.
 Because this widens what counts as authorization, the code that decides it is an owner-review
 path, like `bin/guard.sh` and `credentials.py`.
+
+ADR 0021 amends the parent and inheritance rules: a parent of any origin waits until its sub-issues
+are closed and then gets a closing check instead of being closed by the runner, and sub-issues the
+owner created inherit the parent's authorization too.
