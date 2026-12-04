@@ -25,7 +25,7 @@ This directory ({{WORKTREE}}) is the PR branch checked out.
 
    ```
    ## Must fix
-   1. <file:line> what is wrong — what to do      (or "none")
+   (numbered items as below, or "none")
    ## Nits
    - [nit] <file:line> what and why              (or "none")
    ## Follow-ups
@@ -33,6 +33,8 @@ This directory ({{WORKTREE}}) is the PR branch checked out.
    ## Task completion
    agree: <partial|complete> | disagree: should be <partial|complete> — one line why   (or "n/a" without a task marker)
    ```
+
+   {{> must-fix-classes}}
 
    Under Follow-ups, list only bugs not already under `## Follow-ups` in the PR description or an earlier review round: the runner files each listed bug as its own issue.
 

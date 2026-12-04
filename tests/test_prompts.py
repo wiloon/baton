@@ -635,3 +635,27 @@ def test_the_screenshot_naming_rule_lives_in_one_partial():
 def test_an_empty_shots_dir_tells_the_agent_to_take_no_screenshots():
     prompt = prompts.render(BIN / "fix-prompt.md", [("WORKTREE", "/wt"), ("SHOTS_DIR", "")])
     assert "If that path is empty, take no screenshots" in prompt and "{{SHOTS_DIR}}" not in prompt
+
+
+MUST_FIX_TEMPLATES = ("review-prompt.md", "codex-review-prompt.md", "cursor-review-prompt.md", "agy-review-prompt.md",
+                    "stub-review-prompt.md", "screenshot-review-prompt.md")
+
+
+@pytest.mark.parametrize("name", MUST_FIX_TEMPLATES)
+def test_every_review_template_renders_the_shared_must_fix_classes_once(tmp_path, name):
+    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    assert prompt.count("`1. [test] path:line — what is wrong — what to do`") == 1
+    assert prompt.count("- `payments`:") == 1 and "{{>" not in prompt
+    assert "numbered; each item" not in prompt
+
+
+def test_a_repository_template_replaces_the_shipped_review_with_or_without_the_partial(tmp_path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / "review-prompt.md").write_text("Mine.\n")
+    (custom / "codex-review-prompt.md").write_text("Mine too.\n{{> must-fix-classes}}\n")
+    repo = other_repo(tmp_path, prompt_dir=str(custom))
+    plain = prompts.render(BIN / "review-prompt.md", [], env=repo, adapter=agents.ADAPTERS["claude"])
+    opted = prompts.render(BIN / "codex-review-prompt.md", [], env=repo, adapter=agents.ADAPTERS["codex"])
+    assert plain.startswith("Mine.") and "[test] path:line" not in plain
+    assert opted.startswith("Mine too.") and opted.count("[test] path:line") == 1

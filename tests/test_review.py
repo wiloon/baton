@@ -808,7 +808,7 @@ def test_a_preflight_invalid_body_is_must_fix_in_the_review_context(loop):
     assert loop.run(fixer="cursor") == 0
     contexts = sorted(Path(loop.env["CTX"]).glob(f"pr-{PR}-review-*.md"))
     assert contexts and f"<runner-preflight>\n{reason}\n" in contexts[0].read_text()
-    assert "Report this as Must fix" in contexts[0].read_text()
+    assert "Report this as one Must fix item of class `other`" in contexts[0].read_text()
 
 
 def test_the_review_context_keeps_only_the_comments_that_count_and_cuts_long_ones(gh):
@@ -3894,3 +3894,71 @@ def test_a_cursor_screenshot_review_posts_its_final_message(loop, monkeypatch, b
     else:
         assert not screenshot_comments(loop)
         assert ("screenshot_run_failed", "RESULT: failed no screenshot review artifact") in handoffs
+
+
+# --- classed Must fix items (ADR 0031, ADR 0032) -----------------------------------------------
+
+def handoff_bodies(loop):
+    return [c[c.index("--body") + 1] for c in loop.gh.calls() if c[:2] == ["pr", "comment"]
+            and c[c.index("--body") + 1].startswith("<!-- baton-handoff ")]
+
+
+def test_must_fix_items_read_classes_numbers_and_multiline_text():
+    body = ("<!-- baton-review round=2 by=claude -->\n## Must fix\n"
+            "1. [test] a.py:3 — counts a log line — observe unmount()\n"
+            "   continued here\n"
+            "   1. [security] sub-bullet stays\n"
+            "2) [Security] b.py:1 — mixed case\n"
+            "3. no tag here\n"
+            "4. [bogus] c.py:2 — unknown\n"
+            "5. [ui]no space\n"
+            "6. [payments]\n"
+            "## Nits\n7. [data] not in the section\n")
+    assert review.must_fix_items(body) == [
+        (1, "test", "a.py:3 — counts a log line — observe unmount()\n   continued here\n   1. [security] sub-bullet stays"),
+        (2, "other", "[Security] b.py:1 — mixed case"),
+        (3, "other", "no tag here"),
+        (4, "other", "[bogus] c.py:2 — unknown"),
+        (5, "other", "[ui]no space"),
+        (6, "payments", ""),
+    ]
+
+
+@pytest.mark.parametrize("body", ["", "no sections", "## Must fix\nnone\n## Nits\nnone", "## Must fix\n\n"])
+def test_must_fix_items_are_empty_without_numbered_items(body):
+    assert review.must_fix_items(body) == []
+
+
+def test_the_review_limit_carries_the_final_round_classes_to_the_advisor_and_the_handoff(advised):
+    advised.reviews[:] = ["changes", "changes"]
+    advised.screens[:] = ["changes", "changes"]
+    advised.review_texts = ["## Must fix\n1. [security] old.py:1 — earlier point",
+                            "## Must fix\n1. [test] a.py:1 — x\n2. untagged point\n## Nits\nnone"]
+    advised.screen_text = "## Must fix\n1. [ui] a.png — overflow\n## Screenshots\n- a.png — overflow"
+    advised.advice = [{"action": "handoff", "reason": "needs the owner", "evidence": []}]
+    shoot(advised, "a.png")
+    screen_run(advised)
+    [snapshot] = advised.advice_calls
+    summary = "Open Must fix classes:\n- code 1 [test]\n- code 2 [other]\n- screenshot 1 [ui]"
+    assert summary in snapshot
+    assert snapshot.index(summary) < snapshot.index('<round-review round="')
+    assert "[security]" in snapshot   # the prior round stays in the raw excerpts
+    assert "- code 1 [security]" not in snapshot
+    [handoff_body] = handoff_bodies(advised)
+    assert summary in handoff_body and "- code 1 [security]" not in handoff_body
+    assert not advised.merged and advised.labelled("ready-for-human")
+
+
+def test_classes_alone_grant_no_round_and_a_review_without_items_adds_no_summary(advised):
+    advised.reviews[:] = ["changes", "changes"]
+    advised.review_text = "## Must fix\n1. [test] a.py:1 — only a test\n2. [evidence] b — no proof"
+    advised.advice = [{"action": "handoff", "reason": "needs the owner", "evidence": []}]
+    assert advised.run(fixer="cursor") == 0
+    assert "- code 1 [test]\n- code 2 [evidence]" in advised.advice_calls[0]
+    assert advised.merged == [] and len(advised.advice_calls) == 1 and len(advised.fixes) == 1
+
+
+def test_a_review_without_numbered_items_has_no_class_summary():
+    assert review.open_classes("## Must fix\nnone\n", "") == ""
+    assert review.open_classes("## Must fix\n1. [data] x", "## Must fix\n1. y\n2. [ui] z") == (
+        "Open Must fix classes:\n- code 1 [data]\n- screenshot 1 [other]\n- screenshot 2 [ui]")
