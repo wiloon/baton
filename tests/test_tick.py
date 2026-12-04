@@ -15,11 +15,13 @@ from types import SimpleNamespace
 import pytest
 
 from baton import agents, codex_cli, dev, fix, git_retry, handoff, merge, notify, pick, review, scan, spec, tick
-from baton.common import Deferred, MAINTENANCE_PREFIX
+from baton import common
+from baton.common import Deferred, MAINTENANCE_PREFIX, RestoreFailed
 from baton.session import resolve as resolve_session
 from conftest import in_flight, issue_snapshot_pages, sh
 
 REAL_VERDICT_PLAN = spec.verdict_plan   # the devrun fixture stubs it
+REAL_SCAN_AREA = scan.scan_area   # the ctx fixture stubs it
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 LOGIN = r"^cursor$"
@@ -1644,6 +1646,29 @@ def test_the_scan_takes_the_next_area_and_remembers(ctx, monkeypatch):
     assert t.scan_fallback() == 0
     assert ctx.scans == [("1", "web/src/lib")] and filed == ["/d/x"]
     assert ctx.path("scan-area").read_text() == "0\n" and ctx.path("scan-last").read_text() == f"{t.now}\n"
+
+
+def test_a_scan_whose_worktree_could_not_be_restored_notifies_once_with_no_draft_and_no_git(ctx, monkeypatch):
+    monkeypatch.setattr(tick.scan, "scan_area", REAL_SCAN_AREA)   # the real scan, only the dispatch is stubbed
+    git, sent, filed = [], [], []
+
+    def failing(*args, **kwargs):
+        git.clear()   # only what runs after the failing dispatch counts
+        raise RestoreFailed({"outcome": "RESULT: failed restore after a failed run: git controls not restored: hooks/x",
+                             "log": "scan.log"})
+    monkeypatch.setattr(scan.dispatch, "dispatch", failing)
+    real_process, real_retry = scan.session.run_process, scan.git_retry.run
+    monkeypatch.setattr(scan.session, "run_process", lambda cmd, *a, **k: (git.append(cmd), real_process(cmd, *a, **k))[1])
+    monkeypatch.setattr(scan.git_retry, "run", lambda cmd, *a, **k: (git.append(cmd), real_retry(cmd, *a, **k))[1])
+    monkeypatch.setattr(common, "git", lambda *a, **k: pytest.fail("git ran after the failed scan restore"))
+    monkeypatch.setattr(tick.Tick, "notify", lambda self, title, text="": sent.append((title, text)))
+    monkeypatch.setattr(tick.scan, "file_scan", lambda env, d: filed.append(d))
+    t = fallback(ctx)
+    t.scan_fallback()
+    [(title, text)] = sent
+    assert "Scan" in title and "git controls not restored" in text
+    assert filed == [] and not Path(ctx.env["STATE"], "scan-drafts").exists()
+    assert not [c for c in git if c[:1] == ["git"]]
 
 
 @pytest.mark.parametrize("extra", [{"SCAN": "0"}, {"CROSS_REVIEW": "0"}, {"SCAN_AREAS_TEXT": ""}])
