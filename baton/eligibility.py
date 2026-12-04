@@ -216,7 +216,10 @@ class VerifyIssue(NamedTuple):
 def list_verify_queue(gh_json, repo):
     """Every open needs-verify issue of REPO (ADR 0032), oldest first, or None when the read fails
     or any page or item is malformed: the queue is then unavailable, never taken as empty."""
-    items = every_page(gh_json, repo, "issues?state=open&labels=needs-verify")
+    try:
+        items = every_page(gh_json, repo, "issues?state=open&labels=needs-verify")
+    except Exception:   # a read that raises (its failure log needs a missing directory) is unavailable too
+        return None
     if items is None:
         return None
     found = []

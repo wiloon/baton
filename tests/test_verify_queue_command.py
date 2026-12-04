@@ -92,6 +92,18 @@ def test_malformed_data_exits_2_with_no_rows(cli, capsys, pages):
     assert cli.untouched()
 
 
+def test_a_transient_failure_before_the_logs_exist_still_exits_2(cli, capsys, monkeypatch):
+    monkeypatch.undo()   # the real pr.gh, which logs a final transient failure
+    monkeypatch.setattr(bootstrap, "prepare", lambda _: pytest.fail("verify-queue prepares no state"))
+    monkeypatch.setattr(pr_helpers, "sleep", lambda _: None)
+    monkeypatch.setattr(pr_helpers, "call",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "HTTP 502"))
+    assert cli.run("--repo", "acme/app", "verify-queue") == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "could not be read completely" in captured.err
+    assert cli.untouched()
+
+
 def test_a_failed_read_exits_2_with_no_rows(cli, capsys):
     cli.pages = [[row(1, iso(1))]]
     cli.fail_after = 0

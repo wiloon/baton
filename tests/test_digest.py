@@ -444,12 +444,12 @@ def test_a_merge_time_that_cannot_be_read_keeps_the_ctx_shots(host):
 def test_the_open_count_and_oldest_age_read_every_page_past_the_old_cap(host):
     host.build()
     host.world.issue(APP, 1, "needs-verify", at(1, "09:00"))   # the oldest sits on the last page
-    for n in range(2, 252):
+    for n in range(2, 603):   # past the 500-issue cap
         host.world.issue(APP, n, "needs-verify", at(3, "09:00") + n)
     host.world.issue(APP, 300, "needs-verify", at(3, "10:00"), state="CLOSED")
     host.world.issue(APP, 301, "follow-up", at(4, "05:00"))
     host.housekeeping()
-    assert "open needs-verify: 251, oldest 3d" in "\n".join(host.texts())
+    assert "open needs-verify: 602, oldest 3d" in "\n".join(host.texts())
 
 
 def test_an_unreadable_open_queue_fails_the_digest_read(host):
