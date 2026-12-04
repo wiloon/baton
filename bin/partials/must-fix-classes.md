@@ -1,0 +1,12 @@
+The `## Must fix` section is `none` or a list. Write one top-level numbered line per item, in the form `1. [test] path:line — what is wrong — what to do`. Use the screenshot filename as the citation for screenshot findings. Number the items of this review from 1, put one lowercase class in square brackets immediately after `N. `, and indent continuation lines and sub-bullets under their item. Fix replies keep these numbers.
+Classes:
+- `test`: test quality or coverage, including changed behaviour without a test and tests that can pass without checking the intended result.
+- `evidence`: missing or insufficient screenshots or proof, including a claim that a command could not run without the command and its exact error.
+- `ui`: appearance, layout or copy. A screenshot check marked `broken` also gets a numbered Must fix item. Use `ui` for a visual or copy defect and `behaviour` for an incorrect functional state or outcome the screenshot shows, subject to the precedence below.
+- `behaviour`: wrong runtime behaviour, a bug, or missing functionality the PR claims to deliver. This includes an incorrect diagnosis or a symptom-only fix when the underlying bug remains.
+- `security`: a defect or risk involving security, including authentication, authorization or secret exposure.
+- `payments`: a defect or risk involving billing, payments, money or credit.
+- `data`: a defect or risk involving data loss or data migration.
+- `decision`: the change departs from a recorded decision, such as an accepted ADR.
+- `other`: remaining blocking findings, such as a missing `## Before release` entry, an incorrect `Task completion`, a missing or empty `## Acceptance advanced`, an AGENTS.md or principles violation, or an owed bug reference, unless the finding itself calls for a more specific blocking class. A claimed acceptance item that fails in production takes the class of the underlying defect. Report a `Task completion` disagreement as a numbered Must fix as well as in its own section.
+`test`, `evidence` and `ui` are non-blocking classes. If a finding fits both a blocking and a non-blocking class, use the blocking class: a finding that exposes an unchecked payment risk is `payments` even when the fix is a test, while a generic test-quality finding in payment code that raises no payment risk is `test`. Prefer any applicable `security`, `payments`, `data` or `decision` class over `behaviour` or `other`.
