@@ -9,7 +9,7 @@ from fnmatch import fnmatchcase
 import re
 import subprocess
 
-from . import advisor, notify, pr as pr_helpers, review, session, spec
+from . import advisor, git_retry, notify, pr as pr_helpers, review, session, spec
 from .common import PROFILE_MARKER
 from .config import TIERED_ROUTES, TIERS
 
@@ -107,8 +107,8 @@ def profile(env, issue, payload, stage):
 def git_read(clone, *args, timeout=60):
     """git's stdout in CLONE, or None when it failed or hung."""
     try:
-        done = session.run_process(["git", "-C", clone, *args], capture_output=True, text=True,
-                                   errors="replace", timeout=timeout)
+        done = git_retry.run(["git", "-C", clone, *args], capture_output=True, text=True,
+                             errors="replace", timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode == 0 else None

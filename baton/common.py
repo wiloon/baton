@@ -283,7 +283,8 @@ def run_cli(cmd, log, minutes, env, cwd=None):
 
 def git(cwd, *args):
     """Run git -C CWD ARGS; return stdout without the trailing newline, None on failure."""
-    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env=child_env())
+    from . import git_retry
+    r = git_retry.run(["git", "-C", str(cwd), *args], runner=subprocess.run, capture_output=True, text=True, env=child_env())
     return r.stdout.rstrip("\n") if r.returncode == 0 else None
 
 

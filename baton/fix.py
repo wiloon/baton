@@ -12,7 +12,7 @@ Prints JSON for the bash caller, which keeps `defer_vendor` (it exits the item's
     failure, rounds   (verify) the last check's output and the repair runs made
 """
 
-from . import session
+from . import git_retry, session
 import argparse
 import json
 import os
@@ -332,7 +332,7 @@ class Runner:
             return 0
         binding = pending["continuation"]
         branch = binding["branch"]
-        session.run_process(
+        git_retry.run(
             ["git", "-C", binding["wt"], "fetch", "-q", "origin",
              f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
             capture_output=True, text=True)
@@ -926,7 +926,7 @@ class Runner:
     def fetch_main(self, wt):
         """Fetch origin/main right before a writer; returns the base evidence its prompt states."""
         # The fixer has no network, so its `ci:changed BASE=origin/main` would diff against a stale main.
-        failed = session.run_process(["git", "-C", str(wt), "fetch", "-q", "origin", "main"]).returncode
+        failed = git_retry.run(["git", "-C", str(wt), "fetch", "-q", "origin", "main"]).returncode
         if failed:
             notify.log(f"fetching origin/main for {wt} failed; the fixer uses the local copy")
         return base_note.evidence(wt, "failed" if failed else "fetched")

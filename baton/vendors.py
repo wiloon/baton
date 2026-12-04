@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-from . import agents, pr as pr_helpers, quota, statefile, vendor_policy
+from . import agents, git_retry, pr as pr_helpers, quota, statefile, vendor_policy
 from .common import PROFILE_MARKER
 from .config import ROLES, ROUTE_ROLE
 
@@ -72,8 +72,7 @@ def _changed_lines(numstat):
 
 
 def _git(wt, *args):
-    return session.run_process(["git", "-C", wt, *args], text=True,
-                          capture_output=True, check=False)
+    return git_retry.run(["git", "-C", wt, *args], text=True, capture_output=True, check=False)
 
 
 def record_contrib(state, pr, vendor, wt, base, end="HEAD", *, once=False):

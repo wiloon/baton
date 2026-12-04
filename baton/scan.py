@@ -10,7 +10,7 @@ scanner never needs GitHub write access.
     file DRAFT                   file the draft as claude-found + needs-triage; exit 1 on failure
 """
 
-from . import session
+from . import git_retry, session
 import argparse
 import json
 import os
@@ -27,7 +27,7 @@ def refresh_worktree(repo_dir, wt):
     if wt.is_dir():
         return (session.run_process(["git", "-C", str(wt), "checkout", "-q", "--detach", "origin/main"]).returncode == 0
                 and session.run_process(["git", "-C", str(wt), "reset", "-q", "--hard", "origin/main"]).returncode == 0)
-    return session.run_process(["git", "-C", repo_dir, "worktree", "add", "-q", "--detach", str(wt), "origin/main"]).returncode == 0
+    return git_retry.run(["git", "-C", repo_dir, "worktree", "add", "-q", "--detach", str(wt), "origin/main"]).returncode == 0
 
 
 @session.scoped
