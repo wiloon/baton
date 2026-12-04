@@ -5,7 +5,7 @@ the runner verifies, pushes and opens the PR, and the review loop runs. `run(tic
 item body; it returns the exit code (80: the item ended, the tick may chain on).
 """
 
-from . import session
+from . import git_retry, session
 import json
 import os
 from pathlib import Path
@@ -56,7 +56,8 @@ def setup_worktree(tick, wt, branch, issue):
     untracked env files (.worktreeinclude). Returns (resume_note, ok)."""
     if wt.is_dir():
         return RESUME_NOTE, True
-    added = session.run_process(["git", "-C", tick.repo_dir, "worktree", "add", "-q", "-B", branch, str(wt), "origin/main"])
+    added = git_retry.run(["git", "-C", tick.repo_dir, "worktree", "add", "-q", "-B", branch, str(wt), "origin/main"],
+                          log=tick.log)
     if added.returncode != 0:
         tick.log(f"worktree add failed for #{issue}")
         return "", False
@@ -402,12 +403,13 @@ def discard_run(tick, issue, wt, record, kind, vendor, model, log, final=False):
              + ("; worktree reset" if done.ok else f"; discard failed ({done.error})"))
     try:
         step.finish(kind, vendor, model, log, done.patch, final or not done.ok, done.backup, done.edits,
-                    superproject_only=done.superproject_only)
+                    superproject_only=done.superproject_only, note=done.note or done.error)
     except restart.Failed as exc:
         raise Handoff(f"Recording {vendor}'s interrupted run failed: {exc}. No other vendor was started.")
     if not done.ok:
         raise Handoff(f"Discarding {vendor}'s interrupted run failed: {done.error}. "
                       f"No other vendor was started.\n{record.describe()}")
+    return done
 
 
 def discard_evidence(run):
@@ -605,7 +607,7 @@ def check_dev_push(tick, env, binding):
 def finish_dev_push(tick, binding):
     """Continuation after a landed dev push: open the PR from the saved description (#151)."""
     issue, wt, branch = binding["issue"], binding["wt"], binding["branch"]
-    session.run_process(
+    git_retry.run(
         ["git", "-C", wt, "fetch", "-q", "origin",
          f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
         capture_output=True, text=True)
@@ -894,7 +896,7 @@ def run(tick, issue):
         tick.recovered_issues[str(issue)] = payload
         if not tick.spec_loop(issue):
             return 80
-        fetched = session.run_process(["git", "-C", tick.repo_dir, "fetch", "-q", "--prune", "origin"])
+        fetched = git_retry.run(["git", "-C", tick.repo_dir, "fetch", "-q", "--prune", "origin"], log=tick.log)
         fetch = "failed" if fetched.returncode else "fetched"
         payload = runner.issue_payload()
         if payload is None:

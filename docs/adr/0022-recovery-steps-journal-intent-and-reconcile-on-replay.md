@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0023 and ADR 0024)
+status: accepted (amended by ADR 0023, ADR 0024 and ADR 0028)
 ---
 
 # Recovery steps journal their intent and reconcile with the worktree on replay
@@ -32,5 +32,7 @@ is where the crash windows are, and `statefile` already makes each record atomic
 has to change several records together, or state needs querying across items, the module's
 storage can move to SQLite without changing the workers.
 
-ADR 0023 amends rule 2 for the dev worker's discard: it is not continued after a stop.
+ADR 0023 amends rule 2 for the discard of an interrupted run, in every worker that uses it: it is
+not continued after a stop.
 ADR 0024 amends its scope: PR opening and the conflict fix keep their own records.
+ADR 0028 moves new scheduler state to SQLite; the records behind this module stay in files for now.

@@ -12,7 +12,7 @@ CLI for the bash callers that stay (the tick's recovery, the spec round, the cle
     remove-worktree WT     exit 0 when the worktree and its branch are gone
 """
 
-from . import session
+from . import git_retry, session
 import argparse
 from fnmatch import fnmatchcase
 import json
@@ -31,7 +31,7 @@ def remove_worktree(repo_dir, wt):
     """Drop the worktree and its local branch. The remote branch is deleted by GitHub on
     merge (delete_branch_on_merge)."""
     branch = git(wt, "branch", "--show-current") or ""
-    if session.run_process(["git", "-C", repo_dir, "worktree", "remove", "--force", str(wt)]).returncode != 0 or not branch:
+    if git_retry.run(["git", "-C", repo_dir, "worktree", "remove", "--force", str(wt)]).returncode != 0 or not branch:
         return False
     return session.run_process(["git", "-C", repo_dir, "branch", "-D", branch], stdout=subprocess.DEVNULL).returncode == 0
 
@@ -417,9 +417,8 @@ class Merger:
         budget = pr_helpers.deadline_budget(deadline)
         if not budget:
             return None
-        done = session.run_process(["timeout", "-s", "KILL", str(budget), *command],
-                                   capture_output=True, text=True, check=False)
-        return done if time.time() < deadline else None
+        done = git_retry.run(command, deadline=deadline, kill=True, capture_output=True, text=True, check=False)
+        return done if done is not None and time.time() < deadline else None
 
     def verify_updated_head(self, saved, new, base, deadline):
         """True when NEW is a merge commit of SAVED and a head already on BASE, with the tree of a
@@ -757,7 +756,7 @@ class Merger:
         session.run_process(["rm", "-rf", str(Path(self.ctx, f"pr-{pr}-shots"))])
         if self.issue:
             pr_helpers.gh("issue", "edit", self.issue, "-R", self.repo, "--remove-label", "agent-wip")
-        session.run_process(["git", "-C", str(self.env.dirs.clone), "fetch", "-q", "--prune", "origin"])
+        git_retry.run(["git", "-C", str(self.env.dirs.clone), "fetch", "-q", "--prune", "origin"])
         if not self.finish_merged_task():
             notify.log(f"PR #{pr}: task recovery will retry")
         self.after_merge()

@@ -32,7 +32,7 @@ the item ended and the next pass may start (chain_next), 81 an assigned serve ch
 --no-new-issue / --resume-rank) that ran no item (ADR 0012).
 """
 
-from . import session
+from . import git_retry, session
 import fcntl
 import glob
 import json
@@ -44,7 +44,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, dev, eligibility, fix, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, dev, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, git
 from .eligibility import open_blockers, priority_of
 
@@ -80,6 +80,8 @@ def parse_args(argv):
 
 
 class Tick:
+    fix_stopped = frozenset()   # PRs whose interrupted fix was handed off this tick (stopped_fixes)
+
     @session.scoped
     def __init__(self, env=None, argv=(), run_sh="", clock=time.time):
         env = session.resolve(env)
@@ -363,7 +365,7 @@ class Tick:
         """This repository's item, if it has one: its exit code, or None for nothing to do here."""
         if self.env.config.scheduling.cross_review is True:
             self.advance_cursor_verdicts()
-        if session.run_process(["git", "-C", self.repo_dir, "fetch", "-q", "--prune", "origin"]).returncode != 0:
+        if git_retry.run(["git", "-C", self.repo_dir, "fetch", "-q", "--prune", "origin"], log=self.log).returncode != 0:
             self.log("git fetch failed")
             self.fetch_failed = True
             return None
@@ -377,12 +379,28 @@ class Tick:
                 and not self.is_agent_branch(self.force_pr)):
             print("python -m baton pr N takes an agent/issue-N PR; for the owner's own PR use python -m baton review N", file=sys.stderr)
             return 2
-        self.tried, self.flight = set(), None
-        for step in (self.pending_openings, self.p0_pass, self.pending_reviews, self.pick_review, self.pick_fix,
+        self.tried, self.flight, self.fix_stopped = set(), None, set()
+        for step in (self.stopped_fixes, self.pending_openings, self.p0_pass, self.pending_reviews, self.pick_review, self.pick_fix,
                      self.pick_issue):
             done = step()
             if done is not None:
                 return done
+        return None
+
+    def stopped_fixes(self):
+        """A fix record still present at the start of a tick means the runner stopped in the middle of a
+        fix (ADR 0025): hand each such PR off before any worktree git, saved push or vendor. The PR is
+        left alone for the rest of the tick, whatever the handoff did. Never ends the tick."""
+        for pr in fix_interrupt.present(self.state):
+            self.fix_stopped.add(pr)
+            self.tried.update({("fix", pr), ("review", pr)})
+            try:
+                issue = names.issue_of((self.gh("pr", "view", pr, "-R", self.gh_repo, "--json", "headRefName",
+                                                "--jq", ".headRefName") or "").strip()) or ""
+                runner = fix.Runner(self.env.with_runtime(issue=issue, pr=pr), self.hooks(issue, pr), pr, "")
+                fix_interrupt.check(runner, pr)
+            except Exception as exc:   # one PR's failure ends neither its record nor the tick
+                self.log(f"PR #{pr}: handing off the interrupted fix failed: {exc}")
         return None
 
     # --- P0 goes first (ADR 0010) -----------------------------------------------------------
@@ -781,12 +799,13 @@ class Tick:
             return stopped
         pr = self.force_review
         pushes = self.fix_push_episodes()
-        if pr in pushes:
+        if pr in pushes or pr in self.fix_stopped:
             return None
         if not pr:
             listed = self.gh_json("pr", "list", "-R", self.gh_repo, "--state", "open", "--label", "agent-review",
                                   "--limit", "20", "--json", "number") or []
             pr = str(min((p["number"] for p in listed if str(p["number"]) not in pushes
+                          and str(p["number"]) not in self.fix_stopped
                           and not self.comment_post_pending(str(p["number"]))
                           and self.resumes("pr", p["number"])), default=""))
         if not pr:
@@ -812,8 +831,10 @@ class Tick:
                 break
         if not wt:
             wt = str(self.wt_root / f"pr-{pr}")
-            added = session.run_process(["git", "-C", self.repo_dir, "worktree", "add", "-q", wt, head_ref], capture_output=True).returncode == 0 \
-                or session.run_process(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-b", head_ref, wt, f"origin/{head_ref}"]).returncode == 0
+            added = git_retry.run(["git", "-C", self.repo_dir, "worktree", "add", "-q", wt, head_ref], capture_output=True,
+                                  log=self.log).returncode == 0 \
+                or git_retry.run(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-b", head_ref, wt, f"origin/{head_ref}"],
+                                 log=self.log).returncode == 0
             if not added:
                 self.log(f"worktree for PR #{pr} ({head_ref}) failed")
                 return 1
@@ -863,7 +884,7 @@ class Tick:
             done = self.attempt(lambda pr=pr, episodes=episodes: self.resume_standalone_push(pr, episodes))
             if done is not None:
                 return done
-        if self.force_pr in pushes:
+        if self.force_pr in pushes or self.force_pr in self.fix_stopped:
             return None
         if self.force_pr:
             head_ref = (self.gh("pr", "view", self.force_pr, "-R", self.gh_repo, "--json", "headRefName",
@@ -895,8 +916,8 @@ class Tick:
             return self.resume_standalone_push(pr, episodes)
         wt = str(names.worktree_for(self.wt_root, head_ref))
         url = f"https://github.com/{self.gh_repo}/pull/{pr}"
-        if not os.path.isdir(wt) and session.run_process(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-B", head_ref, wt,
-                                                      f"origin/{head_ref}"]).returncode != 0:
+        if not os.path.isdir(wt) and git_retry.run(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-B", head_ref, wt,
+                                                    f"origin/{head_ref}"], log=self.log).returncode != 0:
             self.log(f"worktree for PR #{pr} failed")
             return 1
         # Fast-forward only: local commits a failed push left behind are kept and pushed with the fix.

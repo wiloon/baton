@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from baton import codex_cli, dev, fix, handoff, merge, notify, pick, review, scan, spec, tick
+from baton import codex_cli, dev, fix, git_retry, handoff, merge, notify, pick, review, scan, spec, tick
 from baton.common import Deferred, MAINTENANCE_PREFIX
 from baton.session import resolve as resolve_session
 from conftest import in_flight, issue_snapshot_pages, sh
@@ -1145,7 +1145,7 @@ def test_a_second_tick_finishes_a_deferred_description_edit(ctx, worktree, monke
             handoffs.append(args)
         return ""
 
-    def agent(vendor, role, prompt, tag, cwd, settings, output, env, hooks):
+    def agent(vendor, role, prompt, tag, cwd, settings, output, env, hooks, **_):
         agent_calls.append(vendor)
         if vendor == "cursor":
             if agent_calls == ["cursor", "codex", "cursor"]:
@@ -1276,7 +1276,7 @@ def test_a_second_tick_finishes_a_deferred_description_edit(ctx, worktree, monke
 def test_tick_discards_a_directory_request_after_a_fix_needs_info(ctx, worktree, monkeypatch, macos_unlink):
     request = Path(ctx.env["CTX"], "pr-11-body.md")
 
-    def agent(*args):
+    def agent(*args, **_):
         request.mkdir()
         (request / "draft").write_text("Unfinished.")
         return {**DONE, "outcome": "RESULT: needs-info", "reply": "1. Which option?"}
@@ -1472,6 +1472,72 @@ def test_the_old_global_cooldown_becomes_claudes(ctx):
 def test_a_failed_fetch_ends_the_tick(ctx, monkeypatch):
     t = ctx.make(REPO_DIR="/nonexistent")
     assert t.run() == 1 and "git fetch failed" in ctx.log()
+
+
+def advance_origin(worktree, tmp_path):
+    """Push a new commit to origin/main from another clone; the runner's clone stays behind."""
+    other = tmp_path / "other"
+    sh(tmp_path, "git", "clone", "-q", str(worktree.origin), str(other))
+    sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "new")
+    sh(other, "git", "push", "-q", "origin", "main")
+    return sh(other, "git", "rev-parse", "HEAD")
+
+
+def hold_lock(worktree, name):
+    lock = worktree.repo / ".git" / f"{name}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+    return lock
+
+
+def test_a_fetch_that_meets_a_held_lock_is_retried(ctx, worktree, tmp_path, monkeypatch):
+    new = advance_origin(worktree, tmp_path)
+    lock = hold_lock(worktree, "refs/remotes/origin/main")
+    sleeps = []
+    monkeypatch.setattr(git_retry, "sleep", lambda s: sleeps.append(s) or lock.unlink())
+    assert ctx.make().run() == 0
+    assert sh(worktree.repo, "git", "rev-parse", "origin/main") == new
+    assert sleeps == [1] and "git fetch: lock held, retry 2/3" in ctx.log() and "git fetch failed" not in ctx.log()
+
+
+def test_a_fetch_that_keeps_meeting_the_lock_ends_the_tick(ctx, worktree, tmp_path, monkeypatch):
+    advance_origin(worktree, tmp_path)
+    hold_lock(worktree, "refs/remotes/origin/main")
+    sleeps = []
+    monkeypatch.setattr(git_retry, "sleep", sleeps.append)
+    assert ctx.make().run() == 1
+    log = ctx.log()
+    assert sleeps == [1, 2] and "git fetch failed" in log
+    assert "git fetch: lock held, retry 2/3" in log and "git fetch: lock held, retry 3/3" in log
+
+
+def test_a_fetch_from_an_unknown_remote_is_not_retried(ctx, worktree, monkeypatch):
+    sh(worktree.repo, "git", "remote", "set-url", "origin", str(worktree.repo / "missing"))
+    monkeypatch.setattr(git_retry, "sleep", lambda s: pytest.fail("slept"))
+    assert ctx.make().run() == 1 and "lock held" not in ctx.log() and "git fetch failed" in ctx.log()
+
+
+def test_a_review_worktree_fallback_whose_branch_now_exists_is_not_replayed(ctx, worktree, monkeypatch):
+    branch = "feature/x"
+    sh(worktree.repo, "git", "push", "-q", "origin", f"origin/main:refs/heads/{branch}")
+    sh(worktree.repo, "git", "fetch", "-q", "origin")
+    ctx.gh.answers["pr view"] = pr_json(branch=branch)
+    attempts = []
+    real = tick.session.run_process
+
+    def run(argv, **kw):
+        if argv[3:5] == ["worktree", "add"] and "-b" not in argv:
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: invalid reference\n")
+        if "-b" in argv:
+            attempts.append(argv)
+            sh(worktree.repo, "git", "branch", branch, f"origin/{branch}")
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: Unable to create '/r/.git/x.lock': File exists.\n")
+        return real(argv, **kw)
+    monkeypatch.setattr(tick.session, "run_process", run)
+    monkeypatch.setattr(git_retry, "sleep", lambda s: pytest.fail("slept"))
+    assert ctx.make("review", "4").pick_review() == 1
+    assert len(attempts) == 1 and "lock held" not in ctx.log()
+    assert f"worktree for PR #4 ({branch}) failed" in ctx.log() and not ctx.loops
 
 
 # --- the manual scan commands ----------------------------------------------------------------------------------
@@ -2956,7 +3022,7 @@ def test_a_forced_fix_push_without_a_label_is_resumed_by_the_scheduler(ctx, work
     clock, workers, pushes = [1_000], [], []
     monkeypatch.setattr(handoff, "clock", lambda: clock[0])
 
-    def worker(vendor, role, prompt, tag, cwd, *args):
+    def worker(vendor, role, prompt, tag, cwd, *args, **_):
         workers.append(vendor)
         sh(cwd, "git", "commit", "-qm", "Worker fix", "--allow-empty")
         return {"rc": 0, "outcome": "RESULT: fixed", "reply": "", "model": "test"}
@@ -4130,7 +4196,7 @@ def test_tick_resumes_a_saved_review_in_a_detached_worktree_and_pushes_to_head_b
         "verdict_round": 1, "verdict_digest": hashlib.sha256(posted.encode()).hexdigest(),
     })
 
-    def stub_dispatch(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None):
+    def stub_dispatch(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **_):
         if role == "fix":
             Path(cwd, "fix.txt").write_text("fixed\n")
             sh(cwd, "git", "add", "-A")

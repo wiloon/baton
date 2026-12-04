@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0026, ADR 0027 and ADR 0029)
 ---
 
 # Maintenance mode is a local flag, not an API
@@ -96,3 +96,6 @@ keeps the re-exec while it remains.
   each further item and each new step; defined "work already running" as the step in progress
   (with its denial retry, denied-command rerun and verify repairs), because a tick that took its
   lock before `maintenance on` kept starting candidates and steps for 81 minutes.
+
+ADR 0026 amends it: an ordinary deploy no longer drains; a release that cannot run side by side with the previous one still does. ADR 0027 replaces the one work lock per repository with item locks and a short repository lock.
+ADR 0029 amends the nightly rule: a nightly takes no other repository's lock; it excludes only its own repository's ticks, or none when declared non-exclusive, and holds its own `nightly.lock`.
