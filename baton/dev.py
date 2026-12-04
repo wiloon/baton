@@ -16,7 +16,7 @@ import time
 
 from . import advisor, after_merge, agents, base_note, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
 from . import intake, recovery_step
-from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, Resume, child_env, git, push, strip_markers
+from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, RestoreFailed, Resume, child_env, git, push, strip_markers
 
 REPLY_CAP = 60000
 INTERRUPTED_RESUME_NOTE = ("Continue the interrupted turn under the instructions already given. Finish the task, "
@@ -991,6 +991,9 @@ def run(tick, issue):
             with recovery.dispatching(env, issue, issue, binding, role="dev"):
                 fail, outcome, out = run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload,
                                                     note, hooks, env, evidence, redo=redo, record=interruptions)
+        except RestoreFailed:
+            interruptions.clear()
+            raise
         except Deferred:
             note_attempt(dev_vendor, "unknown", start)
             raise
@@ -1071,12 +1074,17 @@ def run(tick, issue):
                         before_labels=lambda: explain(rounds))   # the comment goes up before the label
             if not retry:
                 return 80
+            trusted = True
             try:
                 rc, failure, rounds = verifier.verify_retry(
                     str(wt), base, dev_vendor, "issue", issue, binding=binding,
                     repairs=remaining, repairs_before=rounds)
+            except RestoreFailed:
+                trusted = False
+                raise
             finally:
-                note_attempt(dev_vendor, "unknown", end)
+                if trusted:
+                    note_attempt(dev_vendor, "unknown", end)
         if rc:
             return stop(tick, issue, reason, title, url, before_labels=lambda: explain(rounds))
     lines = Path(body).read_text().split("\n")

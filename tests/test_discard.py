@@ -185,3 +185,66 @@ def test_a_failed_backup_publication_is_not_reported_as_a_backup(repo, tmp_path,
     monkeypatch.setattr(recovery_step, "FAULT", hook)
     result = discarded(repo, tmp_path / "logs" / "run.jsonl")
     assert not result.ok and result.backup == "" and result.edits
+
+
+# --- an operation left in progress is refused, never aborted (#454) -----------------------------
+
+def stop_in(repo, operation):
+    """Leave OPERATION stopped on a conflict in REPO; returns its HEAD."""
+    ident = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    base = sh(repo, "git", "rev-parse", "HEAD")
+    sh(repo, "git", "checkout", "-q", "-b", "side")
+    (repo / "tracked.txt").write_text("side\n")
+    sh(repo, "git", *ident, "commit", "-qam", "side")
+    sh(repo, "git", "checkout", "-q", "-b", "work", base)
+    (repo / "tracked.txt").write_text("work\n")
+    sh(repo, "git", *ident, "commit", "-qam", "work")
+    subprocess.run(["git", "-C", str(repo), *ident, operation, "side"], capture_output=True)
+    return sh(repo, "git", "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("operation, state", [("rebase", "rebase-merge"), ("merge", "MERGE_HEAD")])
+def test_an_operation_in_progress_fails_the_discard_and_changes_nothing(repo, tmp_path, operation, state):
+    head = stop_in(repo, operation)
+    status = sh(repo, "git", "status", "--porcelain")
+    result = discarded(repo, tmp_path / "logs" / "run.jsonl")
+    assert not result.ok and "in progress" in result.error and state in result.error
+    assert "nothing was deleted" in result.error
+    assert result.backup == "" and result.patch == ""
+    assert sh(repo, "git", "for-each-ref", "refs/baton") == ""
+    assert sh(repo, "git", "rev-parse", "HEAD") == head and sh(repo, "git", "status", "--porcelain") == status
+    assert Path(sh(repo, "git", "rev-parse", "--path-format=absolute", "--git-path", state)).exists()
+
+
+def test_a_failed_git_probe_of_the_operation_state_fails_the_discard(repo, tmp_path, monkeypatch):
+    (repo / "tracked.txt").write_text("changed\n")
+    real = discard.session.run_process
+    commands = []
+
+    def run(cmd, *args, **kwargs):
+        commands.append(cmd)
+        if "--git-path" in cmd and "MERGE_HEAD" in cmd:
+            return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: broken")
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(discard.session, "run_process", run)
+    result = discarded(repo, tmp_path / "logs" / "run.jsonl")
+    assert not result.ok and "could not be read" in result.error and "MERGE_HEAD" in result.error
+    assert "nothing was deleted" in result.error and result.backup == ""
+    assert not [c for c in commands if "reset" in c or "update-ref" in c]
+    assert (repo / "tracked.txt").read_text() == "changed\n"
+
+
+def test_an_unreadable_operation_marker_fails_the_discard(repo, tmp_path, monkeypatch):
+    (repo / "tracked.txt").write_text("changed\n")
+    real = discard.os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if str(path).endswith("rebase-merge"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(discard.os, "lstat", lstat)
+    result = discarded(repo, tmp_path / "logs" / "run.jsonl")
+    assert not result.ok and "rebase-merge" in result.error and "Permission denied" in result.error
+    assert result.backup == "" and (repo / "tracked.txt").read_text() == "changed\n"

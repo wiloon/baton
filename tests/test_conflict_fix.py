@@ -7,13 +7,14 @@ import sys
 
 import pytest
 
-from baton import session, checkpoint, conflict_fix, fix, merge, review, tick, vendors
+from baton import agents, session, checkpoint, conflict_fix, dispatch, fix, merge, review, tick, vendors
 from baton.common import Deferred, MAINTENANCE_PREFIX, PushResult
 from conftest import sh
 from test_merge import CLEAN, PR as MERGE_PR, run  # noqa: F401 (fixture)
 from test_review import DEFERRED, PR as LOOP_PR, REAL_MERGE, loop  # noqa: F401 (fixture)
 
 BRANCH = "cursor/issue-297"
+REAL_DISPATCH = dispatch.dispatch
 # A name with the byte 0xff: valid on Linux, refused by macOS APFS (EILSEQ). Linux CI covers it.
 NON_UTF8_FS = pytest.mark.skipif(sys.platform == "darwin",
                                  reason="macOS APFS refuses non-UTF-8 file names; covered on Linux")
@@ -175,6 +176,38 @@ def test_a_real_conflict_is_resolved_by_the_fixer_and_pushed_as_a_merge_commit(d
     assert len(rows) == 1 and vendors.contrib_of(dirty.env["STATE"], MERGE_PR, "claude") == resolution
     assert dirty.events_of() == [{"--agent": "claude", "--head-sha": dirty.head, "--verdict": "resolved"}]
     assert not dirty.handoffs
+
+
+def test_conflict_fix_restore_failure_keeps_merge_state_and_hands_off_once(dirty, failed_restore, monkeypatch):
+    advance_main(dirty.repo, "b.txt", "main\n")
+    pr = str(MERGE_PR)
+    checkpoint.write(dirty.pending, {"pr": pr, "wt": str(dirty.wt), "note": "n", "fixer": "agent",
+                                     "reviewer": "codex", "round": 1, "step": "merge", "fix_head": "",
+                                     "ISSUE": "297", "merge_head": dirty.head, "code_verdict": "pass"})
+
+    def run(req, cooldown_hours):
+        resolver(dirty.wt, dirty.agents)(req.vendor, req.role, req.prompt, "", req.cwd)
+        failed_restore.armed = True
+        return agents.RunResult(status="success", rc=0, outcome="RESULT: fixed", reply="",
+                                usage="", log=str(req.log), model="m", cooldown_until=None, summary="", killed=False)
+
+    monkeypatch.setattr(dispatch, "dispatch", REAL_DISPATCH)
+    monkeypatch.setattr(agents, "run", run)
+    tick.Tick(dirty.env, ("review", pr)).run()
+    assert failed_restore.detected and not failed_restore.git
+    assert Path(dirty.env["STATE"], f"conflict-merge-{pr}").is_file() and not dirty.pending.exists()
+    comment, = [call for call in dirty.gh.calls() if call[:2] == ["pr", "comment"]]
+    assert "run_restore_failed" in comment[-1] and failed_restore.check in comment[-1]
+    assert len([call for call in dirty.gh.calls() if call[:2] == ["pr", "edit"] and "ready-for-human" in call]) == 1
+    assert dirty.events.count(f"notify PR #{pr}: worktree restore failed") == 1
+    assert len(dirty.agents) == 1 and not dirty.authors("authors").exists()
+    failed_restore.detected = False
+    assert remote_head(dirty.repo) == dirty.head and not dirty.merged()
+    events = dirty.events.copy()
+    writes = [call for call in dirty.gh.calls() if call[1:2] in (["edit"], ["comment"])]
+    tick.Tick(dirty.env, ()).run()
+    assert dirty.events == events and len(dirty.agents) == 1
+    assert [call for call in dirty.gh.calls() if call[1:2] in (["edit"], ["comment"])] == writes
 
 
 def test_what_the_base_branch_brought_in_is_not_the_fixers_contribution(dirty):
@@ -585,3 +618,66 @@ def test_the_second_granted_round_still_gets_its_conflict_fix(dirty):
     assert not dirty.handoffs
     saved = checkpoint.read(dirty.pending)
     assert (saved["round"], saved["extra"]) == ("5", "2")
+
+
+def break_restore(monkeypatch, *failing):
+    """Make the restore helper's git calls that start with FAILING fail; the conflict fix's own git is untouched."""
+    from baton import common
+    real = common.git
+
+    def broken(cwd, *args):
+        return None if args[:len(failing)] == failing else real(cwd, *args)
+    monkeypatch.setattr(common, "git", broken)
+
+
+def assert_restore_failed(s, check):
+    assert reasons(s) == ["run_restore_failed"]
+    assert check in s.handoffs[0][1]
+    assert remote_head(s.repo) == s.head and not s.merged()
+
+
+def test_a_failed_merge_abort_hands_off_as_a_restore_failure_with_the_merge_left(dirty, monkeypatch):
+    advance_main(dirty.repo, "b.txt", "main\n")
+    dirty.fixer(outcome="RESULT: failed")
+    break_restore(monkeypatch, "merge", "--abort")
+    assert dirty.finish() == 0
+    assert_restore_failed(dirty, "git merge --abort failed")
+    assert sh(dirty.wt, "git", "rev-parse", "-q", "--verify", "MERGE_HEAD")
+    assert Path(dirty.env["STATE"], f"conflict-merge-{MERGE_PR}").is_file()
+    assert len(dirty.agents) == 1
+
+
+@pytest.mark.parametrize("site", ["no_merge_commit", "no_conflict", "no_prompt_inputs"])
+def test_a_failed_restore_at_a_direct_cleanup_exit_is_a_restore_handoff(dirty, monkeypatch, site):
+    if site == "no_merge_commit":
+        advance_main(dirty.repo)
+        monkeypatch.setattr(conflict_fix, "parents", lambda wt, commit: [])
+    else:
+        advance_main(dirty.repo, "b.txt", "main\n")
+        if site == "no_conflict":
+            monkeypatch.setattr(conflict_fix, "listed", lambda wt, *args: [])
+        else:
+            def refuse(self, files):
+                raise ValueError("the PR description could not be read")
+            monkeypatch.setattr(conflict_fix.ConflictFix, "prompt_inputs", refuse)
+    break_restore(monkeypatch, "reset", "-q", "--hard")
+    assert dirty.finish() == 0
+    assert_restore_failed(dirty, "git reset --hard failed")
+    assert "merge_failed" not in reasons(dirty) and not dirty.agents
+
+
+def test_a_failed_restore_after_a_push_that_did_not_land_retires_the_publish_record(dirty, monkeypatch):
+    advance_main(dirty.repo, "b.txt", "main\n")
+    calls = []
+
+    def failed_push(*args, **kwargs):
+        calls.append(args)
+        return PushResult(False, detail="rejected")
+
+    monkeypatch.setattr(conflict_fix, "push", failed_push)
+    break_restore(monkeypatch, "reset", "-q", "--hard")
+    assert dirty.finish() == 0
+    assert_restore_failed(dirty, "git reset --hard failed")
+    assert len(calls) == 1
+    assert not Path(dirty.env["STATE"], f"conflict-publish-{MERGE_PR}").exists()
+    assert not dirty.pending.exists()

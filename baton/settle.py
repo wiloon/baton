@@ -80,9 +80,11 @@ def settle(state, vendor, status, rc, log, tag, deadline="", outcome="", credent
     if credential and status in ("auth", "success"):
         record_credential(state, vendor, "auth_expired" if status == "auth" else "authenticated")
     record_quota(state, vendor, log)
-    cooldown = Path(state, f"{vendor}-cooldown-until")
+    cooldown = vendor_policy.cooldown_path(state, vendor)
     if status in ("auth", "quota", "busy"):
-        vendor_policy.rest(state, vendor, deadline)
+        parsed, deadline = deadline, vendor_policy.rest_failed(state, vendor, status, deadline, time.time())
+        if status == "quota" and deadline != parsed:
+            notify.log(f"{tag}: {vendor} quota windows reset by epoch {deadline}, before the error text's {parsed or 'none'}")
     if status == "auth":
         notify.log(f"{tag}: vendor={vendor} outcome=auth rc={rc} retry={deadline} {outcome}")
         notify.notify(f"{tag}: {vendor} auth failure", f"Log {vendor} in again on the runner host, then rm {cooldown} "

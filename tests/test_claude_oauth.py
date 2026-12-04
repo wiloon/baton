@@ -75,7 +75,7 @@ def host(tmp_path, monkeypatch):
         def dispatch(self, vendor="claude", role="review"):
             self.plan(stream=CODEX_STREAM if vendor == "codex" else STUB_STREAM if vendor == "stub"
                       else claude_stream("fine\nREVIEW: pass"))
-            return dispatch.dispatch(vendor, role, "p", "t", str(wt), settings="/s/settings.json",
+            return dispatch.dispatch(vendor, role, "p", "t", str(wt), settings=str(Path(dispatch.__file__).resolve().parents[1] / "bin" / "settings.json"),
                                      output=str(tmp_path / "out.md"), env=self.session)
 
         def child_env(self):

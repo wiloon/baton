@@ -295,7 +295,7 @@ def command_rule(simple):
     return f"command({' '.join(rule)})"
 
 
-def permissions_settings(role, ci_command, verify_hook=None):
+def permissions_settings(role, ci_command, verify_hook=None, e2e_hook=None):
     """The --settings JSON: an exact allowlist, never --dangerously-skip-permissions. Read roles get
     the read commands; dev and fix add what they need and the repository's own checks."""
     write = role in ("dev", "fix")
@@ -304,6 +304,8 @@ def permissions_settings(role, ci_command, verify_hook=None):
         simples = simple_commands(ci_command or "")
         if verify_hook:
             simples.append(str(verify_hook))
+        if e2e_hook:
+            simples.append(str(e2e_hook))
         rules += [rule for rule in map(command_rule, simples) if rule]
     return json.dumps({"permissions": {"allow": list(dict.fromkeys(rules))}}, separators=(",", ":"))
 
@@ -432,10 +434,10 @@ def denial_items(result, text):
     return items
 
 
-def path_commands_note(role, ci_command, verify_hook=None):
+def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None):
     """Appended to every agy prompt: relative reads, named absolute paths only, and this role's
     allowlist (same rules as permissions_settings). Not shared templates (#315)."""
-    allow = json.loads(permissions_settings(role, ci_command, verify_hook))["permissions"]["allow"]
+    allow = json.loads(permissions_settings(role, ci_command, verify_hook, e2e_hook))["permissions"]["allow"]
     return (
         "\n\nPath and command rules for this run (any other command or an outside path is denied "
         "and ends the run):\n"
@@ -461,7 +463,7 @@ def run(req):
     from . import session
     head = git(req.cwd, "rev-parse", "HEAD")
     repo = session.resolve().repo
-    settings = permissions_settings(req.role, repo.ci_command, repo.verify_hook)
+    settings = permissions_settings(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
     mode = "plan" if req.readonly else "accept-edits"
     seconds = max(req.minutes * 60 - 60, 60)
     # A linked worktree keeps its objects and refs outside the checkout: commits need both, and so do
@@ -472,7 +474,7 @@ def run(req):
     dirs = [d for d in dict.fromkeys([*req.add_dirs, *dirs]) if d]
     env = child_env(**req.env, GH_TOKEN="no-github-for-agy", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
                     GIT_TERMINAL_PROMPT="0")
-    prompt = req.prompt + path_commands_note(req.role, repo.ci_command, repo.verify_hook)
+    prompt = req.prompt + path_commands_note(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
     resume = ["--conversation", req.resume.session_id] if req.resume else []
     # -p takes the prompt and must be last.
     rc = run_cli(["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
@@ -486,17 +488,14 @@ def run(req):
     used = usage(result) if result else ""
     outcome = outcome_line(reply, KINDS)
     denial = None
-    restore_head = ""
+    discard = False
     why = failure(req, result, model) if rc == 0 else ""
     if why:
         outcome = f"RESULT: failed {why}"
         if result.get("status") == "SUCCESS" and result.get("denied_actions"):
             denial = denial_items(result, text)
-        if head and not req.readonly:
-            if req.recover_interrupt:
-                restore_head = head
-            else:
-                restore(req.cwd, head)
+        if not req.readonly:
+            discard = True   # dispatch restores the recorded state once the git controls are verified (#454)
     else:
         outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
     if req.readonly and head and changed(req.cwd, head):
@@ -509,4 +508,4 @@ def run(req):
     if req.recover_interrupt and not req.resume and no_result and valid_model(model):
         resume_data = resumable(init_event(text).get("conversation_id") or result.get("conversation_id"), model)
     return Run(rc, outcome, reply, used, f"{outcome} {used} model={verified or req.model}", model=verified,
-               denial=denial, no_result_line=no_result, resume=resume_data, restore_head=restore_head)
+               denial=denial, no_result_line=no_result, resume=resume_data, discard=discard)

@@ -18,6 +18,8 @@ from baton import agents, claude_cli, config, cursor_cli, prompts, scratch, sess
 from baton.common import Request
 from conftest import FULL as FULL_CONFIG
 
+REVIEW_SETTINGS = str(Path(agents.__file__).resolve().parents[1] / "bin" / "review-settings.json")
+
 FAKE_CLI = f"""#!{sys.executable}
 import json, os, pathlib, sys
 fake = pathlib.Path(os.environ["FAKE_DIR"])
@@ -114,7 +116,7 @@ def env(tmp_path, monkeypatch):
             return (fake / "calls").read_text().split() if (fake / "calls").exists() else []
 
         def run(self, vendor, role, prompt="do it", **options):
-            defaults = {"claude": dict(model="opus", budget="4", settings="/s/review-settings.json", repo="/r/app"),
+            defaults = {"claude": dict(model="opus", budget="4", settings=REVIEW_SETTINGS, repo="/r/app"),
                         "cursor": dict(model="auto"), "codex": dict()}[vendor]
             return agents.run(Request(vendor=vendor, role=role, prompt=prompt, cwd=wt, minutes=1,
                                       log=tmp_path / "logs" / f"run-{vendor}.jsonl", **{**defaults, **options}))
@@ -137,7 +139,7 @@ def test_claude_success_flags_and_environment(env):
     assert "baton-review" in r.reply, "Claude's reply is raw; callers strip markers"
     args = env.args()
     assert args[:2] == ["-p", "do it"]
-    for flag, value in (("--model", "opus"), ("--max-budget-usd", "4"), ("--settings", "/s/review-settings.json"),
+    for flag, value in (("--model", "opus"), ("--max-budget-usd", "4"), ("--settings", REVIEW_SETTINGS),
                         ("--setting-sources", "user"), ("--permission-mode", "dontAsk"), ("--output-format", "stream-json")):
         assert args[args.index(flag) + 1] == value
     child = env.child_env()
@@ -532,7 +534,7 @@ def test_cli_prints_json_and_exits_75_on_quota(env, capsys, monkeypatch):
     monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("the prompt"))
     rc = agents.main(["run", "--vendor", "claude", "--role", "dev", "--cwd", str(env.worktree),
                       "--log", str(env.root / "logs" / "cli.jsonl"), "--minutes", "1", "--model", "sonnet",
-                      "--budget", "10", "--settings", "/s.json"])
+                      "--budget", "10", "--settings", REVIEW_SETTINGS])
     result = json.loads(capsys.readouterr().out)
     assert rc == 75 and result["status"] == "quota" and result["cooldown_until"]
     assert env.args()[1] == "the prompt"

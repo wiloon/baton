@@ -350,6 +350,33 @@ def sh(cwd, *cmd):
 
 
 @pytest.fixture
+def failed_restore(monkeypatch):
+    """Fail dispatch's control verification after the agent runs and record subsequent Git calls."""
+    import subprocess
+    from types import SimpleNamespace
+    from baton import agents, gitcontrol
+
+    failure = SimpleNamespace(armed=False, detected=False, git=[], check="git controls not restored: config")
+    real_matches, real_run = gitcontrol.matches, subprocess.run
+    monkeypatch.setattr(agents, "preflight", lambda *a, **k: None)
+
+    def matches(snapshot):
+        if failure.armed:
+            failure.detected = True
+            return ["config"]
+        return real_matches(snapshot)
+
+    def run(args, *a, **k):
+        if failure.detected and isinstance(args, (list, tuple)) and args[0] == "git":
+            failure.git.append(args)
+        return real_run(args, *a, **k)
+
+    monkeypatch.setattr(gitcontrol, "matches", matches)
+    monkeypatch.setattr(subprocess, "run", run)
+    return failure
+
+
+@pytest.fixture
 def worktree(tmp_path):
     return make_worktree(tmp_path)
 

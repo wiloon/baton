@@ -15,7 +15,7 @@ import pytest
 
 from baton import dev, handoff, merge, pick, session, spec, tick
 from baton.config import load
-from baton.common import Deferred
+from baton.common import Deferred, RestoreFailed
 from baton.dispatch import dispatch
 from baton.session import resolve as resolve_session
 from conftest import issue_snapshot_pages, sh
@@ -1219,6 +1219,30 @@ def test_a_revision_failure_without_a_denial_is_not_rerun(loop, tmp_path):
                              "model": "", "defer": "", "log": str(log)}]
     assert loop.run() is False
     assert len(loop.runs) == 2
+
+
+def restore_failure(vendor, output, cwd):
+    raise RestoreFailed({"outcome": "RESULT: failed restore after a failed run: git controls not restored: hooks/x",
+                         "log": "run.log"})
+
+
+@pytest.mark.parametrize("script, runs", [
+    ([restore_failure], 1),                       # the spec review run
+    ([CHANGES, restore_failure], 2),              # the first revision run
+])
+def test_a_run_whose_worktree_could_not_be_restored_stops_the_spec_loop(loop, script, runs):
+    loop.script = list(script)
+    with pytest.raises(RestoreFailed, match="git controls not restored"):
+        loop.run()
+    assert len(loop.runs) == runs and not loop.gh.posted("<!-- baton-spec-reply")
+    assert "ready-for-human" not in loop.gh.labels   # the tick's run_restore_failed handoff owns the label
+
+
+def test_a_denied_command_rerun_whose_worktree_could_not_be_restored_stops_the_spec_loop(loop, tmp_path):
+    loop.script = [CHANGES, denied_failure(tmp_path), restore_failure]
+    with pytest.raises(RestoreFailed):
+        loop.run()
+    assert len(loop.runs) == 3 and not loop.gh.posted("<!-- baton-spec-reply")
 
 
 def test_a_quota_deferral_keeps_the_paused_marker_and_the_worktree(loop):

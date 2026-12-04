@@ -203,7 +203,11 @@ or their authenticated credential observation has expired. Cursor and agy are pr
 once the last attempt is at least `[quota].quota_api_probe_minutes` old (default 10), whatever
 the state of their windows. It takes the vendor's probe lock
 (`STATE/quota-probes/<vendor>.lock`) and rechecks before probing, yielding to another probe, not to
-active model calls, and respecting vendor cooldowns.
+active model calls, and respecting vendor cooldowns, except a quota cooldown: one with more than the
+busy rest left (`max(30, models.busy_minutes)` minutes) on a vendor that is not logged out. That vendor
+is probed once its last attempt is `[quota].quota_cooldown_probe_minutes` old (default 30; for
+Cursor and agy in place of the API interval, for Claude/Codex on top of the stale-reading gate), and a
+probe that refreshes every required window under its limit removes the cooldown file.
 API probes query the vendor's quota API without a model call; Claude/Codex probes make a small model request.
 Failed or incomplete probes back off from `quota_probe_retry_minutes` (default 5) up to
 `quota_probe_max_retry_minutes` (default 60). A probe attempt does not refresh quota observations.

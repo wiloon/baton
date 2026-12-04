@@ -1,10 +1,12 @@
 """Claude Code (`claude -p`). Read-only and GitHub access come from the settings file
 and guard.sh (a PreToolUse hook that reads BATON_AGENT_*), not from this adapter."""
 import json
+import os
+from pathlib import Path
 import re
 
 from . import credentials, scratch
-from .common import (MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, child_env,
+from .common import (CANNOT_START, MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, child_env,
                      events, has_result_line, last_result, outcome_line, read, resumable, run_cli)
 
 ID = "claude"
@@ -206,10 +208,38 @@ def usage(result):
             f" cache_write={show('cache_creation_input_tokens')} cost={result.get('total_cost_usd', 'null')}")
 
 
+def code_root():
+    """The running code's physical root: the directory holding baton/ and bin/."""
+    return Path(__file__).resolve().parents[1]
+
+
+def launch_problem(settings):
+    """(settings path, why the run cannot start): the physical settings file and the guard of the
+    running code. The guard is the code's own, never an inherited or configured one (#516)."""
+    root = code_root()
+    guard = root / "bin" / "guard.sh"
+    if not (guard.is_file() and os.access(guard, os.X_OK)):
+        return None, f"guard {guard} is missing or not executable"
+    if not settings:
+        return None, "no settings file"
+    resolved = Path(settings).resolve()
+    if not resolved.is_file():
+        return None, f"settings file {resolved} is not a file"
+    if os.getenv("BATON_RELEASE") and resolved.parent != root / "bin":
+        return None, f"settings file {resolved} is outside this release's {root / 'bin'}"
+    return resolved, ""
+
+
 def run(req):
+    settings, problem = launch_problem(req.settings)
+    if problem:
+        req.log.write_text(f"{CANNOT_START} claude: {problem}\n")
+        return Run(127, f"RESULT: failed rc=127 (log {req.log})", "", usage({}), f"cannot start: {problem}",
+                   no_result_line=True)
     env = child_env(BATON_AGENT="1", BATON_AGENT_ROLE=req.role, BATON_AGENT_WORKTREE=str(req.cwd),
                     BATON_AGENT_SCRATCH=req.scratch,
                     BATON_AGENT_REPO=req.repo, BATON_AGENT_LOGS=str(req.log.parent), **req.env)
+    env["BATON_GUARD"] = str(code_root() / "bin" / "guard.sh")   # overrides anything inherited
     if req.subagent_model:
         env["CLAUDE_CODE_SUBAGENT_MODEL"] = req.subagent_model
     fallback = ["--fallback-model", req.fallback] if req.fallback else []
@@ -223,7 +253,7 @@ def run(req):
                   "--model", req.model, *fallback, *context, *effort, *resume,
                   "--max-budget-usd", req.budget,
                   "--setting-sources", "user",
-                  "--settings", req.settings,
+                  "--settings", str(settings),
                   "--permission-mode", "dontAsk",
                   "--permission-prompts", "none",
                   "--output-format", "stream-json", "--verbose"],
