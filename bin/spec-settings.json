@@ -85,7 +85,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/baton/bin/guard.sh"
+            "command": "[ -n \"$BATON_GUARD\" ] && [ -f \"$BATON_GUARD\" ] && [ -x \"$BATON_GUARD\" ] || { echo 'baton: BATON_GUARD missing or not executable' >&2; exit 2; }; \"$BATON_GUARD\" || { echo \"baton: guard failed ($?)\" >&2; exit 2; }"
           }
         ]
       }
