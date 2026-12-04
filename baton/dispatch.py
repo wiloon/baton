@@ -235,6 +235,15 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
     before_body = _existing_paths(pr_body)
     budget_started = time.time()
 
+    def failed_restore(check, log, *, controls=True):
+        outcome = f"RESULT: failed restore after a failed run: {check}"
+        notify.log(f"end {tag} {outcome}")
+        out = result(1, "restore_failed", outcome, "", log=str(log))
+        out["restore_check"] = check
+        if not controls:
+            out["controls_restored"] = False
+        return out
+
     def one(prompt_text, run_minutes, retry=""):
         # A second attempt carries no fallback model, so the busy rerun cannot start a third CLI.
         second = attempt_spent or recovery == "resume" or (retry and recover_interrupt)
@@ -254,20 +263,20 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         # No run may change what git executes for the runner afterwards (config, hooks).
         git_control = gitcontrol.snapshot(cwd)
         before = read_state(cwd)
+        probe_failure = ""
+        if git_control is None:
+            probe_failure = "the git directory could not be located before the run"
+        elif before.get("failed"):
+            probe_failure = f"git state probe failed before the run: {before['failed']}"
 
         def restore_failed(check, ran=None, controls=True):
             """A restore that cannot be trusted ends the run: no resume, discard or retry (#454)."""
-            outcome = f"RESULT: failed restore after a failed run: {check}"
-            notify.log(f"end {tag} {outcome}")
+            out = failed_restore(check, run_log, controls=controls)
             if ran is not None and ran.resume and ran.resume.artifacts:
                 shutil.rmtree(ran.resume.artifacts, ignore_errors=True)
-            rc, _, defer = settle.settle(state, vendor, "failure", 1, str(run_log), tag, "", outcome)
+            settle.settle(state, vendor, "failure", 1, str(run_log), tag, "", out["outcome"])
             hooks.end(run, "failure", str(run_log))
-            out = result(rc, "restore_failed", outcome, "", defer=defer, log=str(run_log))
-            out["restore_check"] = check
-            if not controls:
-                out["controls_restored"] = False
-            return out, None, True
+            return out, None, True, ""
 
         try:
             ran = agents.run(request, cooldown_hours)
@@ -280,7 +289,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
             outcome = f"RESULT: failed baton rc=1 (log {run_log})"
             rc, outcome, defer = settle.settle(state, vendor, "failure", 1, str(run_log), tag, "", outcome)
             hooks.end(run, "failure", str(run_log))
-            return result(rc, "failure", outcome, "", defer=defer, log=str(run_log)), None, True
+            return result(rc, "failure", outcome, "", defer=defer, log=str(run_log)), None, True, ""
         tampered = gitcontrol.restore(git_control)
         if tampered:
             notify.log(f"{tag}: {vendor} changed git control files; restored: {', '.join(tampered)}")
@@ -305,18 +314,9 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         if interrupted:
             notify.log(f"{tag}: {vendor} run interrupted: ended without a result line (log {run_log})")
         needs_restore = ran.discard and not interrupted and not (recovery and ran.exit_code == 75)
-        # The denial retry itself: the gates the caller applies below, so a probe that failed stops only a
-        # run that goes on to retry or discard.
-        would_retry = (ran.denial is not None and not tampered and not interrupted and not recovery
-                       and not attempt_spent and not retry
-                       and not vendors.vendor_blocked(state, vendor)
-                       and int(minutes - (time.time() - budget_started) / 60) >= DENIAL_RETRY_FLOOR_MINUTES)
         started_in_operation = bool(before.get("operation"))
-        if needs_restore or would_retry:
-            if git_control is None:
-                return restore_failed("the git directory could not be located before the run", ran)
-            if before.get("failed"):
-                return restore_failed(f"git state probe failed before the run: {before['failed']}", ran)
+        if needs_restore and probe_failure:
+            return restore_failed(probe_failure, ran)
         if needs_restore and not started_in_operation:
             # A run that started inside an operation (a conflict fix's merge) is the caller's to clean up.
             if check := restore_run(cwd, before["ref"], before["head"]):
@@ -331,9 +331,9 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 out["resume"] = asdict(ran.resume)
             elif ran.resume.artifacts:
                 shutil.rmtree(ran.resume.artifacts, ignore_errors=True)
-        return out, ran, bool(tampered) or started_in_operation
+        return out, ran, bool(tampered) or started_in_operation, probe_failure
 
-    first, ran, tampered = one(prompt, minutes)
+    first, ran, tampered, probe_failure = one(prompt, minutes)
     # No retry when the adapter did not signal a denial-ended SUCCESS, the CLI crashed, or the
     # run changed git control files. A read-only role that dirtied the tree clears denial on the
     # adapter before we get here (#315).
@@ -351,11 +351,13 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
     remaining = int(minutes - (time.time() - budget_started) / 60)
     if remaining < DENIAL_RETRY_FLOOR_MINUTES:
         return first
+    if probe_failure:
+        return failed_restore(probe_failure, first["log"])
     _remove_new_paths(output, before_output)
     _remove_new_paths(shots_dir, before_shots)
     _remove_new_paths(pr_body, before_body)
     settle.count_run(state, vendor)
-    second, second_ran, _ = one(denial_retry_note(quotes) + prompt, remaining, retry="denied")
+    second, second_ran, _, _ = one(denial_retry_note(quotes) + prompt, remaining, retry="denied")
     # Only a second CLI that started spent the step's second attempt.
     second["denial_retried"] = bool(second_ran and second_ran.launched)
     return second

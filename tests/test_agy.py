@@ -13,6 +13,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -953,6 +954,46 @@ def test_a_pre_run_probe_failure_leaves_a_run_that_needs_neither_cleanup_nor_ret
                         else real(cwd, *args))
     out = agy_runner.run("review", attempt_spent=True)   # read-only, and the one second attempt is spent
     assert out["status"] == "failure" and agy_runner.calls() == ["agy"]   # the ordinary denied result
+
+
+@pytest.mark.parametrize("boundary", ["budget expires", "cooldown expires"])
+def test_a_failed_pre_run_probe_matters_only_at_the_denial_retry_decision(agy_runner, monkeypatch, boundary):
+    from baton import common
+
+    output = agy_runner.root / "reply"
+    agy_runner.plans(dict(stream=stream("", model=REVIEW_MODEL, denied=[DENIED]), write_files=[str(output)]),
+                     dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
+    real, started = common.git, agy_runner.root / "fake" / "calls"
+    monkeypatch.setattr(common, "git", lambda cwd, *args: None if "MERGE_HEAD" in args and not started.exists()
+                        else real(cwd, *args))
+    now = 1000
+    monkeypatch.setattr(dispatch, "time", SimpleNamespace(time=lambda: now, strftime=time.strftime))
+    monkeypatch.setattr(vendors, "time", SimpleNamespace(time=lambda: now))
+    cooldown = vendors.state_path_cooldown(agy_runner.state_dir, "agy")
+    if boundary == "cooldown expires":
+        real_run = agents.run
+
+        def run(*args):
+            result = real_run(*args)
+            cooldown.write_text("1001\n")
+            return result
+
+        monkeypatch.setattr(agents, "run", run)
+    hooks = dispatch.telemetry.from_env(agy_runner.env)
+    end = hooks.end
+
+    def finish(*args):
+        nonlocal now
+        end(*args)
+        now += 3600 if boundary == "budget expires" else 1
+
+    monkeypatch.setattr(hooks, "end", finish)
+    out = agy_runner.run("review", hooks=hooks, output=str(output))
+    if boundary == "budget expires":
+        assert out["status"] == "failure"
+    else:
+        assert out["status"] == "restore_failed" and "MERGE_HEAD" in out["restore_check"]
+    assert agy_runner.calls() == ["agy"] and output.read_text() == "from denied run\n"
 
 
 @pytest.mark.parametrize("role,model,reply", [
