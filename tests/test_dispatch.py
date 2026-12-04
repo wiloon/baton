@@ -13,6 +13,7 @@ from baton import dispatch, hooks
 from conftest import in_flight
 from test_agents import CODEX_STREAM, FAKE_CLI, claude_stream, lines
 
+REAL_SETTINGS = str(Path(dispatch.__file__).resolve().parents[1] / "bin" / "settings.json")
 FAKE_TELEMETRY = f"""#!{sys.executable}
 import json, os, pathlib, sys
 root = pathlib.Path(os.environ["FAKE_TELEMETRY"])
@@ -74,7 +75,7 @@ def runner(tmp_path, monkeypatch):
 
         def run(self, vendor="claude", role="review", tag="t", prompt="p", **options):
             return dispatch.dispatch(vendor, role, prompt, tag, str(wt), env={**self.env, **options.pop("env", {})},
-                                     settings="/s/settings.json", **options)
+                                     settings=options.pop("settings", REAL_SETTINGS), **options)
 
         def runner_log(self):
             path = logs / "runner.log"
@@ -338,7 +339,7 @@ def test_a_claude_screenshot_review_gets_its_own_route_and_budget(runner):
     assert out["outcome"] == "REVIEW: pass"
     assert args[args.index("--max-budget-usd") + 1] == "2.5"
     assert args[args.index("--model") + 1] == "opus" and args[args.index("--effort") + 1] == "low"
-    assert args[args.index("--settings") + 1] == "/s/settings.json"
+    assert args[args.index("--settings") + 1] == REAL_SETTINGS
     assert runner.child_env()["BATON_AGENT_ROLE"] == "screenshot_review"
 
 
@@ -453,7 +454,7 @@ def tiered(runner, tables):
 
 def requested(runner, sess, role):
     runner.plan(stream=claude_stream("ok"))
-    dispatch.dispatch("claude", role, "p", "t", str(runner.worktree), settings="/s/settings.json", env=sess)
+    dispatch.dispatch("claude", role, "p", "t", str(runner.worktree), settings=REAL_SETTINGS, env=sess)
     args = json.loads((runner.root / "fake" / "args.json").read_text())
     return args[args.index("--model") + 1], args[args.index("--effort") + 1]
 

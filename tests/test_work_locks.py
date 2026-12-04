@@ -257,7 +257,7 @@ def work(self):
         assert rc == 0, chosen
         env = self.env
         env.tools["STUB_REPO"] = self.gh_repo
-        out = dispatch.dispatch(chosen["vendor"], "dev", "p", "item", sys.argv[2], env=env)
+        out = dispatch.dispatch(chosen["vendor"], "dev", "p", "item", sys.argv[2], str(Path(dispatch.__file__).resolve().parents[1] / "bin" / "settings.json"), env=env)
         assert out["defer"] == "", out
     self.item(body)
     return 0
@@ -337,7 +337,7 @@ def work(self):
         assert rc == 0, chosen
         env = self.env
         env.tools["STUB_REPO"] = self.gh_repo
-        out = dispatch.dispatch(chosen["vendor"], "dev", "p", "item", sys.argv[2], env=env)
+        out = dispatch.dispatch(chosen["vendor"], "dev", "p", "item", sys.argv[2], str(Path(dispatch.__file__).resolve().parents[1] / "bin" / "settings.json"), env=env)
         Path(sys.argv[3], self.gh_repo.replace("/", "_") + ".out").write_text(json.dumps(out))
     self.item(body)
     return 0

@@ -313,7 +313,8 @@ def main(argv=None):
     parser.add_argument("--settings", default="")
     parser.add_argument("--output", default="")
     args = parser.parse_args(argv)
-    out = dispatch(args.vendor, args.role, sys.stdin.read(), args.tag, args.cwd, args.settings, args.output)
+    settings = args.settings or str(session.resolve().config.paths.self_dir / "settings.json")
+    out = dispatch(args.vendor, args.role, sys.stdin.read(), args.tag, args.cwd, settings, args.output)
     print(json.dumps(out, ensure_ascii=False))
     return out["rc"]
 
