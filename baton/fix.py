@@ -547,8 +547,9 @@ class Runner:
     def render(self, template, adapter=None, **pairs):
         return prompts.render(self.self_dir / template, list(pairs.items()), env=self.env, adapter=adapter)
 
-    def agent(self, vendor, role, prompt, tag, wt, output="", env=None, *, continues_step=False):
-        """One agent run; Deferred when the vendor cannot run now."""
+    def agent(self, vendor, role, prompt, tag, wt, output="", env=None, *, continues_step=False, recover=None):
+        """One agent run; Deferred when the vendor cannot run now. RECOVER: the PR number; an interrupted run is resumed
+        once, otherwise discarded and handed off (fix_interrupt.run raises Handoff, dispatch_fixer ends it)."""
         extra = {"continues_step": True} if continues_step else {}
         env = env or self.env
         if role == "fix" and vendor == self.round_reviewer:
@@ -556,7 +557,11 @@ class Runner:
             model = vendors.reviewer_fix_model(vendor, self.reviewed_model, tier, env.runtime.fix_followup, env.config)
             # With no distinct model the route and its fallbacks stay, so the fix still runs.
             env = env.with_runtime(fix_model=model, fix_avoid_model=self.reviewed_model if model else "")
-        out = dispatch.dispatch(vendor, role, prompt, tag, str(wt), str(self.self_dir / "settings.json"), output,
+        settings = str(self.self_dir / "settings.json")
+        if recover:
+            from . import fix_interrupt
+            return fix_interrupt.run(self, recover, wt, vendor, prompt, tag, output, env, settings, self.hooks)
+        out = dispatch.dispatch(vendor, role, prompt, tag, str(wt), settings, output,
                                 env, self.hooks, **extra)
         if out["rc"] == 75:
             raise Deferred(vendor, out["defer"])
@@ -1317,7 +1322,7 @@ class Runner:
                                                    REPLY_FILE=str(fix_file),
                                                    FIX_SCOPE=fix_scope(fixer, owner_triggered), FEEDBACK=feedback,
                                                    PR_DESCRIPTION_FILE=str(description), SHOTS_NOTE=shots_note),
-                         f"pr-{pr}-fix{f'-{self.round}' if self.round else ''}", wt, str(fix_file), env)
+                         f"pr-{pr}-fix{f'-{self.round}' if self.round else ''}", wt, str(fix_file), env, recover=pr)
         outcome, model = out["outcome"], out["model"] or "unknown"
         # Suppress failed replies from adapters with denied GitHub access. Partial commits still reach the owner.
         if not (adapter.GITHUB_ACCESS == "denied" and outcome.startswith("RESULT: failed")):
@@ -1595,7 +1600,7 @@ class Runner:
                 WORKTREE=str(wt), BRANCH=branch, SOURCE=source, FEEDBACK_FILE=str(feedback_file),
                 FIX_SCOPE=fix_scope(fixer, owner_triggered),
                 SHOTS_DIR=str(shots), PR_BODY_FILE=str(request)), f"pr-{pr}-{fixer}-fix", wt,
-                env=self.env.with_runtime(shots_dir=str(shots), pr_body_file=str(request)))
+                env=self.env.with_runtime(shots_dir=str(shots), pr_body_file=str(request)), recover=pr)
             outcome, reply_raw = out["outcome"], out["reply"] or ""
             model = out["model"] or "unknown"
             self.reply = reply_raw
@@ -1852,10 +1857,15 @@ class Runner:
         self.last_fixer = fixer
         self.partial_note = ""   # an earlier attempt's partial text stays in its run log
         scope = {"owner_triggered": self.owner_triggered}
+        from . import fix_interrupt
         with self.dispatching(pr, wt):
-            if not agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY:
-                return self.fix_pr(pr, wt, fixer, source, feedback, head, **scope)
-            rc = self.reply_fix(pr, wt, fixer, source, feedback, head, **scope)
+            try:
+                if not agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY:
+                    return self.fix_pr(pr, wt, fixer, source, feedback, head, **scope)
+                rc = self.reply_fix(pr, wt, fixer, source, feedback, head, **scope)
+            except fix_interrupt.Handoff as stop:   # an interrupted run was discarded, or its record is unreadable
+                return fix_interrupt.hand_off(self, pr, fix_interrupt.report(self, pr, str(stop)),
+                                              fix_interrupt.record_path(self.state, pr))
             if rc == 75:   # a short block reported by return value, e.g. a description update
                 recovery.settle(self.env, self.env.runtime.issue or pr, pr, lambda: self.retry_binding(wt, pr))
         self.hooks.fix(fixer, self.round or 0, self.reply)
@@ -1914,6 +1924,9 @@ def fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered=
 def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered=False):
     from . import advisor
 
+    from . import fix_interrupt
+    if (stopped := fix_interrupt.check(runner, pr)) is not None:   # before any saved push or worktree git
+        return stopped
     runner.owner_triggered = owner_triggered
     runner.retry_context = {"fix_feedback": recovery.feedback_digest(feedback), "fix_source": source}
     # Reconcile a saved push or metadata write before a worker grant can dispatch.

@@ -56,7 +56,7 @@ class Interruptions:
         if run["kind"] not in ("interrupted", "deferred"):
             return False
         if any(key in run and not isinstance(run[key], str) for key in ("model", "patch", "backup", "ref", "worktree",
-                                                                          "branch", "head", "staged", "full", "first", "second")):
+                                                                          "branch", "head", "staged", "full", "first", "second", "note")):
             return False
         if any(key in run and not isinstance(run[key], bool) for key in ("final", "clean", "edits", "superproject_only")):
             return False
@@ -127,6 +127,8 @@ class Interruptions:
                 saved = "no uncommitted edits"
             if run.get("backup"):
                 saved += f" (backup {run['backup']})"
+            if run.get("note"):   # the export error, or why the discard failed
+                saved += f"; {run['note']}"
             lines.append(f"- {run['vendor']} ({run.get('model', 'unknown')}) {ended} (log {run['log']}): {saved}")
         return "\n".join(lines)
 
@@ -221,10 +223,13 @@ class Step:
         self.entry.update(fields)
         self.write("note")
 
-    def finish(self, kind, vendor, model, log, patch, final, backup="", edits=False, *, superproject_only=False):
+    def finish(self, kind, vendor, model, log, patch, final, backup="", edits=False, *, superproject_only=False,
+               note=""):
         """The outcome: the finished entry replaces the in-progress one in one write."""
         done = {"kind": kind, "vendor": vendor, "model": model, "log": log, "patch": patch,
                 "final": final, "backup": backup, "edits": edits}
+        if note:
+            done["note"] = note
         if superproject_only:
             done["superproject_only"] = True
         if self.open:
