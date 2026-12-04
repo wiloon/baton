@@ -44,7 +44,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, dev, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, dev, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, git
 from .eligibility import open_blockers, priority_of
 
@@ -1341,6 +1341,8 @@ class Tick:
             if ("issue", issue) in self.tried:
                 continue
             self.tried.add(("issue", issue))
+            if split.waiting(self.state, issue):
+                continue   # an accepted split plan: the parent waits for its sub-issues (#481)
             try:
                 payload = spec.Spec(self.env, self.hooks(issue), issue).issue_payload()
             except Deferred as deferred:

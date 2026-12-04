@@ -362,7 +362,7 @@ def test_every_vendors_prompt_carries_the_shared_rules_under_the_new_heading(tmp
 
 REVIEW_TEMPLATES = [f"{prefix}review-prompt.md" for prefix in ("", "codex-", "cursor-", "agy-", "stub-")]
 ACCESS_EXCEPTION = "(fetching `origin/main` excepted: the base note governs it)"
-NOT_WRITER_OR_REVIEW = {"conflict-fix-prompt.md", "verify-fix-prompt.md", "spec-review-prompt.md",
+NOT_WRITER_OR_REVIEW = {"conflict-fix-prompt.md", "verify-fix-prompt.md", "spec-review-prompt.md", "spec-split-review-prompt.md",
                         "screenshot-review-prompt.md",
                         "stub-dev-prompt.md"}   # no run renders it: dev.py renders dev-prompt.md for every vendor
 NO_GITHUB = "You have no GitHub access, by design: no `git push`, `gh`, `git fetch` or tags; the runner does them."

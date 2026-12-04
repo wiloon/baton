@@ -1403,6 +1403,18 @@ def test_revision_admission_yields_when_agy_is_free_and_pool_is_blocked(ctx, mon
     assert "DEFERRED" not in ctx.log()
 
 
+@pytest.mark.parametrize("created, skipped", [([], True), ([12, 13], False)], ids=["waiting", "sub-issues-created"])
+def test_a_parent_with_an_accepted_split_plan_waits_until_its_sub_issues_exist(ctx, created, skipped):
+    """Tick.runnable skips the parent without a payload read, a vendor pick or a label change (#481)."""
+    from baton import split
+
+    issues(ctx, ready=[issue(12)])
+    ctx.gh.answers["issue view"] = {"title": "T", "body": "B", "comments": []}
+    t = ctx.make()
+    split.save(t.state, "12", {"parent": 12, "pieces": [], "created": created})
+    assert t.next_issue() == ("" if skipped else "12")
+
+
 @pytest.mark.parametrize("labels, pr, ok", [
     (["ready-for-agent"], "", True), (["claude-found", "needs-triage"], "", True), (["claude-found"], "", True),
     (["needs-triage"], "", False), (["ready-for-agent"], "5", False)])

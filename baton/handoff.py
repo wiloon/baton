@@ -233,7 +233,9 @@ def _spec_comment_post_valid(item, binding, *, reason):
     if reason == SPEC_REVIEW_POST:
         if not body.startswith(f"<!-- baton-spec-review round={round} by={reviewer} -->\n"):
             return False
-        if binding.get("next") != "revise":
+        # revise: points for the reviser; split-review / ordinary-review: the next review round, of a
+        # proposed or a refused split; split-record: the accepted split plan (ADR 0020).
+        if binding.get("next") not in ("revise", "split-review", "ordinary-review", "split-record"):
             return False
     else:
         if not re.match(rf"<!-- baton-spec-reply round={round}( human)? by={re.escape(reviewer)} -->\n", body):
