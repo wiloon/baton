@@ -64,20 +64,34 @@ def _put_back(path, state):
         path.chmod(state[2])
 
 
+def _differing(saved):
+    common, own = saved["roots"]
+    return [path for path in sorted(set(saved["files"]) | _watched(common, own))
+            if _state(path) != saved["files"].get(path)]
+
+
+def _name(saved, path):
+    common, own = saved["roots"]
+    return str(path.relative_to(common if path.is_relative_to(common) else own))
+
+
 def restore(saved):
     """Put back every watched file that changed since SAVED; return their names, sorted."""
     if saved is None:
         return []
-    common, own = saved["roots"]
     changed = []
-    for path in sorted(set(saved["files"]) | _watched(common, own)):
-        before = saved["files"].get(path)
-        if _state(path) == before:
-            continue
+    for path in _differing(saved):
         try:
-            _put_back(path, before)
+            _put_back(path, saved["files"].get(path))
         except OSError:
             pass   # still reported: the caller fails the run
-        base = common if path.is_relative_to(common) else own
-        changed.append(str(path.relative_to(base)))
+        changed.append(_name(saved, path))
     return changed
+
+
+def matches(saved):
+    """The watched files that still differ from SAVED; [] when they all match. Reads the files
+    under the roots SAVED recorded and runs no git command, so it is safe on untrusted controls."""
+    if saved is None:
+        return []
+    return [_name(saved, path) for path in _differing(saved)]

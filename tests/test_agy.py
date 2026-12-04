@@ -59,6 +59,10 @@ if (fake / "plans.json").exists():
     (fake / "plans.json").write_text(json.dumps(plans))
 else:
     plan = json.loads((fake / "plan.json").read_text())
+start = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], capture_output=True, text=True).stdout.strip()
+(fake / "branches").open("a").write((start or "detached") + "\\n")
+for command in plan.get("shell", []):
+    subprocess.run(command, shell=True, capture_output=True)
 if plan.get("commit"):
     pathlib.Path("committed.txt").write_text("x\\n")
     subprocess.run(["git", "add", "committed.txt"], check=True)
@@ -164,6 +168,10 @@ def agy_runner(tmp_path, monkeypatch):
         def all_args(self):
             path = fake / "args.jsonl"
             return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+        def branches(self):
+            path = fake / "branches"
+            return path.read_text().split() if path.exists() else []
 
         def prompts(self):
             path = fake / "prompts.jsonl"
@@ -632,6 +640,213 @@ def test_a_denied_write_run_is_reset_and_outside_files_are_cleared_before_retry(
     assert not (agy_runner.worktree / "committed.txt").exists()
     assert not output.exists() and not body.exists() and not Path(new_shot).exists()
     assert keep.read_text() == "keep"
+
+
+# --- a failed writable run leaves a git operation in progress (#454) -----------------------------
+
+OPERATIONS = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer")
+DENIED = {"tool": "command(rm)"}
+
+
+def git_in(wt, *args):
+    return subprocess.run(["git", "-C", str(wt), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def state_paths(wt):
+    return [name for name in OPERATIONS
+            if os.path.lexists(git_in(wt, "rev-parse", "--path-format=absolute", "--git-path", name))]
+
+
+def conflict_history(agy_runner, monkeypatch):
+    """The worktree on `work` (c1 a=1, c2 a=2) with a conflicting branch `side`; returns work's head."""
+    for name in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{name}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{name}_EMAIL", "t@example.invalid")
+    wt = agy_runner.worktree
+    base = agy_runner.head()
+    git_in(wt, "checkout", "-q", "-b", "side")
+    for branch, value in (("side", "side"), ("work", "1"), (None, "2")):
+        if branch == "work":
+            git_in(wt, "checkout", "-q", "-b", "work", base)
+        (wt / "a.txt").write_text(f"{value}\n")
+        git_in(wt, "add", "a.txt")
+        git_in(wt, "commit", "-qm", value)
+    return agy_runner.head()
+
+
+def operation_command(agy_runner, name):
+    if name == "am":
+        patch = agy_runner.root / "side.patch"
+        patch.write_text(git_in(agy_runner.worktree, "format-patch", "-1", "side", "--stdout") + "\n")
+        return f"git am {patch}"
+    return {"rebase": "git rebase side", "merge": "git merge side", "cherry-pick": "git cherry-pick side",
+            "revert": "git revert --no-edit HEAD~1", "detached": "git checkout -q --detach side"}[name]
+
+
+def after_controls(monkeypatch):
+    """A list that fills once dispatch has put the git controls back (the runner's next git is under test)."""
+    from baton import gitcontrol
+    marks, real = [], gitcontrol.restore
+    monkeypatch.setattr(gitcontrol, "restore", lambda saved: (marks.append(True), real(saved))[1])
+    return marks
+
+
+@pytest.mark.parametrize("recover", [False, True])
+@pytest.mark.parametrize("name", ["rebase", "merge", "cherry-pick", "revert", "am", "detached"])
+def test_a_failed_writable_run_leaves_the_branch_at_its_head_with_no_operation_in_progress(
+        agy_runner, monkeypatch, name, recover):
+    start = conflict_history(agy_runner, monkeypatch)
+    agy_runner.plan(stream=stream(status="FAILED"), shell=[operation_command(agy_runner, name)])
+    out = agy_runner.run(recover_interrupt=recover)
+    assert out["status"] == "failure"
+    wt = agy_runner.worktree
+    assert git_in(wt, "symbolic-ref", "HEAD") == "refs/heads/work"
+    assert agy_runner.head() == start
+    assert git_in(wt, "status", "--porcelain") == ""
+    assert state_paths(wt) == []
+
+
+def test_a_rebase_left_by_a_denied_run_is_gone_before_the_retry_starts(agy_runner, monkeypatch):
+    start = conflict_history(agy_runner, monkeypatch)
+    agy_runner.plans(dict(stream=stream("", denied=[DENIED]), shell=["git rebase side"]),
+                     dict(stream=stream("done\nRESULT: ready")))
+    out = agy_runner.run()
+    assert out["status"] == "success"
+    assert agy_runner.branches() == ["refs/heads/work", "refs/heads/work"]
+    assert agy_runner.head() == start and state_paths(agy_runner.worktree) == []
+
+
+def test_a_sequencer_alone_is_ambiguous_and_ends_in_restore_failed(agy_runner, monkeypatch):
+    conflict_history(agy_runner, monkeypatch)
+    agy_runner.plans(dict(stream=stream("done\nRESULT: ready", denied=[DENIED]),
+                          shell=['mkdir -p "$(git rev-parse --git-path sequencer)"']),
+                     dict(stream=stream("done\nRESULT: ready")))
+    out = agy_runner.run(recover_interrupt=True)
+    assert out["status"] == "restore_failed" and out["interrupted"] is False and "resume" not in out
+    assert "ambiguous git state: sequencer without CHERRY_PICK_HEAD or REVERT_HEAD" in out["restore_check"]
+    assert out["outcome"].startswith("RESULT: failed restore after a failed run: ")
+    assert agy_runner.calls() == ["agy"]
+    assert state_paths(agy_runner.worktree) == ["sequencer"]
+
+
+def test_a_run_that_started_inside_a_merge_is_not_restored_and_not_retried(agy_runner, monkeypatch):
+    conflict_history(agy_runner, monkeypatch)
+    subprocess.run(["git", "-C", str(agy_runner.worktree), "merge", "side"], capture_output=True)
+    assert state_paths(agy_runner.worktree) == ["MERGE_HEAD"]
+    agy_runner.plan(stream=stream("", denied=[DENIED]))
+    out = agy_runner.run()
+    assert out["status"] == "failure"
+    assert agy_runner.calls() == ["agy"]
+    assert state_paths(agy_runner.worktree) == ["MERGE_HEAD"]
+
+
+def test_a_hook_change_and_a_rebase_are_both_undone(agy_runner, monkeypatch):
+    start = conflict_history(agy_runner, monkeypatch)
+    hook = agy_runner.worktree / ".git" / "hooks" / "pre-push"
+    agy_runner.plan(stream=stream(status="FAILED"), shell=["git rebase side", f"echo x > {hook}"])
+    out = agy_runner.run()
+    assert out["status"] == "failure" and not hook.exists()
+    assert agy_runner.head() == start and state_paths(agy_runner.worktree) == []
+
+
+def record_git(monkeypatch, marks, fail=None):
+    """Every `common.git` call, in order; FAIL(args) -> True makes a call after the controls return None."""
+    from baton import common
+    seen, real = [], common.git
+
+    def spy(cwd, *args):
+        seen.append((bool(marks), args))
+        if marks and fail and fail(args):
+            return None
+        return real(cwd, *args)
+    monkeypatch.setattr(common, "git", spy)
+    return seen
+
+
+def test_controls_not_restored_runs_no_further_git_and_keeps_the_rebase(agy_runner, monkeypatch):
+    from baton import gitcontrol
+    conflict_history(agy_runner, monkeypatch)
+    hook = agy_runner.worktree / ".git" / "hooks" / "pre-push"
+    agy_runner.plans(dict(stream=stream("", denied=[DENIED]), shell=["git rebase side", f"echo x > {hook}"]),
+                     dict(stream=stream("done\nRESULT: ready")))
+    marks = after_controls(monkeypatch)
+    seen = record_git(monkeypatch, marks)
+
+    def refuse(path, state):
+        raise OSError("read-only")
+    monkeypatch.setattr(gitcontrol, "_put_back", refuse)
+    out = agy_runner.run()
+    assert out["status"] == "restore_failed" and out["controls_restored"] is False
+    assert "git controls not restored: hooks/pre-push" in out["restore_check"]
+    assert state_paths(agy_runner.worktree) == ["rebase-merge"] and agy_runner.calls() == ["agy"]
+    assert not [args for after, args in seen if after]
+
+
+def test_controls_not_restored_after_an_adapter_exception(agy_runner, monkeypatch):
+    from baton import agents as agent_module, gitcontrol
+    conflict_history(agy_runner, monkeypatch)
+    hook = agy_runner.worktree / ".git" / "hooks" / "pre-push"
+
+    def boom(request, hours):
+        hook.write_text("x")
+        raise RuntimeError("adapter died")
+    monkeypatch.setattr(agent_module, "run", boom)
+    monkeypatch.setattr(gitcontrol, "_put_back", lambda path, state: (_ for _ in ()).throw(OSError("ro")))
+    marks = after_controls(monkeypatch)
+    seen = record_git(monkeypatch, marks)
+    out = agy_runner.run()
+    assert out["status"] == "restore_failed" and "git controls not restored" in out["restore_check"]
+    assert not [args for after, args in seen if after]
+
+
+def test_a_failed_operation_probe_after_the_run_stops_before_any_abort_or_reset(agy_runner, monkeypatch):
+    conflict_history(agy_runner, monkeypatch)
+    agy_runner.plans(dict(stream=stream("", denied=[DENIED]), shell=["git rebase side"]),
+                     dict(stream=stream("done\nRESULT: ready")))
+    marks = after_controls(monkeypatch)
+    seen = record_git(monkeypatch, marks, fail=lambda args: "--git-path" in args)
+    out = agy_runner.run()
+    assert out["status"] == "restore_failed" and "rev-parse" in out["restore_check"]
+    assert any(after and "--git-path" in args for after, args in seen)   # the helper resolved the paths afresh
+    assert not [args for _, args in seen if args[0] in ("checkout", "reset", "rebase", "clean")]
+    assert state_paths(agy_runner.worktree) == ["rebase-merge"] and agy_runner.calls() == ["agy"]
+
+
+def test_an_unreadable_operation_marker_is_not_an_absent_one(agy_runner, monkeypatch):
+    conflict_history(agy_runner, monkeypatch)
+    agy_runner.plans(dict(stream=stream("", denied=[DENIED]), shell=["git rebase side"]),
+                     dict(stream=stream("done\nRESULT: ready")))
+    marks = after_controls(monkeypatch)
+    seen = record_git(monkeypatch, marks)
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if marks and str(path).endswith("rebase-merge"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(os, "lstat", lstat)
+    out = agy_runner.run()
+    assert out["status"] == "restore_failed" and "rebase-merge" in out["restore_check"]
+    assert "Permission denied" in out["restore_check"]
+    assert not [args for _, args in seen if args[0] in ("checkout", "reset", "rebase", "clean")]
+    assert agy_runner.calls() == ["agy"]
+
+
+def test_a_pre_run_probe_failure_stops_a_run_that_needs_a_restore(agy_runner, monkeypatch):
+    conflict_history(agy_runner, monkeypatch)
+    agy_runner.plan(stream=stream(status="FAILED"), shell=["git rebase side"])
+    from baton import common
+    real, ran = common.git, agy_runner.root / "fake" / "calls"
+
+    def spy(cwd, *args):
+        if "MERGE_HEAD" in args and not ran.exists():
+            return None
+        return real(cwd, *args)
+    monkeypatch.setattr(common, "git", spy)
+    out = agy_runner.run()
+    assert out["status"] == "restore_failed"
+    assert "git state probe failed before the run: git rev-parse --git-path MERGE_HEAD" in out["restore_check"]
+    assert state_paths(agy_runner.worktree) == ["rebase-merge"]
 
 
 @pytest.mark.parametrize("role,model,reply", [

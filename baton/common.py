@@ -401,3 +401,96 @@ def changed(cwd, head):
 def restore(cwd, head):
     git(cwd, "reset", "-q", "--hard", head)
     git(cwd, "clean", "-qfd")
+
+
+class GitProbeFailed(Exception):
+    """A read of git's operation state failed: the state is unknown, not absent."""
+
+
+# Enclosing operations first; each is a path under the worktree's own git directory.
+OPERATION_STATE = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer")
+MAX_ABORTS = 3
+
+
+def _git_here(cwd, *args):
+    return git(cwd, *args)   # looked up at call time, so a caller's `git` stays replaceable
+
+
+def _git_path(cwd, name, git):
+    probe = f"git rev-parse --git-path {name}"
+    found = git(cwd, "rev-parse", "--path-format=absolute", "--git-path", name)   # None, or GitProbeFailed
+    if not found:
+        raise GitProbeFailed(f"{probe}: failed")
+    return found
+
+
+def _lstat_present(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise GitProbeFailed(f"lstat {path}: {exc.strerror or exc}") from exc
+    return True
+
+
+def git_operations(cwd, git=None):
+    """The OPERATION_STATE names present in CWD's worktree. GIT runs git: it returns None on failure
+    (as `git` does) or raises GitProbeFailed. Raises GitProbeFailed when any probe fails: a state
+    that cannot be read is never reported as absent."""
+    run = git or _git_here
+    return [name for name in OPERATION_STATE if _lstat_present(_git_path(cwd, name, run))]
+
+
+def _abort_for(cwd, found):
+    """(git args of the abort to run, "") or ("", the check that stops the restore)."""
+    if "rebase-merge" in found or "rebase-apply" in found:
+        if "rebase-merge" not in found and _lstat_present(Path(_git_path(cwd, "rebase-apply", _git_here)) / "applying"):
+            return ("am", "--abort"), ""
+        return ("rebase", "--abort"), ""
+    for marker, command in (("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")):
+        if marker in found:
+            return (command, "--abort"), ""
+    return (), "ambiguous git state: sequencer without CHERRY_PICK_HEAD or REVERT_HEAD"
+
+
+def restore_run(cwd, ref, head):
+    """Put CWD back on REF (`refs/heads/<branch>`; "HEAD" or "" when it started detached) at HEAD,
+    clean, with no git operation in progress. "" on success, else the check that failed. Nothing
+    is aborted, checked out or reset once a probe fails; operation state is never deleted by hand."""
+    try:
+        found, aborts = git_operations(cwd), 0
+        while found:
+            command, check = _abort_for(cwd, found)
+            if check:
+                return check
+            if aborts == MAX_ABORTS:
+                return f"git operation still in progress after {MAX_ABORTS} aborts: {', '.join(found)}"
+            aborts += 1
+            if git(cwd, *command) is None:
+                return f"git {' '.join(command)} failed"
+            again = git_operations(cwd)
+            if again == found:
+                return f"git {' '.join(command)} left the operation in progress: {', '.join(found)}"
+            found = again
+        branch = ref.removeprefix("refs/heads/") if ref not in ("", "HEAD") else ""
+        if branch:
+            moved = git(cwd, "checkout", "-qf", "-B", branch, head)
+        else:
+            moved = git(cwd, "checkout", "-qf", "--detach", head)
+        if moved is None:
+            return f"git checkout of {branch or 'the detached head'} failed"
+        if git(cwd, "reset", "-q", "--hard", head) is None:
+            return "git reset --hard failed"
+        git(cwd, "clean", "-qfd")
+        if git(cwd, "status", "--porcelain") != "":
+            return "the worktree is not clean after the restore"
+        if git(cwd, "rev-parse", "--symbolic-full-name", "HEAD") != (f"refs/heads/{branch}" if branch else "HEAD"):
+            return "the branch was not restored"
+        if git(cwd, "rev-parse", "HEAD") != head:
+            return "HEAD was not restored"
+        if git_operations(cwd):
+            return "a git operation is still in progress after the restore"
+    except GitProbeFailed as exc:
+        return str(exc)
+    return ""

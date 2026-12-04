@@ -23,7 +23,24 @@ import sys
 import time
 
 from . import agents, capacity, claude_cli, gitcontrol, hooks as telemetry, maintenance, notify, settle, tiers, vendors
-from .common import MAINTENANCE_PREFIX, Request, restore
+from . import common
+from .common import MAINTENANCE_PREFIX, GitProbeFailed, Request, git_operations, restore, restore_run
+
+
+def read_state(cwd):
+    """The worktree's branch ref, head and whether a git operation is in progress, or the probe
+    that failed: {"failed": ...}. Read before the run, while the git controls are the runner's own."""
+    ref = common.git(cwd, "rev-parse", "--symbolic-full-name", "HEAD")
+    if ref is None:
+        return {"failed": "git rev-parse --symbolic-full-name HEAD: failed"}
+    head = common.git(cwd, "rev-parse", "HEAD")
+    if head is None:
+        return {"failed": "git rev-parse HEAD: failed"}
+    try:
+        operations = git_operations(cwd)
+    except GitProbeFailed as exc:
+        return {"failed": str(exc)}
+    return {"ref": ref, "head": head, "operation": bool(operations)}
 
 
 
@@ -231,11 +248,29 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                           env=child_overrides, recover_interrupt=recover_interrupt, resume=resume, **run_options)
         # No run may change what git executes for the runner afterwards (config, hooks).
         git_control = gitcontrol.snapshot(cwd)
+        before = read_state(cwd) if git_control is not None else None
+
+        def restore_failed(check, ran=None, controls=True):
+            """A restore that cannot be trusted ends the run: no resume, discard or retry (#454)."""
+            outcome = f"RESULT: failed restore after a failed run: {check}"
+            notify.log(f"end {tag} {outcome}")
+            if ran is not None and ran.resume and ran.resume.artifacts:
+                shutil.rmtree(ran.resume.artifacts, ignore_errors=True)
+            rc, _, defer = settle.settle(state, vendor, "failure", 1, str(run_log), tag, "", outcome)
+            hooks.end(run, "failure", str(run_log))
+            out = result(rc, "restore_failed", outcome, "", defer=defer, log=str(run_log))
+            out["restore_check"] = check
+            if not controls:
+                out["controls_restored"] = False
+            return out, None, True
+
         try:
             ran = agents.run(request, cooldown_hours)
         except Exception as error:
             if tampered := gitcontrol.restore(git_control):
                 notify.log(f"{tag}: {vendor} changed git control files; restored: {', '.join(tampered)}")
+            if left := gitcontrol.matches(git_control):
+                return restore_failed(f"git controls not restored: {', '.join(left)}", controls=False)
             notify.log(f"end {tag} adapter rc=1, no result tier={tier}")
             outcome = f"RESULT: failed baton rc=1 (log {run_log})"
             rc, outcome, defer = settle.settle(state, vendor, "failure", 1, str(run_log), tag, "", outcome)
@@ -249,6 +284,8 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 ran.status, ran.rc, ran.reply = "failure", 1, ""
                 ran.outcome = "RESULT: failed changed the repository's git configuration or hooks (restored)"
                 ran.denial = None
+        if left := gitcontrol.matches(git_control):
+            return restore_failed(f"git controls not restored: {', '.join(left)}", ran, controls=False)
         if ran.status == "busy":
             ran.cooldown_until = int(time.time()) + env.config.models.busy_minutes * 60
         if ran.killed:
@@ -262,8 +299,18 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                        and not tampered and not ran.outcome.startswith("RESULT: failed budget $"))
         if interrupted:
             notify.log(f"{tag}: {vendor} run interrupted: ended without a result line (log {run_log})")
-        if ran.restore_head and not interrupted and not (recovery and ran.exit_code == 75):
-            restore(cwd, ran.restore_head)
+        needs_restore = bool(ran.restore_head) and not interrupted and not (recovery and ran.exit_code == 75)
+        would_retry = (ran.denial is not None and not tampered and not interrupted and not recovery
+                       and not attempt_spent)
+        started_in_operation = bool(before and before.get("operation"))
+        if before and before.get("failed") and (needs_restore or would_retry):
+            return restore_failed(f"git state probe failed before the run: {before['failed']}", ran)
+        if needs_restore and not started_in_operation:
+            # A run that started inside an operation (a conflict fix's merge) is the caller's to clean up.
+            if before is None:
+                restore(cwd, ran.restore_head)
+            elif check := restore_run(cwd, before["ref"], ran.restore_head):
+                return restore_failed(check, ran)
         rc, outcome, defer = settle.settle(state, vendor, ran.status, ran.rc, str(run_log), tag,
                                            "" if ran.cooldown_until is None else str(ran.cooldown_until),
                                            ran.outcome, credential=True)
@@ -274,7 +321,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 out["resume"] = asdict(ran.resume)
             elif ran.resume.artifacts:
                 shutil.rmtree(ran.resume.artifacts, ignore_errors=True)
-        return out, ran, bool(tampered)
+        return out, ran, bool(tampered) or started_in_operation
 
     first, ran, tampered = one(prompt, minutes)
     # No retry when the adapter did not signal a denial-ended SUCCESS, the CLI crashed, or the

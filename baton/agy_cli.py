@@ -493,10 +493,7 @@ def run(req):
         if result.get("status") == "SUCCESS" and result.get("denied_actions"):
             denial = denial_items(result, text)
         if head and not req.readonly:
-            if req.recover_interrupt:
-                restore_head = head
-            else:
-                restore(req.cwd, head)
+            restore_head = head   # dispatch discards it once the git controls are verified (#454)
     else:
         outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
     if req.readonly and head and changed(req.cwd, head):
