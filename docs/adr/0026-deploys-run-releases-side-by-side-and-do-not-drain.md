@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0030)
 ---
 
 # Deploys run releases side by side and do not drain
@@ -30,3 +30,5 @@ Decision:
 Maintenance mode stays for host work, migrations that need it, and releases that ask for a drain.
 It is no longer part of an ordinary deploy. This amends ADR 0003 (a drain before every deploy) and
 ADR 0011 (a supervisor stop waits for its children).
+
+ADR 0030 amends rules 3 and 4: at most two releases run at once, releases are deployed in order, and a draining release is a one-way door with a rollback floor.
