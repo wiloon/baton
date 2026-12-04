@@ -39,7 +39,7 @@ def vendor_blocked(state, vendor, now=None):
 
 
 def state_path_cooldown(state, vendor):
-    return Path(state, f"{vendor}-cooldown-until")
+    return vendor_policy.cooldown_path(state, vendor)
 
 
 def contrib_of(state, pr, vendor):

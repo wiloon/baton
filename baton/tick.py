@@ -1550,7 +1550,7 @@ def housekeeping(first):
         except Exception as error:   # a digest never stops the tick
             notify.append(config.paths.logs, f"advisor digest failed: {type(error).__name__}")
         # Upgrade the old global cooldown as Claude-only; retain today's Claude counter.
-        old, new = runner_state / "cooldown-until", runner_state / "claude-cooldown-until"
+        old, new = runner_state / "cooldown-until", vendors.state_path_cooldown(runner_state, "claude")
         with statefile.locked(runner_state):   # a cooldown written in between would be overwritten
             if old.is_file() and not new.exists():
                 old.rename(new)
