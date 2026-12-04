@@ -1,4 +1,4 @@
-"""baton.nightly: the repository's nightly hook on main, on its own schedule and worktree, under every repository lock.
+"""baton.nightly: the repository's nightly hook on main, on its own schedule and worktree, under its own nightly lock (ADR 0029).
 
 What green means is the hook's exit code; a Playwright hook would judge its counts."""
 import fcntl
@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from baton import nightly
+from baton import git_retry, maintenance, nightly
 
 
 @pytest.fixture
@@ -32,6 +32,7 @@ def world(tmp_path):
         state, logs, wt_root = tmp_path / "state", tmp_path / "logs", tmp_path / "wts"
         repo, env_files, seen, notices, root = clone, secrets, tmp_path / "seen", [], tmp_path
         hook = hooks / "nightly"
+        exclusive = True
 
         def script(self, rc=0, output="  50 passed (6.7m)\n"):
             path = self.hook
@@ -42,10 +43,18 @@ def world(tmp_path):
         def run(self):
             for directory in (self.state, self.logs, self.wt_root):
                 directory.mkdir(exist_ok=True)
-            return nightly.run(state=self.state, repos=["acme/app", "acme/shop"], logs=self.logs, wt_root=self.wt_root, repo=self.repo,
-                               env_files=self.env_files, hook=self.hook, tools=None,
+            return nightly.run(state=self.state, gh_repo="acme/app", exclusive=self.exclusive, logs=self.logs,
+                               wt_root=self.wt_root, repo=self.repo, env_files=self.env_files, hook=self.hook, tools=None,
                                notify=lambda title, text="": self.notices.append((title, text)),
                                log=lambda message: (self.logs / "runner.log").open("a").write(message + "\n"))
+
+        def advance_origin(self):
+            """A new commit on origin/main, so the next fetch must update the remote ref."""
+            other = self.root / "other"
+            subprocess.run(["git", "clone", "-q", str(self.root / "origin.git"), str(other)], check=True, capture_output=True)
+            git = ["git", "-C", str(other), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "next"], check=True)
+            subprocess.run([*git, "push", "-q", "origin", "main"], check=True, capture_output=True)
 
         def runner_log(self):
             return (self.logs / "runner.log").read_text()
@@ -80,17 +89,137 @@ def test_no_nightly_hook_means_nothing_runs(world):
     assert world.notices == [] and "no nightly hook" in world.runner_log()
 
 
-@pytest.mark.parametrize("repo", ["acme/app", "acme/shop", "gone/repo"])
-def test_a_busy_pipeline_is_left_alone(world, repo):
+def hold(world, repo, name="lock"):
+    path = world.state / "repos" / repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file = open(path, "w")
+    fcntl.flock(file, fcntl.LOCK_EX)
+    return file
+
+
+def test_an_exclusive_night_is_skipped_while_its_own_repository_is_busy(world):
     world.script()
-    lock = world.state / "repos" / repo / "lock"
-    lock.parent.mkdir(parents=True)
-    with open(lock, "w") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
+    with hold(world, "acme/app"):
         assert world.run() == nightly.BUSY
+        assert maintenance.admit(world.state, maintenance.nightly_lock(world.state, "acme/app")).lock is not None
     assert not world.seen.exists() and world.notices == []
-    assert "busy" in world.runner_log()
+    assert "nightly: repository busy; skipped tonight" in world.runner_log()
     assert world.run() == 0   # none left held
+
+
+@pytest.mark.parametrize("exclusive", [True, False])
+def test_a_second_night_of_the_repository_is_skipped(world, exclusive):
+    world.script()
+    world.exclusive = exclusive
+    with hold(world, "acme/app", "nightly.lock"):
+        assert world.run() == nightly.BUSY
+        assert maintenance.admit(world.state, maintenance.repository_lock(world.state, "acme/app")).lock is not None
+    assert not world.seen.exists() and world.notices == []
+    assert "nightly: nightly lock busy; skipped tonight" in world.runner_log()
+
+
+@pytest.mark.parametrize("repo", ["acme/shop", "gone/repo"])
+@pytest.mark.parametrize("exclusive", [True, False])
+def test_another_repositorys_tick_does_not_stop_the_night(world, repo, exclusive):
+    world.script()
+    world.exclusive = exclusive
+    with hold(world, repo):
+        assert world.run() == 0
+    assert world.seen.exists() and world.notices == []
+
+
+def test_an_exclusive_night_excludes_its_own_ticks_and_only_those(world, monkeypatch):
+    world.script()
+    seen = []
+    original = nightly.subprocess.run
+
+    def probing(command, *args, **kwargs):
+        if command[0] == str(world.hook):
+            seen.extend(maintenance.admit(world.state, maintenance.repository_lock(world.state, repo)).lock is not None
+                        for repo in ("acme/app", "acme/shop"))
+        return original(command, *args, **kwargs)
+    monkeypatch.setattr(nightly.subprocess, "run", probing)
+    assert world.run() == 0
+    assert seen == [False, True]
+
+
+def test_a_non_exclusive_night_runs_alongside_its_own_ticks(world):
+    world.script()
+    world.exclusive = False
+    with hold(world, "acme/app"), hold(world, "acme/shop"):
+        assert world.run() == 0
+    assert world.seen.exists() and world.notices == []
+
+
+def test_a_non_exclusive_night_leaves_every_repository_lock_to_ticks(world, monkeypatch):
+    world.script()
+    world.exclusive = False
+    seen = []
+    original = nightly.subprocess.run
+
+    def probing(command, *args, **kwargs):
+        if command[0] == str(world.hook):
+            seen.extend(maintenance.admit(world.state, maintenance.repository_lock(world.state, repo)).lock is not None
+                        for repo in ("acme/app", "acme/shop"))
+        return original(command, *args, **kwargs)
+    monkeypatch.setattr(nightly.subprocess, "run", probing)
+    assert world.run() == 0
+    assert seen == [True, True]
+
+
+def test_the_night_holds_its_nightly_lock_while_the_hook_runs(world, monkeypatch):
+    world.script()
+    held = []
+    original = nightly.subprocess.run
+
+    def probing(command, *args, **kwargs):
+        if command[0] == str(world.hook):
+            held.append(maintenance.held(maintenance.nightly_lock(world.state, "acme/app")))
+        return original(command, *args, **kwargs)
+    monkeypatch.setattr(nightly.subprocess, "run", probing)
+    assert world.run() == 0
+    assert held == [True]
+    assert not maintenance.held(maintenance.nightly_lock(world.state, "acme/app"))
+
+
+def test_a_nightly_fetch_is_retried_on_a_held_git_lock(world, monkeypatch):
+    world.script()
+    world.advance_origin()
+    lock = world.repo / ".git" / "refs" / "remotes" / "origin" / "main.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+    monkeypatch.setattr(git_retry, "sleep", lambda seconds: lock.unlink(missing_ok=True))
+    assert world.run() == 0
+    assert world.seen.exists() and world.notices == []
+
+
+def test_a_git_lock_held_past_the_retries_ends_the_night(world, monkeypatch):
+    world.script()
+    world.advance_origin()
+    lock = world.repo / ".git" / "refs" / "remotes" / "origin" / "main.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+    monkeypatch.setattr(git_retry, "sleep", lambda seconds: None)
+    assert world.run() == 1
+    assert not world.seen.exists()
+    assert "could not set up the worktree" in world.runner_log()
+    assert world.notices[0][0] == "nightly could not start"
+
+
+def test_a_non_lock_fetch_failure_ends_the_night(world):
+    world.script()
+    subprocess.run(["git", "-C", str(world.repo), "remote", "set-url", "origin", str(world.root / "missing.git")], check=True)
+    assert world.run() == 1
+    assert "could not set up the worktree" in world.runner_log()
+
+
+def test_maintenance_stops_the_night_before_any_lock(world):
+    world.script()
+    world.state.mkdir()
+    (world.state / "maintenance").write_text('{"expires": 9999999999, "reason": "deploy", "id": "x"}')
+    assert world.run() == 0
+    assert not world.seen.exists() and "maintenance (deploy)" in world.runner_log()
+    assert not maintenance.nightly_lock(world.state, "acme/app").exists()
 
 
 def test_a_worktree_left_by_a_crash_does_not_stop_the_next_night(world):

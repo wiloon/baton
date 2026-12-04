@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from baton import md, scan
-from baton.common import Deferred
+from baton.common import Deferred, RestoreFailed
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 AREA = "api/billing api/account"
@@ -69,6 +69,21 @@ def test_a_deferred_scan_rests_claude(env, monkeypatch):
     with pytest.raises(Deferred) as stopped:
         scan.scan_area(env, "0", AREA)
     assert stopped.value.vendor == "claude"
+
+
+def test_a_scan_whose_worktree_could_not_be_restored_creates_no_draft_and_runs_no_git(env, monkeypatch):
+    commands = []
+    def run(*args, **kwargs):
+        commands.clear()   # only what runs after the dispatch counts
+        raise RestoreFailed({"outcome": "RESULT: failed restore after a failed run: git controls not restored: hooks/x",
+                             "log": "scan.log"})
+    monkeypatch.setattr(scan.dispatch, "dispatch", run)
+    real = scan.session.run_process
+    monkeypatch.setattr(scan.session, "run_process", lambda cmd, *a, **k: (commands.append(cmd), real(cmd, *a, **k))[1])
+    with pytest.raises(RestoreFailed, match="git controls not restored"):
+        scan.scan_area(env, "0", AREA)
+    assert not Path(env["STATE"], "scan-drafts").exists()
+    assert not [c for c in commands if "git" in c[:1]]
 
 
 def test_a_broken_worktree_ends_the_scan(env, monkeypatch):

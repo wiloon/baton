@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 
 from . import restart, session
+from .common import GitProbeFailed, git_operations
 
 CODEX_DIR = ".baton-codex-*"
 
@@ -125,6 +126,16 @@ def discard(wt, log, step):
     saved, ref, patch, note = None, "", "", ""
     found = False
     try:
+        # An operation in progress (a rebase's detached HEAD is not necessarily the commit to keep) or
+        # state that cannot be read is the owner's: nothing is backed up, aborted or reset (#454).
+        def probe(cwd, *args):
+            try:
+                return step.git(cwd, *args)
+            except restart.Failed as exc:   # only git's own failure: a runner stop must still propagate
+                raise GitProbeFailed(f"git {' '.join(args)}: {str(exc).partition(': ')[2] or exc}") from exc
+
+        if present := git_operations(wt, git=probe):
+            return Discarded(False, error=f"a git operation is in progress ({', '.join(present)}); nothing was deleted")
         entry = step.entry
         provisioned = restart.provisioned_excludes(wt, step.git, require_untracked=True)
         exclude = (f":(exclude){CODEX_DIR}", *provisioned)
@@ -161,6 +172,8 @@ def discard(wt, log, step):
             return Discarded(False, patch, f"the worktree is still dirty after the reset: {entries[0]}", ref, note, found)
         if step.git(wt, "rev-parse", "HEAD") != entry["head"]:
             return Discarded(False, patch, "HEAD moved during the discard", ref, note, found)
+    except GitProbeFailed as exc:
+        return Discarded(False, error=f"the git operation state could not be read ({exc}); nothing was deleted")
     except restart.TrackedProvisioned as exc:
         return Discarded(False, error=f"{exc}; nothing was deleted", edits=True)
     except restart.Failed as exc:

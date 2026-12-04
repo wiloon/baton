@@ -27,6 +27,7 @@ HANDOFF = advisor.HANDOFF
 DEFER = "defer"
 RETRY = "retry"
 READY = "ready-for-human"
+RUN_RESTORE_FAILED = "run_restore_failed"
 # After gh backoff: at most two later attempts, due after these delays (seconds).
 DELAYS = (60, 300)
 MAX_ATTEMPTS = len(DELAYS)
@@ -94,6 +95,7 @@ class RetryUnreadable(Exception):
 
 # Every identifier is a distinct reason. Modes follow the #125 table; global advisor mode caps them.
 REASONS = {
+    RUN_RESTORE_FAILED: Reason(1, "rule"),
     "review_limit": Reason(2, "live", ("extra_round",)),
     "spec_limit": Reason(2, "live", ("extra_round",)),
     "review_run_failed": Reason(2, "live", ("retry_step", "retry_step_other_vendor")),
@@ -988,6 +990,16 @@ def _category1(env, reason, *, item, episode, transient, continuation, resume):
     if prepare_retry(env, episode, reason, item, binding) is None:
         return None
     return Result(DEFER, handed_off=False, continuation=binding)
+
+
+def run_restore_failed(env, failure, *, kind, number, hooks, episode=""):
+    """End a run whose worktree cannot be trusted using only the item already in hand."""
+    remove = ("agent-review", "agent-fix") if kind == "pr" else ("agent-wip",)
+    url = f"https://github.com/{env.repo.gh_repo}/{'pull' if kind == 'pr' else 'issues'}/{number}"
+    perform(env, RUN_RESTORE_FAILED, kind=kind, number=number, item=str(number), episode=episode,
+            title=f"{kind.upper() if kind == 'pr' else 'Issue'} #{number}: worktree restore failed",
+            text=f"{failure.result['restore_check']}. Worktree left as it is. Log {failure.result['log']}. {url}",
+            hooks=hooks, remove=remove)
 
 
 def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item="", episode="",

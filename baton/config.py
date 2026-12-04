@@ -113,6 +113,8 @@ class Repo:
     advisor_local_documents: bool = False
     advisor_commit_subjects: bool = False   # intake (#238): main's commit subjects for named paths
     advisor_max_extra_rounds: int | None = None   # overrides [advisor] max_extra_rounds (ADR 0014)
+    # false: the nightly takes no repository lock and runs alongside this repository's ticks (ADR 0029).
+    nightly_exclusive: bool = True
 
 
 @dataclass(frozen=True)
@@ -212,6 +214,7 @@ class QuotaSettings:
     quota_probe_max_retry_minutes: int = 60
     same_vendor_wait_max_minutes: int = 360
     quota_api_probe_minutes: int = 10
+    quota_cooldown_probe_minutes: int = 30
 
 
 @dataclass(frozen=True)
@@ -226,6 +229,7 @@ class Quota:
     same_vendor_wait_max_minutes: int = 360
     five_hour_maxes: tuple[tuple[str, float | None], ...] = ()
     quota_api_probe_minutes: int = 10
+    quota_cooldown_probe_minutes: int = 30
 
     def cap_of(self, vendor):
         caps = dict(self.caps)
@@ -776,7 +780,7 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
     sections["quota"] = Quota(q.quota_five_hour_max, q.quota_stale_minutes, caps, pool, extra,
                               q.quota_probe_retry_minutes, q.quota_probe_max_retry_minutes,
                               q.same_vendor_wait_max_minutes, five_hour_maxes,
-                              q.quota_api_probe_minutes)
+                              q.quota_api_probe_minutes, q.quota_cooldown_probe_minutes)
     if not isinstance(data['repos'], list) or not data['repos']:
         raise ConfigError("repos: expected at least one [[repos]] entry")
     repos = tuple(_section("repos", Repo, entry, source.parent, home) for entry in data['repos'])

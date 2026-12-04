@@ -60,9 +60,12 @@ def main(argv=None):
         invocation = session.create(config, repo=config.repos[0])
         from . import maintenance
         state = config.paths.state
-        if locked := maintenance.repositories(state):   # a held lock has a file
+        locked = maintenance.repositories(state)   # a held lock has a file
+        nights = maintenance.nightly_repositories(state)
+        if locked or nights:
             with maintenance.admission(state):
-                busy = any([maintenance.held(maintenance.repository_lock(state, name)) for name in locked])
+                busy = any([*(maintenance.held(maintenance.repository_lock(state, name)) for name in locked),
+                            *(maintenance.held(maintenance.nightly_lock(state, name)) for name in nights)])
             if busy:
                 print('Pipeline is busy', file=sys.stderr)
                 return 75

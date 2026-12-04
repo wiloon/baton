@@ -105,7 +105,7 @@ def test_on_status_and_off(host, capsys):
     assert host.maint("status") == 0
     out = capsys.readouterr().out
     assert "maintenance: on" in out and "deploy v1" in out
-    assert ("repository lock acme/app: free\nhousekeeping lock: free\nscan lock: free\n"
+    assert ("repository lock acme/app: free\nnightly lock acme/app: free\nhousekeeping lock: free\nscan lock: free\n"
             "retrospectives lock: free\n") in out
     assert host.maint("off") == 0
     assert host.maint("off") == 0
@@ -128,7 +128,49 @@ def test_status_reports_each_work_lock_independently(host, capsys, name, label):
     assert f"{label}: held" in out and out.count(": held") == 1
     labels = [line.rsplit(":", 1)[0] for line in out.splitlines() if " lock" in line]
     gone = ["repository lock gone/repo"] if "gone" in name else []   # sorted, with the configured one
-    assert labels == ["repository lock acme/app", *gone, "housekeeping lock", "scan lock", "retrospectives lock"]
+    assert labels == ["repository lock acme/app", *gone, "nightly lock acme/app", "housekeeping lock", "scan lock",
+                      "retrospectives lock"]
+
+
+NIGHT_APP, NIGHT_GONE = "repos/acme/app/nightly.lock", "repos/gone/repo/nightly.lock"
+
+
+@pytest.mark.parametrize("name, label", [(NIGHT_APP, "nightly lock acme/app"), (NIGHT_GONE, "nightly lock gone/repo")])
+def test_status_lists_a_held_nightly_lock_configured_or_not(host, capsys, name, label):
+    with host.hold(name):
+        host.maint("status")
+        out = capsys.readouterr().out
+    assert f"{label}: held" in out and out.count(": held") == 1
+
+
+def test_status_has_no_nightly_line_without_a_hook_or_a_file(host, capsys):
+    host.config.write_text(re.sub(r'(?m)^nightly_hook = .*$', 'nightly_hook = ""', host.text))
+    host.maint("status")
+    assert "nightly lock" not in capsys.readouterr().out
+    (host.state / NIGHT_GONE).parent.mkdir(parents=True)
+    (host.state / NIGHT_GONE).touch()
+    host.maint("status")
+    assert "nightly lock gone/repo: free" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", [NIGHT_APP, NIGHT_GONE])
+def test_a_held_nightly_lock_blocks_the_drain_migrate_and_preflight(host, monkeypatch, name):
+    (host.state / "checkpoint-123").write_text("old\n")
+    with host.hold(name):
+        assert host.maint("on", "--wait", "--timeout", "1s") == 75
+        assert maintenance.take_all(host.state, ["acme/app"], nightly=["acme/app"]) is None
+        assert migrate.main(["acme/app", "--config", str(host.config)]) == 75
+        assert bootstrap.main(["--config", str(host.config), "--preflight"]) == 75
+    assert (host.state / "checkpoint-123").exists()
+    host.maint("off")
+    assert host.maint("on", "--wait", "--timeout", "5s") == 0
+    host.maint("off")
+    with maintenance.admission(host.state):
+        locks = maintenance.take_all(host.state, ["acme/app"], nightly=["acme/app"])
+    assert locks is not None
+    locks.close()
+    monkeypatch.setattr(subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0))  # the agent checks
+    assert bootstrap.main(["--config", str(host.config), "--preflight"]) == 0
 
 
 @pytest.mark.parametrize("bad", ["0s", "-5m", "1.5h", "2d", "h", "10", ""])
@@ -613,6 +655,20 @@ def test_a_tick_finds_its_repository_busy_while_the_nightly_hook_runs(host):
         release.touch()
         night.join(20)
     assert box["rc"] == 0
+
+
+def test_main_is_busy_when_an_earlier_night_of_the_repository_still_runs(host):
+    with host.hold(NIGHT_APP):
+        assert nightly.main(["--config", str(host.config)]) == nightly.BUSY
+    assert not host.hook_ran.exists() and "nightly lock busy; skipped tonight" in host.runner_log()
+
+
+def test_nightly_exclusive_is_a_boolean_that_defaults_to_true(host):
+    from baton.config import load
+    assert load(host.config).repos[0].nightly_exclusive is True
+    host.config.write_text(re.sub(r'(?m)^nightly_exclusive = .*$', 'nightly_exclusive = false', host.text))
+    assert load(host.config).repos[0].nightly_exclusive is False
+    assert bootstrap.main(["--config", str(host.config), "--validate"]) == 0
 
 
 def test_readme_documents_the_command():

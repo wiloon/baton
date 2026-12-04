@@ -18,7 +18,7 @@ import urllib.request
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from baton import agents, maintenance, timing
+from baton import agents, maintenance, timing, vendor_policy
 from baton.config import TIERS
 
 VENDORS = tuple(sorted(agents.CATALOG))
@@ -274,7 +274,7 @@ def gh_timeline(repo, pr):
 
 # Task events are deliberately bounded metadata, never agent prose.
 EVENTS = ('started', 'run_completed', 'review', 'screenshot_review', 'spec_review', 'fix', 'ci', 'verify', 'ci_fix', 'conflict_fix', 'handoff', 'merged', 'attempt_completed')
-REASONS = ('none',
+REASONS = ('none', 'run_restore_failed',
            'review_limit', 'spec_limit',
            'review_run_failed', 'screenshot_run_failed', 'spec_review_run_failed', 'spec_revision_run_failed',
            'fix_run_failed', 'fix_no_commit', 'fix_task_invalid',
@@ -831,7 +831,7 @@ def quota_metrics(state, config, emit, now):
         known = [s for s in states if s != 4]
         gate = blocked or (1 if known and set(known) == {1} else 0)
         try:
-            if count(state / (vendor + '-cooldown-until')) > now:
+            if count(vendor_policy.cooldown_path(state, vendor)) > now:
                 gate = 4
         except (OSError, ValueError):
             gate = 0
@@ -1168,7 +1168,7 @@ def collect(ledger, config, output):
             emit('cap_configured', 0, labels)
             emit('daily_cap', math.nan, labels)
             emit('runs_today', attempt(lambda v=vendor, a=adapter: count(ledger.state / f'{a.RUNS_STEM}-{date}'), math.nan), labels)
-            emit('cooldown_until_seconds', attempt(lambda v=vendor: count(ledger.state / f'{v}-cooldown-until'), math.nan), labels)
+            emit('cooldown_until_seconds', attempt(lambda v=vendor: count(vendor_policy.cooldown_path(ledger.state, v)), math.nan), labels)
 
     quota_metrics(ledger.state, cfg_obj, emit, now)
     credential_metrics(ledger.state, emit, now, declared)

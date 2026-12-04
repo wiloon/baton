@@ -8,8 +8,9 @@ The flag is <state>/maintenance (expiry and reason). While it is active, the tic
 the retrospectives worker start no new work; work already running finishes. `maintenance.lock` is the
 short admission lock: a starter checks the flag and takes its work lock under it, so no starter can
 slip in between the check and the lock. The work locks are one per repository
-(<state>/repos/OWNER/NAME/lock), the tick's housekeeping and scan locks and the retrospectives
-worker's. DURATION is a positive integer with an s, m or h suffix; the TTL and the wait timeout
+(<state>/repos/OWNER/NAME/lock) and one nightly lock per repository
+(<state>/repos/OWNER/NAME/nightly.lock, ADR 0029), the tick's housekeeping and scan locks and the
+retrospectives worker's. DURATION is a positive integer with an s, m or h suffix; the TTL and the wait timeout
 default to 2h. `on --wait` exits 75 when the drain does not finish in time.
 """
 import argparse
@@ -31,6 +32,7 @@ DEFAULT = 7200  # the default TTL and wait timeout, and how long a malformed fla
 BUSY = 75
 POLL = 0.5
 FLAG, ADMISSION = "maintenance", "maintenance.lock"
+NIGHTLY_LOCK = "nightly.lock"
 HOUSEKEEPING_LOCK, SCAN_LOCK = "housekeeping.lock", "scan.lock"
 WORKER_LOCK = "retrospectives/worker.lock"
 INVALID = "invalid flag"
@@ -131,9 +133,9 @@ def active(state, on_expired=None):
 
 class Admission:
     """The outcome of admit(): LOCK is the held work lock; REASON is why maintenance refused it;
-    both None means the work lock is busy."""
-    def __init__(self, lock=None, reason=None):
-        self.lock, self.reason = lock, reason
+    all None means the work lock is busy. admit_nightly() names the busy lock in BUSY."""
+    def __init__(self, lock=None, reason=None, busy=None):
+        self.lock, self.reason, self.busy = lock, reason, busy
 
 
 class Locks(list):
@@ -166,11 +168,24 @@ def repository_lock(state, gh_repo):
     return Path(state) / "repos" / gh_repo / "lock"
 
 
+def nightly_lock(state, gh_repo):
+    return Path(state) / "repos" / gh_repo / NIGHTLY_LOCK
+
+
+def _on_disk(state, name):
+    return {f"{path.parent.parent.name}/{path.parent.name}" for path in Path(state).glob(f"repos/*/*/{name}")}
+
+
 def repositories(state, configured=()):
     """The repositories whose locks count, sorted: CONFIGURED and any with a lock file on disk (one
     dropped from the configuration may still be running)."""
-    found = {f"{path.parent.parent.name}/{path.parent.name}" for path in Path(state).glob("repos/*/*/lock")}
-    return sorted(found | set(configured))
+    return sorted(_on_disk(state, "lock") | set(configured))
+
+
+def nightly_repositories(state, configured=()):
+    """The repositories whose nightly locks count, sorted: CONFIGURED (those with a nightly_hook) and
+    any with a nightly.lock on disk."""
+    return sorted(_on_disk(state, NIGHTLY_LOCK) | set(configured))
 
 
 def admit(state, lock_path, *, on_expired=None, acquire=True):
@@ -183,10 +198,12 @@ def admit(state, lock_path, *, on_expired=None, acquire=True):
         return Admission(lock=try_lock(lock_path) if acquire else None)
 
 
-def take_all(state, configured, *names):
-    """Every repository lock and the state files NAMES, all or none: Locks, or None when one is held.
-    Call under admission."""
+def take_all(state, configured, *names, nightly=()):
+    """Every repository lock, every nightly lock (NIGHTLY: the configured repositories with a
+    nightly_hook, plus those on disk) and the state files NAMES, all or none: Locks, or None when
+    one is held. Call under admission."""
     paths = [repository_lock(state, repo) for repo in repositories(state, configured)]
+    paths += [nightly_lock(state, repo) for repo in nightly_repositories(state, nightly)]
     locks = Locks()
     for path in [*paths, *(Path(state) / name for name in names)]:
         file = try_lock(path)
@@ -197,13 +214,28 @@ def take_all(state, configured, *names):
     return locks
 
 
-def admit_all(state, configured):
-    """admit() for every repository lock at once, all or none."""
+def admit_nightly(state, gh_repo, exclusive):
+    """A repository's nightly under admission: the flag check, then its nightly.lock and, when
+    EXCLUSIVE, its own repository lock, both or neither. No other repository's lock is taken (ADR 0029).
+    BUSY names the held lock: `nightly lock` or `repository`."""
     with admission(state):
         reason = active(state)
         if reason is not None:
             return Admission(reason=reason)
-        return Admission(lock=take_all(state, configured))
+        night = try_lock(nightly_lock(state, gh_repo))
+        if night is None:
+            return Admission(busy="nightly lock")
+        locks = Locks([night])
+        if exclusive:
+            # ADR 0027 (not implemented yet): its repository lock then shrinks to the clone-wide steps
+            # and no longer covers a running item, so the exclusive nightly must also take all of
+            # this repository's item locks here (ADR 0029, decision 2).
+            repository = try_lock(repository_lock(state, gh_repo))
+            if repository is None:
+                locks.close()
+                return Admission(busy="repository")
+            locks.append(repository)
+        return Admission(lock=locks)
 
 
 def held(path):
@@ -216,16 +248,18 @@ def held(path):
     return False
 
 
-def probe(state, configured):
-    """{status label: whether held} of every work lock, in status order. Call under admission."""
+def probe(state, configured, nightly=()):
+    """{status label: whether held} of every work lock, in status order. NIGHTLY: the configured
+    repositories with a nightly_hook. Call under admission."""
     state = Path(state)
     paths = {f"repository lock {repo}": repository_lock(state, repo) for repo in repositories(state, configured)}
+    paths.update({f"nightly lock {repo}": nightly_lock(state, repo) for repo in nightly_repositories(state, nightly)})
     paths.update({"housekeeping lock": state / HOUSEKEEPING_LOCK, "scan lock": state / SCAN_LOCK,
                   "retrospectives lock": state / WORKER_LOCK})
     return {label: held(path) for label, path in paths.items()}
 
 
-def turn_on(state, configured, args):
+def turn_on(state, configured, args, nightly=()):
     token = uuid.uuid4().hex
     with admission(state):
         initial = now() + args.ttl + (args.timeout if args.wait else 0)
@@ -241,7 +275,7 @@ def turn_on(state, configured, args):
             if flag is None or flag[2] != token:
                 print("maintenance: the request was cleared or replaced while waiting", file=sys.stderr)
                 return BUSY
-            if not any(probe(state, configured).values()) and monotonic() < deadline:
+            if not any(probe(state, configured, nightly).values()) and monotonic() < deadline:
                 write_flag(state, now() + args.ttl, args.reason, token)
                 return 0
         wait_for_poll(deadline)
@@ -249,10 +283,10 @@ def turn_on(state, configured, args):
     return BUSY
 
 
-def status(state, configured):
+def status(state, configured, nightly=()):
     with admission(state):
         flag = read_flag(state)
-        locks = probe(state, configured)
+        locks = probe(state, configured, nightly)
         current = now()
         is_active = flag is not None and current < flag[0]
         print(f"maintenance: {'on' if is_active else 'off'}")
@@ -284,13 +318,14 @@ def main(argv=None):
         print(f"Invalid configuration: {error}", file=sys.stderr)
         return 2
     state, configured = config.paths.state, [repo.gh_repo for repo in config.repos]
+    nightly = [repo.gh_repo for repo in config.repos if repo.nightly_hook]
     if args.command == "on":
-        return turn_on(state, configured, args)
+        return turn_on(state, configured, args, nightly)
     if args.command == "off":
         with admission(state):
             (Path(state) / FLAG).unlink(missing_ok=True)
         return 0
-    return status(state, configured)
+    return status(state, configured, nightly)
 
 
 if __name__ == "__main__":

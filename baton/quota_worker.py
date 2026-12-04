@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import time
 
-from . import agents, quota, session, settle, vendor_policy
+from . import agents, notify, quota, session, settle, vendor_policy
 from .config import ConfigError, default_config_path, load
 
 
@@ -24,20 +24,28 @@ def run(config):
             path = state / 'quota-probes' / f'{vendor}.json'
 
             by_api = agents.ADAPTERS[vendor].QUOTA_SOURCE == 'api'
+            # The cooldown epoch a probe was allowed under; set by needed() only for a quota cooldown.
+            allowed = {}
 
             def needed():
                 # Called under the vendor's probe lock, so no other probe is between this
                 # check and its request. Runs in flight may still be updating the
                 # observations. No storage lock spans I/O.
                 now = time.time()
+                allowed.clear()
                 read = quota.reading(state, vendor, now, settings.quota_stale_minutes)
+                resting = vendor_policy.quota_cooldown(state, vendor, config.models.busy_minutes, now)
+                if resting is None and vendor_policy.cooldown(state, vendor, now):
+                    return False   # auth-expired or a busy rest: a probe would not end it
+                cooled = now - read.probed_at < settings.quota_cooldown_probe_minutes * 60
                 if by_api:
                     # Timer-driven: their run output carries no quota, so the last attempt's age decides.
-                    if now - read.probed_at < settings.quota_api_probe_minutes * 60:
+                    interval = settings.quota_api_probe_minutes if resting is None else settings.quota_cooldown_probe_minutes
+                    if now - read.probed_at < interval * 60:
                         return False
                 elif read.status == 'fresh' and quota.credential_current(state, vendor, now):
                     return False
-                if vendor_policy.cooldown(state, vendor, now):
+                elif resting is not None and cooled:
                     return False
                 previous = json.loads(path.read_text()) if path.exists() else {}
                 if now < previous.get('next_attempt', 0):
@@ -47,6 +55,8 @@ def run(config):
                             settings.quota_probe_retry_minutes * 2 ** min(failures, 16)) * 60
                 # Persist before invoking: crashes and failed probes also back off.
                 quota.atomic_json(path, dict(failures=failures + 1, next_attempt=now + delay))
+                if resting is not None:
+                    allowed['cooldown'] = resting
                 return True
 
             try:
@@ -65,6 +75,9 @@ def run(config):
                 elif fresh:
                     # A normal call can also recover a previously failed probe.
                     path.unlink(missing_ok=True)
+                if attempted and 'cooldown' in allowed and vendor_policy.end_quota_cooldown(
+                        state, settings, vendor, allowed['cooldown'], began, now):
+                    notify.log(f"quota: {vendor} cooldown ended early by probe (was until epoch {allowed['cooldown']})")
                 results.append(dict(vendor=vendor, state='fresh' if fresh else
                                     'probe_incomplete' if attempted else 'deferred'))
             except (OSError, ValueError, TypeError, KeyError):
