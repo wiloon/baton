@@ -163,7 +163,8 @@ def test_other_commands_ignore_baton_config(monkeypatch, tmp_path, capsys):
     assert capsys.readouterr().out.strip().isdigit()
     c, state_c = runner_config(tmp_path, 'c')
     monkeypatch.setenv('BATON_CONFIG', str(c))
-    monkeypatch.setattr(sys, 'argv', ['telemetry.py', 'attempt', 'p', 'a', '1', '0'])
-    telemetry.main()
+    monkeypatch.setattr(sys, 'argv', ['telemetry.py', 'attempt', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002', '1', '0'])
+    with pytest.raises(FileNotFoundError) as missing:
+        telemetry.main()
+    assert Path(missing.value.filename).is_relative_to(home / '.local/state/baton')
     assert not state_c.exists()
-    assert (home / '.local/state/baton/telemetry').exists()
