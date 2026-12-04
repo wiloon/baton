@@ -19,8 +19,8 @@ non-blocking review points left, the runner merges without asking.
 
 The owner wants the advisor to be that Mac session (2026-12-04). Every stop gets a decision from
 the advisor first. What still needs a person is a choice between options that the advisor puts to
-the owner, and those go to the verification queue rather than stopping the pipeline wherever that
-is safe.
+the owner. A choice that can be undone proceeds and is reviewed later in the verification queue;
+a choice that cannot be undone stops that one task.
 
 We decide:
 
@@ -42,18 +42,40 @@ We decide:
 3. **Choices: reversible ones proceed, one-way doors wait.** When the advisor faces a choice
    between options:
    - If it can be undone by a later change, the advisor takes the option it recommends, the task
-     continues, and the runner adds an item to the task's `needs-verify` issue: the question, the
-     options, the choice and why. The owner overturns it by commenting there; the change back is an
-     ordinary new issue.
-   - A one-way door waits: security, payments, deleting or migrating user data, anything touching
-     production or a release, changing an accepted ADR's decision, and new spending (a paid service
-     or plan). The advisor hands off only that task, with the question in the `needs-verify`
-     queue; other tasks keep running.
-4. **Live from the start.** The owner chose to run these decision points live without an
-   observation period, amending ADR 0008's observation-first rule for them. Every advisor decision
-   is listed in the daily digest (ADR 0031 Decision 4) with its reason and a link, so a wrong call
-   is seen within a day.
-5. **Bounds that stay.** `max_extra_rounds` (ADR 0014) still caps extra rounds per episode; at the
+     continues, and the runner adds a record to the task's `needs-verify` issue: the question, the
+     options, the choice and why. That issue gets the `advisor-decision` label.
+   - A one-way door waits. The runner hands off only that task with `ready-for-human`, the
+     question and the options in the hand-off comment; other tasks keep running. The
+     `needs-verify` queue holds only items that do not block a task.
+4. **Rules decide what a one-way door is, and the advisor can only add to them.** The runner
+   checks these before it applies an advisor answer; any one makes the stop a one-way door:
+   - the change touches a path in the repository's `one_way_door_paths` (configuration: for
+     example database migrations, billing and payment code, sign-in and permission code,
+     deployment and release files, ADR files) or in `owner_review_paths`;
+   - the issue or PR carries a label listed in `one_way_door_labels`;
+   - an open review point has the class `security`, `payments`, `data` or `decision` (ADR 0031).
+
+   Beyond the rules, the advisor treats a stop as a one-way door when acting would delete or
+   migrate user data, touch production or a release, change an accepted ADR's decision, or start
+   new spending (a paid service or plan). The advisor may add a stop the rules missed. It may not
+   treat a stop the rules caught as reversible.
+5. **An overturn is a label.** The owner accepts an advisor decision by closing its `needs-verify`
+   issue. The owner overturns one by adding `advisor-overturned` and commenting which choice was
+   wrong and why. The change back is an ordinary new issue that reverts first and redoes after.
+   The digest reports, for the last 30 days, how many advisor decisions were made and how many
+   were overturned.
+6. **No observation period, but the digest comes first.** The owner chose to run these decision
+   points live without an observation period, amending ADR 0008's observation-first rule for
+   them. They turn on only after the daily digest (ADR 0031 Decision 4) is running, and each new
+   action has its own setting so they are turned on one at a time. Every advisor decision is
+   listed in the digest with its reason and a link, so a wrong call is seen within a day.
+7. **The queue is bounded, and drained before a release.**
+   - While a repository has `needs_verify_limit` (default 10) or more open `needs-verify` issues,
+     the runner takes no new issue in that repository. Tasks in flight finish.
+   - One command lists a repository's open `needs-verify` issues with their age. The owner runs
+     it before a release and clears the list first; the digest shows the same count and the
+     oldest age. The runner does not enforce this, because it never creates a release.
+8. **Bounds that stay.** `max_extra_rounds` (ADR 0014) still caps extra rounds per episode; at the
    cap the advisor can still choose `merge_and_queue` or `handoff`, not another round. The advisor
    never merges a change to an ADR (owner merge, as today) and never creates a release (ADR 0031
    Decision 5).
@@ -63,8 +85,10 @@ We decide:
 - The owner's interruptions shrink to one-way doors and to stops where the advisor itself chooses
   `handoff`. The verification queue grows instead, with advisor decisions the owner reviews later.
 - More advisor calls, so more model use per task; the cap and the per-episode records bound it.
-- A wrong reversible choice reaches `main` and HomeLab before the owner sees it. The digest and the
-  queue are where it is caught; production stays behind the owner's release tag.
+- A wrong reversible choice reaches `main` and HomeLab before the owner sees it, and later tasks
+  may build on it, so undoing it costs more the longer it waits. The digest, the queue limit and
+  the overturn rate are where this is caught; production stays behind the owner's release tag.
+- The overturn rate is the measure for widening or narrowing what the advisor may decide.
 - ADR 0008 (decision points start in observation), ADR 0014 (actions at round limits), ADR 0018
   (only reviewer-marked decidable points) and ADR 0031 Decision 1 (no advisor at `review_limit`)
   are amended as stated above.
