@@ -13,7 +13,7 @@ import time
 
 ATTEMPTS = 3
 BACKOFF = (1, 2)
-LOCK_HELD = re.compile(r"Unable to create '[^'\n]*\.lock': File exists")
+LOCK_HELD = re.compile(r"Unable to create '[^\n]*\.lock': File exists")
 _VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 
 
@@ -91,9 +91,10 @@ def _replayable(split, runner, kwargs):
     if path is None or os.path.exists(os.path.join(cwd or "", path)):
         return False
     if branch is not None:
+        # Only a lookup that confirms the branch is absent (exit 1) makes the replay safe.
         probe = runner(["git", *(["-C", cwd] if cwd else []), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
                        capture_output=True, **({"env": kwargs["env"]} if "env" in kwargs else {}))
-        return probe.returncode != 0
+        return probe.returncode == 1
     return True
 
 
@@ -139,7 +140,7 @@ def run(command, *, runner=None, deadline=None, timeout=None, kill=False, log=No
             elif timeout is not None:
                 if attempt > 1 and not budget:
                     return done
-                options["timeout"] = budget if attempt > 1 else timeout
+                options["timeout"] = budget
         if own_stderr:
             options["stderr"] = subprocess.PIPE
         done = runner(argv, **options)
@@ -161,5 +162,9 @@ def run(command, *, runner=None, deadline=None, timeout=None, kill=False, log=No
         if not _replayable(split, runner, kwargs):
             return done
         _log(log, f"git {kind}: lock held, retry {attempt + 1}/{attempts}")
+        if limit is not None and clock() + delay >= limit:
+            return done
         sleep(delay)
+        if not _replayable(split, runner, kwargs):
+            return done
     return done

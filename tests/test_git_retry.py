@@ -57,6 +57,7 @@ class Time:
 # --- the classifier --------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("stderr,held", [
     (LOCK_ERROR, True),
+    ("fatal: Unable to create '/srv/owner's-clones/repo/.git/index.lock': File exists.\n", True),
     ("error: cannot lock ref 'refs/x': Unable to create '/r/refs/x.lock': File exists.\n", True),
     (LOCK_ERROR.encode(), True),
     ("error: cannot lock ref 'refs/remotes/origin/a/b': 'refs/remotes/origin/a' exists; cannot create it\n", False),
@@ -198,6 +199,31 @@ def test_a_worktree_add_b_is_replayed_only_while_its_branch_is_free(repo, tmp_pa
     assert len(add_attempts(repo.repo.parent, "-B", "taken", str(tmp_path / "w3"), "main")) == 3
 
 
+def test_a_worktree_add_is_not_replayed_when_its_target_appears_during_the_backoff(tmp_path, monkeypatch):
+    target = tmp_path / "wt"
+    monkeypatch.setattr(git_retry, "sleep", lambda s: target.mkdir())
+    assert len(add_attempts(tmp_path, str(target), "HEAD")) == 1
+
+
+def test_a_worktree_add_b_is_not_replayed_when_its_branch_appears_during_the_backoff(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(git_retry, "sleep", lambda s: sh(repo.repo, "git", "branch", "late"))
+    assert len(add_attempts(repo.repo.parent, "-b", "late", str(tmp_path / "w"), "main")) == 1
+
+
+def test_a_failed_branch_lookup_is_not_proof_that_the_branch_is_free(tmp_path, monkeypatch):
+    monkeypatch.setattr(git_retry, "sleep", lambda s: None)
+    calls = []
+
+    def runner(argv, **kw):
+        if "show-ref" in argv:
+            return subprocess.CompletedProcess(argv, 128, b"", b"fatal: not a git repository")
+        calls.append(argv)
+        return lock_failure(argv)
+    git_retry.run(["git", "-C", str(tmp_path), "worktree", "add", "-b", "x", str(tmp_path / "w"), "main"],
+                  runner=runner, log=lambda m: None)
+    assert len(calls) == 1
+
+
 # --- deadlines -------------------------------------------------------------------------------------------------
 def test_a_deadline_with_less_than_a_second_left_starts_no_sleep_and_no_second_attempt(monkeypatch):
     clock = Time(monkeypatch)
@@ -214,6 +240,33 @@ def test_a_deadline_with_less_than_a_second_left_starts_no_sleep_and_no_second_a
     assert merge.Merger.verify_updated_head(clone, "a", "b", "main", clock.now + 1.2) is False
     assert len(calls) == 1 and not clock.slept
     assert calls[0][:3] == ["timeout", "-s", "KILL"]
+
+
+def test_a_saved_update_carries_its_deadline_into_the_held_lock_fetch(repo, tmp_path, monkeypatch):
+    new = push_new_commit(repo, tmp_path)
+    sh(repo.origin, "git", "update-ref", "refs/pull/7/head", new)
+    lock_file(repo)
+    clock = Time(monkeypatch, start=time.time())
+    fetches = []
+
+    def runner(argv, **kw):
+        fetches.append(argv)
+        done = subprocess.run(argv, **kw)
+        clock.now += 0.4
+        return done
+    saved = "a" * 40
+    merger = merge.Merger.__new__(merge.Merger)
+    merger.state, merger.pr, merger.env = str(tmp_path / "state"), 7, SimpleNamespace(dirs=SimpleNamespace(clone=str(repo.repo)))
+    (tmp_path / "state").mkdir()
+    merger.save_update({"accepted": saved, "head": saved, "base": "main", "count": 0,
+                        "deadline": clock.now + 1.2, "response": "accepted"})
+    monkeypatch.setattr(session, "run_process", runner)
+    monkeypatch.setattr(merge.time, "time", lambda: clock.now)
+    monkeypatch.setattr(merger, "read_head", lambda deadline: "b" * 40, raising=False)
+    monkeypatch.setattr(merge.time, "sleep", lambda s: clock.slept.append(s))
+    result = merger.settle_pending_update(saved)
+    assert result["reason"] == "update_unverified"
+    assert len(fetches) == 1 and "fetch" in fetches[0] and clock.slept == []
 
 
 def test_a_deadline_with_time_left_retries_under_a_shrinking_kill_timeout(monkeypatch):
@@ -236,40 +289,116 @@ def test_a_call_with_no_time_left_runs_nothing(monkeypatch):
     assert merge.Merger.bounded(None, clock.now - 1, ["git", "fetch"]) is None
 
 
-def test_the_intake_fetch_takes_its_timeout_in_total(monkeypatch):
-    clock = Time(monkeypatch)
-    start, calls = clock.now, []
-
+def real_fetch_runner(clock, calls, start):
+    """A runner that runs the real command and charges 50 s of the fake clock to each attempt."""
     def runner(argv, **kw):
         calls.append((clock.now - start, kw["timeout"]))
+        done = subprocess.run(argv, **{**kw, "timeout": 30})
         clock.now += 50
-        return lock_failure(argv)
-    monkeypatch.setattr(session, "run_process", runner)
+        return done
+    return runner
+
+
+def test_the_intake_fetch_takes_its_timeout_in_total_against_a_held_lock(repo, tmp_path, monkeypatch):
+    push_new_commit(repo, tmp_path)
+    lock_file(repo)
+    clock = Time(monkeypatch)
+    start, calls = clock.now, []
+    monkeypatch.setattr(session, "run_process", real_fetch_runner(clock, calls, start))
     monkeypatch.setattr(notify, "log", lambda m: None)
-    assert intake.git_read("/r", "fetch", "-q", "origin", timeout=120) is None
+    assert intake.git_read(str(repo.repo), "fetch", "-q", "origin", timeout=120) is None
     assert calls == [(0, 120), (51, 69), (103, 17)]
     assert all(began + left <= 120 for began, left in calls)
 
 
+def test_the_time_spent_logging_a_retry_is_charged_to_the_budget(repo, tmp_path, monkeypatch):
+    push_new_commit(repo, tmp_path)
+    lock_file(repo)
+    clock = Time(monkeypatch)
+    start, calls = clock.now, []
+    monkeypatch.setattr(session, "run_process", real_fetch_runner(clock, calls, start))
+    monkeypatch.setattr(notify, "log", lambda m: setattr(clock, "now", clock.now + 69))   # a slow log write
+    assert intake.git_read(str(repo.repo), "fetch", "-q", "origin", timeout=120) is None
+    assert calls == [(0, 120)] and clock.slept == []
+
+
 # --- every tick-path fetch and worktree change goes through the helper ----------------------------------------------
 SUBPROCESS_CALLS = {"run", "run_process", "Popen", "call", "check_call", "check_output"}
+WORKTREE_CHANGES = ("add", "remove", "prune")
+
+
+def bypasses(source):
+    """Line numbers of git fetch / worktree add|remove|prune subprocess calls that skip git_retry."""
+    tree = ast.parse(source)
+    modules, functions, parents = {"subprocess", "session"}, set(), {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+        if isinstance(node, ast.Import):
+            modules.update(a.asname or a.name for a in node.names if a.name == "subprocess")
+        elif isinstance(node, ast.ImportFrom):
+            if node.module == "subprocess" or (node.module or "").split(".")[-1] == "session":
+                functions.update(a.asname or a.name for a in node.names if a.name in SUBPROCESS_CALLS)
+            modules.update(a.asname or a.name for a in node.names if a.name in ("subprocess", "session"))
+
+    def strings(nodes):
+        return [n.value for node in nodes for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+    def forwarded(call, name):
+        """Words passed through the *NAME parameter of the function around CALL, from its callers."""
+        outer = parents.get(call)
+        while outer is not None and not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            outer = parents.get(outer)
+        if outer is None or outer.args.vararg is None or outer.args.vararg.arg != name:
+            return []
+        return strings(c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == outer.name)
+
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not ((isinstance(func, ast.Attribute) and func.attr in SUBPROCESS_CALLS and isinstance(func.value, ast.Name)
+                 and func.value.id in modules) or (isinstance(func, ast.Name) and func.id in functions)):
+            continue
+        argv = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "args"), None)
+        if not isinstance(argv, (ast.List, ast.Tuple)):
+            continue
+        words = [e.value for e in argv.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+        if "git" not in words[:6]:
+            continue
+        for e in argv.elts:
+            if isinstance(e, ast.Starred) and isinstance(e.value, ast.Name):
+                words += forwarded(node, e.value.id)
+        if "fetch" in words or any(a == "worktree" and b in WORKTREE_CHANGES for a, b in zip(words, words[1:])):
+            found.append(node.lineno)
+    return found
+
+
+@pytest.mark.parametrize("source", [
+    'import subprocess\nsubprocess.run(["git", "fetch"])',
+    'import subprocess\nsubprocess.run(("git", "-C", d, "fetch"))',
+    'import subprocess as sp\nsp.check_output(["git", "worktree", "add", p])',
+    'from subprocess import run as go\ngo(["git", "worktree", "prune"])',
+    'from . import session as s\ns.run_process(["git", "fetch"])',
+    'from .session import run_process\nrun_process(["git", "worktree", "remove", p])',
+    'import subprocess\nsubprocess.run(args=["git", "fetch"])',
+    'from . import session\ndef run(*args):\n    return session.run_process(["git", "-C", d, *args])\nrun("fetch", "-q")',
+    'from . import session\ndef run(*args):\n    return session.run_process(["git", *args])\nrun("worktree", "add", p)'])
+def test_the_bypass_guard_flags_representative_bypasses(source):
+    assert bypasses(source)
+
+
+@pytest.mark.parametrize("source", [
+    'import subprocess\nsubprocess.run(["git", "status"])',
+    'from . import session\ndef run(*args):\n    return session.run_process(["git", *args])\nrun("rev-parse", "HEAD")',
+    'from . import git_retry\ngit_retry.run(["git", "fetch"])'])
+def test_the_bypass_guard_passes_other_calls(source):
+    assert bypasses(source) == []
 
 
 def test_no_fetch_or_worktree_change_bypasses_the_helper():
     root = Path(__file__).resolve().parents[1] / "baton"
-    bypasses = []
-    for path in sorted(root.glob("*.py")):
-        if path.name in ("nightly.py", "migrate.py", "git_retry.py"):
-            continue
-        for node in ast.walk(ast.parse(path.read_text())):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in SUBPROCESS_CALLS
-                    and isinstance(node.func.value, ast.Name) and node.func.value.id in ("subprocess", "session")
-                    and node.args and isinstance(node.args[0], ast.List)):
-                continue
-            words = [e.value for e in node.args[0].elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-            if "git" not in words[:6]:
-                continue
-            pairs = list(zip(words, words[1:]))
-            if "fetch" in words or any(a == "worktree" and b in ("add", "remove", "prune") for a, b in pairs):
-                bypasses.append(f"{path.name}:{node.lineno}")
-    assert bypasses == []
+    found = [f"{path.name}:{line}" for path in sorted(root.glob("*.py"))
+             if path.name not in ("nightly.py", "migrate.py", "git_retry.py") for line in bypasses(path.read_text())]
+    assert found == []
