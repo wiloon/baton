@@ -20,7 +20,7 @@ ends deferred (75), and a paused revision resumes with its edits and commits.
     plan N           the body of the latest accept/revise verdict comment
 """
 
-from . import session
+from . import git_retry, session
 import argparse
 from datetime import datetime
 import difflib
@@ -1334,8 +1334,8 @@ class Spec:
         if self.wt.is_dir():
             return all(session.run_process(["git", "-C", str(self.wt), *args]).returncode == 0 for args in (
                 ("reset", "-q", "--hard"), ("clean", "-qfd"), ("checkout", "-q", "-B", self.branch, self.base)))
-        return session.run_process(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-B", self.branch, str(self.wt),
-                               self.base]).returncode == 0
+        return git_retry.run(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-B", self.branch, str(self.wt),
+                              self.base]).returncode == 0
 
     @staticmethod
     def unverified(vendor, last_vendor, model, other_model):
@@ -1693,7 +1693,7 @@ class Spec:
             return problem("the merge commit is unreadable")
 
         def run(*args):
-            return session.run_process(["git", "-C", self.repo_dir, *args], capture_output=True)
+            return git_retry.run(["git", "-C", self.repo_dir, *args], capture_output=True)
 
         def fetch(ref):
             """None when fetched, else whether the failure is transient."""
@@ -2380,7 +2380,7 @@ class Spec:
     def finish_adr_push(self, binding):
         """Continuation after a landed ADR push: open the docs PR when needed, then the reply (#151)."""
         n, wt = self.issue, binding["wt"]
-        session.run_process(
+        git_retry.run(
             ["git", "-C", wt, "fetch", "-q", "origin",
              f"+refs/heads/{binding['branch']}:refs/remotes/origin/{binding['branch']}"],
             capture_output=True, text=True)
