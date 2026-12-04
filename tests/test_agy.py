@@ -1014,6 +1014,16 @@ def test_every_agy_role_prompt_carries_the_path_rule_and_allowed_commands(agy_ru
         assert rule in prompt
 
 
+@pytest.mark.parametrize("role,allowed", [("dev", True), ("fix", True), ("review", False), ("spec", False)])
+def test_agy_allows_the_e2e_hook_for_dev_and_fix_only(role, allowed):
+    hook = "/opt/x/baton/hooks/e2e.sh"
+    rule = agy_cli.command_rule(hook)
+    assert rule
+    allow = json.loads(agy_cli.permissions_settings(role, "task ci", "/x/verify.sh", hook))["permissions"]["allow"]
+    assert (rule in allow) is allowed
+    assert (rule in agy_cli.path_commands_note(role, "task ci", "/x/verify.sh", hook)) is allowed
+
+
 def test_no_token_file_still_runs(agy_runner):
     """The SSH-session token file is not the login: agy runs from the keyring without it."""
     assert not (agy_runner.home_dir / ".gemini/antigravity-cli/antigravity-oauth-token").exists()

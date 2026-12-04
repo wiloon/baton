@@ -594,3 +594,44 @@ def test_shared_commit_prompt_lets_the_last_milestone_commit_satisfy_the_pre_ci_
 
 def test_the_shared_commit_prompt_makes_no_promise_about_interrupted_runs():
     assert "interrupted" not in (BIN / "partials" / "milestone-commits.md").read_text()
+
+
+# --- #526: agents shoot screenshots and run e2e only through the repository's e2e hook ---
+
+HOOK_TEMPLATES = ("dev-prompt.md", "fix-prompt.md", "codex-fix-prompt.md", "cursor-fix-prompt.md", "agy-fix-prompt.md",
+                  "stub-fix-prompt.md", "verify-fix-prompt.md")
+
+
+@pytest.mark.parametrize("name", HOOK_TEMPLATES)
+def test_prompts_name_the_e2e_hook_only_when_it_is_set(tmp_path, name):
+    pairs = [("WORKTREE", "/wt"), ("SHOTS_DIR", "/shots")]
+    hook = str(session.resolve(None).repo.e2e_hook)
+    assert hook.startswith("/")
+    set_prompt = prompts.render(BIN / name, pairs)
+    empty_prompt = prompts.render(BIN / name, pairs, env=other_repo(tmp_path))
+    assert f"`{hook} /wt [playwright arguments]`" in set_prompt
+    assert hook not in empty_prompt and "e2e.sh" not in empty_prompt
+    assert "prompt_notes" not in set_prompt and "prompt_notes" not in empty_prompt
+    assert "{{E2E_HOOK}}" not in set_prompt and "{{E2E_HOOK}}" not in empty_prompt
+
+
+def test_claude_settings_allow_the_e2e_hook_and_no_command_runner():
+    import fnmatch
+    import json
+    allow = json.loads((BIN / "settings.json").read_text())["permissions"]["allow"]
+    globs = [e[len("Bash("):-1] for e in allow if e.startswith("Bash(")]
+
+    def matching(command):
+        return [g for g in globs if fnmatch.fnmatchcase(command, g)]
+    assert matching("fnm exec --using=x -- pnpm exec playwright test") == []
+    assert len(matching("/opt/x/baton/hooks/e2e.sh /wt e2e/zz-shots.spec.ts")) == 1
+
+
+def test_the_screenshot_naming_rule_lives_in_one_partial():
+    holders = [p.relative_to(BIN).as_posix() for p in BIN.rglob("*.md") if "NN-<slug>-<variant>.png" in p.read_text()]
+    assert holders == ["partials/screenshots.md"]
+
+
+def test_an_empty_shots_dir_tells_the_agent_to_take_no_screenshots():
+    prompt = prompts.render(BIN / "fix-prompt.md", [("WORKTREE", "/wt"), ("SHOTS_DIR", "")])
+    assert "If that path is empty, take no screenshots" in prompt and "{{SHOTS_DIR}}" not in prompt
