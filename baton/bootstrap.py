@@ -4,13 +4,13 @@ from pathlib import Path
 import sys
 
 from . import session
-from .config import ConfigError, load
+from .config import ConfigError, default_config_path, load
 from .initialization import prepare
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=Path(__file__).resolve().parents[1] / 'config.toml')
+    parser.add_argument('--config', type=Path, default=default_config_path())
     parser.add_argument('--validate', action='store_true')
     parser.add_argument('--preflight', action='store_true', help='Check local dependencies without starting tasks')
     parser.add_argument('--chain', type=int, default=0, help=argparse.SUPPRESS)
