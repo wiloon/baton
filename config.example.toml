@@ -119,6 +119,11 @@ e2e_hook = ""
 gate_hook = ""
 # nightly WORKTREE: once a night on origin/main; exit 0 is green, its last line the summary.
 nightly_hook = ""
+# true (default): the nightly takes this repository's lock, so it excludes only this repository's
+# ticks (never another repository's) and the night is skipped when a tick of it is running. Set
+# false only when the hook binds no fixed port and writes no shared fixed path: the nightly then
+# runs alongside this repository's ticks too. Either way it holds its own nightly.lock, a work lock.
+nightly_exclusive = true
 # What a gate line may hold: targets, each matching gate_target, then options matching gate_option.
 # Both are needed with a gate_hook, such as 'e2e/[A-Za-z0-9_-]+\.spec\.ts' and '--repeat-each=([1-9]|10)'.
 gate_target = ""

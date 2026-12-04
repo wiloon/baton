@@ -417,5 +417,5 @@ def test_the_bypass_guard_passes_other_calls(source):
 def test_no_fetch_or_worktree_change_bypasses_the_helper():
     root = Path(__file__).resolve().parents[1] / "baton"
     found = [f"{path.name}:{line}" for path in sorted(root.glob("*.py"))
-             if path.name not in ("nightly.py", "migrate.py", "git_retry.py") for line in bypasses(path.read_text())]
+             if path.name not in ("migrate.py", "git_retry.py") for line in bypasses(path.read_text())]
     assert found == []

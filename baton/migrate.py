@@ -163,7 +163,8 @@ def main(argv=None):
     # Not maintenance.admit: migrate runs while maintenance is active, but takes its locks under admission.
     with maintenance.admission(config.paths.state):
         locks = maintenance.take_all(config.paths.state, [repo.gh_repo for repo in config.repos],
-                                     maintenance.HOUSEKEEPING_LOCK, maintenance.SCAN_LOCK)
+                                     maintenance.HOUSEKEEPING_LOCK, maintenance.SCAN_LOCK,
+                                     nightly=[repo.gh_repo for repo in config.repos if repo.nightly_hook])
     if locks is None:
         print("migrate: a tick holds a work lock; try again when it ends", file=sys.stderr)
         return 75

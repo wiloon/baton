@@ -113,6 +113,8 @@ class Repo:
     advisor_local_documents: bool = False
     advisor_commit_subjects: bool = False   # intake (#238): main's commit subjects for named paths
     advisor_max_extra_rounds: int | None = None   # overrides [advisor] max_extra_rounds (ADR 0014)
+    # false: the nightly takes no repository lock and runs alongside this repository's ticks (ADR 0029).
+    nightly_exclusive: bool = True
 
 
 @dataclass(frozen=True)
