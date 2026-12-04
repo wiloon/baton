@@ -76,6 +76,15 @@ def test_a_milestone_has_no_effect_on_the_ready_candidates():
     assert "milestone" not in listing[listing.index("--json") + 1].split(",")
 
 
+def test_an_issue_labelled_needs_verify_is_never_a_ready_candidate():
+    gh = FakeGH()
+    gh.answers["issue list"] = [issue(8, ("ready-for-agent", "needs-verify")), issue(9)]
+    for n in (8, 9):
+        gh.answers[f"api repos/acme/app/issues/{n}/events?per_page=100"] = labelled_by_owner(n)
+    ready = eligibility.ready_candidates(gh, "acme/app", owner="alice")
+    assert [c.number for c in ready] == [9]
+
+
 def test_owner_ready_is_cached_per_repository_issue_and_updated_at():
     gh = FakeGH()
     pages = [[{"event": "labeled", "id": 1, "label": {"name": "ready-for-agent"}, "actor": {"login": "alice"}}]]

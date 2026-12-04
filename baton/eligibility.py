@@ -171,7 +171,7 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
         if only is not None and str(number) not in only:
             continue
         label_names = [label["name"] for label in item["labels"]]
-        if any(x in label_names for x in ("ready-for-human", "needs-info", "agent-wip")):
+        if any(x in label_names for x in ("ready-for-human", "needs-info", "agent-wip", "needs-verify")):
             continue
         if blockers := open_blockers(item):
             if log:

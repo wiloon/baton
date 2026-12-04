@@ -521,13 +521,16 @@ def checks_none(text):
     return checks.is_none(text)
 
 
-def gate(pr, cleared=None, carried=None):
+def gate(pr, cleared=None, carried=None, queueable=None):
     """After green CI: merge, hand off for a manual check, or queue a metadata review
     when the live description would close the wrong issue (preflight).
     CLEARED: the manual checks the screenshot review verified, all of them (#92); they
     clear the gate only while the live description still lists exactly those checks.
     CARRIED: open design findings (#96); one whose check this read of the body no longer lists
     never merges, so a body change after the caller's read cannot slip past.
+    QUEUEABLE: the checks the screenshot review judged, when the caller has decided the unverified
+    ones merge and wait in a needs-verify issue (ADR 0031); the live description must still list
+    exactly those checks.
     A checks handoff includes the body that caused it, when it could be read."""
     current = body(pr)
     if current is None:
@@ -536,7 +539,9 @@ def gate(pr, cleared=None, carried=None):
     if any(check not in listed for item in carried or () for check in item["checks"]):
         return {"action": "manual_checks", "body": current}
     verified = cleared is not None and bool(listed) and listed == check_verdicts.items(cleared)
-    if not (verified or checks_none(current)):
+    usable = queueable is not None and bool(listed) and listed == check_verdicts.items(queueable)
+    # A queueable plan was made from an earlier read: a live none must not merge it unlisted.
+    if not (verified or usable or (queueable is None and checks_none(current))):
         return {"action": "manual_checks", "body": current}
     try:
         preflight(pr)

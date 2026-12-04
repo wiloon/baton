@@ -44,7 +44,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -646,7 +646,7 @@ class Tick:
         if not merger.finish_merged_task():
             self.log(f"PR #{pr}: task recovery will retry")
         merger.after_merge()
-        if (self.state / f"task-merged-pr-{pr}").exists():
+        if (self.state / f"task-merged-pr-{pr}").exists() and needs_verify.settled(self.state, pr):
             path.unlink(missing_ok=True)
             return True
         return False
@@ -1260,6 +1260,10 @@ class Tick:
         labels = self.gh_json("issue", "view", self.force_issue, "-R", self.gh_repo, "--json", "labels,author,blockedBy") or {"labels": []}
         label_names = [label["name"] for label in labels["labels"]]
         self.priorities[self.force_issue] = priority_of(label_names)
+        if "needs-verify" in label_names:
+            print(f"#{self.force_issue} is labelled needs-verify (ADR 0031): it waits for the owner and is never run; "
+                  "close it, or open a new issue for what is wrong", file=sys.stderr)
+            raise Stop(2)
         if "ready-for-agent" not in label_names and "claude-found" not in label_names:
             print(f"#{self.force_issue} needs the ready-for-agent label", file=sys.stderr)
             raise Stop(2)
