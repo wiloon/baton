@@ -1,7 +1,7 @@
 # baton's configuration. Copy this file to config.toml next to it and edit that copy: the runner
 # reads config.toml (or --config PATH). Only Cursor role overrides are optional; `python -m baton --validate` checks
 # the file without starting anything. A leading ~/ is the runner's home; relative paths are
-# from this file's directory.
+# from this file's directory (except self_dir in an installed release, see below).
 
 [paths]
 # Runner-wide roots. Each repository gets OWNER/NAME below clones, wt_root, state/repos, logs and ctx;
@@ -19,7 +19,9 @@ state = "~/.local/state/baton"
 logs = "~/.local/state/baton/logs"
 # The context files given to agents (issue, comments, diffs); removed after 14 days.
 ctx = "~/.local/state/baton/ctx"
-# The scripts, prompts and agent settings this checkout ships.
+# The scripts, prompts and agent settings this checkout ships. Relative: from this file's directory.
+# In an installed release (BATON_RELEASE set by bin/launch --installed) it is always the running
+# release's own bin: leave it unset or "bin"; any other value fails at load.
 self_dir = "bin"
 # The Matt skills plugin, if Claude Code has it; its newest version is used. A missing directory
 # is fine: large reviews then run in one pass instead of through its code-review skill.
