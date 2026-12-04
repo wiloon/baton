@@ -547,7 +547,7 @@ def _codex_cooldown(probe_cli, monkeypatch, *, probed_ago, out=None, fresh=False
 
 def test_a_probe_run_vendor_in_a_quota_cooldown_follows_the_gate_and_the_interval(gh, probe_cli, monkeypatch):
     from baton import quota_worker
-    c, state = _codex_cooldown(probe_cli, monkeypatch, probed_ago=60, fresh=True)
+    c, state = _codex_cooldown(probe_cli, monkeypatch, probed_ago=31 * 60, fresh=True)
     quota_worker.run(c)
     assert not (probe_cli / 'calls').exists()
     c, state = _codex_cooldown(probe_cli, monkeypatch, probed_ago=10 * 60)
