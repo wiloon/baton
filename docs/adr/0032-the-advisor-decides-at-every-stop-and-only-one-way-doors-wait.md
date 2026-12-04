@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # The advisor decides at every stop, and only one-way doors wait for the owner
