@@ -1308,7 +1308,7 @@ def test_selection_reads_the_agy_snapshot(agy_runner):
     assert "week=57.9%" in agy_part and f"reset_in={epoch('2026-12-01T03:23:36Z') - NOW}s" in agy_part
     rate = agy_part.split("rate=")[1].split()[0]
     assert rate.endswith("%/d") and math.isfinite(float(rate.removesuffix("%/d"))) and "gate=open" in agy_part
-    assert "5h=" not in details
+    assert " 5h=4.4% 5h_reset_in=" in agy_part   # agy reports its 5-hour window too (#252)
 
 
 def test_a_full_agy_five_hour_window_blocks_the_pick(agy_runner):

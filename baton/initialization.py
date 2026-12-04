@@ -8,6 +8,7 @@ from pathlib import Path
 from collections.abc import Mapping
 import os
 import re
+import sys
 
 from .config import Config, repo_dirs
 from .credentials import RUNNER_KEYS
@@ -80,9 +81,11 @@ def child_environment(config: Config, ambient: Mapping[str, str], repo=None) -> 
     for key in ('VIRTUAL_ENV', 'PYTHONPATH', 'PYTHONHOME', 'UV_RUN_RECURSION_DEPTH', *RUNNER_KEYS, *(k for r in config.repos for k in r.secret_env_keys)):
         env.pop(key, None)
     inherited_path = ambient.get('PATH') or os.defpath
-    venv_bin = str(config.source.parent / '.venv/bin')
+    venv_bins = {str(config.source.parent / '.venv/bin')}
+    if sys.prefix != sys.base_prefix:  # a venv's bin; a system interpreter's would be /usr/bin
+        venv_bins.add(str(Path(sys.prefix) / 'bin'))
     path = [str(p) for p in config.environment.path_prefix]
-    path.extend(p for p in inherited_path.split(os.pathsep) if p and p != venv_bin and p not in path)
+    path.extend(p for p in inherited_path.split(os.pathsep) if p and p not in venv_bins and p not in path)
     env['PATH'] = os.pathsep.join(path)
     settings = config.environment
     for field in fields(settings):

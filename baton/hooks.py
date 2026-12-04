@@ -44,7 +44,7 @@ class Telemetry:
 
     @property
     def enabled(self):
-        return (self.dir / "telemetry-enabled").is_file()
+        return any((base / "telemetry-enabled").is_file() for base in (Path(self.state), self.dir))
 
     def _call(self, *args, input=None):
         """telemetry.py's stdout, or None when it failed."""

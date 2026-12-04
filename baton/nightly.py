@@ -78,10 +78,10 @@ def main(argv=None):
     else 75 if any was skipped for a busy pipeline."""
     import argparse
     from . import notify, session
-    from .config import load
+    from .config import default_config_path, load
     from .initialization import prepare
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[1] / "config.toml")
+    parser.add_argument("--config", type=Path, default=default_config_path())
     config = load(parser.parse_args(argv).config)
     prepare(config)
     results = []

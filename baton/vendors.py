@@ -455,9 +455,13 @@ def selection_details(state, pool, candidates, chosen, role, *, area="", now=Non
         week, reset = quota._used(snap, 'seven_day', now)
         week_text = f'{week:.1%}' if week is not None else 'unknown'
         reset_text = f'{max(0, reset - now)}s' if reset is not None else 'unknown'
+        # The 5-hour window lowers the rate above 70% and closes the gate at five_hour_max.
+        five, five_reset = quota._used(snap, 'five_hour', now)
+        five_text = (f'{five:.1%} 5h_reset_in={max(0, five_reset - now)}s' if five is not None
+                     else 'unknown' if 'five_hour' in agents.ADAPTERS[vendor].QUOTA_WINDOWS else 'none')
         rate_text = f'{rate * 86400:.2%}/d' if rate is not None and week is not None else 'unknown'
         parts.append(f"{vendor}[{'pool' if vendor in pool else 'extra'}] week={week_text} cap={cap:.1%} "
-                     f"reset_in={reset_text} rate={rate_text} gate={vendor_blocked(state, vendor, now) or blocked or 'open'}")
+                     f"reset_in={reset_text} 5h={five_text} rate={rate_text} gate={vendor_blocked(state, vendor, now) or blocked or 'open'}")
     parts.append(f"quota_status={','.join(statuses)}")
     return '; '.join(parts)
 

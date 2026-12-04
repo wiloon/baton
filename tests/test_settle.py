@@ -98,6 +98,33 @@ def test_quota_rests_the_vendor_and_notifies(gh, tmp_path):
                                  "t: codex quota exhausted | Paused until epoch 1999999999; see /l"]
 
 
+def test_a_quota_cooldown_ends_when_the_saved_windows_reset(gh, tmp_path):
+    """Cursor said "resets in 1 day" while its API had the week resetting in three hours."""
+    from baton import quota
+    state = tmp_path / "state"
+    now = int(time.time())
+    quota.record(str(state), "cursor", {"seven_day": {"used": 0.996, "resets_at": now + 3 * 3600}}, now)
+    rc, _, defer = run(tmp_path, "quota", vendor="cursor", deadline=str(now + 86400))
+    assert (rc, defer) == (75, f"quota exhausted; cooldown until epoch {now + 3 * 3600}")
+    assert (state / "cursor-cooldown-until").read_text() == f"{now + 3 * 3600}\n"
+    assert f"t: cursor quota windows reset by epoch {now + 3 * 3600}, before the error text's {now + 86400}" in log(tmp_path)
+
+
+def test_a_quota_cooldown_waits_for_every_window(gh, tmp_path):
+    """The latest window reset bounds the cooldown; a missing window leaves the error text's deadline."""
+    from baton import quota
+    state = str(tmp_path / "state")
+    now = int(time.time())
+    quota.record(state, "codex", {"five_hour": {"used": 1.0, "resets_at": now + 600},
+                                  "seven_day": {"used": 0.5, "resets_at": now + 5 * 86400}}, now)
+    assert quota.quota_deadline(state, "codex", str(now + 3600), now) == str(now + 3600)
+    assert quota.quota_deadline(state, "codex", str(now + 6 * 86400), now) == str(now + 5 * 86400)
+    assert quota.quota_deadline(state, "codex", "", now) == str(now + 5 * 86400)
+    quota.record(state, "claude", {"five_hour": {"used": 1.0, "resets_at": now + 600}}, now)
+    assert quota.quota_deadline(state, "claude", str(now + 3600), now) == str(now + 3600)
+    assert quota.quota_deadline(state, "agy", str(now + 3600), now) == str(now + 3600)   # nothing saved
+
+
 def test_auth_notifies_how_to_log_in_again(gh, tmp_path):
     rc, _, defer = run(tmp_path, "auth", deadline="123")
     assert (rc, defer) == (75, "authentication failed; cooldown until epoch 123")

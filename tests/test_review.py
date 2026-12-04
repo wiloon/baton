@@ -1548,7 +1548,7 @@ cursor = { model = "cursor_analyst" }
     if repair:
         self_dir = tmp_path / "bin"
         self_dir.mkdir()
-        for template in ("fix-prompt.md", "verify-fix-prompt.md", "codex-review-prompt.md"):
+        for template in ("fix-prompt.md", "verify-fix-prompt.md", "codex-review-prompt.md", "settings.json"):
             (self_dir / template).symlink_to(BIN / template)
         verify = self_dir / "verify.sh"
         verify.write_text('#!/bin/sh\ntest -f "$1/repair.txt" || { echo "lint broke"; exit 1; }\n')

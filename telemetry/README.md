@@ -108,7 +108,7 @@ span in the same trace and the Tempo trace view shows them on one timeline with
 the gaps between them. Each run keeps its own span ID, and Codex's native spans
 nest under their run through TRACEPARENT. Run spans are siblings with no task
 root span. Runs without a task, such as quota probes, keep a random trace ID.
-Runs recorded before this change stay one trace each. A run is instrumented when `bin/telemetry-enabled`
+Runs recorded before this change stay one trace each. A run is instrumented when `<paths.state>/telemetry-enabled` (or, for a checkout, `<self_dir>/telemetry-enabled`)
 exists. Removing it stops instrumenting new runs, but records already written are
 still collected and retried.
 
