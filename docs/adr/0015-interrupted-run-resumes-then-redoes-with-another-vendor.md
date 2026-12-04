@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0023)
+status: accepted (amended by ADR 0023 and ADR 0025)
 ---
 
 # An interrupted run resumes once, then redoes with another vendor
@@ -47,3 +47,6 @@ its decision point and the existing advisor policy: one advisor action per reaso
 
 ADR 0023 amends step 2: the uncommitted part is saved as a Git backup, and the patch is an
 export of it.
+
+ADR 0025 amends steps 3 and 4 for fix runs: an interrupted fix run is resumed once, then
+discarded and handed off, never redone by another vendor.

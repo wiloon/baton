@@ -32,5 +32,6 @@ is where the crash windows are, and `statefile` already makes each record atomic
 has to change several records together, or state needs querying across items, the module's
 storage can move to SQLite without changing the workers.
 
-ADR 0023 amends rule 2 for the dev worker's discard: it is not continued after a stop.
+ADR 0023 amends rule 2 for the discard of an interrupted run, in every worker that uses it: it is
+not continued after a stop.
 ADR 0024 amends its scope: PR opening and the conflict fix keep their own records.
