@@ -166,7 +166,7 @@ def test_a_crash_after_the_plan_is_saved_reposts_the_comment_without_a_model(par
         bad.setattr(spec.pr_helpers, "call", crash)
         with pytest.raises(InterruptedError):
             loop.run()
-    assert loop.path("split-plan").exists()   # saved before the post
+    assert not loop.path("split-plan").exists()   # recorded only once the comment lands
     assert not [c for c in comments(loop, "review") if "baton-split-review accepted" in c]
     runs = len(loop.runs)
     clock["now"] += 60
@@ -174,6 +174,28 @@ def test_a_crash_after_the_plan_is_saved_reposts_the_comment_without_a_model(par
     assert len(loop.runs) == runs   # no model ran
     assert len([c for c in comments(loop, "review") if "baton-split-review accepted" in c]) == 1
     assert not loop.gh.posted("<!-- baton-verdict")
+
+
+def test_an_accepted_split_with_an_adr_pr_posts_after_the_merge(parent):
+    loop = parent
+    loop.script = [CHANGES, reviser(commit=True), SPLIT(), ACCEPT]
+    assert loop.run() is False
+    assert loop.gh.pr_state == "MERGED"   # the open-PR list no longer holds it
+    assert [c for c in comments(loop, "review") if "baton-split-review accepted" in c]
+    assert loop.path("split-plan").exists()
+    assert not loop.gh.posted("<!-- baton-verdict")
+
+
+def test_a_changed_issue_before_the_accepted_comment_records_no_plan(parent):
+    loop = parent
+
+    def review(vendor, output, cwd):
+        loop.gh.body += "\nAn owner edit during the split review"
+        return ACCEPT
+    loop.script = [SPLIT(), review]
+    loop.run()
+    assert not loop.path("split-plan").exists()
+    assert not [c for c in comments(loop, "review") if "baton-split-review accepted" in c]
 
 
 def test_a_parent_with_a_saved_plan_does_not_run_the_spec_loop_again(parent):

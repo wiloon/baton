@@ -1223,8 +1223,6 @@ class Spec:
                 after_save()
         elif pending is not None:
             binding = pending["continuation"]
-        if binding and binding.get("next") == "split-record":
-            self.save_split_plan(binding)   # before the comment, so a crash between them reposts it
         confirmed = pending is not None and pending.get("confirmed", False)
         consumed = False
         if confirmed and not initial and pending.get("reads") is not None:
@@ -1695,6 +1693,10 @@ class Spec:
             body, round, reviewer, inputs, next_step="split-record", reply=reply[:REPLY_CAP], max_rounds=max_rounds,
             limit_why="The accepted split could not be recorded.")
         binding["split"] = plan
+        if self.pr:
+            # The ADR PR is merged: it is no longer in the open-PR discovery the post reconciles against.
+            binding["pr"] = ""
+            binding["adr_head"] = ""
         return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
 
     def merge_adr_for_split(self, reviewer):
