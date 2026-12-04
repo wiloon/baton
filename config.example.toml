@@ -317,6 +317,10 @@ quota_probe_max_retry_minutes = 60
 # ticks: once the last attempt is at least this many minutes old (checked on each tick; the timer
 # sets the real gap). `python -m baton.quota refresh VENDOR` still reads it by hand.
 quota_api_probe_minutes = 10
+# A vendor resting for a quota failure (a cooldown with more than the busy rest left, not an expired
+# login) is probed at most this often, in place of the interval above for the API vendors, so a quota
+# that came back early ends the cooldown. A probe showing every window under its limit removes it.
+quota_cooldown_probe_minutes = 30
 # Same-vendor review (of a vendor's own code, or Claude revising Claude's spec) runs only when
 # every other vendor is blocked for the long term: weekly cap, expired credential, or a cooldown ending
 # later than this. A vendor back sooner (5-hour window, short cooldown) is waited for (ADR 0002).

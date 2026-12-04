@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
-from . import quota, statefile
+from . import agents, quota, statefile
 
 
 SHORT, LONG = 'short', 'long'
@@ -64,6 +64,37 @@ def rest_failed(state, vendor, kind, deadline, now):
 def cooldown(state, vendor, now):
     until = cooldown_until(state, vendor, now)
     return f'cooldown until epoch {until}' if until is not None else ''
+
+
+def quota_cooldown(state, vendor, busy_minutes, now):
+    """The epoch of VENDOR's quota cooldown, or None. The file holds only its end, so a live cooldown
+    counts as a quota cooldown when the vendor is not logged out and more than the longest busy rest
+    is left: a busy rest is written for at most that long (agents.BUSY_MINUTES or the configured
+    busy_minutes) and `rest` never shortens a later one."""
+    until = cooldown_until(state, vendor, now)
+    if until is None or quota.credential_expired(state, vendor):
+        return None
+    bound = max(agents.BUSY_MINUTES, busy_minutes) * 60
+    return until if until - now > bound else None
+
+
+def end_quota_cooldown(state, settings, vendor, seen, began, now):
+    """Remove VENDOR's cooldown when a probe that started at BEGAN shows quota back. SEEN is the
+    epoch the probe was allowed under. True when it ended. Every required window must be observed by
+    that probe, reset after NOW and be under the limit `quota.assess` uses; a cooldown rewritten
+    since SEEN stays."""
+    windows = quota.reading(state, vendor, now, settings.quota_stale_minutes).snapshot['windows']
+    limits = dict(five_hour=settings.five_hour_max_of(vendor), seven_day=settings.cap_of(vendor))
+    for name in agents.ADAPTERS[vendor].QUOTA_WINDOWS:
+        window = windows.get(name)
+        if (window is None or window.get('observed_at', 0) < began or window['resets_at'] <= now
+                or name not in limits or window['used'] >= limits[name]):
+            return False
+    with statefile.locked(state):
+        if cooldown_until(state, vendor, now) != seen:
+            return False
+        cooldown_path(state, vendor).unlink(missing_ok=True)
+    return True
 
 
 def cooldown_horizon(state, settings, vendor, until, now):
