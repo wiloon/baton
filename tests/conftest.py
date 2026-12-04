@@ -435,6 +435,17 @@ def runner_logs_stay_temporary(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(notify, 'append', append)
 
 
+_FULL_CONFIGS = {}
+
+
+def _full_config(load, home):
+    """The parsed FULL file, once per home and installed-layout switch: Config is frozen, so sharing it is safe."""
+    key = (str(home), os.environ.get('BATON_RELEASE', ''))
+    if key not in _FULL_CONFIGS:
+        _FULL_CONFIGS[key] = load(FULL, home=home)
+    return _FULL_CONFIGS[key]
+
+
 @pytest.fixture(autouse=True)
 def typed_legacy_test_inputs(request, monkeypatch, tmp_path):
     """Port legacy test vectors at the test boundary, never in production loading.
@@ -460,7 +471,7 @@ def typed_legacy_test_inputs(request, monkeypatch, tmp_path):
         if value is not None:
             env.update(value)
         home = Path(env.get('HOME', str(Path.home())))
-        config = load(FULL, home=home)
+        config = _full_config(load, home)
         if 'LOGS' not in env:
             logs = tmp_path / 'default-logs'   # not 'logs': tests and `gh` make that one themselves
             logs.mkdir(exist_ok=True)
