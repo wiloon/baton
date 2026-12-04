@@ -370,6 +370,10 @@ class Merger:
         else every current check (of every checks section when the body is not well-formed)."""
         return left if left is not None else checks.recovery_items(body or "")
 
+    def planned(self, plan):
+        """The checks a plan queued, for a hand-off whose live body no longer lists any."""
+        return [entry["check"] for entry in plan["checks"]] if plan else []
+
     def left_text(self, left, owed, design=()):
         """The hand-off list; a check an open design finding blocks carries the finding's text."""
         if not owed:
@@ -745,7 +749,7 @@ class Merger:
         if gate.get("action") != "merge":   # the checks, or no answer: the owner decides
             live_body = gate.get("body")
             left = self.left_for_owner(screenshot, live_body)
-            owed = self.owed(left, live_body if live_body is not None else body)
+            owed = self.owed(left, live_body if live_body is not None else body) or self.planned(plan)
             listed = self.left_text(left, owed, (screenshot or {}).get("design") or ())
             listed += "".join(f"\n- open design finding {item['id']}: {item['text']}"
                               for item in self.orphaned_design(screenshot, live_body))
@@ -784,7 +788,7 @@ class Merger:
                     return
                 live_body = gate.get("body")
                 left = self.left_for_owner(screenshot, live_body)
-                owed = self.owed(left, live_body if live_body is not None else body)
+                owed = self.owed(left, live_body if live_body is not None else body) or self.planned(plan)
                 listed = self.left_text(left, owed, (screenshot or {}).get("design") or ())
                 self.handoff("manual_checks", f"PR #{pr} needs a manual check",
                              "Review and CI passed." + (f" {listed}\n{url}" if listed else f" {url}"))

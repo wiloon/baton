@@ -540,7 +540,8 @@ def gate(pr, cleared=None, carried=None, queueable=None):
         return {"action": "manual_checks", "body": current}
     verified = cleared is not None and bool(listed) and listed == check_verdicts.items(cleared)
     usable = queueable is not None and bool(listed) and listed == check_verdicts.items(queueable)
-    if not (verified or usable or checks_none(current)):
+    # A queueable plan was made from an earlier read: a live none must not merge it unlisted.
+    if not (verified or usable or (queueable is None and checks_none(current))):
         return {"action": "manual_checks", "body": current}
     try:
         preflight(pr)

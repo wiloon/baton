@@ -111,6 +111,16 @@ def test_a_queueable_check_on_the_recheck_path_merges_and_is_queued(replay, monk
     assert replay.merged() and record(replay)["checks"][0]["check"] == SIGNUP
 
 
+def test_a_body_turned_none_after_the_plan_is_not_queued_and_goes_to_the_owner(replay, monkeypatch):
+    reads = iter([CLEAN.replace("none", TWO)])
+    monkeypatch.setattr(merge.pr_helpers, "body", lambda pr: next(reads, CLEAN))
+    replay.go(screenshot=review("1. verified", "2. owner — a real sign-up"))
+    assert replay.labelled("ready-for-human") and not replay.merged()
+    assert replay.gh.created() == []
+    assert not Path(replay.env["STATE"], f"needs-verify-pr-{PR}.json").exists()
+    assert SIGNUP in replay.texts[HANDOFF]
+
+
 @pytest.mark.parametrize("case", ["no review", "unreadable", "changed", "design_unusable", "broken", "empty"])
 def test_missing_information_and_a_broken_check_hand_off_with_no_issue(replay, case):
     body = CLEAN.replace("none", TWO)
