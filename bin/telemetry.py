@@ -1236,10 +1236,12 @@ def collect(ledger, config, output):
     atomic(output, '\n'.join(metrics) + '\n', mode=0o644)
 
 
-def default_state(runner_config=None):
+def default_state(runner_config=None, *, from_environment=False):
     """The ledger directory without --state: the runner config's paths.state (the given one, else
-    $BATON_CONFIG), or ~/.local/state/baton when neither is known."""
-    config = runner_config or (Path(os.environ['BATON_CONFIG']) if os.environ.get('BATON_CONFIG') else None)
+    $BATON_CONFIG when from_environment), or ~/.local/state/baton when neither is known."""
+    config = runner_config
+    if config is None and from_environment and os.environ.get('BATON_CONFIG'):
+        config = Path(os.environ['BATON_CONFIG'])
     if config is None:
         return Path.home() / '.local/state/baton'
     return _runner_config(config).paths.state
@@ -1299,7 +1301,10 @@ def main():
     global CONFIG_PATH
     CONFIG_PATH = args.runner_config
     if args.state is None:
-        args.state = default_state(args.runner_config if args.action == 'postmerge' else None)
+        if args.action == 'postmerge':
+            args.state = default_state(args.runner_config, from_environment=True)
+        else:
+            args.state = default_state()
     ledger = Ledger(args.state)
     if args.action == 'begin':
         if args.runner_config is None:
