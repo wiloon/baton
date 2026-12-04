@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 from . import maintenance
-from .config import ConfigError, load, repo_dirs
+from .config import ConfigError, default_config_path, load, repo_dirs
 
 # The machine's, not a repository's: the work locks and the tick's turn (`lock` and `chain-next` are
 # old files that stay on disk), vendor cooldowns and run counts,
@@ -151,7 +151,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("repo", metavar="OWNER/NAME")
     parser.add_argument("--clone", default="", help="Where the single-repository clone is (moved to clones/OWNER/NAME)")
-    parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[1] / "config.toml")
+    parser.add_argument("--config", type=Path, default=default_config_path())
     args = parser.parse_args(argv)
     try:
         config = load(args.config)

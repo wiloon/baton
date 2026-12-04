@@ -8,6 +8,7 @@ from dataclasses import MISSING, dataclass, fields, replace
 from pathlib import Path
 import argparse
 import math
+import os
 import re
 import sys
 import tomllib
@@ -15,6 +16,11 @@ from typing import get_type_hints
 
 from . import agents
 from .analyst_models import approved_model
+
+
+def default_config_path():
+    """$BATON_CONFIG when set and non-empty, else config.toml in the install directory."""
+    return Path(os.environ.get('BATON_CONFIG') or Path(__file__).resolve().parents[1] / 'config.toml')
 
 
 class ConfigError(ValueError):
@@ -876,7 +882,7 @@ def _check_repo(repo):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Validate runner TOML without running initialization or agents')
-    parser.add_argument('--config', type=Path, default=Path(__file__).resolve().parents[1] / 'config.toml')
+    parser.add_argument('--config', type=Path, default=default_config_path())
     args = parser.parse_args(argv)
     try:
         load(args.config)

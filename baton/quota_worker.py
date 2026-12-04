@@ -9,7 +9,7 @@ import sys
 import time
 
 from . import agents, quota, session, settle, vendor_policy
-from .config import ConfigError, load
+from .config import ConfigError, default_config_path, load
 
 
 def run(config):
@@ -76,7 +76,7 @@ def run(config):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=Path(__file__).resolve().parents[1] / 'config.toml')
+    parser.add_argument('--config', type=Path, default=default_config_path())
     args = parser.parse_args(argv)
     try:
         results = run(load(args.config))
