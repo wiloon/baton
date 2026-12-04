@@ -121,4 +121,4 @@ There is no per-repository way around this gate (issue #95).
 - Issue #384: a Cursor code review is no longer a case of "no usable verdicts", because the code
   reviewer's vendor no longer decides whether the screenshot review runs (ADR 0005).
 
-ADR 0031 amends the gate: a check left `owner`, and a design finding still open when the rounds run out, no longer send the PR to `ready-for-human`; they merge and wait in a `needs-verify` issue.
+ADR 0031 amends the gate: a check left `owner`, and a design finding still open when the rounds run out, no longer send the PR to `ready-for-human`; they merge and wait in a `needs-verify` issue. The rest of the gate stays in force: no usable verdicts still go to `ready-for-human`, and a `broken` check is still a Must fix.
