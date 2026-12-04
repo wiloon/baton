@@ -29,7 +29,7 @@ def lock_held(stderr):
     """True when STDERR (text or bytes) carries Git's lock-file contention message."""
     if isinstance(stderr, bytes):
         stderr = stderr.decode("utf-8", "replace")
-    return False
+    return bool(stderr) and LOCK_HELD.search(stderr) is not None
 
 
 def _split(command):
