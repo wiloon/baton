@@ -358,15 +358,14 @@ def test_cursor_offers_no_resume_without_a_session_id(env):
     assert env.run("cursor", "dev", recover_interrupt=True).resume is None
 
 
-def hurt(head=None):
-    return common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, restore_head=head)
+def hurt(discard=False):
+    return common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, discard=discard)
 
 
 @pytest.mark.parametrize("recovery, kept", [("", False), ("resume", True)])
 def test_a_busy_run_restores_its_head_unless_it_is_an_unavailable_recovery(runner, monkeypatch, recovery, kept):
     wt = runner.worktree
-    head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     (wt / "stray.txt").write_text("edits of an earlier interrupted run\n")
-    install(monkeypatch, "codex", [(hurt(head), "overloaded_error: at capacity\n")], busy_rerun=False)
+    install(monkeypatch, "codex", [(hurt(True), "overloaded_error: at capacity\n")], busy_rerun=False)
     out = runner.run(vendor="codex", role="dev", recovery=recovery)
     assert (out["rc"], (wt / "stray.txt").exists()) == (75, kept)

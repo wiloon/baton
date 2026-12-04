@@ -24,7 +24,7 @@ import time
 
 from . import agents, capacity, claude_cli, gitcontrol, hooks as telemetry, maintenance, notify, settle, tiers, vendors
 from . import common
-from .common import MAINTENANCE_PREFIX, GitProbeFailed, Request, git_operations, restore, restore_run
+from .common import MAINTENANCE_PREFIX, GitProbeFailed, Request, RestoreFailed, git_operations, restore_run
 
 
 def read_state(cwd):
@@ -187,9 +187,14 @@ def dispatch(vendor, role, prompt, tag, cwd, settings="", output="", env=None, h
                 "model": "", "defer": "", "log": "", "interrupted": False, "denial_retried": False}
     # Excludes no other run: the shared mark covers the denial retry too (ADR 0013).
     with capacity.running(env.config.paths.state, vendor):
-        return _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks,
-                         continues_step=continues_step, recover_interrupt=recover_interrupt,
-                         attempt_spent=attempt_spent, recovery=recovery, resume=resume)
+        out = _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks,
+                        continues_step=continues_step, recover_interrupt=recover_interrupt,
+                        attempt_spent=attempt_spent, recovery=recovery, resume=resume)
+    if out["status"] == "restore_failed":
+        # Terminal for every caller: no git command, retry, discard or publication on a worktree
+        # whose restore cannot be trusted. The owner decides (#454).
+        raise RestoreFailed(out)
+    return out
 
 
 def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, continues_step=False,
@@ -248,7 +253,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                           env=child_overrides, recover_interrupt=recover_interrupt, resume=resume, **run_options)
         # No run may change what git executes for the runner afterwards (config, hooks).
         git_control = gitcontrol.snapshot(cwd)
-        before = read_state(cwd) if git_control is not None else None
+        before = read_state(cwd)
 
         def restore_failed(check, ran=None, controls=True):
             """A restore that cannot be trusted ends the run: no resume, discard or retry (#454)."""
@@ -299,17 +304,22 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                        and not tampered and not ran.outcome.startswith("RESULT: failed budget $"))
         if interrupted:
             notify.log(f"{tag}: {vendor} run interrupted: ended without a result line (log {run_log})")
-        needs_restore = bool(ran.restore_head) and not interrupted and not (recovery and ran.exit_code == 75)
+        needs_restore = ran.discard and not interrupted and not (recovery and ran.exit_code == 75)
+        # The denial retry itself: the gates the caller applies below, so a probe that failed stops only a
+        # run that goes on to retry or discard.
         would_retry = (ran.denial is not None and not tampered and not interrupted and not recovery
-                       and not attempt_spent)
-        started_in_operation = bool(before and before.get("operation"))
-        if before and before.get("failed") and (needs_restore or would_retry):
-            return restore_failed(f"git state probe failed before the run: {before['failed']}", ran)
+                       and not attempt_spent and not retry
+                       and not vendors.vendor_blocked(state, vendor)
+                       and int(minutes - (time.time() - budget_started) / 60) >= DENIAL_RETRY_FLOOR_MINUTES)
+        started_in_operation = bool(before.get("operation"))
+        if needs_restore or would_retry:
+            if git_control is None:
+                return restore_failed("the git directory could not be located before the run", ran)
+            if before.get("failed"):
+                return restore_failed(f"git state probe failed before the run: {before['failed']}", ran)
         if needs_restore and not started_in_operation:
             # A run that started inside an operation (a conflict fix's merge) is the caller's to clean up.
-            if before is None:
-                restore(cwd, ran.restore_head)
-            elif check := restore_run(cwd, before["ref"], ran.restore_head):
+            if check := restore_run(cwd, before["ref"], before["head"]):
                 return restore_failed(check, ran)
         rc, outcome, defer = settle.settle(state, vendor, ran.status, ran.rc, str(run_log), tag,
                                            "" if ran.cooldown_until is None else str(ran.cooldown_until),

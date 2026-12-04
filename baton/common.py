@@ -110,7 +110,7 @@ class Run:
     # (`RESULT: failed rc=…`) or rewritten (#435). An interrupted run, if it also failed.
     no_result_line: bool = False
     resume: Resume | None = None
-    restore_head: str = ""  # Agy's deferred writable failure cleanup
+    discard: bool = False  # a writable run that failed: dispatch puts the worktree back once the git controls are verified (#454)
 
 
 AUTHOR_MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
@@ -401,6 +401,15 @@ def changed(cwd, head):
 def restore(cwd, head):
     git(cwd, "reset", "-q", "--hard", head)
     git(cwd, "clean", "-qfd")
+
+
+class RestoreFailed(Exception):
+    """A failed run's worktree could not be put back and verified (#454). RESULT is dispatch's result dict.
+    Callers let it end the step: the worktree is left for the owner."""
+
+    def __init__(self, result):
+        super().__init__(f"{result['outcome']} (worktree left as it is; log {result['log']})")
+        self.result = result
 
 
 class GitProbeFailed(Exception):
