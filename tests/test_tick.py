@@ -1473,6 +1473,16 @@ def test_a_forced_issue_needs_a_label_and_no_pr(ctx, capsys, labels, pr, ok):
         assert stop.value.rc == 2 and capsys.readouterr().err
 
 
+@pytest.mark.parametrize("labels", [("needs-verify", "ready-for-agent"), ("needs-verify", "claude-found")])
+def test_a_forced_needs_verify_issue_is_refused(ctx, capsys, labels):
+    ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels], "author": {"login": "owner"}}
+    label_history(ctx, 7, [label_event(1, "owner")])
+    ctx.gh.answers["pr list"] = ""
+    with pytest.raises(tick.Stop) as stop:
+        ctx.make("7").forced_issue()
+    assert stop.value.rc == 2 and "needs-verify" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("actor", ["collaborator", ""])
 def test_manual_issue_execution_requires_the_owner_label_too(ctx, actor, capsys):
     ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "contributor"}}
