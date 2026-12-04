@@ -467,6 +467,58 @@ def test_an_agent_fix_label_runs_the_fix_then_the_review(ctx, worktree, monkeypa
     assert "PR #20: commit abc1234 has no known vendor; not counted" in ctx.log()
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_fix_restore_failure_retires_the_launch_and_hands_off_once(ctx, worktree, failed_restore, monkeypatch, resume):
+    from baton.common import Resume
+
+    real_fix = tick.Tick.fix_pr
+    fix_ctx(ctx, worktree, monkeypatch, fixer="claude")
+    monkeypatch.setattr(tick.Tick, "fix_pr", real_fix)
+    monkeypatch.setattr(tick.fix_interrupt.time, "sleep", lambda _: None)
+    record = ctx.path("fix-interrupted-20.json")
+    labels = {"agent-fix"}
+    seen = _watch_handoffs(monkeypatch)
+    requests = []
+    ctx.gh.answers["pr list"] = lambda args: (
+        [{"number": 20, "headRefName": worktree.branch}] if "agent-fix" in args and "agent-fix" in labels else [])
+    ctx.gh.answers["api repos/owner/app/issues/20/comments"] = "[[]]"
+
+    def run(req, cooldown_hours):
+        requests.append(req)
+        assert record.exists()
+        if resume and len(requests) == 1:
+            return agents.RunResult(status="failure", rc=1, outcome="RESULT: failed no result", reply="",
+                                    usage="", log=str(req.log), model="m", cooldown_until=None,
+                                    summary="", killed=False, no_result_line=True, resume=Resume("session", "m"))
+        assert bool(req.resume) == resume
+        (req.cwd / "fix.txt").write_text("fix\n")
+        sh(req.cwd, "git", "add", "fix.txt")
+        sh(req.cwd, "git", "commit", "-qm", "fix")
+        failed_restore.armed = True
+        return agents.RunResult(status="success", rc=0, outcome="RESULT: fixed", reply="",
+                                usage="", log=str(req.log), model="m", cooldown_until=None, summary="", killed=False)
+
+    def edit(args):
+        if "ready-for-human" in args:
+            assert not record.exists()
+            labels.remove("agent-fix")
+        return ""
+
+    monkeypatch.setattr(agents, "run", run)
+    ctx.gh.answers["pr edit"] = edit
+    ctx.make("pr", "20").run()
+    assert failed_restore.detected and not failed_restore.git
+    assert _reasons(seen) == ["run_restore_failed"] and len(requests) == 1 + resume
+    assert not ctx.path("pr-20-author-models").exists() and not ctx.loops
+    comment, = ctx.gh.ran("pr", "comment", "20")
+    assert failed_restore.check in body_of(comment)
+    failed_restore.detected = False
+    notices, edits = seen["notices"].copy(), ctx.gh.ran("pr", "edit")
+    ctx.make().run()
+    assert seen["notices"] == notices and ctx.gh.ran("pr", "edit") == edits
+    assert ctx.gh.ran("pr", "comment") == [comment] and len(requests) == 1 + resume
+
+
 def test_a_waiting_fix_push_resumes_with_its_saved_fixer_before_any_read_or_notice(ctx, worktree, monkeypatch):
     from baton import handoff
     fix_ctx(ctx, worktree, monkeypatch)
@@ -1765,7 +1817,7 @@ def test_dev_restore_failure_closes_the_launch_and_hands_off_once(devrun, failed
         implements()(req.cwd, devrun.body)
         failed_restore.armed = True
         return agents.RunResult(status="success", rc=0, outcome="RESULT: ready", reply="",
-                                usage="", log=str(req.log), cooldown_until=None, model="m")
+                                usage="", log=str(req.log), cooldown_until=None, model="m", summary="", killed=False)
 
     def edit(args):
         if "ready-for-human" in args:
@@ -2361,7 +2413,7 @@ def test_dev_does_not_read_or_record_the_author_range_of_an_untrusted_verify_ret
         sh(req.cwd, "git", "commit", "-qm", "repair")
         failed_restore.armed = True
         return agents.RunResult(status="success", rc=0, outcome="RESULT: fixed", reply="",
-                                usage="", log=str(req.log), cooldown_until=None, model="m")
+                                usage="", log=str(req.log), cooldown_until=None, model="m", summary="", killed=False)
 
     real_process = dev.session.run_process
 
