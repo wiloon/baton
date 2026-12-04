@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, conflict_fix, design_findings, fix, hooks as telemetry, names, notify, pick, pr as pr_helpers, pr_contract, statefile
+from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, conflict_fix, design_findings, digest, fix, hooks as telemetry, names, notify, pick, pr as pr_helpers, pr_contract, statefile
 from .common import Deferred, MAINTENANCE_PREFIX, git
 
 
@@ -753,6 +753,7 @@ class Merger:
             notify.log(f"cleaned up worktree {wt}")
         if left == []:   # merged on the screenshot review: the owner can still look
             notify.send_shots(pr, note="merged after screenshot review", left=checks.items(body))
+        digest.spool(self.env, pr, time.time())   # the daily digest sends them after ctx is emptied (ADR 0031)
         session.run_process(["rm", "-rf", str(Path(self.ctx, f"pr-{pr}-shots"))])
         if self.issue:
             pr_helpers.gh("issue", "edit", self.issue, "-R", self.repo, "--remove-label", "agent-wip")
