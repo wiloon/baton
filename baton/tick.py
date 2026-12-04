@@ -32,7 +32,7 @@ the item ended and the next pass may start (chain_next), 81 an assigned serve ch
 --no-new-issue / --resume-rank) that ran no item (ADR 0012).
 """
 
-from . import session
+from . import git_retry, session
 import fcntl
 import glob
 import json
@@ -365,7 +365,7 @@ class Tick:
         """This repository's item, if it has one: its exit code, or None for nothing to do here."""
         if self.env.config.scheduling.cross_review is True:
             self.advance_cursor_verdicts()
-        if session.run_process(["git", "-C", self.repo_dir, "fetch", "-q", "--prune", "origin"]).returncode != 0:
+        if git_retry.run(["git", "-C", self.repo_dir, "fetch", "-q", "--prune", "origin"], log=self.log).returncode != 0:
             self.log("git fetch failed")
             self.fetch_failed = True
             return None
@@ -831,8 +831,10 @@ class Tick:
                 break
         if not wt:
             wt = str(self.wt_root / f"pr-{pr}")
-            added = session.run_process(["git", "-C", self.repo_dir, "worktree", "add", "-q", wt, head_ref], capture_output=True).returncode == 0 \
-                or session.run_process(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-b", head_ref, wt, f"origin/{head_ref}"]).returncode == 0
+            added = git_retry.run(["git", "-C", self.repo_dir, "worktree", "add", "-q", wt, head_ref], capture_output=True,
+                                  log=self.log).returncode == 0 \
+                or git_retry.run(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-b", head_ref, wt, f"origin/{head_ref}"],
+                                 log=self.log).returncode == 0
             if not added:
                 self.log(f"worktree for PR #{pr} ({head_ref}) failed")
                 return 1
@@ -914,8 +916,8 @@ class Tick:
             return self.resume_standalone_push(pr, episodes)
         wt = str(names.worktree_for(self.wt_root, head_ref))
         url = f"https://github.com/{self.gh_repo}/pull/{pr}"
-        if not os.path.isdir(wt) and session.run_process(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-B", head_ref, wt,
-                                                      f"origin/{head_ref}"]).returncode != 0:
+        if not os.path.isdir(wt) and git_retry.run(["git", "-C", self.repo_dir, "worktree", "add", "-q", "-B", head_ref, wt,
+                                                    f"origin/{head_ref}"], log=self.log).returncode != 0:
             self.log(f"worktree for PR #{pr} failed")
             return 1
         # Fast-forward only: local commits a failed push left behind are kept and pushed with the fix.
