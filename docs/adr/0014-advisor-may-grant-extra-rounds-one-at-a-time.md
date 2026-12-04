@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0032)
 ---
 
 # The advisor may grant extra rounds one at a time, up to a configured limit

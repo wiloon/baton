@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0031)
 ---
 
 # The screenshot review can clear manual checks
@@ -120,3 +120,5 @@ There is no per-repository way around this gate (issue #95).
   one gate, a check blocked by a design finding always goes to the owner before the merge.
 - Issue #384: a Cursor code review is no longer a case of "no usable verdicts", because the code
   reviewer's vendor no longer decides whether the screenshot review runs (ADR 0005).
+
+ADR 0031 amends the gate: a check left `owner`, and a design finding still open when the rounds run out, no longer send the PR to `ready-for-human`; they merge and wait in a `needs-verify` issue.
