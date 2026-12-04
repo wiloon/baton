@@ -8,6 +8,7 @@ from dataclasses import MISSING, dataclass, fields, replace
 from pathlib import Path
 import argparse
 import math
+import os
 import re
 import sys
 import tomllib
@@ -15,6 +16,11 @@ from typing import get_type_hints
 
 from . import agents
 from .analyst_models import approved_model
+
+
+def default_config_path():
+    """$BATON_CONFIG when set and non-empty, else config.toml in the install directory."""
+    return Path(os.environ.get('BATON_CONFIG') or Path(__file__).resolve().parents[1] / 'config.toml')
 
 
 class ConfigError(ValueError):
@@ -702,6 +708,12 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
     except tomllib.TOMLDecodeError:
         raise ConfigError("invalid TOML syntax") from None
     _reject_moved(data)
+    installed = bool(os.environ.get('BATON_RELEASE'))
+    if installed and isinstance(data.get('paths'), dict):
+        # The installed layout takes its assets from the running code, so the config may not name another place.
+        declared = data['paths'].setdefault('self_dir', 'bin')
+        if declared != 'bin':
+            raise ConfigError(f'paths.self_dir: must be unset or "bin" in the installed layout (got {declared!r})')
     required = set(SECTIONS) | {"repos", "preferences", "vendors"}
     if not required <= data.keys() or data.keys() - required - OPTIONAL.keys():
         raise ConfigError("configuration sections do not match the schema (paths, scheduling, repos, vendors, models, "
@@ -730,6 +742,8 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
                 for name, cls in SECTIONS.items()}
     sections.update({name: _section(name, cls, data[name], source.parent, home)
                      for name, cls in OPTIONAL.items() if name in data})
+    if installed:
+        sections['paths'] = replace(sections['paths'], self_dir=Path(__file__).resolve().parents[1] / 'bin')
     if 'retrospectives' in data and 'enabled' not in data['retrospectives']:
         legacy = sections['retrospectives']
         sections['retrospectives'] = replace(legacy, enabled=bool(legacy.model))
@@ -876,7 +890,7 @@ def _check_repo(repo):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Validate runner TOML without running initialization or agents')
-    parser.add_argument('--config', type=Path, default=Path(__file__).resolve().parents[1] / 'config.toml')
+    parser.add_argument('--config', type=Path, default=default_config_path())
     args = parser.parse_args(argv)
     try:
         load(args.config)

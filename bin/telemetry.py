@@ -1236,10 +1236,21 @@ def collect(ledger, config, output):
     atomic(output, '\n'.join(metrics) + '\n', mode=0o644)
 
 
+def default_state(runner_config=None, *, from_environment=False):
+    """The ledger directory without --state: the runner config's paths.state (the given one, else
+    $BATON_CONFIG when from_environment), or ~/.local/state/baton when neither is known."""
+    config = runner_config
+    if config is None and from_environment and os.environ.get('BATON_CONFIG'):
+        config = Path(os.environ['BATON_CONFIG'])
+    if config is None:
+        return Path.home() / '.local/state/baton'
+    return _runner_config(config).paths.state
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runner-config', type=Path)
-    parser.add_argument('--state', type=Path, default=Path.home() / '.local/state/baton')
+    parser.add_argument('--state', type=Path)
     sub = parser.add_subparsers(dest='action', required=True)
     begin = sub.add_parser('begin')
     begin.add_argument('vendor', choices=VENDORS)
@@ -1289,6 +1300,11 @@ def main():
     args = parser.parse_args()
     global CONFIG_PATH
     CONFIG_PATH = args.runner_config
+    if args.state is None:
+        if args.action == 'postmerge':
+            args.state = default_state(args.runner_config, from_environment=True)
+        else:
+            args.state = default_state()
     ledger = Ledger(args.state)
     if args.action == 'begin':
         if args.runner_config is None:

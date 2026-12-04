@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .config import ConfigError, load, repo_dirs
+from .config import ConfigError, default_config_path, load, repo_dirs
 
 
 def prefixes(repos):
@@ -19,7 +19,7 @@ def prefixes(repos):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=Path(__file__).resolve().parents[1] / 'config.toml')
+    parser.add_argument('--config', type=Path, default=default_config_path())
     args = parser.parse_args(argv)
     try:
         config = load(args.config)

@@ -135,7 +135,7 @@ def main_for(state, issue, repo=None):
 
 
 def main(argv=None):
-    from .config import ConfigError, load as load_config
+    from .config import ConfigError, default_config_path, load as load_config
     args = sys.argv[1:] if argv is None else list(argv)
     repo = ""
     if args[:1] == ["--repo"] and len(args) > 1:
@@ -144,7 +144,7 @@ def main(argv=None):
         print("usage: python -m baton.audit [--repo OWNER/NAME] ISSUE|probes", file=sys.stderr)
         return 2
     try:
-        config = load_config(Path(__file__).resolve().parents[1] / "config.toml")
+        config = load_config(default_config_path())
         if not repo and len(config.repos) > 1 and args[0] != 'probes':
             raise ConfigError("repos: several repositories are configured; pass --repo OWNER/NAME")
         repo = config.repo(repo).gh_repo if repo else config.repos[0].gh_repo

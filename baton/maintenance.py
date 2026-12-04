@@ -25,7 +25,7 @@ import tempfile
 import time
 import uuid
 
-from .config import ConfigError, load
+from .config import ConfigError, default_config_path, load
 
 DEFAULT = 7200  # the default TTL and wait timeout, and how long a malformed flag lasts
 BUSY = 75
@@ -268,7 +268,7 @@ def status(state, configured):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[1] / "config.toml")
+    parser.add_argument("--config", type=Path, default=default_config_path())
     sub = parser.add_subparsers(dest="command", required=True)
     on = sub.add_parser("on", help="Stop new work; with --wait, wait for running work to finish")
     on.add_argument("--wait", action="store_true")
