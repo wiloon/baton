@@ -1236,6 +1236,7 @@ def test_the_screenshot_prompt_asks_for_one_must_fix_when_no_png_qualifies(loop)
     screen_run(loop)
     prompt = loop.agents[1]["prompt"]
     assert "no screenshots" in prompt and "one Must fix" in prompt
+    assert "class `evidence`" in prompt
 
 
 @pytest.mark.parametrize("vendor", ["claude", "codex"])
