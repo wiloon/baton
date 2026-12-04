@@ -110,6 +110,26 @@ def test_a_quota_cooldown_ends_when_the_saved_windows_reset(gh, tmp_path):
     assert f"t: cursor quota windows reset by epoch {now + 3 * 3600}, before the error text's {now + 86400}" in log(tmp_path)
 
 
+def test_an_analyst_or_advisor_quota_failure_rests_only_until_the_saved_reset(tmp_path):
+    from baton import quota, vendor_policy
+    state = tmp_path / "state"
+    now = int(time.time())
+    quota.record(str(state), "cursor", {"seven_day": {"used": 0.996, "resets_at": now + 3 * 3600}}, now)
+    vendor_policy.observe_failure(str(state), "cursor", {"state": "quota", "cooldown_until": now + 86400}, now)
+    assert (state / "cursor-cooldown-until").read_text() == f"{now + 3 * 3600}\n"
+
+
+def test_an_auth_failure_without_a_usable_deadline_records_the_login_and_no_cooldown(tmp_path):
+    from baton import quota, vendor_policy
+    state = tmp_path / "state"
+    state.mkdir()
+    now = int(time.time())
+    for until in (None, now - 5):
+        vendor_policy.observe_failure(str(state), "codex", {"state": "auth", "cooldown_until": until}, now)
+    assert not (state / "codex-cooldown-until").exists()
+    assert quota.credential_expired(str(state), "codex")
+
+
 def test_a_quota_cooldown_waits_for_every_window(gh, tmp_path):
     """The latest window reset bounds the cooldown; a missing window leaves the error text's deadline."""
     from baton import quota
@@ -326,7 +346,7 @@ def cursor_worker(gh, monkeypatch):
         calls.append(at)
         if outcome["fail"]:
             raise OSError("api down")
-        window = {"seven_day": {"used": 0.4, "resets_at": at + 10000}}
+        window = {"seven_day": {"used": outcome.get("used", 0.4), "resets_at": at + 10000}}
         quota.record(s, "cursor", window, at)
         return window
     monkeypatch.setattr(cursor_cli, "refresh_quota", refresh)
@@ -407,3 +427,150 @@ def test_a_cursor_run_does_not_call_the_quota_api(gh, tmp_path, monkeypatch):
     monkeypatch.setattr(cursor_cli, "refresh_quota", lambda s, now: calls.append(s) or {})
     assert settle.settle(str(tmp_path / "state"), "cursor", "success", 0, "", "t")[0] == 0
     assert calls == []
+
+
+# ---- a quota cooldown ends when a probe shows quota back (#533) ----
+
+def _rest(cw, until_from_now, vendor='cursor'):
+    until = int(cw.now + until_from_now)
+    (cw.state / f'{vendor}-cooldown-until').write_text(f'{until}\n')
+    return until
+
+
+def test_an_api_vendor_in_a_quota_cooldown_waits_for_the_cooldown_interval(cursor_worker, tmp_path):
+    from baton import quota_worker
+    cw = cursor_worker
+    until = _rest(cw, 5 * 3600)
+    _cursor_snapshot(cw, probed_ago=11 * 60)
+    quota_worker.run(cw.config)
+    assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
+    _cursor_snapshot(cw, probed_ago=31 * 60)
+    quota_worker.run(cw.config)
+    assert len(cw.calls) == 1
+    assert not (cw.state / 'cursor-cooldown-until').exists()
+    assert f"quota: cursor cooldown ended early by probe (was until epoch {until})" in log(tmp_path)
+
+
+def test_the_cooldown_probe_interval_defaults_to_thirty_minutes(gh):
+    from baton import session
+    assert session.resolve().config.quota.quota_cooldown_probe_minutes == 30
+
+
+def test_an_ended_cooldown_makes_the_vendor_available(cursor_worker):
+    from baton import quota_worker, vendor_policy
+    cw = cursor_worker
+    _rest(cw, 5 * 3600)
+    _cursor_snapshot(cw, probed_ago=31 * 60)
+    assert vendor_policy.availability(str(cw.state), cw.config.quota, 'cursor', cw.now).reason == 'vendor_cooldown'
+    quota_worker.run(cw.config)
+    assert vendor_policy.availability(str(cw.state), cw.config.quota, 'cursor', time.time()).reason == ''
+
+
+def test_a_cooldown_stays_when_the_probe_fails(cursor_worker):
+    from baton import quota_worker
+    cw = cursor_worker
+    _rest(cw, 5 * 3600)
+    _cursor_snapshot(cw, probed_ago=31 * 60)
+    cw.outcome["fail"] = True
+    quota_worker.run(cw.config)
+    assert len(cw.calls) == 1 and (cw.state / 'cursor-cooldown-until').exists()
+
+
+def test_a_cooldown_stays_when_the_probe_shows_the_week_over_cap(cursor_worker):
+    from baton import quota_worker
+    cw = cursor_worker
+    cw.outcome["used"] = 0.99
+    _rest(cw, 5 * 3600)
+    _cursor_snapshot(cw, probed_ago=31 * 60)
+    quota_worker.run(cw.config)
+    assert len(cw.calls) == 1 and (cw.state / 'cursor-cooldown-until').exists()
+
+
+def test_a_cooldown_stays_when_a_longer_one_was_written_during_the_probe(cursor_worker, monkeypatch):
+    from baton import quota, quota_worker
+    cw = cursor_worker
+    _rest(cw, 5 * 3600)
+    _cursor_snapshot(cw, probed_ago=31 * 60)
+    later = int(cw.now + 9 * 3600)
+
+    def refresh(s, at):
+        (cw.state / 'cursor-cooldown-until').write_text(f'{later}\n')
+        window = {"seven_day": {"used": 0.4, "resets_at": at + 10000}}
+        quota.record(s, "cursor", window, at)
+        return window
+    monkeypatch.setattr(cursor_cli, "refresh_quota", refresh)
+    quota_worker.run(cw.config)
+    assert (cw.state / 'cursor-cooldown-until').read_text() == f'{later}\n'
+
+
+def test_an_auth_expired_vendor_in_cooldown_is_not_probed(cursor_worker):
+    from baton import quota, quota_worker
+    cw = cursor_worker
+    quota.credential(str(cw.state), 'cursor', 'auth_expired', cw.now)
+    _rest(cw, 5 * 3600)
+    _cursor_snapshot(cw, probed_ago=3 * 3600)
+    quota_worker.run(cw.config)
+    assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
+
+
+def test_a_busy_rest_is_not_probed(cursor_worker):
+    from dataclasses import replace
+    from baton import quota_worker
+    cw = cursor_worker
+    _rest(cw, 20 * 60)
+    _cursor_snapshot(cw, probed_ago=3 * 3600)
+    quota_worker.run(cw.config)
+    assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
+    # A configured busy rest longer than the default is a busy rest too.
+    config = replace(cw.config, models=replace(cw.config.models, busy_minutes=60))
+    _rest(cw, 45 * 60)
+    quota_worker.run(config)
+    assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
+
+
+def _codex_cooldown(probe_cli, monkeypatch, *, probed_ago, out=None, fresh=False):
+    from baton import quota
+    c = _worker_config('codex')
+    state, now = c.paths.state, int(time.time())
+    state.mkdir(parents=True, exist_ok=True)
+    quota.credential(str(state), 'codex', 'authenticated', now)
+    observed = now if fresh else now - 7200
+    (state / 'quota-codex.json').write_text(json.dumps({
+        "probed_at": now - probed_ago, "windows": _good_windows(now, observed)}))
+    (state / 'codex-cooldown-until').write_text(f'{now + 5 * 3600}\n')
+    if out is None:
+        _codex_out(monkeypatch, now)
+    else:
+        monkeypatch.setenv('FAKE_OUT', json.dumps(out(now)))
+    return c, state
+
+
+def test_a_probe_run_vendor_in_a_quota_cooldown_follows_the_gate_and_the_interval(gh, probe_cli, monkeypatch):
+    from baton import quota_worker
+    c, state = _codex_cooldown(probe_cli, monkeypatch, probed_ago=31 * 60, fresh=True)
+    quota_worker.run(c)
+    assert not (probe_cli / 'calls').exists()
+    c, state = _codex_cooldown(probe_cli, monkeypatch, probed_ago=10 * 60)
+    quota_worker.run(c)
+    assert not (probe_cli / 'calls').exists()
+    c, state = _codex_cooldown(probe_cli, monkeypatch, probed_ago=31 * 60)
+    quota_worker.run(c)
+    assert (probe_cli / 'calls').read_text().splitlines() == ['call']
+    assert not (state / 'codex-cooldown-until').exists()
+
+
+def test_a_cooldown_stays_when_the_five_hour_window_is_over_its_limit(gh, probe_cli, monkeypatch):
+    from baton import quota_worker
+    c, state = _codex_cooldown(probe_cli, monkeypatch, probed_ago=31 * 60, out=lambda now: {'rate_limits': {
+        'primary': {'used_percent': 92, 'window_minutes': 300, 'resets_at': now + 10000},
+        'secondary': {'used_percent': 20, 'window_minutes': 10080, 'resets_at': now + 10000}}})
+    quota_worker.run(c)
+    assert (probe_cli / 'calls').exists() and (state / 'codex-cooldown-until').exists()
+
+
+def test_a_cooldown_stays_when_the_probe_did_not_refresh_every_window(gh, probe_cli, monkeypatch):
+    from baton import quota_worker
+    c, state = _codex_cooldown(probe_cli, monkeypatch, probed_ago=31 * 60, out=lambda now: {'rate_limits': {
+        'primary': {'used_percent': 20, 'window_minutes': 300, 'resets_at': now + 10000}}})
+    quota_worker.run(c)
+    assert (probe_cli / 'calls').exists() and (state / 'codex-cooldown-until').exists()

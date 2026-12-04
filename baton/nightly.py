@@ -2,8 +2,11 @@
 
 For checks CI doesn't run (such as a Playwright suite), so a merged change is run again every
 night. The hook gets a fresh worktree with the repository's env files; exit 0 is green and its
-last output line is the summary. It takes every repository lock because such checks may bind fixed
-ports, and a run in progress wins: the night is skipped. Anything but green reaches the owner.
+last output line is the summary. Every nightly holds its repository's nightly.lock for the whole run
+and takes no other repository's lock (ADR 0029). By default (nightly_exclusive) it also takes its own
+repository's lock, because such checks may bind fixed ports, so it excludes only that repository's
+ticks; with nightly_exclusive = false it runs alongside them. A held lock wins: the night is skipped
+(75). Anything but green reaches the owner.
 """
 from pathlib import Path
 import re
@@ -12,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from . import maintenance
+from . import git_retry, maintenance
 from .dev import copy_env_files
 
 WORKTREE = "nightly"
@@ -21,7 +24,8 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _git(repo, *args, env=None):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+    # Through git_retry: a tick of the same repository may hold a Git lock file in this clone (ADR 0029).
+    return git_retry.run(["git", "-C", str(repo), *args], runner=subprocess.run, capture_output=True, text=True, env=env)
 
 
 def _remove(repo, wt, env):
@@ -35,16 +39,16 @@ def summary(output):
     return lines[-1] if lines else "no output"
 
 
-def run(*, state, repos, logs, wt_root, repo, env_files, hook, tools, notify, log):
+def run(*, state, gh_repo, exclusive=True, logs, wt_root, repo, env_files, hook, tools, notify, log):
     if hook is None:
         log("nightly: no nightly hook configured; nothing to run")
         return 0
-    admitted = maintenance.admit_all(state, repos)
+    admitted = maintenance.admit_nightly(state, gh_repo, exclusive)
     if admitted.reason is not None:
         log(f"nightly: maintenance ({admitted.reason})")
         return 0
     if admitted.lock is None:
-        log("nightly: pipeline busy; skipped tonight")
+        log(f"nightly: {admitted.busy} busy; skipped tonight")
         return BUSY
     with admitted.lock:
         wt = Path(wt_root, WORKTREE)
@@ -75,7 +79,7 @@ def run(*, state, repos, logs, wt_root, repo, env_files, hook, tools, notify, lo
 
 def main(argv=None):
     """Every configured repository's nightly hook, one after another: 1 if any night is not green,
-    else 75 if any was skipped for a busy pipeline."""
+    else 75 if any was skipped as busy."""
     import argparse
     from . import notify, session
     from .config import default_config_path, load
@@ -89,7 +93,7 @@ def main(argv=None):
         env = session.create(config, repo=repo)
         token = session.bind(env)
         try:
-            results.append(run(state=config.paths.state, repos=[r.gh_repo for r in config.repos],
+            results.append(run(state=config.paths.state, gh_repo=repo.gh_repo, exclusive=repo.nightly_exclusive,
                                logs=env.dirs.logs, wt_root=env.dirs.worktrees, repo=env.dirs.clone,
                                env_files=repo.env_files, hook=repo.nightly_hook, tools=env.tools,
                                notify=notify.notify, log=notify.log))

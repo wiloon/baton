@@ -1615,6 +1615,23 @@ def test_saved_cursor_reviewer_at_weekly_cap_defers(loop):
     assert [run["vendor"] for run in loop.agents] == ["cursor"]
 
 
+def test_a_review_run_whose_worktree_could_not_be_restored_hands_off_and_records_no_verdict(loop):
+    from types import SimpleNamespace
+    from baton.common import RestoreFailed
+
+    def failed():
+        raise RestoreFailed({"outcome": "RESULT: failed restore after a failed run: git controls not restored: hooks/x",
+                             "log": "review.log", "restore_check": "git controls not restored: hooks/x"})
+    loop.after["review"] = failed
+    args = SimpleNamespace(pr=PR, wt=str(loop.wt), issue="297", fixed_by="", fixer="agent", reviewer="pool")
+    result = review.run(args, env=loop.env)
+    assert result["rc"] == 1 and "git controls not restored" in result["failure"]
+    assert len(loop.agents) == 1 and not loop.comments() and loop.merged == []
+    handoffs = [c[c.index("--body") + 1] for c in loop.gh.calls() if c[:2] == ["pr", "comment"]]
+    assert len(handoffs) == 1 and "run_restore_failed" in handoffs[0] and "git controls not restored" in handoffs[0]
+    assert loop.labelled("ready-for-human")
+
+
 def test_screenshot_exhaustion_hands_off_once(loop, monkeypatch):
     from baton.common import Exhausted
 

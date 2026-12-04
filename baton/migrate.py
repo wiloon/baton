@@ -28,9 +28,9 @@ from .config import ConfigError, default_config_path, load, repo_dirs
 
 # The machine's, not a repository's: the work locks and the tick's turn (`lock` and `chain-next` are
 # old files that stay on disk), vendor cooldowns and run counts,
-# quota and credential snapshots, telemetry/retrospectives, vendor leases, advisor decisions, and old
-# deploy backups.
-GLOBAL_STATE = re.compile(r"lock|housekeeping\.lock|scan\.lock|maintenance(?:\.lock)?|last-repo|chain-next|telemetry|retrospectives|vendor-leases|quota-locks|quota-probes|deploy-backups|advisor|repos|serve\.json|"
+# quota and credential snapshots, telemetry/retrospectives and the telemetry switch (#529), vendor leases,
+# advisor decisions, and old deploy backups.
+GLOBAL_STATE = re.compile(r"lock|housekeeping\.lock|scan\.lock|maintenance(?:\.lock)?|last-repo|chain-next|telemetry(?:-enabled)?|retrospectives|vendor-leases|quota-locks|quota-probes|deploy-backups|advisor|repos|serve\.json|"
                           r"(?:[a-z]+-)?cooldown-until|(?:[a-z]+-)?runs-\d{4}-\d\d-\d\d|"
                           r"(?:quota|credential)-[a-z]+\.json")
 LABELLED = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[[^\]\s]+/[^\]\s]+\] ")
@@ -163,7 +163,8 @@ def main(argv=None):
     # Not maintenance.admit: migrate runs while maintenance is active, but takes its locks under admission.
     with maintenance.admission(config.paths.state):
         locks = maintenance.take_all(config.paths.state, [repo.gh_repo for repo in config.repos],
-                                     maintenance.HOUSEKEEPING_LOCK, maintenance.SCAN_LOCK)
+                                     maintenance.HOUSEKEEPING_LOCK, maintenance.SCAN_LOCK,
+                                     nightly=[repo.gh_repo for repo in config.repos if repo.nightly_hook])
     if locks is None:
         print("migrate: a tick holds a work lock; try again when it ends", file=sys.stderr)
         return 75
