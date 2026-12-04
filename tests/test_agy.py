@@ -676,6 +676,8 @@ def conflict_history(agy_runner, monkeypatch):
         monkeypatch.setenv(f"GIT_{name}_NAME", "t")
         monkeypatch.setenv(f"GIT_{name}_EMAIL", "t@example.invalid")
     wt = agy_runner.worktree
+    for key, value in (("user.name", "t"), ("user.email", "t@example.invalid")):
+        git_in(wt, "config", key, value)   # child_env uses sess.tools, not monkeypatched os.environ
     linked = agy_runner.root / "linked"   # a real linked worktree, as production runs in
     git_in(wt, "worktree", "add", "-q", "--detach", str(linked))
     agy_runner.worktree = wt = linked
