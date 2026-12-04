@@ -98,6 +98,8 @@ class Repo:
     # Tie-break among equal-priority candidates across repositories under baton serve (#300).
     # Integer ≥ 1; higher goes first. Priority always beats it. Default 1; no expiry.
     weight: int = 1
+    # New issues wait while this many issues labelled needs-verify are open (ADR 0032).
+    needs_verify_limit: int = 10
     # Globs relative to the repository root (fnmatch: * also matches /). A PR whose diff touches
     # one, under its old or new name, never auto-merges: it goes to the owner after review and
     # CI pass, and no advisor may release it (#131).

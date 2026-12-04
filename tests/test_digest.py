@@ -36,6 +36,7 @@ class World:
         self.prs = {APP: [], SHOP: []}
         self.issues = {APP: [], SHOP: []}
         self.fail_issues = False
+        self.fail_queue = False
         self.unindexed = set()
 
     def pr(self, repo, number, title, merged, body="", branch="agent/issue-5", state="MERGED"):
@@ -52,8 +53,18 @@ class World:
         out = ""
         if args[0] == "api":   # the pulls API: current, newest update first, paged
             path, _, query = args[1].partition("?")
-            repo = path.removeprefix("repos/").removesuffix("/pulls")
             q = urllib.parse.parse_qs(query)
+            if path.endswith("/issues"):   # the open needs-verify queue, as `--paginate --slurp` returns it
+                if self.fail_queue:
+                    return subprocess.CompletedProcess(args, 1, "", "boom")
+                found = sorted((i for i in self.issues[path.removeprefix("repos/").removesuffix("/issues")]
+                                if q["labels"][0] in [l["name"] for l in i["labels"]] and i["state"] == "OPEN"),
+                               key=lambda i: i["createdAt"], reverse=True)   # newest first, as GitHub lists
+                rows = [{"number": i["number"], "title": i["title"], "html_url": i["url"], "created_at": i["createdAt"]}
+                        for i in found]
+                pages = [rows[n:n + 100] for n in range(0, len(rows), 100)] or [[]]
+                return subprocess.CompletedProcess(args, 0, json.dumps(pages), "")
+            repo = path.removeprefix("repos/").removesuffix("/pulls")
             per, page = int(q["per_page"][0]), int(q["page"][0])
             closed = sorted(self.prs[repo], key=lambda p: p["mergedAt"] or "", reverse=True)
             out = json.dumps([{"number": p["number"], "title": p["title"], "html_url": p["url"],
@@ -428,3 +439,22 @@ def test_a_merge_time_that_cannot_be_read_keeps_the_ctx_shots(host):
     shots(app, 7)
     cleanup(host, 0)
     assert (app.dirs.ctx / "pr-7-shots").is_dir()
+
+
+def test_the_open_count_and_oldest_age_read_every_page_past_the_old_cap(host):
+    host.build()
+    host.world.issue(APP, 1, "needs-verify", at(1, "09:00"))   # the oldest sits on the last page
+    for n in range(2, 252):
+        host.world.issue(APP, n, "needs-verify", at(3, "09:00") + n)
+    host.world.issue(APP, 300, "needs-verify", at(3, "10:00"), state="CLOSED")
+    host.world.issue(APP, 301, "follow-up", at(4, "05:00"))
+    host.housekeeping()
+    assert "open needs-verify: 251, oldest 3d" in "\n".join(host.texts())
+
+
+def test_an_unreadable_open_queue_fails_the_digest_read(host):
+    host.build()
+    host.world.fail_queue = True
+    host.world.issue(APP, 31, "needs-verify", at(3, "15:00"))
+    host.housekeeping()
+    assert host.texts() == []

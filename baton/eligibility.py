@@ -6,6 +6,7 @@ and alone runs the writes, vendor probes and work locks.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -205,6 +206,45 @@ def list_open_prs(gh_json, repo):
     return prs if isinstance(prs, list) else None
 
 
+class VerifyIssue(NamedTuple):
+    number: int
+    title: str
+    created: float   # epoch seconds
+    url: str
+
+
+def list_verify_queue(gh_json, repo):
+    """Every open needs-verify issue of REPO (ADR 0032), oldest first, or None when the read fails
+    or any page or item is malformed: the queue is then unavailable, never taken as empty."""
+    items = every_page(gh_json, repo, "issues?state=open&labels=needs-verify")
+    if items is None:
+        return None
+    found = []
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        if "pull_request" in item:
+            continue
+        number, title, url = item.get("number"), item.get("title"), item.get("html_url")
+        if type(number) is not int or type(title) is not str or type(url) is not str:
+            return None
+        try:
+            created = datetime.fromisoformat(item["created_at"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, AttributeError, ValueError):
+            return None
+        found.append(VerifyIssue(number, title, created, url))
+    return sorted(found, key=lambda row: (row.created, row.number))
+
+
+def verify_gate(gh_json, repo, limit):
+    """(count, open): the needs-verify queue size (None when unreadable) and whether it leaves room
+    for a new issue. An unreadable queue leaves none."""
+    rows = list_verify_queue(gh_json, repo)
+    if rows is None:
+        return None, False
+    return len(rows), len(rows) < limit
+
+
 def list_wip_numbers(gh_json, repo):
     """Every open agent-wip issue number, as strings, or None when they cannot be listed."""
     listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--label", "agent-wip",
@@ -280,8 +320,11 @@ def in_flight_items(gh_json, repo, state: Path, prs):
     return found
 
 
-def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None):
-    """Candidates that may start now (no open agent PR, no pending spec, under the cap; P0 uncapped)."""
+def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None,
+                        verify_limit=None):
+    """Candidates that may start now (no open agent PR, no pending spec, under the cap; P0 uncapped).
+    With VERIFY_LIMIT, none at or above that many open needs-verify issues or when they cannot be
+    counted (ADR 0032); the open PRs are still returned."""
     ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log)
     if ready is None:
         return None
@@ -302,13 +345,21 @@ def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, ca
         if not cap_allows(candidate.priority, slots.pending, slots.deferred, cap):
             continue
         out.append(candidate)
+    if out and verify_limit is not None:
+        count, room = verify_gate(gh_json, repo, verify_limit)
+        if not room:
+            if log:
+                log(f"{repo}: needs-verify queue " + ("unreadable" if count is None else f"at {count} of {verify_limit}")
+                    + "; offering no new issue")
+            out = []
     return out, prs
 
 
-def list_repository(gh_json, repo, state: Path, *, owner, cap, cache=None, log=None):
+def list_repository(gh_json, repo, state: Path, *, owner, cap, cache=None, log=None, verify_limit=None):
     """One repository's read-only listing for the supervisor."""
     try:
-        result = eligible_candidates(gh_json, repo, state, owner=owner, cap=cap, cache=cache, log=log)
+        result = eligible_candidates(gh_json, repo, state, owner=owner, cap=cap, cache=cache, log=log,
+                                     verify_limit=verify_limit)
         items = None if result is None else in_flight_items(gh_json, repo, state, result[1])
     except Exception:
         return RepoListing(name=repo, failed=True)
@@ -445,7 +496,8 @@ def list_due(config, names, *, gh_json=None, clock=None, stop=None, cache=None, 
         from .config import repo_dirs
         repo = config.repo(name)
         state = repo_dirs(config.paths, repo).state
-        listing = list_repository(bounded, name, state, owner=repo.owner, cap=cap, cache=cache, log=log)
+        listing = list_repository(bounded, name, state, owner=repo.owner, cap=cap, cache=cache, log=log,
+                                  verify_limit=repo.needs_verify_limit)
         found[name] = listing
         if listing.failed and log:
             log(f'{name}: listing failed')

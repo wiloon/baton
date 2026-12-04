@@ -29,6 +29,9 @@ DONE = {"rc": 0, "status": "success", "outcome": "RESULT: ready", "reply": "done
 REAL_VERIFY = fix.Runner.verify
 
 
+VERIFY_HEAD = "api repos/owner/app/issues?state=open&labels=needs-verify"
+
+
 class FakeGH:
     """`gh` answers by its first two words; every call is kept."""
 
@@ -43,6 +46,8 @@ class FakeGH:
         if head in self.fails:
             return subprocess.CompletedProcess(args, 1, "", "boom")
         answer = self.answers.get(head, "[]" if list(args[1:2]) == ["list"] else "")
+        if head.startswith(VERIFY_HEAD) and head not in self.answers:
+            answer = "[[]]"   # an empty needs-verify queue, as `--paginate --slurp` returns it
         if callable(answer):
             issue = next(arg.removeprefix("issue=") for arg in args if arg.startswith("issue=")) if graphql else None
             answer = answer(("issue", "view", issue, "--json", "title,body,comments") if graphql else args)

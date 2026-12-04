@@ -6,9 +6,11 @@ the create succeeded, so a replay creates nothing twice and a failed create is r
 import json
 import os
 import re
+import sys
+import time
 from pathlib import Path
 
-from . import check_verdicts, design_findings, notify, pr as pr_helpers
+from . import check_verdicts, design_findings, eligibility, notify, pr as pr_helpers
 
 LABEL = "needs-verify"
 ISSUE_URL = re.compile(r"/issues/(\d+)\s*$")
@@ -138,3 +140,19 @@ def file(state_dir, repo, pr):
     temp.write_text(json.dumps(data, indent=1), encoding="utf-8")
     temp.replace(target)
     return True
+
+
+def list_command(repo, now=None, out=None, err=None):
+    """`python -m baton [--repo OWNER/NAME] verify-queue` (ADR 0032, decision 7): one row per open
+    needs-verify issue, oldest first. Read-only; exit 0 for an empty queue, 1 for a nonempty one, 2
+    when the queue cannot be read completely (nothing is printed then)."""
+    out, err = out or sys.stdout, err or sys.stderr
+    now = time.time() if now is None else now
+    rows = eligibility.list_verify_queue(eligibility.default_gh_json, repo.gh_repo)
+    if rows is None:
+        print(f"verify-queue: the open needs-verify issues of {repo.gh_repo} could not be read completely", file=err)
+        return 2
+    for row in rows:
+        days = int(max(0, now - row.created) // 86400)
+        print(f"#{row.number}\t{row.title}\t{days}d\t{row.url}", file=out)
+    return 1 if rows else 0

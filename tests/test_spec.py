@@ -110,6 +110,8 @@ class FakeGH:
                 return subprocess.CompletedProcess(args, 1, "", self.update_lost)
             if expected != self.head_oid and head not in self.fails:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 422: expected head sha didn't match")
+        if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
+            return subprocess.CompletedProcess(args, 0, "[[]]", "")
         key = "issue view" if head == "api graphql" else head
         if key in self.fails:
             err = self.update_stderr if head == "pr update-branch" else (
