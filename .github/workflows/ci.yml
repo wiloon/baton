@@ -24,7 +24,7 @@ jobs:
       - name: Validate example configuration
         run: uv run --frozen python -m baton --config config.example.toml --validate
       - name: Tests
-        run: uv run --frozen pytest -q
+        run: uv run --frozen pytest -q --durations=30
 
   gitleaks:
     runs-on: ubuntu-latest
