@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0026 and ADR 0027)
 ---
 
 # A resident supervisor runs one tick child per repository
@@ -75,3 +75,5 @@ ADR 0003's "no API" part and its local maintenance flag stand.
   semantics; status moved to accepted.
 - Issue #291 / ADR 0012: the supervisor lists GitHub read-only under contention and uses exit 81
   for an assigned child that ran no item.
+
+ADR 0026 amends it: a supervisor stop no longer waits for its children, which finish on their own release. ADR 0027 lets a repository run up to its `max_items` children.
