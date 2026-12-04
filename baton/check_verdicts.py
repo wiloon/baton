@@ -64,6 +64,21 @@ def parse(comment, count):
     return [seen[n] for n in range(1, count + 1)]
 
 
+def reasons(comment, count):
+    """The reviewer's text after each verdict word of the `## Checks` section (`2. owner — a real
+    sign-up` gives `a real sign-up`), one per check 1..COUNT; "" where a line gives none."""
+    on, found = False, {}
+    for line in (comment or "").replace("\r", "").split("\n"):
+        line = re.sub(r"[*`_]", "", line)
+        if HEADING.match(line):
+            on = bool(CHECKS_HEADING.match(line.strip()))
+            continue
+        match = VERDICT.match(line) if on else None
+        if match and 1 <= int(match.group(1)) <= count:
+            found[int(match.group(1))] = re.sub(r"^[\s—–:-]+", "", line[match.end():]).strip()
+    return [found.get(n, "") for n in range(1, count + 1)]
+
+
 def for_owner(checks, comment):
     """The checks the owner still has to look at: those not `verified`, or all of them when the
     verdicts are unreadable. Checks the owner wrote into the issue are judged like any other."""

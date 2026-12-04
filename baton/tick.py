@@ -44,7 +44,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -646,7 +646,7 @@ class Tick:
         if not merger.finish_merged_task():
             self.log(f"PR #{pr}: task recovery will retry")
         merger.after_merge()
-        if (self.state / f"task-merged-pr-{pr}").exists():
+        if (self.state / f"task-merged-pr-{pr}").exists() and needs_verify.settled(self.state, pr):
             path.unlink(missing_ok=True)
             return True
         return False
