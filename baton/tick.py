@@ -45,7 +45,7 @@ import tempfile
 import time
 
 from . import advisor, after_merge, agents, checkpoint, dev, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
-from .common import Deferred, git
+from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
 AGENT_REVIEW_NOTE = ("The PR description{issue} give the problem, its cause and the fix. Check the diagnosis first: does the "
@@ -131,7 +131,7 @@ class Tick:
 
     # --- one item: begin_item / finish_item of roles.sh -----------------------------------
     def begin_item(self):
-        self.active = {"review": "", "spec": "", "issue": "", "cursor_fix": "", "pr": ""}
+        self.active = {"review": "", "spec": "", "issue": "", "cursor_fix": "", "pr": "", "pr_issue": ""}
         if not self.manual:   # the next tick starts with the repository after this one
             statefile.replace(self.runner_state / "last-repo", f"{self.gh_repo}\n")
         fd, path = tempfile.mkstemp(prefix="baton-telemetry-item.", dir=self.env.tools.get("TMPDIR", "/tmp") or "/tmp")
@@ -194,6 +194,19 @@ class Tick:
         except Deferred as deferred:
             rc = self.defer(deferred.vendor, deferred.reason)
             self.lend_slot(deferred)
+        except RestoreFailed as failure:
+            rc = 1
+            pr, issue = self.active["pr"], self.active["issue"]
+            if pr:
+                episode = self.active["pr_issue"] or issue
+                owner_handoff.run_restore_failed(self.env, failure, kind="pr", number=pr, episode=episode,
+                                                 hooks=self.hooks(episode, pr))
+            elif issue:
+                owner_handoff.run_restore_failed(self.env, failure, kind="issue", number=issue,
+                                                 hooks=self.hooks(issue))
+            else:   # A scan has no issue or PR yet.
+                self.log(str(failure))
+                self.notify("Scan worktree restore failed", str(failure))
         except Exception as exc:
             self.log(f"item failed: {type(exc).__name__}: {exc}")
             rc = 1
@@ -280,6 +293,7 @@ class Tick:
     def review_loop(self, pr, wt, note, fixer="agent", reviewer="pool", fixed_by="", issue=""):
         """The review rounds, then the merge or handoff (baton.review)."""
         self.active["review"] = self.active["cursor_fix"] = self.active["pr"] = str(pr)
+        self.active["pr_issue"] = str(issue)
         loop = review.Review(self.env.with_runtime(issue=issue), self.hooks(issue, pr), pr, wt, issue, fixed_by)
         try:
             return loop.loop(note, fixer, reviewer)
@@ -289,6 +303,7 @@ class Tick:
 
     def fix_pr(self, pr, wt, fixer, source, feedback, issue="", head="", *, owner_triggered=False, env=None):
         self.active["cursor_fix"] = str(pr)
+        self.active["pr_issue"] = str(issue)
         runner = fix.Runner((env or self.env).with_runtime(issue=issue, pr=str(pr)), self.hooks(issue, pr), pr, "")
         runner.required_retry_label = "agent-fix"
         self.fix_runner = runner
