@@ -59,11 +59,23 @@ with another vendor is a new pod from the last pushed commit.
 **What Kelos does not do, and why baton remains.** Kelos is driven by commands: in its own
 self-development the maintainer comments `/kelos pick-up` or `/kelos review`, and each role has
 one fixed vendor ([self-development](https://github.com/kelos-dev/kelos/blob/main/self-development/README.md)).
-It has no quota-based vendor choice (kelos-dev/kelos#1327 closed as not planned), no
-cross-vendor review beyond configuration, no automatic handoff and no automatic retry yet
-(#369, #1570). baton's rule layer exists because no human sits between its steps. As of
-2026-12-04, 2,051 of Kelos's 2,119 commits come from one maintainer, so a dependency on it sits
-behind a thin adapter.
+As of 2026-12-04 it has no quota-based vendor choice, no cross-vendor review beyond
+configuration, no automatic handoff and no automatic retry. These are open proposals there, not
+refusals: a budget policy (kelos-dev/kelos#355), task chaining (kelos-dev/kelos#283),
+agent-initiated tasks (kelos-dev/kelos#829) and retry after CI failure (kelos-dev/kelos#369), so
+Kelos may grow towards orchestration. baton's rule layer exists because no human sits between
+its steps. 2,051 of Kelos's 2,119 commits come from one maintainer and its API is `v1alpha2`,
+so a dependency on it sits behind a thin adapter.
+
+**The property is the throwaway workspace, not Kubernetes.** A fresh clone (or a container) per
+run on a single host gives the same discard-by-delete; a cluster adds isolation, scheduling and
+image-based deploys on top. What a pod does not replace by itself: baton's own use of the
+worktree (verify and gate hooks, conflict-fix merges, PR opening, contribution counting) and
+re-attaching to a running step after the control plane restarts.
+
+The earlier survey of orchestrators that could replace baton as a whole is
+[agent-orchestration-landscape.md](agent-orchestration-landscape.md); it reached the same
+"reference, not replacement" result for each candidate.
 
 ## Credit
 
