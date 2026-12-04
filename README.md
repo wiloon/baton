@@ -168,6 +168,11 @@ The [prior-art review](docs/research/prior-art-recovery-and-execution.md) maps b
 work to durable execution (Temporal) and its execution model to one-pod-per-run designs (Kelos,
 Agent Sandbox).
 
+**Acknowledgement.** baton's planned pod-based execution layer (#538) follows the approach of
+[Kelos](https://github.com/kelos-dev/kelos) (Apache-2.0): one throwaway pod per agent run with a
+fresh clone. Designs taken from other projects are credited in the ADR or PR that adopts them;
+any copied code keeps its notice and is listed in [NOTICE](NOTICE).
+
 ## Requirements
 
 - Linux with systemd user units (`loginctl enable-linger` so they run without a login session)
