@@ -618,3 +618,66 @@ def test_the_second_granted_round_still_gets_its_conflict_fix(dirty):
     assert not dirty.handoffs
     saved = checkpoint.read(dirty.pending)
     assert (saved["round"], saved["extra"]) == ("5", "2")
+
+
+def break_restore(monkeypatch, *failing):
+    """Make the restore helper's git calls that start with FAILING fail; the conflict fix's own git is untouched."""
+    from baton import common
+    real = common.git
+
+    def broken(cwd, *args):
+        return None if args[:len(failing)] == failing else real(cwd, *args)
+    monkeypatch.setattr(common, "git", broken)
+
+
+def assert_restore_failed(s, check):
+    assert reasons(s) == ["run_restore_failed"]
+    assert check in s.handoffs[0][1]
+    assert remote_head(s.repo) == s.head and not s.merged()
+
+
+def test_a_failed_merge_abort_hands_off_as_a_restore_failure_with_the_merge_left(dirty, monkeypatch):
+    advance_main(dirty.repo, "b.txt", "main\n")
+    dirty.fixer(outcome="RESULT: failed")
+    break_restore(monkeypatch, "merge", "--abort")
+    assert dirty.finish() == 0
+    assert_restore_failed(dirty, "git merge --abort failed")
+    assert sh(dirty.wt, "git", "rev-parse", "-q", "--verify", "MERGE_HEAD")
+    assert Path(dirty.env["STATE"], f"conflict-merge-{MERGE_PR}").is_file()
+    assert len(dirty.agents) == 1
+
+
+@pytest.mark.parametrize("site", ["no_merge_commit", "no_conflict", "no_prompt_inputs"])
+def test_a_failed_restore_at_a_direct_cleanup_exit_is_a_restore_handoff(dirty, monkeypatch, site):
+    if site == "no_merge_commit":
+        advance_main(dirty.repo)
+        monkeypatch.setattr(conflict_fix, "parents", lambda wt, commit: [])
+    else:
+        advance_main(dirty.repo, "b.txt", "main\n")
+        if site == "no_conflict":
+            monkeypatch.setattr(conflict_fix, "listed", lambda wt, *args: [])
+        else:
+            def refuse(self, files):
+                raise ValueError("the PR description could not be read")
+            monkeypatch.setattr(conflict_fix.ConflictFix, "prompt_inputs", refuse)
+    break_restore(monkeypatch, "reset", "-q", "--hard")
+    assert dirty.finish() == 0
+    assert_restore_failed(dirty, "git reset --hard failed")
+    assert "merge_failed" not in reasons(dirty) and not dirty.agents
+
+
+def test_a_failed_restore_after_a_push_that_did_not_land_retires_the_publish_record(dirty, monkeypatch):
+    advance_main(dirty.repo, "b.txt", "main\n")
+    calls = []
+
+    def failed_push(*args, **kwargs):
+        calls.append(args)
+        return PushResult(False, detail="rejected")
+
+    monkeypatch.setattr(conflict_fix, "push", failed_push)
+    break_restore(monkeypatch, "reset", "-q", "--hard")
+    assert dirty.finish() == 0
+    assert_restore_failed(dirty, "git reset --hard failed")
+    assert len(calls) == 1
+    assert not Path(dirty.env["STATE"], f"conflict-publish-{MERGE_PR}").exists()
+    assert not dirty.pending.exists()
