@@ -402,12 +402,13 @@ def discard_run(tick, issue, wt, record, kind, vendor, model, log, final=False):
              + ("; worktree reset" if done.ok else f"; discard failed ({done.error})"))
     try:
         step.finish(kind, vendor, model, log, done.patch, final or not done.ok, done.backup, done.edits,
-                    superproject_only=done.superproject_only)
+                    superproject_only=done.superproject_only, note=done.note or done.error)
     except restart.Failed as exc:
         raise Handoff(f"Recording {vendor}'s interrupted run failed: {exc}. No other vendor was started.")
     if not done.ok:
         raise Handoff(f"Discarding {vendor}'s interrupted run failed: {done.error}. "
                       f"No other vendor was started.\n{record.describe()}")
+    return done
 
 
 def discard_evidence(run):

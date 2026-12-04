@@ -3363,7 +3363,7 @@ def test_a_landed_ci_repair_advances_the_approved_head_across_restart(loop, monk
     choose = merge.pick.choose
     monkeypatch.setattr(merge.pick, "choose", lambda *a, **kw: "claude" if a[1] == "fixer" else choose(*a, **kw))
 
-    def worker(vendor, role, prompt, tag, cwd, *args):
+    def worker(vendor, role, prompt, tag, cwd, *args, **_):
         if role != "fix":
             return real_dispatch(vendor, role, prompt, tag, cwd, *args)
         workers.append(vendor)
