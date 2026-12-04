@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0031)
 ---
 
 # Screenshot review is its own run inside the review step
@@ -169,3 +169,5 @@ fix                        reads both, answers Must fix and design findings, re-
 - Issue #383: Cursor joins the screenshot reviewers, because it can read PNGs and the pool of
   Claude and Codex alone can run dry. Record how an adapter without a guard hook stays
   read-only (owner decision: ask mode, deny by default, no `--force`).
+
+ADR 0031 amends the end of the loop: design findings still open when the rounds run out no longer hold the merge; they go to the `needs-verify` issue with the checks they block.
