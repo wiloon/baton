@@ -274,7 +274,7 @@ def gh_timeline(repo, pr):
 
 # Task events are deliberately bounded metadata, never agent prose.
 EVENTS = ('started', 'run_completed', 'review', 'screenshot_review', 'spec_review', 'fix', 'ci', 'verify', 'ci_fix', 'conflict_fix', 'handoff', 'merged', 'attempt_completed')
-REASONS = ('none',
+REASONS = ('none', 'run_restore_failed',
            'review_limit', 'spec_limit',
            'review_run_failed', 'screenshot_run_failed', 'spec_review_run_failed', 'spec_revision_run_failed',
            'fix_run_failed', 'fix_no_commit', 'fix_task_invalid',
