@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0035)
 ---
 
 # A parent issue waits for its sub-issues, then gets a closing check
@@ -27,3 +27,5 @@ inherits nothing and needs the owner's own label. Removing the parent's label st
 have not started; a sub-issue's own owner label still authorizes it as before. Only the owner ever
 applies `ready-for-agent`; the runner never does. The deciding code is an owner-review path
 (`baton/inherit.py`).
+
+ADR 0035 amends its inheritance rule: it states what proves a sub-issue was created by the owner or by the runner.
