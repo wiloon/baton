@@ -49,8 +49,14 @@ class World:
         self.starts, self.spawned, self.children = [], [], []
         self.bars = []   # the resume_rank of each spawn
         self.listings = {}   # repo -> eligibility.RepoListing for the injected lister
+        self.sent = []   # (repository, title, text) of each notification the worker delivered
+        self.notifier = self.record   # replaced by a test to block or raise
         self.supervisor = serve.Supervisor(
-            self.path, spawn=self.spawn, clock=lambda: self.t, sleep=self.sleep, list_repos=self.list_repos)
+            self.path, spawn=self.spawn, clock=lambda: self.t, sleep=self.sleep, list_repos=self.list_repos,
+            notifier=lambda *message: self.notifier(*message))
+
+    def record(self, name, title, text):
+        self.sent.append((name, title, text))
 
     def list_repos(self, config, names, **kwargs):
         from baton.eligibility import RepoListing
@@ -77,6 +83,8 @@ class World:
 
     def sleep(self, seconds):
         assert seconds > 0
+        if self.supervisor.outbox.unfinished_tasks:
+            time.sleep(0.002)   # the worker thread runs in real time
         self.t += seconds
         for event in [e for e in self.events if e[0] <= self.t]:
             self.events.remove(event)
@@ -139,7 +147,7 @@ def test_exit_80_yields_its_slot_to_the_next_repository_in_rotation(tmp_path):
     assert world.run(21) == [(0, APP), (10, SHOP_), (20, APP)]
 
 
-def test_failures_double_the_wait_up_to_an_hour_and_success_resets_it(tmp_path):
+def test_failures_double_the_wait_up_to_15_minutes_and_success_resets_it(tmp_path):
     world = World(tmp_path, ONE)
     failures = [(0.5, 1), (0.5, -9), None, (0.5, 2), (0.5, 1), (0.5, 1), (0.5, 1), (0.5, 1)]
     world.plan = {APP: [*failures, (0.5, 0), (0.5, 1), (0.5, 80), (0.5, 1)]}
@@ -147,8 +155,114 @@ def test_failures_double_the_wait_up_to_an_hour_and_success_resets_it(tmp_path):
     gaps = [b - a for a, b in zip(starts, starts[1:])]
     waits = [gap - (0 if i == 2 else 0.5) for i, gap in enumerate(gaps)]
     # ...seven failures and more, then success, one failure, exit 80 and one failure again
-    assert waits[:12] == [60, 120, 240, 480, 960, 1920, 3600, 3600, 60, 60, 0, 60]
+    assert waits[:12] == [60, 120, 240, 480, 900, 900, 900, 900, 60, 60, 0, 60]
     assert f'serve: {APP} exited -9' in world.log() and f'serve: {APP} could not start' in world.log()
+
+
+def test_the_third_failure_in_a_row_alerts_once_and_the_streak_s_end_says_so(tmp_path):
+    world = World(tmp_path, ONE)
+    world.plan = {APP: [(1, 1)] * 5}
+    starts = world.run(1000)
+    assert [t for t, _ in starts][:5] == [0, 61, 182, 423, 904]
+    [(name, title, text)] = [m for m in world.sent if m[1] == 'failing']
+    assert name == APP and 'exited 1' in text and '3 failures' in text and '240s' in text
+    assert f'{world.config.paths.logs}/runner-' in text and 'runner.log' not in text.replace('runner-', '')
+    assert len(world.sent) == 1   # not again on the 4th and 5th
+
+
+def test_two_failures_send_nothing_and_a_third_then_a_success_sends_the_notice(tmp_path):
+    world = World(tmp_path, ONE)
+    world.plan = {APP: [(1, 1), (1, 1), (1, 0), (1, 1), (1, 1), (1, 1), (1, 0)]}
+    world.run(2000)
+    assert [m[1] for m in world.sent] == ['failing', 'no longer failing']
+    assert '3 consecutive failures' in world.sent[1][2]
+
+
+@pytest.mark.parametrize('code', [0, 80, 81])
+def test_an_alerted_streak_ends_with_one_notice_on_exit_0_80_or_81(tmp_path, code):
+    world = World(tmp_path, ONE)
+    world.plan = {APP: [(1, 1)] * 3 + [(1, code)]}
+    world.run(500)
+    assert [m[1] for m in world.sent] == ['failing', 'no longer failing']
+    assert f'exited {code} after 3 consecutive failures' in world.sent[1][2]
+
+
+def test_spawn_failures_count_and_the_alert_says_the_child_could_not_start(tmp_path):
+    world = World(tmp_path, ONE)
+    world.plan = {APP: [None, None, None]}
+    world.run(300)
+    assert world.sent[0][1] == 'failing' and 'could not start' in world.sent[0][2]
+
+
+def test_a_failing_or_blocked_notifier_never_delays_scheduling(tmp_path, capsys):
+    import threading
+    release, entered = threading.Event(), threading.Event()
+
+    def blocked(name, title, text):
+        entered.set()
+        release.wait(10)
+        world.record(name, title, text)
+    for sub in ('ref', 'blocked', 'broken'):
+        (tmp_path / sub).mkdir()
+    reference = World(tmp_path / 'ref')
+    reference.plan = {APP: [(1, 1)] * 6}
+    expected = reference.run(1000)
+    world = World(tmp_path / 'blocked')
+    world.plan = {APP: [(1, 1)] * 6}
+    world.notifier = blocked
+    world.supervisor.notifier = blocked
+    world.at(900, release.set)
+    assert world.run(1000) == expected
+    world.supervisor.outbox.join()
+    assert entered.is_set()
+
+    broken = World(tmp_path / 'broken')
+    broken.plan = {APP: [(1, 1)] * 3 + [(1, 0)]}
+    broken.supervisor.notifier = lambda *message: (_ for _ in ()).throw(OSError('disk full'))
+    broken.run(500)
+    assert 'serve: notify failed: OSError' in capsys.readouterr().out
+    assert broken.supervisor.outbox.unfinished_tasks == 0
+
+
+def test_alert_then_notice_arrive_in_order_after_a_stall(tmp_path):
+    import threading
+    release = threading.Event()
+    world = World(tmp_path, ONE)
+    world.plan = {APP: [(1, 1)] * 3 + [(1, 0)]}
+    world.supervisor.notifier = lambda *message: (release.wait(10), world.record(*message))
+    world.at(400, release.set)
+    world.run(500)
+    world.supervisor.outbox.join()
+    assert [m[1] for m in world.sent] == ['failing', 'no longer failing']
+
+
+def test_shutdown_waits_for_an_in_flight_notification_for_at_most_60_seconds(tmp_path):
+    import threading
+    release, entered = threading.Event(), threading.Event()
+    world = World(tmp_path, ONE)
+    world.plan = {APP: [(1, 1)] * 3}
+
+    def blocked(*message):
+        entered.set()
+        release.wait(10)
+    world.supervisor.notifier = blocked
+    world.until = 10 ** 6
+    world.supervisor.stopping = False
+    seen = {}
+
+    def stop_when_queued():
+        if world.supervisor.outbox.unfinished_tasks and 'stopped' not in seen:
+            entered.wait(5)
+            seen['stopped'] = world.t
+            world.supervisor.stop()
+        elif 'stopped' in seen:
+            seen.setdefault('inflight', []).append(world.supervisor.outbox.unfinished_tasks)
+    for t in range(1, 400):
+        world.at(t, stop_when_queued)
+    assert world.supervisor.run() == 0
+    assert seen['inflight'] and set(seen['inflight']) == {1}
+    assert 59 <= world.t - seen['stopped'] <= 62
+    release.set()
 
 
 def test_a_crashing_repository_does_not_stop_the_others(tmp_path):
