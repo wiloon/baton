@@ -28,7 +28,7 @@ sys.stdout.write(plan["stream"])
 sys.exit(plan.get("rc", 0))
 """
 
-GUARD_REASON = "baton guard: gh is not allowed in this role"
+GUARD_REASON = "PreToolUse:Bash hook error: baton guard: no dumping the environment"
 
 
 def stream(text, denials=(), guarded=()):
@@ -132,9 +132,10 @@ def test_a_retry_that_is_blocked_again_has_no_third_attempt(runner, fake):
 
 
 def test_a_readonly_role_is_retried_without_a_discard(runner, fake):
-    fake.plans(dict(stream=stream(BLOCKED, [FORM])), dict(stream=stream("ok\nREVIEW: pass")))
+    fake.plans(dict(stream=stream(BLOCKED, [FORM]), write=["kept.txt"]), dict(stream=stream("ok\nREVIEW: pass")))
     out = run(runner, role="review")
     assert len(fake.prompts()) == 2 and out["denial_retried"] is True and out["discarded"] is False
+    assert (runner.worktree / "kept.txt").exists()
 
 
 def test_a_run_of_a_spent_step_gets_no_retry(runner, fake):

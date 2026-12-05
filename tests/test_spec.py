@@ -4277,6 +4277,7 @@ def test_a_resumed_denied_rerun_repeats_the_discarded_note_with_the_attempt_spen
     monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
     for _ in range(2):
         spec.run(SimpleNamespace(issue=N), session.resolve(advised.env))
+    assert [r["role"] for r in advised.runs] == ["spec_review", "spec", "spec", "spec", "spec"]
     resumed = advised.runs[-1]
     assert resumed["attempt_spent"] is True and "changes were discarded" in resumed["prompt"]
 
