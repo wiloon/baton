@@ -90,7 +90,14 @@ class Host:
 
 
 @pytest.fixture
-def host(tmp_path, monkeypatch):
+def tz_guard():
+    """Set up before monkeypatch, so it is torn down after the TZ env is restored."""
+    yield
+    time.tzset()
+
+
+@pytest.fixture
+def host(tz_guard, tmp_path, monkeypatch):
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
     home = tmp_path / "home"
