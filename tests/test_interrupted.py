@@ -57,7 +57,7 @@ def with_result(line="RESULT: failed tests broke", **fields):
 
 
 def busy_run():
-    return (common.Run(1, "RESULT: failed rc=1", "", no_result_line=True), "overloaded_error: at capacity\n")
+    return (common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True), "overloaded_error: at capacity\n")
 
 
 def dev(runner, **options):  # noqa: F811
@@ -87,7 +87,7 @@ def test_a_success_is_not_interrupted(runner, monkeypatch):
 
 
 def test_a_quota_stop_is_not_interrupted(runner, monkeypatch):
-    install(monkeypatch, "claude", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True),
+    install(monkeypatch, "claude", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
                                      '{"type":"error","error":"usage limit reached, resets in 2 hours"}\n')])
     out = dev(runner, recover_interrupt=True)
     assert (out["rc"], out["interrupted"]) == (75, False)
@@ -255,6 +255,26 @@ def test_the_denial_retry_of_a_recovering_request_carries_no_fallback(runner, mo
     out = runner.run(vendor="codex", role="dev", recover_interrupt=True)
     assert (out["denial_retried"], out["rc"], len(fake.requests)) == (True, 75, 2)
     assert fake.requests[1].fallback_models == ""
+
+
+def test_a_cursor_resource_exhausted_run_defers_without_a_resume(runner, monkeypatch):
+    fake = install(monkeypatch, "cursor", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
+                                            "RetriableError: [resource_exhausted] Error\n")])
+    out = runner.run(vendor="cursor", role="dev", recover_interrupt=True)
+    assert (out["status"], out["rc"], out["interrupted"], len(fake.requests)) == ("busy", 75, False, 1)
+
+
+def test_a_cursor_resource_exhausted_review_defers_with_no_recovery_or_handoff(runner, monkeypatch):
+    from baton import review
+    from baton.common import Deferred
+    fake = install(monkeypatch, "cursor", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
+                                            "RetriableError: [resource_exhausted] Error\n")])
+    stub = type("Loop", (), {"wt": runner.worktree, "env": runner.env, "hooks": None})()
+    with pytest.raises(Deferred):
+        review.Review.agent(stub, "cursor", "review", "p", "t")
+    assert len(fake.requests) == 1
+    assert [p.name for p in runner.state_dir.iterdir()
+            if "recover" in p.name or "handoff" in p.name or "pending" in p.name] == []
 
 
 def test_claude_reports_a_missing_result_line(env):

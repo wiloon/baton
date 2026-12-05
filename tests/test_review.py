@@ -1616,6 +1616,30 @@ def test_saved_cursor_reviewer_at_weekly_cap_defers(loop):
     assert [run["vendor"] for run in loop.agents] == ["cursor"]
 
 
+def test_a_busy_cursor_review_defers_the_loop_without_recovery_budget_or_handoff(loop, monkeypatch):
+    from baton import cursor_cli, dispatch
+
+    loop.gh.set(headRefName="owner/issue-1", author={"login": "owner"})
+    calls = []
+
+    def cli(args, log, minutes, child, **kwargs):
+        calls.append(args)
+        log.write_text("Connection lost, reconnecting...\nRetriableError: [resource_exhausted] Error\n")
+        return 1
+
+    monkeypatch.setattr(cursor_cli, "run_cli", cli)
+    monkeypatch.setattr(dispatch.agents, "preflight", lambda *_: "")
+    monkeypatch.setattr(dispatch.vendors, "vendor_blocked", lambda *_: "")
+    monkeypatch.setattr(review.dispatch, "dispatch", dispatch_run)
+    with pytest.raises(Deferred):
+        loop.run(reviewer="cursor")
+    assert len(calls) == 1
+    assert loop.checkpoint()["step"] == "review"
+    assert not [p for p in Path(loop.env["STATE"]).glob("recovery-*")]
+    assert not [c for c in loop.gh.calls() if c[:2] == ["pr", "comment"]]
+    assert not loop.labelled("ready-for-human") and not loop.merged and not loop.fixes
+
+
 def test_a_review_run_whose_worktree_could_not_be_restored_hands_off_and_records_no_verdict(loop):
     from types import SimpleNamespace
     from baton.common import RestoreFailed
