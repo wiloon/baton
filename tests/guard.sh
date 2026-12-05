@@ -20,9 +20,14 @@ done
 # #544: without BATON_AGENT_LOGS the guard still denies but writes nothing under $HOME's logs root.
 NOLOG_HOME="$TEST_ROOT/nolog-home"; mkdir -p "$NOLOG_HOME/.local/state/baton/logs"
 decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=cursor"}}' \
-  | HOME="$NOLOG_HOME" BATON_AGENT=1 bash "$BIN/guard.sh" 2>/dev/null)
+  | env -u BATON_AGENT_LOGS HOME="$NOLOG_HOME" BATON_AGENT=1 bash "$BIN/guard.sh" 2>/dev/null)
 [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard deny without BATON_AGENT_LOGS"
-[[ -z "$(find "$NOLOG_HOME/.local/state/baton/logs" -mindepth 1)" ]] || fail "guard wrote under the logs root without BATON_AGENT_LOGS"
+found=$(find "$NOLOG_HOME/.local/state/baton/logs" -mindepth 1) || fail "find under the logs root failed"
+[[ -z "$found" ]] || fail "guard wrote under the logs root without BATON_AGENT_LOGS"
+# Stderr is a pipe whose reader is gone: the decision must still come out (no SIGPIPE).
+decision=$( { printf '{"tool_name":"Write","tool_input":{"content":"by=cursor"}}' \
+  | env -u BATON_AGENT_LOGS HOME="$NOLOG_HOME" BATON_AGENT=1 bash "$BIN/guard.sh" 2> >(true); } )
+[[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard deny with a closed stderr pipe"
 [[ -s "$STATE/guard.log" ]] || fail "guard.log missing with BATON_AGENT_LOGS set"
 # Implementers commit but never push or write to GitHub; a spec reviewer is read-only.
 guard_decision() {   # ROLE TOOL_JSON -> deny, or none when the guard stays silent
