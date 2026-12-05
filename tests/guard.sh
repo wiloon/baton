@@ -17,6 +17,22 @@ for vendor in cursor codex; do
     | BATON_AGENT=1 BATON_AGENT_LOGS="$STATE" bash "$BIN/guard.sh")
   [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard $vendor"
 done
+# #544: without BATON_AGENT_LOGS the guard still denies but writes nothing under $HOME's logs root.
+NOLOG_HOME="$TEST_ROOT/nolog-home"; mkdir -p "$NOLOG_HOME/.local/state/baton/logs"
+decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=cursor"}}' \
+  | env -u BATON_AGENT_LOGS HOME="$NOLOG_HOME" BATON_AGENT=1 bash "$BIN/guard.sh" 2>/dev/null)
+[[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard deny without BATON_AGENT_LOGS"
+found=$(find "$NOLOG_HOME/.local/state/baton/logs" -mindepth 1) || fail "find under the logs root failed"
+[[ -z "$found" ]] || fail "guard wrote under the logs root without BATON_AGENT_LOGS"
+# Stderr is a pipe whose reader is gone: the decision must still come out (no SIGPIPE).
+CLOSED_PIPE='import os, subprocess, sys
+r, w = os.pipe()
+os.close(r)
+sys.exit(subprocess.run(["bash", sys.argv[1]], stderr=w).returncode)'
+decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=cursor"}}' \
+  | env -u BATON_AGENT_LOGS HOME="$NOLOG_HOME" BATON_AGENT=1 python3 -I -c "$CLOSED_PIPE" "$BIN/guard.sh")
+[[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard deny with a closed stderr pipe"
+[[ -s "$STATE/guard.log" ]] || fail "guard.log missing with BATON_AGENT_LOGS set"
 # Implementers commit but never push or write to GitHub; a spec reviewer is read-only.
 guard_decision() {   # ROLE TOOL_JSON -> deny, or none when the guard stays silent
   local d

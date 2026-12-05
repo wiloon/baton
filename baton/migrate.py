@@ -118,7 +118,7 @@ def migrate(config, gh_repo, old_clone, log=print):
     for path in _legacy_files(config, config.paths.ctx):
         _move(path, dirs.ctx / path.name)
         moved += 1
-    for path in _legacy_files(config, config.paths.logs, keep=("runner.log",)):
+    for path in _legacy_files(config, config.paths.logs, keep=("runner.log", "guard.log")):
         _move(path, dirs.logs / path.name)
         moved += 1
     worktrees = []

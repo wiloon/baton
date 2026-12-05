@@ -352,3 +352,46 @@ def test_the_move_runs_once(legacy):
     log.write_text(log.read_text() + "2026-11-03 11:00:00 no work in any repository\n")
     assert migrate.migrate(c, "acme/app", old_clone, log=lambda m: None) == 0
     assert log.read_text().endswith(" no work in any repository\n") and "[acme/app] no work" not in log.read_text()
+
+
+def test_a_guard_log_at_the_logs_root_stays_put_beside_the_repositorys_own(legacy):
+    c, old_clone = legacy
+    dirs = config.repo_dirs(c.paths, c.repos[0])
+    root_log, own_log = c.paths.logs / "guard.log", dirs.logs / "guard.log"
+    root_bytes, own_bytes = b"root DENY\r\n", b"own DENY\r\n"
+    root_log.write_bytes(root_bytes)
+    own_log.parent.mkdir(parents=True)
+    own_log.write_bytes(own_bytes)
+    for _ in range(2):
+        migrate.migrate(c, "acme/app", old_clone, log=lambda m: None)
+        assert (root_log.read_bytes(), own_log.read_bytes()) == (root_bytes, own_bytes)
+
+
+def test_a_lone_root_guard_log_is_not_moved_and_does_not_label_runner_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    c = load(tmp_path, TEXT)
+    dirs = config.repo_dirs(c.paths, c.repos[0])
+    c.paths.logs.mkdir(parents=True)
+    root_bytes = b"root DENY\r\n"
+    (c.paths.logs / "guard.log").write_bytes(root_bytes)
+    runner = "2026-11-03 10:00:00 start issue-5\n"
+    (c.paths.logs / "runner.log").write_text(runner)
+    messages = []
+    assert migrate.migrate(c, "acme/app", "", log=messages.append) == 0
+    assert messages == ["migrate: moved 0 entries into acme/app's directories"]
+    assert (c.paths.logs / "guard.log").read_bytes() == root_bytes
+    assert not (dirs.logs / "guard.log").exists()
+    assert (c.paths.logs / "runner.log").read_text() == runner
+    assert migrate.migrate(c, "acme/app", "", log=lambda m: None) == 0
+    assert (c.paths.logs / "guard.log").read_bytes() == root_bytes
+    assert not (dirs.logs / "guard.log").exists()
+
+
+def test_another_stray_logs_root_file_still_refuses_to_overwrite(legacy):
+    c, old_clone = legacy
+    dirs = config.repo_dirs(c.paths, c.repos[0])
+    (c.paths.logs / "other.log").write_text("a")
+    dirs.logs.mkdir(parents=True)
+    (dirs.logs / "other.log").write_text("b")
+    with pytest.raises(SystemExit, match="already exists; not overwriting it"):
+        migrate.migrate(c, "acme/app", old_clone, log=lambda m: None)
