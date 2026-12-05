@@ -138,6 +138,9 @@ advisor action per reason and task episode, and a recurrence after that action g
   Then revisit adopting an existing orchestration platform (#16) before turning BATON into a
   general agent orchestrator.
 
+ADR 0018 amends the rule on what the advisor may decide at the spec round limit: it may also adopt
+the latest review's decidable points on the owner's behalf, as a bounded extra round.
+
 ## Revision record
 
 - Issue #17: record advisory decision points, the routine and escalation advisors, fresh sessions

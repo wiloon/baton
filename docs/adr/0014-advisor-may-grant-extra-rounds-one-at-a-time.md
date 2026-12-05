@@ -73,6 +73,9 @@ whole episode is `max_extra_rounds` more rounds, each reviewed and CI-gated as b
 - A higher `max_extra_rounds` adds at most one advisor call and one round per grant. A spec or review
   round costs far more than the advisor call.
 
+ADR 0018 amends the rule that the advisor chooses only `extra_round` or `handoff` at `spec_limit`:
+it also offers `adopt_review_points`, which spends one grant like `extra_round`.
+
 ## Revision record
 
 - Issue #414: allow repeated one-round grants up to `[advisor] max_extra_rounds`.

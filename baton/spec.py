@@ -669,7 +669,7 @@ class Spec:
         return owner_handoff.body_digest(text.strip())
 
     def comment_post_binding(self, body, round, reviewer, inputs, *, next_step, reply, max_rounds, limit_why,
-                             issue_body=None):
+                             issue_body=None, reply_cut=False):
         return {
             "issue": self.issue, "pr": self.pr or "", "round": round, "reviewer": reviewer,
             "author": self.env.owner, "body": body, "digest": owner_handoff.body_digest(body),
@@ -678,6 +678,7 @@ class Spec:
             "feedback": self.owner_feedback_digest(inputs["comments"]),
             "comment_ids": [row["id"] for row in inputs["comments"]],
             "next": next_step, "reply": reply, "max_rounds": max_rounds, "limit_why": limit_why,
+            "reply_cut": reply_cut,
         }
 
     def check_comment_post(self, binding, *, sending):
@@ -1283,7 +1284,8 @@ class Spec:
                         path = Path(self.ctx, f"issue-{n}-spec-post.md")
                         path.write_text(review.issue_context(self.env, n, data=payload))
                     if not self.at_limit(binding["round"], binding["max_rounds"], binding["reviewer"],
-                                         binding["reply"], path, binding["limit_why"]):
+                                         binding["reply"], path, binding["limit_why"],
+                                         binding.get("reply_cut", False)):
                         owner_handoff.clear_retry(self.env, n, reason)
                         return "stop"
                 if binding["next"] == "split-record":
@@ -1476,7 +1478,7 @@ class Spec:
         return problems
 
     # --- the reviewer's round ---
-    def limit_snapshot(self, round, reviewer, reply, context):
+    def limit_snapshot(self, round, reviewer, reply, context, reply_cut=False):
         """(snapshot, revalidate, adoption) for the spec_limit decision point (#17 / #125).
 
         ADOPTION is None unless the advisor may adopt the review's points (ADR 0018): then a dict
@@ -1495,16 +1497,19 @@ class Spec:
         diff_excerpt = ""
         if env.repo.advisor_diff_excerpts:
             diff_excerpt = (git(self.wt, "diff", "origin/main...HEAD") or "")[:4000]
-        adopting = self.adoption_snapshot(round, reviewer, reply, payload, found, diff, diff_excerpt)
+        adopting = (None if reply_cut else
+                    self.adoption_snapshot(round, reviewer, reply, payload, found, diff, diff_excerpt))
         if adopting:
-            snapshot, adoption = adopting
+            snapshot, adoption, revision = adopting
 
             def current():
                 data, _ = read_issue(env, n, once=True)
                 return (spec_state(env, n) == state and data is not None and data["state"] == "OPEN"
                         and self.body_key(data["body"]) == self.body_key(payload["body"])
                         and self.owner_feedback_digest(data["comments"])
-                        == self.owner_feedback_digest(payload["comments"]))
+                        == self.owner_feedback_digest(payload["comments"])
+                        and not any(label["name"] == "ready-for-human" for label in data["labels"])
+                        and self.document_revision() == revision)
 
             return snapshot, current, adoption
         baseline = (f"Decision point: spec round limit. Issue #{n} of {self.repo} used {round} spec review rounds "
@@ -1524,7 +1529,7 @@ class Spec:
         return snapshot, (lambda: spec_state(env, n) == state), None
 
     def adoption_snapshot(self, round, reviewer, reply, payload, found, diff, diff_excerpt):
-        """(snapshot, adoption) when the advisor may adopt the latest review's points, else None.
+        """(snapshot, adoption, revision) when the advisor may adopt the latest review's points, else None.
 
         It may only when every point is decidable and the snapshot shows, uncut, what condition 2 of
         ADR 0018 is judged against: the owner body, the owner comments and each cited accepted ADR,
@@ -1535,8 +1540,11 @@ class Spec:
             return None
         issue_text = review.issue_context(env, n, data=payload)
         limit = int(advisor.settings(env).snapshot_chars)
-        if (not issue_text or CUT_MARK.search(issue_text)
-                or advisor.TRUNCATED in advisor.round_excerpts(env, {round: reply})):
+        if not issue_text or CUT_MARK.search(issue_text):
+            return None
+        try:
+            owner_body = self.path("spec-owner-body").read_text()
+        except OSError:
             return None
         revision = self.document_revision()
         if not revision:
@@ -1557,9 +1565,11 @@ class Spec:
         values = advisor.redaction_values(env)
 
         def build(older, excerpt):
-            rounds = {**{r: found[r] for r in older}, round: reply}
-            baseline = (f"{head}{advisor.round_excerpts(env, rounds)}\n\n"
-                        f"<adr-changes>\n{diff}\n</adr-changes>\n\n{issue_text}")
+            current_review = f'<round-review round="{round}">\n{reply}\n</round-review>'
+            earlier = advisor.round_excerpts(env, {r: found[r] for r in older})
+            baseline = (f"{head}<owner-body>\n{owner_body}\n</owner-body>\n\n{current_review}\n\n"
+                        + (f"{earlier}\n\n" if earlier else "")
+                        + f"<adr-changes>\n{diff}\n</adr-changes>\n\n{issue_text}")
             return advisor.augment_snapshot(env, baseline, diff_excerpt=excerpt, document_excerpts=tuple(docs))
 
         def fits(text):
@@ -1567,28 +1577,27 @@ class Spec:
 
         excerpt = diff_excerpt
         if not fits(build((), excerpt)):
-            excerpt = ""
-            if not fits(build((), excerpt)):
-                return None
+            return None
         older = []
         for r in sorted((r for r in found if r < round), reverse=True):
             if not fits(build([*older, r], excerpt)):
                 break
             older.append(r)
-        return build(older, excerpt), {"points": points, "fields": {"adopted": [p["id"] for p in points]}}
+        return (build(older, excerpt), {"points": points, "fields": {"adopted": [p["id"] for p in points]}},
+                revision)
 
     def ceiling(self, max_rounds):
         """The last round of this loop: its budget, plus what the advisor's grants allow."""
         return max(max_rounds + self.extra, self.granted_to)
 
-    def at_limit(self, round, max_rounds, reviewer, reply, context, why):
+    def at_limit(self, round, max_rounds, reviewer, reply, context, why, reply_cut=False):
         """True when the spec goes on for one advisor-granted round; otherwise hands off."""
         if round < self.ceiling(max_rounds):
             return True
         if advisor.granted(self.env, "spec_questions", self.issue):
             self.handoff(why, "spec_limit", observed_actions=())
             return False
-        snap, check, adoption = self.limit_snapshot(round, reviewer, reply, context)
+        snap, check, adoption = self.limit_snapshot(round, reviewer, reply, context, reply_cut)
         result = self.handoff(why, "spec_limit", snapshot=snap, revalidate=check, grant_round=str(round),
                               observed_actions=(("extra_round", advisor.ADOPT) if adoption else None),
                               fields=adoption["fields"] if adoption else None)
@@ -1740,7 +1749,7 @@ class Spec:
                         + f"{mode_note}{reply[:REPLY_CAP]}")
                 binding = self.comment_post_binding(
                     body, round, reviewer, inputs, next_step="revise", reply=reply[:REPLY_CAP],
-                    max_rounds=max_rounds,
+                    max_rounds=max_rounds, reply_cut=len(reply) > REPLY_CAP,
                     limit_why=f"{reviewer} still has points after {round} spec rounds.")
                 return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
             if outcome.startswith("SPEC: reject") and splitting:

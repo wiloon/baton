@@ -2514,22 +2514,50 @@ def test_adoption_is_not_offered_when_the_owner_body_is_cut(advised):
     assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
 
 
-def test_adoption_is_not_offered_when_the_current_review_would_be_cut(allowed):
-    allowed.allow(3, snapshot_chars=4000)
-    long = {**POINTS, "reply": "### Points\n1. [decidable] " + "y" * 3000 + "\nSPEC: changes"}
-    assert adoptable_loop(allowed, GRANT, long).run() is True
+def test_adoption_is_not_offered_when_the_binding_reply_was_cut_at_the_cap(advised, monkeypatch):
+    monkeypatch.setattr(spec, "REPLY_CAP", 200)
+    long = {**POINTS, "reply": "### Points\n1. [decidable] " + "y" * 400 + "\nSPEC: changes"}
+    assert adoptable_loop(advised, GRANT, long).run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
+def test_a_current_review_longer_than_a_quarter_of_the_snapshot_is_still_adopted_in_full(allowed):
+    allowed.allow(3, snapshot_chars=14000)
+    long = {**POINTS, "reply": "### Points\n1. [decidable] LONG-START " + "y" * 3000 + " LONG-END\nSPEC: changes"}
+    assert adoptable_loop(allowed, ADOPT, long).run() is True
+    [snapshot] = allowed.advice_calls
+    assert "adopt_review_points" in snapshot and "LONG-END" in snapshot and "[excerpt truncated]" not in snapshot
+    assert len(adoptions(allowed)) == 1
+
+
+def test_adoption_is_not_offered_when_the_baseline_does_not_fit(allowed):
+    allowed.allow(3, snapshot_chars=6000)
+    allowed.gh.body = "Goal\n" + "w" * 2800 + "\n"   # the issue and the owner's copy together exceed it
+    assert adoptable_loop(allowed, GRANT).run() is True
     assert "adopt_review_points" not in allowed.advice_calls[0] and not adoptions(allowed)
 
 
+def test_the_owner_body_is_in_the_snapshot(advised):
+    assert adoptable_loop(advised).run() is True
+    assert "<owner-body>\nGoal\nOld step\n" in advised.advice_calls[0]
+    assert len(adoptions(advised)) == 1
+
+
+def test_adoption_is_not_offered_without_the_owner_body_file(advised, monkeypatch):
+    monkeypatch.setattr(spec.Spec, "keep_owner_body", lambda self, body: None)
+    assert adoptable_loop(advised, GRANT).run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
 def test_only_older_rounds_are_dropped_to_fit_the_snapshot(allowed):
-    allowed.allow(3, snapshot_chars=6000)
+    allowed.allow(3, snapshot_chars=8500)
     first = {**POINTS, "reply": "### Points\n1. [decidable] FIRST-ROUND " + "z" * 1400 + "\nSPEC: changes"}
     allowed.script = [first, reviser(), POINTS, reviser(), POINTS, reviser(), ACCEPT]
     allowed.advice = [ADOPT]
     allowed.gh.body = "Goal\n" + "w" * 2800 + "\n"
     assert allowed.run() is True
     [snapshot] = allowed.advice_calls
-    assert len(snapshot) <= 6000 and "adopt_review_points" in snapshot
+    assert len(snapshot) <= 8500 and "adopt_review_points" in snapshot
     assert "Goal\n" + "w" * 2800 in snapshot and '<round-review round="3">' in snapshot
     assert ('<round-review round="1">' not in snapshot) and len(adoptions(allowed)) == 1
 
@@ -2599,6 +2627,59 @@ def test_a_stale_snapshot_hands_off_without_a_grant_or_a_comment(advised, monkey
     assert not adoptions(advised) and "ready-for-human" in gh.labels
     assert advisor.spent_grants(session.resolve(advised.env), "spec_limit", N) == 0
     assert len(advised.runs) == 5
+
+
+def test_a_label_added_while_the_advisor_thinks_hands_off_without_a_grant_or_a_comment(advised, monkeypatch):
+    from baton import advisor
+    adoptable_loop(advised)
+
+    def call(cfg, key, snapshot, actions, **_):
+        advised.advice_calls.append(snapshot)
+        advised.gh.labels.add("ready-for-human")
+        return advised.advice.pop(0), {}
+
+    monkeypatch.setattr(advisor, "call_deepseek", call)
+    assert advised.run() is False
+    assert not adoptions(advised)
+    assert advisor.spent_grants(session.resolve(advised.env), "spec_limit", N) == 0
+
+
+def test_a_moved_origin_main_while_the_advisor_thinks_hands_off_without_a_grant_or_a_comment(advised, monkeypatch):
+    from baton import advisor
+    adoptable_loop(advised)
+    moved = []
+    real = spec.Spec.document_revision
+    monkeypatch.setattr(spec.Spec, "document_revision", lambda self: "moved" if moved else real(self))
+
+    def call(cfg, key, snapshot, actions, **_):
+        advised.advice_calls.append(snapshot)
+        moved.append(1)
+        return advised.advice.pop(0), {}
+
+    monkeypatch.setattr(advisor, "call_deepseek", call)
+    assert advised.run() is False
+    assert not adoptions(advised) and "ready-for-human" in advised.gh.labels
+    assert advisor.spent_grants(session.resolve(advised.env), "spec_limit", N) == 0
+
+
+def test_a_transient_failure_posts_one_adoption_comment_even_after_an_earlier_round_adopted(advised, monkeypatch):
+    call = spec.pr_helpers.call
+    earlier = ("<!-- baton-advisor-adoption round=2 by=deepseek -->\n## Advisor adoption (DeepSeek), round 2\n\n"
+               "1. [decidable] fix the step wording\n\nReason: wording only")
+    advised.gh._comment(earlier)
+    adoptable_loop(advised)
+    failed = []
+
+    def unavailable(*args, input=None, limit=None, **kw):
+        body = args[args.index("--body") + 1] if "--body" in args else ""
+        if args[:2] == ("issue", "comment") and "baton-advisor-adoption round=3" in body and not failed:
+            failed.append(1)
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+        return call(*args, input=input, limit=limit, **kw)
+
+    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+    assert advised.run() is True
+    assert failed and len([c for c in adoptions(advised) if "round=3" in c]) == 1
 
 
 def test_adoption_spends_the_one_grant_and_the_cap_hands_off_without_the_advisor(allowed):
