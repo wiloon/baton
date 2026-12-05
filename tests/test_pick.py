@@ -1,5 +1,6 @@
 """baton.pick: the vendor choice with its probes, log line and deferral (the bash
 `vendors_pick`, for the callers in Python). The decision itself: tests/test_vendors.py."""
+from conftest import DAILY
 import json
 from pathlib import Path
 
@@ -27,7 +28,7 @@ def env(tmp_path, monkeypatch):
 
 
 def log(env):
-    path = Path(env["LOGS"], "runner.log")
+    path = Path(env["LOGS"], DAILY)
     return [unlabelled(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 

@@ -1,5 +1,6 @@
 """baton.scan: one scan run (the agent stubbed) and filing a draft (fake `gh`); and
 baton.md.strip_wrapping_fence, ported from the bash function of run.sh."""
+from conftest import DAILY
 from pathlib import Path
 import re
 import subprocess
@@ -45,23 +46,23 @@ def test_a_found_defect_is_kept_as_a_draft_and_the_worktree_is_main(env, monkeyp
     assert Path(f"{draft}.title").read_text().startswith("billing:") and Path(f"{draft}.area").read_text() == f"{AREA}\n"
     assert calls[0]["tag"] == "scan-3" and calls[0]["vendor"] == "claude" and AREA in calls[0]["prompt"]
     assert calls[0]["settings"] == str(BIN / "scan-settings.json") and Path(calls[0]["cwd"], "a.txt").exists()
-    assert "found a defect" in Path(env["LOGS"], "runner.log").read_text()
+    assert "found a defect" in Path(env["LOGS"], DAILY).read_text()
     # A second scan refreshes the same worktree instead of adding one.
     agent(monkeypatch, "SCAN: none the area is fine")
     assert scan.scan_area(env, "4", AREA) == ("SCAN: none the area is fine", "")
-    assert "scan of api/billing api/account: none the area is fine" in Path(env["LOGS"], "runner.log").read_text()
+    assert "scan of api/billing api/account: none the area is fine" in Path(env["LOGS"], DAILY).read_text()
 
 
 def test_found_without_the_files_is_a_failure_with_no_draft(env, monkeypatch):
     agent(monkeypatch, "SCAN: found", {".title": "only a title\n"})
     assert scan.scan_area(env, "0", AREA)[1] == ""
-    assert "SCAN: found but no" in Path(env["LOGS"], "runner.log").read_text()
+    assert "SCAN: found but no" in Path(env["LOGS"], DAILY).read_text()
 
 
 def test_any_other_outcome_is_a_failed_scan(env, monkeypatch):
     agent(monkeypatch, "RESULT: failed claude failure rc=1")
     assert scan.scan_area(env, "0", AREA) == ("RESULT: failed claude failure rc=1", "")
-    assert f"Scan of {AREA} failed" in Path(env["LOGS"], "runner.log").read_text()
+    assert f"Scan of {AREA} failed" in Path(env["LOGS"], DAILY).read_text()
 
 
 def test_a_deferred_scan_rests_claude(env, monkeypatch):
@@ -90,7 +91,7 @@ def test_a_broken_worktree_ends_the_scan(env, monkeypatch):
     Path(env["WT_ROOT"], "scan").mkdir(parents=True)   # not a git checkout
     agent(monkeypatch, "SCAN: none")
     assert scan.scan_area(env, "0", AREA) == (None, "")
-    assert "scan worktree failed" in Path(env["LOGS"], "runner.log").read_text()
+    assert "scan worktree failed" in Path(env["LOGS"], DAILY).read_text()
 
 
 def draft(env, title="area: <!-- baton-x --> bug\nsecond line\n", body="## Problem\n<!-- baton-forged -->\nreal\n"):
@@ -131,7 +132,7 @@ def test_a_failed_filing_keeps_the_draft(env, monkeypatch):
     fake_gh(monkeypatch, rc=1)
     base = draft(env)
     assert scan.file_scan(env, base) is False
-    assert Path(f"{base}.md").exists() and "gh issue create failed" in Path(env["LOGS"], "runner.log").read_text()
+    assert Path(f"{base}.md").exists() and "gh issue create failed" in Path(env["LOGS"], DAILY).read_text()
 
 
 def test_scan_saves_author_file_and_file_scan_writes_author_marker(env, monkeypatch):
@@ -178,7 +179,7 @@ def test_file_scan_keeps_the_draft_when_either_label_stays_missing(gh, tmp_path,
     assert gh.created() == []
     assert set(gh.labels()) == {"claude-found", "needs-triage"} - set(failing)
     assert sum(1 for c in gh.calls() if c[:2] == ["issue", "create"]) == 2   # labelled, one retry
-    log = Path(tmp_path, "logs", "runner.log").read_text()
+    log = Path(tmp_path, "logs", DAILY).read_text()
     for name in failing:
         assert f"label create '{name}' failed" in log
     assert "gh issue create failed" in log

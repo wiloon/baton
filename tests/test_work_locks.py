@@ -2,6 +2,7 @@
 
 Real Sessions over a two-repository config, real flock contention from independent descriptors
 and, for the overlap itself, two real `bootstrap.main` processes."""
+from conftest import DAILY
 from contextlib import contextmanager
 import fcntl
 import json
@@ -43,7 +44,7 @@ def locked(config, name):
 
 
 def runner_log(config):
-    path = config.paths.logs / "runner.log"
+    path = config.paths.logs / DAILY
     return path.read_text() if path.exists() else ""
 
 

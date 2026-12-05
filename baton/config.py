@@ -306,7 +306,7 @@ class Serve:
 @dataclass(frozen=True)
 class LogRetention:
     """Optional (#599): how long per-run logs and artifacts live and how large `logs/` may grow.
-    Loaded and validated now; nothing enforces it until the daily-writer release."""
+    `log_retention.sweep` enforces it."""
     max_age_days: int = 90
     max_total_bytes: int = 5_000_000_000
 

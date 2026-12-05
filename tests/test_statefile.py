@@ -2,6 +2,7 @@
 
 Every writer here is a production entry point in its own process, so each opens its own file
 descriptors and any `flock` contention is real."""
+from conftest import DAILY
 import fcntl
 import json
 import os
@@ -217,7 +218,7 @@ def test_two_concurrent_digests_send_once(runner):
 
 def test_concurrent_notify_appends_produce_whole_lines(runner):
     runner.race((NOTIFY, "a"), (NOTIFY, "b"))
-    lines = (runner.logs / "runner.log").read_text().split("\n")
+    lines = (runner.logs / DAILY).read_text().split("\n")
     assert lines.pop() == ""
     assert len(lines) == 120
     assert all(re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d (a{20000}|b{20000})", line) for line in lines)
@@ -232,7 +233,7 @@ def test_notify_append_writes_the_whole_line_with_one_write(tmp_path, monkeypatc
     with monkeypatch.context() as m:
         m.setattr(os, "write", record)
         notify.append(tmp_path, "é" * 20000)
-    assert writes == [(os.O_APPEND, (tmp_path / "runner.log").read_bytes())]
+    assert writes == [(os.O_APPEND, (tmp_path / DAILY).read_bytes())]
 
 
 def test_concurrent_advisor_appends_produce_whole_records(runner):
@@ -291,7 +292,7 @@ def test_the_migration_gate_accepts_every_runner_wide_file(runner):
     runner.race((ADVISE, "a"))
     for written in (settle.runs_file(runner.state, "codex", DAY), runner.state / "codex-cooldown-until",
                     runner.state / "last-repo", runner.state / "advisor" / "digest-last",
-                    runner.state / "advisor" / "decisions.jsonl", runner.logs / "runner.log"):
+                    runner.state / "advisor" / "decisions.jsonl", runner.logs / DAILY):
         assert written.exists(), written
     assert migrate.pending(runner.config()) == ""
 
