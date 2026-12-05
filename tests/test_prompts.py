@@ -52,6 +52,13 @@ def test_spec_revisers_are_told_who_drafted_the_issue(vendor, note):
     assert "wrote GitHub issue" not in prompt
 
 
+@pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
+def test_spec_revisers_treat_an_advisor_adoption_as_the_advisor_not_the_owner(vendor):
+    prompt = " ".join(reviser_prompt(vendor).split())
+    assert "`<advisor-adoption>` block is the advisor, not the owner" in prompt
+    assert "owner comments, including one that lands after the adoption, still win over it" in prompt
+
+
 def test_dev_prompt_asks_for_as_many_acceptance_items_as_one_pr_holds():
     prompt = text("dev-prompt.md")
     assert "as many of the remaining acceptance items as one reviewable PR holds" in prompt

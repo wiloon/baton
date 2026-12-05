@@ -97,7 +97,7 @@ class RetryUnreadable(Exception):
 REASONS = {
     RUN_RESTORE_FAILED: Reason(1, "rule"),
     "review_limit": Reason(2, "live", ("extra_round",)),
-    "spec_limit": Reason(2, "live", ("extra_round",)),
+    "spec_limit": Reason(2, "live", ("extra_round", advisor.ADOPT)),
     "review_run_failed": Reason(2, "live", ("retry_step", "retry_step_other_vendor")),
     "screenshot_run_failed": Reason(2, "live", ("retry_step", "retry_step_other_vendor")),
     "spec_review_run_failed": Reason(2, "live", ("retry_step", "retry_step_other_vendor")),
@@ -1006,7 +1006,8 @@ def run_restore_failed(env, failure, *, kind, number, hooks, episode=""):
 
 def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item="", episode="",
             snapshot="", revalidate=None, after_labels=None, observed_actions=None,
-            transient=False, continuation=None, resume=False, fallback=False, before_labels=None, grant_round=""):
+            transient=False, continuation=None, resume=False, fallback=False, before_labels=None, grant_round="",
+            fields=None):
     """Validate REASON, apply its rule or advisor action, and on handoff run labels/telemetry/notify.
 
     KIND is "pr" or "issue". REMOVE is labels to drop before adding ready-for-human. AFTER_LABELS
@@ -1018,6 +1019,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     its reason before it labels the item. A caller that explains it itself posts from BEFORE_LABELS,
     which runs there instead.
     GRANT_ROUND names the completed round at a round limit: it never gets a second grant (ADR 0014).
+    FIELDS are extra keys for the advisor's decision record.
     Raises UnknownReason before any side effect when REASON is not in the table.
     """
     entry = REASONS.get(reason)
@@ -1057,10 +1059,10 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     mode = capped_mode(cfg.mode if advisor.enabled(env) else "off", entry.mode)
     if mode == "off":
         return finish(advisor.saved_attempt(env, reason, number, kind))
-    typed = entry.mode == "observe" or any(action != "extra_round" for action in offered)
+    typed = entry.mode == "observe" or any(action not in advisor.GRANTING for action in offered)
     decision = advisor.advise(env, reason, number, snapshot, offered, task_kind=kind,
                              revalidate=revalidate, rule=HANDOFF, mode=mode,
-                             category=entry.category if typed else None, grant_round=grant_round)
+                             category=entry.category if typed else None, grant_round=grant_round, fields=fields)
     if decision.action == HANDOFF:
         return finish(decision)
     return Result(decision.action, decision, False)

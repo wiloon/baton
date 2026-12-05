@@ -76,6 +76,9 @@ def paginated(args):
     return out
 
 
+ADOPTION_MARKER = re.compile(r"<!-- baton-advisor-adoption round=\d+ by=(claude|deepseek) -->")
+
+
 def issue_context_from(issue, data, owner, login_re, limit):
     """Format an already-fetched issue payload; empty when DATA is missing."""
     if not data:
@@ -92,6 +95,12 @@ def issue_context_from(issue, data, owner, login_re, limit):
             safe = cut(body, limit).replace("</advisor-answer>", "<\\/advisor-answer>")
             author = {"claude": "Claude", "deepseek": "DeepSeek"}[answer[1]]
             lines.append(f'<advisor-answer author="{author}">\n{safe}\n</advisor-answer>')
+            continue
+        adoption = ADOPTION_MARKER.match(body)
+        if login == owner and adoption:   # the advisor's, never the owner's words (ADR 0018)
+            safe = cut(body, limit).replace("</advisor-adoption>", "<\\/advisor-adoption>")
+            author = {"claude": "Claude", "deepseek": "DeepSeek"}[adoption[1]]
+            lines.append(f'<advisor-adoption author="{author}">\n{safe}\n</advisor-adoption>')
             continue
         if login == owner or re.search(login_re, login):
             lines.append(f'<issue-comment author="{login}">\n{cut(body, limit)}\n</issue-comment>')
