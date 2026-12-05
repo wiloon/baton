@@ -506,8 +506,8 @@ class Spec:
             return False
         return True
 
-    def gh(self, *args):
-        return pr_helpers.gh(*args, "-R", self.repo)
+    def gh(self, *args, backoff=pr_helpers.BACKOFF):
+        return pr_helpers.gh(*args, "-R", self.repo, **pr_helpers.retry(backoff))
 
     def pick(self, role, candidates, last_vendor, other_model, *, spec_followup=False, avoid_author=""):
         vendor = pick.choose(self.env, role, "agent" if role == "spec_reviewer" else "pool", "contrib", candidates,
@@ -1881,8 +1881,8 @@ class Spec:
         return (f"<!-- baton-verdict: accept by={reviewer} -->\n"
                 f"## Spec review ({reviewer}), round {round}: accept\n\n{mode_note}{reply[:REPLY_CAP]}")
 
-    def read_pr_revision(self, pr):
-        result = self.gh("pr", "view", str(pr), "--json", "state,headRefOid,mergedBy,mergeCommit")
+    def read_pr_revision(self, pr, *, backoff=pr_helpers.BACKOFF):
+        result = self.gh("pr", "view", str(pr), "--json", "state,headRefOid,mergedBy,mergeCommit", **pr_helpers.retry(backoff))
         if result.returncode != 0:
             return None, pr_helpers.transient(result)
         try:
@@ -2104,11 +2104,11 @@ class Spec:
 
         pending = merger.settle_pending_update(accepted)
         if isinstance(pending, dict):
-            check_moved(self.read_pr_revision(pr)[0])
+            check_moved(self.read_pr_revision(pr, backoff=pr_helpers.MERGE_BACKOFF)[0])
             return merge_failed(pending)
         if pending:
             merger.validated_head = pending
-            revision, _ = self.read_pr_revision(pr)
+            revision, _ = self.read_pr_revision(pr, backoff=pr_helpers.MERGE_BACKOFF)
             if not revision or revision["headRefOid"] != pending:
                 check_moved(revision)
                 return merge_failed({"reason": "head_changed", "detail": " The verified ADR head changed."})
@@ -2125,7 +2125,7 @@ class Spec:
             if result.get("reason") == "ci_after_update_not_green":
                 return stop(ci_message, "spec_adr_ci_after_update_not_green", ci_failed=True)
             return merge_failed(result)
-        revision, _ = self.read_pr_revision(pr)
+        revision, _ = self.read_pr_revision(pr, backoff=pr_helpers.MERGE_BACKOFF)
         if not revision or revision["state"] != "MERGED" or revision["headRefOid"] != merger.merge_head:
             return stop(f"{who} accepted, but the merge of the validated ADR head for PR #{pr} is unconfirmed.",
                         "spec_adr_merge_unconfirmed")

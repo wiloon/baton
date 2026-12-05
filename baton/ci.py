@@ -18,28 +18,28 @@ FEEDBACK_MAX = 60000   # render's FEEDBACK is one argv element (Linux limit: 128
 LOG_LINES = 200
 
 
-def gh(*args, limit=None):
+def gh(*args, limit=None, backoff=pr_helpers.BACKOFF):
     """(exit code, stdout and stderr together) of baton's retrying gh (#46)."""
-    result = pr_helpers.gh(*args, limit=limit)
+    result = pr_helpers.gh(*args, limit=limit, **pr_helpers.retry(backoff))
     return result.returncode, (result.stdout or "") + (result.stderr or "")
 
 
-def watch(pr, minutes):
+def watch(pr, minutes, *, backoff=pr_helpers.BACKOFF):
     return gh("pr", "checks", str(pr), "-R", session.resolve().repo.gh_repo, "--watch", "--fail-fast", "-i", "30",
-              limit=f"{minutes}m")
+              limit=f"{minutes}m", **pr_helpers.retry(backoff))
 
 
-def green(pr, minutes, sleep=time.sleep):
+def green(pr, minutes, sleep=time.sleep, *, backoff=pr_helpers.BACKOFF):
     """CI passed, or the PR triggers no checks (docs-only paths). Right after a push
     the checks may not be registered yet, so "none" counts only on a second look a
     minute later. rc is the last watch's exit code, for telemetry."""
-    rc, out = watch(pr, minutes)
+    rc, out = watch(pr, minutes, **pr_helpers.retry(backoff))
     if rc == 0:
         return {"green": True, "rc": 0, "no_checks": False}
     if "no checks reported" not in out:
         return {"green": False, "rc": rc, "no_checks": False}
     sleep(60)
-    rc, out = watch(pr, minutes)
+    rc, out = watch(pr, minutes, **pr_helpers.retry(backoff))
     if rc == 0:
         return {"green": True, "rc": 0, "no_checks": False}
     if "no checks reported" in out:
@@ -54,11 +54,12 @@ def fixable(checks, allowed):
                     or (c.get("bucket") == "fail" and c.get("name") in allowed) for c in checks))
 
 
-def classify(pr, state, allowed):
+def classify(pr, state, allowed, *, backoff=pr_helpers.BACKOFF):
     """The repair feedback for PR's red head, or None when the owner should get it:
     infrastructure and ambiguous failures, or a head already repaired once."""
     repo = session.resolve().repo.gh_repo
-    result = pr_helpers.gh("pr", "view", str(pr), "-R", repo, "--json", "headRefOid", "--jq", ".headRefOid")
+    result = pr_helpers.gh("pr", "view", str(pr), "-R", repo, "--json", "headRefOid", "--jq", ".headRefOid",
+                            **pr_helpers.retry(backoff))
     head = result.stdout.strip()
     if result.returncode != 0 or not re.fullmatch(r"[a-f0-9]{40,64}", head):
         return None
@@ -66,9 +67,9 @@ def classify(pr, state, allowed):
         return None
     # green() stops at the first failure (--fail-fast); classify only once every check
     # has finished, or a slow image build still pending would hide behind a fast lint.
-    gh("pr", "checks", str(pr), "-R", repo, "--watch", "-i", "30", limit="45m")
+    gh("pr", "checks", str(pr), "-R", repo, "--watch", "-i", "30", limit="45m", **pr_helpers.retry(backoff))
     # `gh pr checks` may exit 1 while still returning valid JSON: read its JSON, not its exit.
-    result = pr_helpers.gh("pr", "checks", str(pr), "-R", repo, "--json", "name,bucket,link")
+    result = pr_helpers.gh("pr", "checks", str(pr), "-R", repo, "--json", "name,bucket,link", **pr_helpers.retry(backoff))
     try:
         checks = json.loads(result.stdout)
     except ValueError:
@@ -84,7 +85,7 @@ def classify(pr, state, allowed):
             return None
         run_id, job_id = found[1], found[2]
         # --job keeps two failed jobs of one run from each getting both logs.
-        rc, logs = gh("run", "view", run_id, *(["--job", job_id] if job_id else []), "-R", repo, "--log-failed")
+        rc, logs = gh("run", "view", run_id, *(["--job", job_id] if job_id else []), "-R", repo, "--log-failed", **pr_helpers.retry(backoff))
         logs = logs.rstrip("\n")
         if rc != 0 or not logs:
             return None
