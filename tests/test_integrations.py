@@ -1,5 +1,6 @@
 """Linear and Telegram are optional, and the runner's credentials come from its environment or a
 private env file (#328). Real Sessions on a minimal config, no legacy test adapter."""
+from conftest import DAILY
 import json
 import re
 from pathlib import Path
@@ -143,7 +144,7 @@ def bound(tmp_path, monkeypatch):
 
 
 def runner_log(c):
-    path = c.paths.logs / "runner.log"
+    path = c.paths.logs / DAILY
     return path.read_text() if path.exists() else ""
 
 

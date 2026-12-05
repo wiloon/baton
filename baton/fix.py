@@ -633,7 +633,7 @@ class Runner:
             tag_round = total_rounds + local_repairs
             done = session.run_process([str(self.self_dir / "verify.sh"), str(wt), base], text=True, capture_output=True,
                                   env=child_env(VERIFY_TAG=f"{kind}-{number}-verify-{tag_round}", LOGS=str(self.env.dirs.logs),
-                                                RUNNER_LOG=str(self.env.config.paths.logs / "runner.log"), RUNNER_LOG_LABEL=notify.label(self.env),
+                                                RUNNER_LOGS=str(self.env.config.paths.logs), RUNNER_LOG_LABEL=notify.label(self.env),
                                                 E2E_GATE=gate, CI_COMMAND=repo.ci_command.replace("{base}", base),
                                                 VERIFY_HOOK=str(repo.verify_hook or ""), GATE_HOOK=str(repo.gate_hook or "")))
             failure = (done.stdout + done.stderr).rstrip("\n") if done.returncode else done.stdout.rstrip("\n")

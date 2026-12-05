@@ -31,11 +31,21 @@ def task_wanted(reply):
 # A gh failure worth another try: the network or GitHub's edge, not the request (#46).
 TRANSIENT = re.compile(r"TLS handshake timeout|connection reset|connection refused|i/o timeout|unexpected EOF"
                        r"|timeout awaiting response headers|Client\.Timeout exceeded|error connecting to"
-                       r"|HTTP 50[0234]|Something went wrong while executing your query|secondary rate limit", re.IGNORECASE)
+                       r"|HTTP 5\d\d|Something went wrong while executing your query|secondary rate limit"
+                       r"|no such host|Temporary failure in name resolution|Name or service not known"
+                       r"|Could not resolve host|server misbehaving|network is unreachable|no route to host"
+                       r"|TLS handshake", re.IGNORECASE)
 # Pauses before each retry, in seconds: three retries over about 20 s.
 BACKOFF = (2, 5, 15)
+# The merge stage's longer in-tick backoff: four retries over 110 s (#453).
+MERGE_BACKOFF = (5, 15, 30, 60)
 sleep = time.sleep
 STDERR_LINES = 3
+
+
+def retry(backoff):
+    """gh's keyword for a non-default BACKOFF; nothing for the default, so other callers' calls are unchanged."""
+    return {} if backoff is BACKOFF else {"backoff": backoff}
 
 
 def call(*args, input=None, limit=None, kill=False):
@@ -87,7 +97,7 @@ def missing_requested_labels(result, labels):
     return [name for name in labels if name in found]
 
 
-def create_issue(repo, *, title, labels, body=None, body_file=None, allow_unlabelled=False, context=""):
+def create_issue(repo, *, title, labels, body=None, body_file=None, allow_unlabelled=False, context="", backoff=BACKOFF):
     """Create an issue with LABELS through gh. Returns (CompletedProcess, applied_labels).
 
     On a missing-label rejection for a requested label: log why(), run `gh label create` once
@@ -110,7 +120,7 @@ def create_issue(repo, *, title, labels, body=None, body_file=None, allow_unlabe
             out += ["--label", name]
         return out
 
-    result = gh(*with_labels(labels))
+    result = gh(*with_labels(labels), **retry(backoff))
     if result.returncode == 0:
         return result, tuple(labels)
     if not missing_requested_labels(result, labels):
@@ -121,11 +131,11 @@ def create_issue(repo, *, title, labels, body=None, body_file=None, allow_unlabe
         created = gh("label", "create", name, "-R", repo)
         if created.returncode != 0:
             notify.log(f"{prefix}label create {name!r} failed{why(created)}")
-    result = gh(*with_labels(labels))
+    result = gh(*with_labels(labels), **retry(backoff))
     if result.returncode == 0:
         return result, tuple(labels)
     if missing_requested_labels(result, labels) and allow_unlabelled:
-        result = gh(*args)
+        result = gh(*args, **retry(backoff))
     return result, ()
 
 
@@ -183,6 +193,19 @@ def _landed(args, input):
             return UNKNOWN
         return subprocess.CompletedProcess(["gh", *args], 0, url + "\n", "") if url else None
     if args[:2] == ("pr", "merge") and len(args) > 2:
+        pinned = _option(args, "--match-head-commit")
+        if pinned is not None:
+            state = gh("pr", "view", args[2], *scope, "--json", "state,headRefOid")
+            if state.returncode != 0:
+                return UNKNOWN
+            try:
+                seen = json.loads(state.stdout)
+                answer, head = seen["state"], seen["headRefOid"]
+            except (ValueError, KeyError, TypeError):
+                return UNKNOWN
+            if answer == "MERGED":
+                return subprocess.CompletedProcess(["gh", *args], 0, "", "") if head == pinned else UNKNOWN
+            return None if answer == "OPEN" else UNKNOWN
         state = gh("pr", "view", args[2], *scope, "--json", "state", "--jq", ".state")
         if state.returncode != 0:
             return UNKNOWN
@@ -193,7 +216,7 @@ def _landed(args, input):
     return None
 
 
-def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, quiet=False):
+def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, quiet=False, backoff=BACKOFF):
     """`gh ARGS`, retried on transient failures (TLS or connection errors, 502/503/504, the
     secondary rate limit) with BACKOFF; a 4xx or any other failure is returned at once. Before
     retrying a write that is not idempotent (a comment, `pr create`, `issue create`,
@@ -219,7 +242,7 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, q
         return subprocess.CompletedProcess(["gh", *args], 124, "", "deadline reached")
 
     result = attempt()
-    for pause in BACKOFF:
+    for pause in backoff:
         if result.returncode == 0 or not retryable(result) or (until is not None and time.time() + pause >= until):
             break
         sleep(pause)
@@ -237,7 +260,7 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, q
             return subprocess.CompletedProcess(result.args, 0, "", "")
         from . import notify   # notify imports this module
         if not quiet:
-            notify.log(f"gh {' '.join(args[:2])} failed after {len(BACKOFF) + 1} tries{why(result)}")
+            notify.log(f"gh {' '.join(args[:2])} failed after {len(backoff) + 1} tries{why(result)}")
     return result
 
 
@@ -249,16 +272,16 @@ def deadline_budget(until, limit=None):
     return int(max(left, 0) * 1000) / 1000
 
 
-def view(pr, fields):
+def view(pr, fields, *, backoff=BACKOFF):
     """`gh pr view PR --json FIELDS` as a dict; None when gh fails."""
-    result = gh("pr", "view", str(pr), "-R", session.resolve().repo.gh_repo, "--json", fields)
+    result = gh("pr", "view", str(pr), "-R", session.resolve().repo.gh_repo, "--json", fields, **retry(backoff))
     return json.loads(result.stdout) if result.returncode == 0 else None
 
 
-def body(pr):
+def body(pr, *, backoff=BACKOFF):
     """The PR description without trailing newlines, as `$(gh ... --jq .body)` gave it;
     None when gh fails."""
-    result = gh("pr", "view", str(pr), "-R", session.resolve().repo.gh_repo, "--json", "body", "--jq", ".body")
+    result = gh("pr", "view", str(pr), "-R", session.resolve().repo.gh_repo, "--json", "body", "--jq", ".body", **retry(backoff))
     return result.stdout.rstrip("\n") if result.returncode == 0 else None
 
 
@@ -350,10 +373,10 @@ def issue_history(repo, issue):
     return list(by_number.values())
 
 
-def preflight(pr):
+def preflight(pr, *, backoff=BACKOFF):
     """Check the live PR again before merging: legacy or externally edited bodies may
     contain closing keywords even after a reviewer accepted the code. Raises ValueError."""
-    data = view(pr, "headRefName,body,commits,closingIssuesReferences")
+    data = view(pr, "headRefName,body,commits,closingIssuesReferences", **retry(backoff))
     if data is None:
         raise ValueError(f"cannot read PR #{pr}")
     pr_contract.preflight(data)
@@ -523,7 +546,7 @@ def checks_none(text):
     return checks.is_none(text)
 
 
-def gate(pr, cleared=None, carried=None, queueable=None):
+def gate(pr, cleared=None, carried=None, queueable=None, *, backoff=BACKOFF):
     """After green CI: merge, hand off for a manual check, or queue a metadata review
     when the live description would close the wrong issue (preflight).
     CLEARED: the manual checks the screenshot review verified, all of them (#92); they
@@ -534,7 +557,7 @@ def gate(pr, cleared=None, carried=None, queueable=None):
     ones merge and wait in a needs-verify issue (ADR 0031); the live description must still list
     exactly those checks.
     A checks handoff includes the body that caused it, when it could be read."""
-    current = body(pr)
+    current = body(pr, **retry(backoff))
     if current is None:
         return {"action": "manual_checks"}
     listed = checks.items(current)   # none unless the body has exactly one checks section
@@ -546,7 +569,7 @@ def gate(pr, cleared=None, carried=None, queueable=None):
     if not (verified or usable or (queueable is None and checks_none(current))):
         return {"action": "manual_checks", "body": current}
     try:
-        preflight(pr)
+        preflight(pr, **retry(backoff))
     except ValueError as error:
         return {"action": "queue_review", "reason": str(error)}
     return {"action": "merge"}

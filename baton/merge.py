@@ -143,7 +143,7 @@ class Merger:
             found = re.search(r"/actions/runs/(\d+)", str(check.get("detailsUrl") or ""))
             if not found:
                 continue
-            result = pr_helpers.gh("run", "view", found.group(1), "-R", self.repo, "--log-failed")
+            result = pr_helpers.gh("run", "view", found.group(1), "-R", self.repo, "--log-failed", backoff=pr_helpers.MERGE_BACKOFF)
             if result.returncode == 0 and result.stdout.strip():
                 return f"{check.get('name') or 'check'} (run {found.group(1)}):\n{result.stdout[-chars:]}"
         return ""
@@ -155,10 +155,10 @@ class Merger:
         before = ""
         if self.hooks.enabled or advisor.enabled(self.env):
             result = pr_helpers.gh("pr", "view", str(self.pr), "-R", self.repo, "--json", "headRefOid", "--jq", ".headRefOid",
-                                   limit=15)
+                                   limit=15, backoff=pr_helpers.MERGE_BACKOFF)
             before = result.stdout.strip() if result.returncode == 0 else ""
         started = time.monotonic()
-        result = ci.green(str(self.pr), minutes)
+        result = ci.green(str(self.pr), minutes, backoff=pr_helpers.MERGE_BACKOFF)
         self.last_ci = (before if re.fullmatch(r"[a-f0-9]{40,64}", before) else "", result["rc"], minutes)
         self.hooks.ci(self.pr, result["rc"], before, result["no_checks"],
                       duration_ms=int((time.monotonic() - started) * 1000))
@@ -182,7 +182,7 @@ class Merger:
                 return HANDED_OFF
             head = binding["ci_head"]
         else:
-            found = ci.classify(str(pr), self.state, list(self.env.repo.ci_fixable_checks))
+            found = ci.classify(str(pr), self.state, list(self.env.repo.ci_fixable_checks), backoff=pr_helpers.MERGE_BACKOFF)
             if found is None or not re.fullmatch(r"[a-f0-9]{40}", found["head"]):
                 return 1
             head = found["head"]
@@ -292,7 +292,7 @@ class Merger:
 
     def after_merge(self):
         try:
-            needs_verify.file(self.state, self.repo, self.pr)
+            needs_verify.file(self.state, self.repo, self.pr, backoff=pr_helpers.MERGE_BACKOFF)
         except Exception as exc:
             notify.log(f"PR #{self.pr}: needs-verify filing failed: {exc}")
         try:
@@ -391,13 +391,13 @@ class Merger:
     # --- update a behind branch, then merge (#122) ---
     def pr_merge_state(self):
         """mergeStateStatus and headRefOid, or None when gh fails."""
-        return pr_helpers.view(self.pr, "mergeStateStatus,headRefOid")
+        return pr_helpers.view(self.pr, "mergeStateStatus,headRefOid", backoff=pr_helpers.MERGE_BACKOFF)
 
     def confirm_new_head(self, before, deadline=60):
         """Poll until headRefOid is nonempty and different from BEFORE, or DEADLINE seconds elapse."""
         end = time.monotonic() + deadline
         while time.monotonic() < end:
-            data = pr_helpers.view(self.pr, "headRefOid")
+            data = pr_helpers.view(self.pr, "headRefOid", backoff=pr_helpers.MERGE_BACKOFF)
             sha = (data or {}).get("headRefOid") or ""
             if sha and sha != before:
                 return sha
@@ -462,7 +462,7 @@ class Merger:
         budget = pr_helpers.deadline_budget(deadline)
         if not budget:
             return None
-        done = git_retry.run(command, deadline=deadline, kill=True, capture_output=True, text=True, check=False)
+        done = git_retry.run(command, deadline=deadline, kill=True, network=True, capture_output=True, text=True, check=False)
         return done if done is not None and time.time() < deadline else None
 
     def verify_updated_head(self, saved, new, base, deadline):
@@ -615,7 +615,7 @@ class Merger:
                     return {"ok": False, "reason": "sha_unavailable",
                             "detail": " mergeStateStatus is BEHIND but headRefOid is unavailable"}
                 if pinned is not None:
-                    base = (pr_helpers.view(pr, "baseRefName") or {}).get("baseRefName") or ""
+                    base = (pr_helpers.view(pr, "baseRefName", backoff=pr_helpers.MERGE_BACKOFF) or {}).get("baseRefName") or ""
                     if not validated or not base:
                         return {"ok": False, "reason": "sha_unavailable",
                                 "detail": " the validated head or the base branch is unavailable"}
@@ -624,7 +624,7 @@ class Merger:
                         return new_sha
                     validated = self.validated_head = new_sha
                 else:
-                    updated = pr_helpers.gh("pr", "update-branch", pr, "-R", repo)
+                    updated = pr_helpers.gh("pr", "update-branch", pr, "-R", repo, backoff=pr_helpers.MERGE_BACKOFF)
                     if updated.returncode != 0:
                         return {"ok": False, "reason": "update_failed", "detail": pr_helpers.why(updated)}
                     new_sha = self.confirm_new_head(before)
@@ -645,7 +645,7 @@ class Merger:
             args = ["pr", "merge", pr, "-R", repo, "--merge"]
             if match_sha:
                 args.extend(["--match-head-commit", match_sha])
-            merged = pr_helpers.gh(*args)
+            merged = pr_helpers.gh(*args, backoff=pr_helpers.MERGE_BACKOFF)
             if merged.returncode == 0:
                 if pinned is not None:
                     self.merge_head = match_sha
@@ -674,7 +674,7 @@ class Merger:
         if not globs:
             return []
         listed = pr_helpers.gh("api", "--paginate", f"repos/{self.repo}/pulls/{self.pr}/files",
-                               "--jq", '.[] | .filename, (.previous_filename // empty)')
+                               "--jq", '.[] | .filename, (.previous_filename // empty)', backoff=pr_helpers.MERGE_BACKOFF)
         if listed.returncode != 0:
             return None
         paths = sorted({line.strip() for line in listed.stdout.splitlines() if line.strip()})
@@ -690,7 +690,7 @@ class Merger:
         pr, url = self.pr, self.url
         if self.env.config.scheduling.auto_merge is not True or self.env.repo.auto_merge is not True:
             where = "" if self.env.config.scheduling.auto_merge is not True else f" for {self.repo}"
-            body = pr_helpers.body(pr)
+            body = pr_helpers.body(pr, backoff=pr_helpers.MERGE_BACKOFF)
             left = self.left_for_owner(screenshot, body)
             owed = self.owed(left, body)
             listed = self.left_text(left, owed, (screenshot or {}).get("design") or ())
@@ -727,9 +727,9 @@ class Merger:
             design = (screenshot or {}).get("design") or ()
             carried = design if plan is None else [item for item in design if item not in plan["findings"]]
             return pr_helpers.gate(pr, cleared=screenshot["checks"] if left == [] else None, carried=carried,
-                                   queueable=plan["usable"] if plan else None)
+                                   queueable=plan["usable"] if plan else None, backoff=pr_helpers.MERGE_BACKOFF)
         try:
-            body = pr_helpers.body(pr)
+            body = pr_helpers.body(pr, backoff=pr_helpers.MERGE_BACKOFF)
             plan = self.queue_plan(screenshot, body)
             orphans = [] if plan is not None else self.orphaned_design(screenshot, body)
             if orphans:
@@ -762,7 +762,7 @@ class Merger:
             """After a branch update, re-run checks clearance and metadata preflight (ADR 0006)."""
             nonlocal body, left, plan
             try:
-                body = pr_helpers.body(pr)
+                body = pr_helpers.body(pr, backoff=pr_helpers.MERGE_BACKOFF)
                 plan = self.queue_plan(screenshot, body)
                 left = self.left_for_owner(screenshot, body)
                 return gate_for(plan)
@@ -807,8 +807,8 @@ class Merger:
         digest.spool(self.env, pr, time.time())   # the daily digest sends them after ctx is emptied (ADR 0031)
         session.run_process(["rm", "-rf", str(Path(self.ctx, f"pr-{pr}-shots"))])
         if self.issue:
-            pr_helpers.gh("issue", "edit", self.issue, "-R", self.repo, "--remove-label", "agent-wip")
-        git_retry.run(["git", "-C", str(self.env.dirs.clone), "fetch", "-q", "--prune", "origin"])
+            pr_helpers.gh("issue", "edit", self.issue, "-R", self.repo, "--remove-label", "agent-wip", backoff=pr_helpers.MERGE_BACKOFF)
+        git_retry.run(["git", "-C", str(self.env.dirs.clone), "fetch", "-q", "--prune", "origin"], network=True)
         if not self.finish_merged_task():
             notify.log(f"PR #{pr}: task recovery will retry")
         self.after_merge()

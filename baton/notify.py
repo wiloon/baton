@@ -36,9 +36,11 @@ def label(env=None):
 
 
 def append(logs, line):
-    """A timestamped line in LOGS/runner.log. One O_APPEND write, so concurrent lines stay whole."""
-    data = f"{time.strftime('%F %T')} {line}\n".encode(locale.getpreferredencoding(False))
-    fd = os.open(Path(str(logs), "runner.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+    """A timestamped line in LOGS/runner-YYYY-MM-DD.log (#599). The line's time and its file's date come from
+    one reading of the local clock. One O_APPEND write, so concurrent lines stay whole."""
+    now = time.localtime()
+    data = f"{time.strftime('%F %T', now)} {line}\n".encode(locale.getpreferredencoding(False))
+    fd = os.open(Path(str(logs), time.strftime("runner-%F.log", now)), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
     try:
         os.write(fd, data)
     finally:

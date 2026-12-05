@@ -22,7 +22,7 @@ if CI_COMMAND="task ci:changed BASE=origin/main" LOGS="$TEST_ROOT/logs" VERIFY_T
   fail 'failing checks passed'
 fi
 grep -q 'golangci-lint: unused helper' "$TEST_ROOT/error" || fail 'failure output missing'
-grep -q 'duration=' "$TEST_ROOT/logs/runner.log" || fail 'duration not logged'
+grep -q 'duration=' "$TEST_ROOT/logs/runner-$(date +%F).log" || fail 'duration not logged'
 
 # The CI repair round (classification, one repair per head, hand-off when it cannot run): tests/test_merge.py.
 # Fix runs and the verification repair loop: tests/test_fix.py.
