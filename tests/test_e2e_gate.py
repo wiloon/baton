@@ -19,6 +19,11 @@ def test_no_gate(text):
     assert e2e_gate.parse(text, REPO) == ""
 
 
+@pytest.mark.parametrize("text", ["## E2E gate\nnone\n\n\n", "## E2E gate\n\n  none  \n\n"])
+def test_blank_lines_around_the_gate_line_are_accepted(text):
+    assert e2e_gate.parse(text, REPO) == ""
+
+
 @pytest.mark.parametrize("section, args", [
     ("e2e/invite-link.spec.ts --repeat-each=15", "e2e/invite-link.spec.ts --repeat-each=15"),
     ("`e2e/a.spec.ts e2e/sub/b.spec.ts`", "e2e/a.spec.ts e2e/sub/b.spec.ts"),
