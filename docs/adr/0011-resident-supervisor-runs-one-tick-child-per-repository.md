@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0026 and ADR 0027)
+status: accepted (amended by ADR 0026, ADR 0027 and ADR 0034)
 ---
 
 # A resident supervisor runs one tick child per repository
@@ -77,3 +77,5 @@ ADR 0003's "no API" part and its local maintenance flag stand.
   for an assigned child that ran no item.
 
 ADR 0026 amends it: a supervisor stop no longer waits for its children, which finish on their own release. ADR 0027 lets a repository run up to its `max_items` children.
+
+ADR 0034 amends its failure rule: the backoff is capped at 15 minutes, and the third consecutive failure alerts the owner.
