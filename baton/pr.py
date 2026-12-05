@@ -193,7 +193,7 @@ def _landed(args, input):
     return None
 
 
-def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None):
+def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, quiet=False):
     """`gh ARGS`, retried on transient failures (TLS or connection errors, 502/503/504, the
     secondary rate limit) with BACKOFF; a 4xx or any other failure is returned at once. Before
     retrying a write that is not idempotent (a comment, `pr create`, `issue create`,
@@ -204,7 +204,8 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None):
 
     REPEAT replaces `transient` as the test for an inner repeat (a call that must not be resent
     after an inconclusive failure). UNTIL is a wall-clock time (`time.time()`): every call gets only
-    the time left, is killed then, and none starts after it (#151)."""
+    the time left, is killed then, and none starts after it (#151). QUIET keeps a final transient
+    failure out of runner.log, for a read-only command that reports it on stderr."""
     retryable = repeat or transient
 
     def attempt():
@@ -235,7 +236,8 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None):
         if reconcile is not None and reconcile() == "landed":
             return subprocess.CompletedProcess(result.args, 0, "", "")
         from . import notify   # notify imports this module
-        notify.log(f"gh {' '.join(args[:2])} failed after {len(BACKOFF) + 1} tries{why(result)}")
+        if not quiet:
+            notify.log(f"gh {' '.join(args[:2])} failed after {len(BACKOFF) + 1} tries{why(result)}")
     return result
 
 

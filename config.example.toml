@@ -149,6 +149,11 @@ auto_merge = true
 # quota or vendor choice, and has no effect without contention, on the legacy timer path, or
 # inside a child's own next_issue().
 weight = 1
+# Integer ≥ 1 (default 10). New issues of every priority wait while this many issues labelled
+# needs-verify are open, or when they cannot be counted; work already in flight goes on. The first
+# time the queue reaches it you get one notification (ADR 0032). List the queue, and clear it
+# before you tag a release, with: python -m baton [--repo OWNER/NAME] verify-queue
+needs_verify_limit = 10
 # Globs relative to the repository root (* also matches /). A PR that touches one, under its old
 # or new name, waits for the owner after review and CI pass, even with auto_merge on; no advisor
 # may release it. List the files that decide what agents may do (guard, quota, merge rules).

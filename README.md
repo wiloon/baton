@@ -272,10 +272,24 @@ python -m baton pr N             an agent PR with owner feedback, as with agent-
 python -m baton review N         review PR N, as with agent-review
 python -m baton scan [N|list]    scan area N (default: the next one) and keep the draft
 python -m baton file-scan DRAFT  file a kept draft as claude-found + needs-triage
+python -m baton verify-queue     list the open needs-verify issues (number, title, age, link), oldest first
 ```
 
 With several `[[repos]]`, put `--repo OWNER/NAME` before the command. Manual runs keep working
 beside the supervisor: the repository lock keeps them apart.
+
+**The verification queue** ([ADR 0032](docs/adr/0032-the-advisor-decides-at-every-stop-and-only-one-way-doors-wait.md)).
+A PR may merge with checks only you can settle; they wait in a `needs-verify` issue. `[[repos]]`
+`needs_verify_limit` (an integer ≥ 1, default 10) bounds that queue: while that many `needs-verify`
+issues are open, or when they cannot be counted, baton starts no new issue of any priority (`P0`
+too) and logs why once per tick. Work already in flight goes on: spec steps, PR openings, review,
+fixes and merges. The first time the queue reaches the limit you get one notification with the count,
+the limit and the command below; it is sent again only after the queue has dropped below the limit.
+`python -m baton [--repo OWNER/NAME] verify-queue` prints one tab-separated row per open issue
+(`#number`, title, age in whole days, link), oldest first, and changes nothing. Exit 0: the queue
+is empty. Exit 1: it lists issues, so clear them before you tag a release. Exit 2: invalid usage or
+configuration, or the queue could not be read completely (no rows are printed). The daily digest
+counts the same open issues.
 
 ### Supervisor
 

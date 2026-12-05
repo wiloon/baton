@@ -106,13 +106,16 @@ class Tick:
         self.tried = set()     # (kind, number) of what this tick already tried
         self.flight = None     # eligibility.in_flight_items(), listed once under a resume bar
         self.fetch_failed = False
+        self.verify_count = None
+        self.verify_block_logged = False   # pickup block logged once per tick, independent of the message
+        self.verify_room = None   # observe_verify_queue(): whether a new issue may start, None before it ran
 
     # --- logging, GitHub and git --------------------------------------------------------
     def log(self, message):
         notify.log(message)
 
-    def notify(self, title, text=""):
-        notify.notify(title, text)
+    def notify(self, title, text="", strict=False):
+        return notify.notify(title, text, strict=strict) if strict else notify.notify(title, text)
 
     def gh(self, *args):
         """stdout of `gh ARGS -R repo`'s sibling call, or None when gh fails."""
@@ -389,6 +392,7 @@ class Tick:
         if self.scan_cmd:
             return self.scan_command()
         self.file_merged_follow_ups()
+        self.observe_verify_queue()   # after the filing above, which can itself fill the queue
         if (self.force_pr and not self.comment_post_pending(self.force_pr)
                 and self.force_pr not in self.fix_push_episodes()
                 and not self.is_agent_branch(self.force_pr)):
@@ -401,6 +405,58 @@ class Tick:
             if done is not None:
                 return done
         return None
+
+    # --- the verification queue (ADR 0032, decision 7) ---------------------------------------
+    def observe_verify_queue(self):
+        """Under the repository lock, once per tick: read the open needs-verify issues, tell the owner
+        the first time the queue reaches its limit, and decide whether a new issue may start. The
+        marker is written before the send, so a restart never repeats the attempt; it stays until a
+        read shows the queue below the limit (a failed read leaves it)."""
+        limit = self.env.repo.needs_verify_limit
+        count, self.verify_room = eligibility.verify_gate(self.gh_json, self.gh_repo, limit)
+        self.verify_count = count
+        marker = self.state / "verify-queue-alert"
+        if count is None:
+            self.log_verify_block(f"needs-verify queue unreadable; starting no new issue ({self.gh_repo})")
+            return
+        if count < limit:
+            marker.unlink(missing_ok=True)
+            return
+        self.log_verify_block(f"needs-verify queue at {count} of {limit}; starting no new issue ({self.gh_repo})")
+        if marker.exists():
+            return
+        try:
+            marker.write_text(f"{count}\n")
+        except OSError as error:
+            self.log(f"needs-verify alert marker not written: {error}")
+            return
+        try:
+            sent = self.notify(f"needs-verify queue full: {count} of {limit} open in {self.gh_repo}",
+                               f"New issues wait until the queue is below {limit}. List it with: "
+                               f"python -m baton --repo {self.gh_repo} verify-queue", strict=True)
+        except Exception as error:   # best effort: the attempt is spent
+            self.log(f"needs-verify alert not sent: {type(error).__name__}")
+            return
+        if sent is False:
+            self.log("needs-verify alert not sent: Telegram did not accept it")
+
+    def log_verify_block(self, line):
+        """Log the pickup block once per tick (a flag, not the message): admission is still refreshed."""
+        if self.verify_block_logged:
+            return
+        self.verify_block_logged = True
+        self.log(line)
+
+    def fresh_pickup_blocked(self):
+        """The reason a new issue may not start now, or "" when the queue leaves room."""
+        if self.verify_room is None:
+            self.observe_verify_queue()
+        if self.verify_room:
+            return ""
+        limit = self.env.repo.needs_verify_limit
+        if self.verify_count is None:
+            return f"the needs-verify queue of {self.gh_repo} cannot be read"
+        return f"the needs-verify queue of {self.gh_repo} is at {self.verify_count} of {limit}; clear it first"
 
     def stopped_fixes(self):
         """A fix record still present at the start of a tick means the runner stopped in the middle of a
@@ -439,6 +495,8 @@ class Tick:
         """A new P0 issue: every candidate filter applies, max_pending_prs does not."""
         if (stopped := self.stop_if_draining()) is not None:
             return stopped
+        if self.fresh_pickup_blocked():
+            return None
         candidates = self.candidates(p0)
         prs = self.open_prs() if candidates else None
         if prs is None:
@@ -1173,9 +1231,11 @@ class Tick:
             return None
         branches = {p["headRefName"] for p in prs}
         # An agent-wip issue without an open PR holds no slot: release it, or leave it uncounted.
-        for issue in wip:
-            if not branches.intersection(names.branches(issue)):
-                self.release_stale(issue)
+        stale = [issue for issue in wip if not branches.intersection(names.branches(issue))]
+        for issue in stale:
+            self.release_stale(issue)
+        if stale:
+            self.observe_verify_queue()   # settling a merge there can file a verification issue
         wip = [issue for issue in wip if branches.intersection(names.branches(issue))]
         # A PR waiting for the owner uses no agent capacity; it must not hold up the queue.
         with_owner = eligibility.with_owner_issues(prs)
@@ -1187,6 +1247,8 @@ class Tick:
 
     def assigned_ready(self, issue):
         """Whether the serve-assigned ISSUE may start now (eligibility + vendor), else False."""
+        if self.fresh_pickup_blocked():
+            return False
         cap = int(self.env.config.scheduling.max_pending_prs or 1)
         result = eligibility.eligible_candidates(
             self.gh_json, self.gh_repo, self.state,
@@ -1257,6 +1319,10 @@ class Tick:
         return None
 
     def forced_issue(self):
+        saved = self.has_saved_runs(self.force_issue)   # a resume, not a fresh start
+        if not saved and (reason := self.fresh_pickup_blocked()):
+            print(f"#{self.force_issue} not started: {reason} (ADR 0032)", file=sys.stderr)
+            raise Stop(2)
         labels = self.gh_json("issue", "view", self.force_issue, "-R", self.gh_repo, "--json", "labels,author,blockedBy") or {"labels": []}
         label_names = [label["name"] for label in labels["labels"]]
         self.priorities[self.force_issue] = priority_of(label_names)
@@ -1327,6 +1393,8 @@ class Tick:
         if admission is None:
             return ""
         (pending, deferred, held, markers), branches = admission
+        if self.fresh_pickup_blocked():
+            return ""
         cap = int(self.env.config.scheduling.max_pending_prs or 1)
         # P0 skips the cap through p0_pass; here every new issue counts as unprioritised (4).
         if not eligibility.cap_allows(4, pending, deferred, cap):
@@ -1348,6 +1416,15 @@ class Tick:
         if prs is None:
             self.log("could not list open PRs; not starting new work")
         return prs
+
+    def has_saved_runs(self, issue):
+        """Whether the issue's recovery journal holds runs dev.run resumes: an empty one starts fresh, an
+        unreadable one is handed off (never read as empty)."""
+        from . import recovery_step
+        try:
+            return bool(recovery_step.Interruptions(self.state / f"dev-interrupted-{issue}.json").runs)
+        except recovery_step.Handoff:
+            return True
 
     def open_launch(self, issue):
         """Whether the issue's interruption record holds an open launch or cannot be read: dev.run hands

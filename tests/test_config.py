@@ -66,6 +66,38 @@ def test_repository_weight_defaults_to_one_and_rejects_bad_values(tmp_path):
             config.load(bad, home=tmp_path)
 
 
+def test_needs_verify_limit_defaults_to_ten_and_rejects_bad_values(tmp_path):
+    head, repo = TEXT.split('\n[[repos]]\n', 1)
+    stripped = repo.replace('\nneeds_verify_limit = 10\n', '\n', 1)
+    assert stripped != repo
+    omitted = write(tmp_path, head + '\n[[repos]]\n' + stripped)
+    assert config.load(omitted, home=tmp_path).repos[0].needs_verify_limit == 10
+    set_three = write(tmp_path, TEXT.replace('\nneeds_verify_limit = 10\n', '\nneeds_verify_limit = 3\n', 1))
+    assert config.load(set_three, home=tmp_path).repos[0].needs_verify_limit == 3
+    for value, message in (
+        ('0', 'repos.needs_verify_limit: expected a positive integer'),
+        ('-2', 'repos.needs_verify_limit: expected a positive integer'),
+        ('1.5', 'repos.needs_verify_limit: expected int'),
+        ('"2"', 'repos.needs_verify_limit: expected int'),
+        ('true', 'repos.needs_verify_limit: expected int'),
+    ):
+        bad = write(tmp_path, TEXT.replace('\nneeds_verify_limit = 10\n', f'\nneeds_verify_limit = {value}\n', 1))
+        with pytest.raises(config.ConfigError, match=re.escape(message)):
+            config.load(bad, home=tmp_path)
+
+
+def test_the_example_config_validates_with_the_needs_verify_limit(tmp_path):
+    done = subprocess.run([sys.executable, '-m', 'baton', '--config', str(ROOT / 'config.example.toml'), '--validate'],
+                          cwd=ROOT, env={'HOME': str(tmp_path), 'PATH': os.defpath}, capture_output=True, text=True)
+    assert done.returncode == 0 and 'needs_verify_limit = 10' in TEXT
+
+
+def test_the_readme_records_the_limit_the_command_and_its_exit_codes():
+    readme = (ROOT / 'README.md').read_text()
+    assert 'needs_verify_limit' in readme and 'python -m baton [--repo OWNER/NAME] verify-queue' in readme
+    assert 'Exit 0' in readme and 'Exit 1' in readme and 'Exit 2' in readme
+
+
 @pytest.mark.parametrize('old,new', [
     ('auto_merge = true', 'auto_merge = 1'),
     ('chain_max = 5', 'chain_max = true'),

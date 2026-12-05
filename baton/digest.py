@@ -19,7 +19,7 @@ import socket
 import time
 import urllib.parse
 
-from . import config as runner_config, notify, pr as pr_helpers, pr_contract, session, statefile
+from . import config as runner_config, eligibility, notify, pr as pr_helpers, pr_contract, session, statefile
 
 SLOT_FILE = "digest-slot"
 SPOOL = "digest-shots"
@@ -148,10 +148,12 @@ def _read(env, repo, start, end, now):
     issues = {label: _gh(env, repo, "issue", "list", "--state", "all", "--label", label, "--limit", str(LIMIT),
                          "--json", fields) for label in ("needs-verify", "follow-up")}
     opened = lambda label: [i for i in issues[label] if start <= epoch(i["createdAt"]) < end]
-    # the open count and the oldest age come from the open issues alone: closed ones must not crowd them out
-    open_verify = [epoch(i["createdAt"]) for i in _gh(env, repo, "issue", "list", "--state", "open", "--label",
-                                                       "needs-verify", "--limit", str(LIMIT), "--json", fields)]
-    return merged, opened("needs-verify"), opened("follow-up"), len(open_verify), (now - min(open_verify) if open_verify else None)
+    # the open count and the oldest age come from the complete read of the open issues (ADR 0032), the
+    # one the verify-queue command and the pickup limit use: closed ones must not crowd them out
+    queue = eligibility.list_verify_queue(eligibility.default_gh_json, repo.gh_repo)
+    if queue is None:
+        raise RuntimeError(f"open needs-verify issues of {repo.gh_repo} could not be read")
+    return merged, opened("needs-verify"), opened("follow-up"), len(queue), (now - queue[0].created if queue else None)
 
 
 def _merged(repo, start, end):

@@ -198,6 +198,8 @@ class GH:
     def __call__(self, *args, input=None):
         self.calls.append(list(args))
         answer = self.answers.get(" ".join(args[:2]), "[]" if list(args[1:2]) == ["list"] else "")
+        if args[0] == "api" and "labels=needs-verify" in args[1]:
+            answer = "[[]]"   # an empty needs-verify queue
         answer = answer(args) if callable(answer) else answer
         return subprocess.CompletedProcess(args, 0, answer if isinstance(answer, str) else json.dumps(answer), "")
 

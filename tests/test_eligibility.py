@@ -303,6 +303,8 @@ class PassGH:
     def __call__(self, *args):
         self.calls.append(args)
         self.t += self.seconds
+        if args[0] == "api" and "labels=needs-verify" in args[1]:
+            return [[]]
         if args[0] == "api":
             return labelled_by_owner(1, "acme-owner" if "acme/app" in args[1] else "alice")
         if args[:2] == ("issue", "list") and "ready-for-agent" in args:
@@ -418,3 +420,110 @@ def test_rank_priority_beats_weight():
                            weight=lambda name: {"a": 1, "b": 5}[name])
     assert got[0] == ("a", "1", False)
     assert got[1] == ("b", "2", False)
+
+
+# --- the needs-verify queue pauses pickup (ADR 0032, decision 7) ---------------------------------------
+def queue_issue(number, created="2026-12-01T09:00:00Z", **extra):
+    return {"number": number, "title": f"Verify #{number}", "html_url": f"https://github.com/acme/app/issues/{number}",
+            "created_at": created, **extra}
+
+
+class QueueGH(FakeGH):
+    """One repository with a ready P0 and a ready P2 issue, and a needs-verify queue of PAGES."""
+    def __init__(self, pages, in_review=False):
+        super().__init__()
+        self.pages = pages
+        self.answers["issue list"] = lambda args: (
+            [issue(10, ("ready-for-agent", "P2")), issue(11, ("ready-for-agent", "P0"))]
+            if "ready-for-agent" in args else [])
+        self.answers["pr list"] = [{"number": 50, "headRefName": "agent/issue-5", "labels": [{"name": "agent-review"}]}] \
+            if in_review else []
+        for n in (10, 11):
+            self.answers[f"api repos/acme/app/issues/{n}/events?per_page=100"] = [[
+                {"event": "labeled", "id": n, "label": {"name": "ready-for-agent"}, "actor": {"login": "alice"}}]]
+
+    def __call__(self, *args):
+        if args[0] == "api" and "labels=needs-verify" in args[1]:
+            self.calls.append(list(args))
+            return self.pages
+        return super().__call__(*args)
+
+
+def queue_of(count):
+    return [[queue_issue(n) for n in range(100, 100 + count)]]
+
+
+@pytest.mark.parametrize("pages, offered", [
+    (queue_of(3), [11, 10]),                      # one below the limit of 4: eligible again
+    (queue_of(4), []),                            # at the limit: every priority waits, P0 included
+    (queue_of(5), []),
+    ([[queue_issue(1)] * 2, [queue_issue(2)] * 2], []),   # the count spans pages
+    (None, []),                                   # unreadable
+    ([[queue_issue(1)], "garbage"], []),          # malformed later page
+    ([[queue_issue(1), {"number": 2}]], []),      # malformed item
+    ([[queue_issue(n, pull_request={}) for n in range(100, 110)]], [11, 10]),   # PRs are no issues
+])
+def test_the_needs_verify_limit_decides_the_candidates(tmp_path, pages, offered):
+    state = tmp_path / "state"
+    state.mkdir()
+    listing = eligibility.list_repository(QueueGH(pages), "acme/app", state, owner="alice", cap=5, verify_limit=4)
+    assert [c.number for c in listing.candidates] == offered
+    assert not listing.failed
+
+
+def test_a_blocked_queue_still_reports_in_flight_work(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "pr-opening-7.json").write_text("{}")
+    for pages in (queue_of(4), None):
+        listing = eligibility.list_repository(QueueGH(pages), "acme/app", state, owner="alice", cap=5, verify_limit=4)
+        assert listing.candidates == [] and listing.in_flight and not listing.failed
+        assert [(i.kind, i.number) for i in listing.items] == [("opening", "7")]
+
+
+def test_list_due_applies_each_repositorys_own_limit(tmp_path):
+    from dataclasses import replace
+    cfg = two_repos(tmp_path)
+    cfg = replace(cfg, repos=(replace(cfg.repos[0], needs_verify_limit=2), replace(cfg.repos[1], needs_verify_limit=5)))
+
+    class Both(PassGH):
+        def __call__(self, *args):
+            if args[0] == "api" and "labels=needs-verify" in args[1]:
+                return queue_of(3)
+            return super().__call__(*args)
+
+    gh = Both()
+    found = eligibility.list_due(cfg, REPOS, gh_json=gh, clock=lambda: gh.t)
+    assert [[c.number for c in found[name].candidates] for name in REPOS] == [[], [1]]
+
+
+def test_the_queue_read_orders_oldest_first_and_skips_pull_requests():
+    pages = [[queue_issue(7, "2026-12-02T00:00:00Z"), queue_issue(9, "2026-12-01T00:00:00Z", pull_request={})],
+             [queue_issue(3, "2026-12-02T00:00:00Z"), queue_issue(5, "2026-11-30T00:00:00Z")]]
+    rows = eligibility.list_verify_queue(lambda *args: pages, "acme/app")
+    assert [r.number for r in rows] == [5, 3, 7]
+
+
+@pytest.mark.parametrize("created", ["2026-12-01", "2026-12-01T09:00:00", "20261201", "", None])
+def test_a_timestamp_without_an_explicit_offset_makes_the_queue_unreadable(created):
+    assert eligibility.list_verify_queue(lambda *args: [[queue_issue(1, created)]], "acme/app") is None
+
+
+def test_a_queue_read_that_uses_the_pass_budget_does_not_fail_the_in_flight_ranking(tmp_path):
+    """The labels that rank an in-flight PR are read before the queue, so a queue call that ends at the
+    pass deadline leaves the listing whole, with no candidate offered."""
+    class SlowQueue(PassGH):
+        def __call__(self, *args):
+            if args[:2] == ("pr", "list"):
+                self.calls.append(args)
+                return [{"number": 50, "headRefName": "agent/issue-5", "labels": [{"name": "agent-review"}]}]
+            if args[0] == "api" and "labels=needs-verify" in args[1]:
+                self.t = 10_000.0
+                return None   # the queue call reaches the deadline and is unavailable
+            return super().__call__(*args)
+
+    gh = SlowQueue()
+    found = eligibility.list_due(two_repos(tmp_path), ["acme/app"], gh_json=gh, clock=lambda: gh.t)
+    listing = found["acme/app"]
+    assert not listing.failed and listing.in_flight and [i.number for i in listing.items] == ["50"]
+    assert listing.candidates == []
