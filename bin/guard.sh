@@ -11,10 +11,16 @@ tool=$(jq -r '.tool_name // ""' <<<"$input")
 WT="${BATON_AGENT_WORKTREE:-/nonexistent}"
 REPO="${BATON_AGENT_REPO:-/nonexistent}"
 ROLE="${BATON_AGENT_ROLE:-dev}"
-LOG_DIR="${BATON_AGENT_LOGS:-$HOME/.local/state/baton/logs}"
+LOG_DIR="${BATON_AGENT_LOGS:-}"   # unset: no file, never the logs root (#544); the DENY line goes to stderr
 
 deny() {
-  printf '%s DENY %s: %s\n' "$(date '+%F %T')" "$tool" "$1" >> "$LOG_DIR/guard.log"
+  local line
+  line=$(printf '%s DENY %s: %s' "$(date '+%F %T')" "$tool" "$1")
+  if [[ -n "$LOG_DIR" ]]; then
+    printf '%s\n' "$line" >> "$LOG_DIR/guard.log"
+  else
+    printf '%s\n' "$line" >&2
+  fi
   jq -n --arg r "baton guard: $1" \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
   exit 0
