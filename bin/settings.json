@@ -40,7 +40,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Read|Edit|Write|NotebookEdit|MultiEdit",
+        "matcher": "Bash|Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit",
         "hooks": [
           { "type": "command", "command": "[ -n \"$BATON_GUARD\" ] && [ -f \"$BATON_GUARD\" ] && [ -x \"$BATON_GUARD\" ] || { echo 'baton: BATON_GUARD missing or not executable' >&2; exit 2; }; \"$BATON_GUARD\" || { echo \"baton: guard failed ($?)\" >&2; exit 2; }" }
         ]
