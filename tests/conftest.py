@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import stat
 import tempfile
+import time
 
 import pytest
 
@@ -401,6 +402,14 @@ def make_worktree(tmp_path):
     sh(wt, "git", "commit", "-q", "-m", "pr work")
     sh(wt, "git", "push", "-q", "-u", "origin", "cursor/issue-297")
     return SimpleNamespace(origin=origin, repo=repo, wt=wt, branch="cursor/issue-297")
+
+
+@pytest.fixture(autouse=True)
+def process_time_zone_follows_TZ():
+    """Call tzset() before the yield: the previous test's monkeypatch has restored TZ by now,
+    whatever the fixture order. A call after the yield would run before that undo."""
+    time.tzset()
+    yield
 
 
 @pytest.fixture(autouse=True)
