@@ -703,15 +703,21 @@ def test_check_push_local_allows_detached_only_when_opted_in(tmp_path):
     assert handoff.check_push_local(binding, allow_detached=True) is False
 
 
+def live_advisor(monkeypatch):
+    """The advisor in live mode with the handoff's side effects silenced."""
+    silent, live = (lambda *a, **k: None), Advisor(env_file=None, backend_order=("deepseek",), mode="live")
+    monkeypatch.setattr(handoff, "label_ready", silent)
+    monkeypatch.setattr(handoff.notify, "notify", silent)
+    monkeypatch.setattr(handoff.advisor, "enabled", lambda e: True)
+    monkeypatch.setattr(handoff.advisor, "settings", lambda e: live)
+
+
 def test_the_spec_limit_offers_adoption_on_the_round_limit_path(env, monkeypatch):
     # #446: adopt_review_points is a round-limit grant, so it keeps category=None and the nonblank-reason check.
     seen = []
-    monkeypatch.setattr(handoff, "label_ready", lambda *a, **k: None)
-    monkeypatch.setattr(handoff.notify, "notify", lambda *a, **k: None)
-    monkeypatch.setattr(handoff.advisor, "settings", lambda e: Advisor(env_file=None, backend_order=("deepseek",), mode="live"))
-    monkeypatch.setattr(handoff.advisor, "enabled", lambda e: True)
+    live_advisor(monkeypatch)
 
-    def advise(env, reason, number, snapshot, actions, **kw):
+    def advise(env, point, item, snapshot, actions, **kw):
         seen.append((actions, kw.get("category"), kw.get("fields"), kw.get("grant_round")))
         return handoff.advisor.Decision("adopt_review_points", "wording", (), "adopt_review_points", "", True)
 
