@@ -502,3 +502,27 @@ def test_the_queue_read_orders_oldest_first_and_skips_pull_requests():
              [queue_issue(3, "2026-12-02T00:00:00Z"), queue_issue(5, "2026-11-30T00:00:00Z")]]
     rows = eligibility.list_verify_queue(lambda *args: pages, "acme/app")
     assert [r.number for r in rows] == [5, 3, 7]
+
+
+@pytest.mark.parametrize("created", ["2026-12-01", "2026-12-01T09:00:00", "20261201", "", None])
+def test_a_timestamp_without_an_explicit_offset_makes_the_queue_unreadable(created):
+    assert eligibility.list_verify_queue(lambda *args: [[queue_issue(1, created)]], "acme/app") is None
+
+
+def test_a_queue_read_that_uses_the_pass_budget_does_not_fail_the_in_flight_ranking(tmp_path):
+    """The labels that rank an in-flight PR are read before the queue, so a queue call that ends at the
+    pass deadline leaves the listing whole, with no candidate offered."""
+    class SlowQueue(PassGH):
+        def __call__(self, *args):
+            if args[:2] == ("pr", "list"):
+                self.calls.append(args)
+                return [{"number": 50, "headRefName": "agent/issue-5", "labels": [{"name": "agent-review"}]}]
+            out = super().__call__(*args)
+            if args[0] == "api" and "labels=needs-verify" in args[1]:
+                self.t = 10_000.0
+            return out
+
+    gh = SlowQueue()
+    found = eligibility.list_due(two_repos(tmp_path), ["acme/app"], gh_json=gh, clock=lambda: gh.t)
+    listing = found["acme/app"]
+    assert not listing.failed and listing.in_flight and [i.number for i in listing.items] == ["50"]

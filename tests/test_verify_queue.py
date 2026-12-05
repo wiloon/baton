@@ -6,6 +6,7 @@ from baton import notify, tick
 from test_tick import (VERIFY_HEAD, ctx, env, issue, label_event, label_history, numbered,  # noqa: F401
                        queue)
 
+REAL_NOTIFY = notify.notify
 QUEUE = VERIFY_HEAD + "&per_page=100"
 LIMIT = {"NEEDS_VERIFY_LIMIT": "2"}
 
@@ -127,7 +128,7 @@ def test_the_reason_is_logged_once_per_tick(ctx, queue):
 def alerts(ctx, queue, monkeypatch):
     sent = []
 
-    def record(title, text=""):
+    def record(title, text="", strict=False):
         sent.append((title, text))
         notify.log(title)
     monkeypatch.setattr(tick.notify, "notify", record)
@@ -135,7 +136,7 @@ def alerts(ctx, queue, monkeypatch):
 
     def housekeep(count):
         verify_queue(ctx, count)
-        serve_child(ctx, no_new=True).work()
+        serve_child(ctx, no_new=True).run()
     ctx.housekeep, ctx.sent = housekeep, sent
     return ctx
 
@@ -151,7 +152,7 @@ def test_the_alert_goes_out_once_with_the_count_limit_and_command(alerts):
 
 
 def test_a_failed_send_counts_as_the_attempt(alerts, monkeypatch):
-    def failing(title, text=""):
+    def failing(title, text="", strict=False):
         alerts.sent.append(title)
         raise OSError("telegram down")
     monkeypatch.setattr(tick.notify, "notify", failing)
@@ -164,7 +165,7 @@ def test_a_failed_send_counts_as_the_attempt(alerts, monkeypatch):
 def test_the_marker_is_written_before_the_send(alerts, monkeypatch):
     seen = []
     monkeypatch.setattr(tick.notify, "notify",
-                        lambda title, text="": seen.append(alerts.path("verify-queue-alert").exists()))
+                        lambda title, text="", strict=False: seen.append(alerts.path("verify-queue-alert").exists()))
     alerts.housekeep(2)
     assert seen == [True]
 
@@ -189,3 +190,54 @@ def test_a_plain_tick_alerts_too(alerts):
     verify_queue(alerts, 2)
     alerts.make(**LIMIT).run()
     assert len(alerts.sent) == 1
+
+
+def test_a_rejected_telegram_send_is_logged_and_keeps_the_marker(alerts, monkeypatch):
+    """The real notify helper over a fake HTTP answer: Telegram refuses the message (HTTP 400)."""
+    import urllib.error
+    import urllib.request
+    monkeypatch.setattr(notify, "notify", REAL_NOTIFY)
+    monkeypatch.setattr(notify, "configured", lambda: True)
+    monkeypatch.setattr(notify, "credentials", lambda: {"TELEGRAM_BOT_TOKEN": "x", "TELEGRAM_CHAT_ID": "1"})
+    monkeypatch.setattr(notify, "topic", lambda: [])
+    monkeypatch.setattr(notify.time, "sleep", lambda _: None)
+    tries = []
+
+    def refuse(request, timeout=None):
+        tries.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, None)
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    alerts.housekeep(2)
+    assert tries and "needs-verify alert not sent: Telegram did not accept it" in alerts.log()
+    assert alerts.path("verify-queue-alert").exists()
+    count = len(tries)
+    alerts.housekeep(2)
+    assert len(tries) == count   # the marker keeps the attempt spent
+
+
+def test_a_tick_that_files_a_verification_issue_cannot_start_one_on_the_old_count(ctx, queue, monkeypatch):
+    queue.setup(ready=numbered((12,)))
+    verify_queue(ctx, 1)
+    monkeypatch.setattr(tick.Tick, "file_merged_follow_ups", lambda self: verify_queue(ctx, 2))
+    ctx.make(**LIMIT).run()
+    assert queue.ran == []
+
+
+def test_releasing_a_stale_merge_that_fills_the_queue_pauses_the_pickup(ctx, queue, monkeypatch):
+    queue.setup(ready=numbered((12,)), wip=[5])
+    verify_queue(ctx, 1)
+    monkeypatch.setattr(tick.Tick, "release_stale", lambda self, issue: verify_queue(ctx, 2))
+    ctx.make(**LIMIT).run()
+    assert queue.ran == []
+
+
+@pytest.mark.parametrize("count", [2, None])
+def test_an_explicit_resume_of_a_saved_dev_recovery_runs_at_the_limit(ctx, queue, count):
+    queue.setup()
+    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"}}
+    label_history(ctx, 7, [label_event(1, "owner")])
+    ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
+    ctx.path("dev-interrupted-7.json").write_text("{}")
+    verify_queue(ctx, count)
+    ctx.make("7", **LIMIT).run()
+    assert queue.ran == ["dev 7"]

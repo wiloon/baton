@@ -110,16 +110,20 @@ def telegram(method, build, timeout, fail):
                 body, content_type, timeout, fail, rejected)
 
 
-def notify(title, text=""):
-    """Every notification also goes to runner.log, so an early exit leaves a trace there."""
+def notify(title, text="", strict=False):
+    """Every notification also goes to runner.log, so an early exit leaves a trace there. Returns
+    whether it was delivered (True when no Telegram is configured). STRICT counts any HTTP error
+    answer as undelivered, where otherwise only a connection failure is."""
     log(title + (f" | {text}" if text else ""))
     if not configured():
-        return
+        return True
     form = lambda chat, extra: (urllib.parse.urlencode({
         "chat_id": chat, "text": f"baton {label()}: {title}\n{text}", "disable_web_page_preview": "true",
         **dict(extra)}).encode(), "application/x-www-form-urlencoded")
-    if not telegram("sendMessage", form, 15, False):
+    if not telegram("sendMessage", form, 15, strict):
         log("notify failed")
+        return False
+    return True
 
 
 def multipart(fields, files):

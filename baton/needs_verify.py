@@ -148,7 +148,7 @@ def list_command(repo, now=None, out=None, err=None):
     when the queue cannot be read completely (nothing is printed then)."""
     out, err = out or sys.stdout, err or sys.stderr
     now = time.time() if now is None else now
-    rows = eligibility.list_verify_queue(eligibility.default_gh_json, repo.gh_repo)
+    rows = eligibility.list_verify_queue(lambda *args: eligibility.default_gh_json(*args, quiet=True), repo.gh_repo)
     if rows is None:
         print(f"verify-queue: the open needs-verify issues of {repo.gh_repo} could not be read completely", file=err)
         return 2

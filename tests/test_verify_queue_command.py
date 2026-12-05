@@ -104,6 +104,38 @@ def test_a_transient_failure_before_the_logs_exist_still_exits_2(cli, capsys, mo
     assert cli.untouched()
 
 
+def test_a_transient_failure_leaves_an_existing_runner_log_untouched(cli, capsys, monkeypatch, tmp_path):
+    from baton import config
+    logs = config.load(tmp_path / "config.toml").paths.logs
+    logs.mkdir(parents=True)
+    monkeypatch.undo()   # the real pr.gh, which logs a final transient failure unless asked not to
+    monkeypatch.setattr(bootstrap, "prepare", lambda _: pytest.fail("verify-queue prepares no state"))
+    monkeypatch.setattr(pr_helpers, "sleep", lambda _: None)
+    monkeypatch.setattr(pr_helpers, "call",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "HTTP 502"))
+    assert cli.run("--repo", "acme/app", "verify-queue") == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "could not be read completely" in captured.err
+    assert list(logs.iterdir()) == []
+
+
+def test_a_date_alone_exits_2_with_no_rows(cli, capsys):
+    cli.pages = [[row(1, "2026-12-01")]]
+    assert cli.run("--repo", "acme/app", "verify-queue") == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "could not be read completely" in captured.err
+
+
+def test_a_later_page_failure_with_first_page_data_exits_2_with_no_rows(cli, capsys, monkeypatch):
+    """gh --paginate prints the pages it read, then exits nonzero when a later one fails."""
+    def partial(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, json.dumps([[row(1, iso(1))]]), "HTTP 502 on page 2")
+    monkeypatch.setattr(pr_helpers, "gh", partial)
+    assert cli.run("--repo", "acme/app", "verify-queue") == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "could not be read completely" in captured.err
+
+
 def test_a_failed_read_exits_2_with_no_rows(cli, capsys):
     cli.pages = [[row(1, iso(1))]]
     cli.fail_after = 0

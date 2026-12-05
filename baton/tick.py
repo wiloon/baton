@@ -113,8 +113,8 @@ class Tick:
     def log(self, message):
         notify.log(message)
 
-    def notify(self, title, text=""):
-        notify.notify(title, text)
+    def notify(self, title, text="", strict=False):
+        return notify.notify(title, text, strict=strict) if strict else notify.notify(title, text)
 
     def gh(self, *args):
         """stdout of `gh ARGS -R repo`'s sibling call, or None when gh fails."""
@@ -390,8 +390,8 @@ class Tick:
         owner_handoff.retry_ready_labels(self.env)
         if self.scan_cmd:
             return self.scan_command()
-        self.observe_verify_queue()
         self.file_merged_follow_ups()
+        self.observe_verify_queue()   # after the filing above, which can itself fill the queue
         if (self.force_pr and not self.comment_post_pending(self.force_pr)
                 and self.force_pr not in self.fix_push_episodes()
                 and not self.is_agent_branch(self.force_pr)):
@@ -430,11 +430,14 @@ class Tick:
             self.log(f"needs-verify alert marker not written: {error}")
             return
         try:
-            self.notify(f"needs-verify queue full: {count} of {limit} open in {self.gh_repo}",
-                        f"New issues wait until the queue is below {limit}. List it with: "
-                        f"python -m baton --repo {self.gh_repo} verify-queue")
+            sent = self.notify(f"needs-verify queue full: {count} of {limit} open in {self.gh_repo}",
+                               f"New issues wait until the queue is below {limit}. List it with: "
+                               f"python -m baton --repo {self.gh_repo} verify-queue", strict=True)
         except Exception as error:   # best effort: the attempt is spent
             self.log(f"needs-verify alert not sent: {type(error).__name__}")
+            return
+        if sent is False:
+            self.log("needs-verify alert not sent: Telegram did not accept it")
 
     def fresh_pickup_blocked(self):
         """The reason a new issue may not start now, or "" when the queue leaves room."""
@@ -1220,9 +1223,11 @@ class Tick:
             return None
         branches = {p["headRefName"] for p in prs}
         # An agent-wip issue without an open PR holds no slot: release it, or leave it uncounted.
-        for issue in wip:
-            if not branches.intersection(names.branches(issue)):
-                self.release_stale(issue)
+        stale = [issue for issue in wip if not branches.intersection(names.branches(issue))]
+        for issue in stale:
+            self.release_stale(issue)
+        if stale:
+            self.observe_verify_queue()   # settling a merge there can file a verification issue
         wip = [issue for issue in wip if branches.intersection(names.branches(issue))]
         # A PR waiting for the owner uses no agent capacity; it must not hold up the queue.
         with_owner = eligibility.with_owner_issues(prs)
@@ -1306,7 +1311,8 @@ class Tick:
         return None
 
     def forced_issue(self):
-        if reason := self.fresh_pickup_blocked():
+        saved = (self.state / f"dev-interrupted-{self.force_issue}.json").exists()   # a resume, not a fresh start
+        if not saved and (reason := self.fresh_pickup_blocked()):
             print(f"#{self.force_issue} not started: {reason} (ADR 0032)", file=sys.stderr)
             raise Stop(2)
         labels = self.gh_json("issue", "view", self.force_issue, "-R", self.gh_repo, "--json", "labels,author,blockedBy") or {"labels": []}

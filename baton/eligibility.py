@@ -232,9 +232,12 @@ def list_verify_queue(gh_json, repo):
         if type(number) is not int or type(title) is not str or type(url) is not str:
             return None
         try:
-            created = datetime.fromisoformat(item["created_at"].replace("Z", "+00:00")).timestamp()
+            stamp = datetime.fromisoformat(item["created_at"].replace("Z", "+00:00"))
         except (KeyError, AttributeError, ValueError):
             return None
+        if stamp.tzinfo is None or not re.search(r"T.*(Z|[+-]\d\d:?\d\d)$", item["created_at"]):
+            return None   # a date alone, or a time without an offset, would read as local time
+        created = stamp.timestamp()
         found.append(VerifyIssue(number, title, created, url))
     return sorted(found, key=lambda row: (row.created, row.number))
 
@@ -323,11 +326,8 @@ def in_flight_items(gh_json, repo, state: Path, prs):
     return found
 
 
-def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None,
-                        verify_limit=None):
-    """Candidates that may start now (no open agent PR, no pending spec, under the cap; P0 uncapped).
-    With VERIFY_LIMIT, none at or above that many open needs-verify issues or when they cannot be
-    counted (ADR 0032); the open PRs are still returned."""
+def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None):
+    """Candidates that may start now (no open agent PR, no pending spec, under the cap; P0 uncapped)."""
     ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log)
     if ready is None:
         return None
@@ -348,28 +348,30 @@ def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, ca
         if not cap_allows(candidate.priority, slots.pending, slots.deferred, cap):
             continue
         out.append(candidate)
-    if out and verify_limit is not None:
-        count, room = verify_gate(gh_json, repo, verify_limit)
-        if not room:
-            if log:
-                log(f"{repo}: needs-verify queue " + ("unreadable" if count is None else f"at {count} of {verify_limit}")
-                    + "; offering no new issue")
-            out = []
     return out, prs
 
 
 def list_repository(gh_json, repo, state: Path, *, owner, cap, cache=None, log=None, verify_limit=None):
     """One repository's read-only listing for the supervisor."""
     try:
-        result = eligible_candidates(gh_json, repo, state, owner=owner, cap=cap, cache=cache, log=log,
-                                     verify_limit=verify_limit)
+        result = eligible_candidates(gh_json, repo, state, owner=owner, cap=cap, cache=cache, log=log)
         items = None if result is None else in_flight_items(gh_json, repo, state, result[1])
     except Exception:
         return RepoListing(name=repo, failed=True)
     if items is None or any(item.rank is None for item in items):
         return RepoListing(name=repo, failed=True)
     best = min(items, key=lambda item: (item.rank, int(item.issue or 0)), default=None)
-    return RepoListing(name=repo, in_flight=bool(items), candidates=result[0], items=items,
+    candidates = result[0]
+    if candidates and verify_limit is not None:
+        # After the in-flight read, so a queue read that runs out of time cannot fail that listing (ADR 0032):
+        # none at or above the limit, or when the queue cannot be counted; the in-flight work still counts.
+        count, room = verify_gate(gh_json, repo, verify_limit)
+        if not room:
+            if log:
+                log(f"{repo}: needs-verify queue " + ("unreadable" if count is None else f"at {count} of {verify_limit}")
+                    + "; offering no new issue")
+            candidates = []
+    return RepoListing(name=repo, in_flight=bool(items), candidates=candidates, items=items,
                        rank=best.rank if best else NEVER, waiting=best.issue if best else "")
 
 
@@ -458,11 +460,11 @@ def _turns(due, listings, *, order, last_child, born, now, dropped, hour, weight
     return chosen
 
 
-def default_gh_json(*args, limit=CALL_LIMIT, until=None):
+def default_gh_json(*args, limit=CALL_LIMIT, until=None, quiet=False):
     """GitHub JSON via baton.pr.gh; None on failure. The call and its retries end by UNTIL
     (`time.time()`)."""
     from . import pr as pr_helpers
-    result = pr_helpers.gh(*args, limit=limit, until=until)
+    result = pr_helpers.gh(*args, limit=limit, until=until, quiet=quiet)
     if result.returncode != 0:
         return None
     try:
