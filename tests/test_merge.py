@@ -1,6 +1,7 @@
 """baton.merge: the merge or the handoff after a passed review, the CI repair round and the
 task recovery, against a real git worktree and the fake `gh` of conftest. Ported from
 tests/shots.sh, tests/verify.sh and tests/test_pr_lifecycle.py."""
+from conftest import DAILY
 import dataclasses
 import io
 import json
@@ -60,8 +61,8 @@ def run(gh, worktree, tmp_path, monkeypatch):
     monkeypatch.setattr(merge.Merger, "ci_green", lambda self, minutes: (state.events.append("ci"), state.greens.pop(0) if len(state.greens) > 1 else state.greens[0])[1])
     monkeypatch.setattr(merge.Merger, "ci_fix_round", lambda self, wt: (state.events.append("repair"), state.repair)[1])
     monkeypatch.setattr(merge.Merger, "after_merge", lambda self: state.events.append("after_merge"))
-    state.log = lambda: [line.split(" ", 2)[2] for line in Path(env["LOGS"], "runner.log").read_text().splitlines()] \
-        if Path(env["LOGS"], "runner.log").exists() else []
+    state.log = lambda: [line.split(" ", 2)[2] for line in Path(env["LOGS"], DAILY).read_text().splitlines()] \
+        if Path(env["LOGS"], DAILY).exists() else []
     state.labelled = lambda label: any(c[:2] == ["pr", "edit"] and label in c for c in gh.calls())
     state.merged = lambda: any(c[:2] == ["pr", "merge"] for c in gh.calls())
 

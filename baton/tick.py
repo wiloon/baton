@@ -33,6 +33,7 @@ the item ended and the next pass may start (chain_next), 81 an assigned serve ch
 """
 
 from . import git_retry, session
+import datetime
 import fcntl
 import glob
 import json
@@ -44,7 +45,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -538,8 +539,8 @@ class Tick:
             found = None
             for c in issue.get("comments") or []:
                 login, text = (c.get("author") or {}).get("login") or "", c.get("body") or ""
-                if text.startswith("<!-- baton-advisor-answer"):
-                    continue   # advisor provenance must not drive Cursor triage (#125)
+                if text.startswith(("<!-- baton-advisor-answer", "<!-- baton-advisor-adoption")):
+                    continue   # advisor provenance must not drive Cursor triage (#125, #446)
                 if (re.search(self.cursor_login, login) and VERDICT_CURSOR.match(text)) \
                         or (login == self.owner and VERDICT_BY_CURSOR.match(text)):
                     found = text
@@ -1650,6 +1651,12 @@ def housekeeping(first):
                 digest.run(first.env, first.clock())   # the daily Telegram digest (ADR 0031)
         except Exception as error:   # a digest never stops the tick
             notify.append(config.paths.logs, f"digest failed: {type(error).__name__}")
+        try:
+            now = datetime.datetime.fromtimestamp(first.clock())
+            for line in log_retention.sweep(config.paths.logs, runner_state, config.log_retention, now):
+                notify.append(config.paths.logs, line)
+        except Exception as error:   # retention never stops the tick
+            notify.append(config.paths.logs, f"log retention failed: {type(error).__name__}")
         # Upgrade the old global cooldown as Claude-only; retain today's Claude counter.
         old, new = runner_state / "cooldown-until", vendors.state_path_cooldown(runner_state, "claude")
         with statefile.locked(runner_state):   # a cooldown written in between would be overwritten

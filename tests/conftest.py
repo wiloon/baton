@@ -15,6 +15,8 @@ import time
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+# The file the runner's writers append to today (#599); the legacy `runner.log` is only read.
+DAILY = __import__("time").strftime("runner-%F.log")
 
 
 @contextmanager
@@ -62,7 +64,7 @@ def issue_snapshot_pages(*issues):
 # check) and inherits what that run hands its children: the real runner log, the hooks and CI
 # command, the telemetry context and the Claude cache switch (FORCE_PROMPT_CACHING_5M, which the dispatch
 # tests assert absent from a child environment). Tests must never see those (#73, #74).
-INHERITED = ('RUNNER_LOG', 'RUNNER_LOG_LABEL', 'LOGS', 'VERIFY_TAG', 'VERIFY_ARTIFACTS', 'VERIFY_HOOK', 'GATE_HOOK',
+INHERITED = ('RUNNER_LOG', 'RUNNER_LOGS', 'RUNNER_LOG_LABEL', 'LOGS', 'VERIFY_TAG', 'VERIFY_ARTIFACTS', 'VERIFY_HOOK', 'GATE_HOOK',
              'CI_COMMAND', 'E2E_GATE', 'TRACEPARENT', 'TRACESTATE', 'FORCE_PROMPT_CACHING_5M')
 INHERITED_PREFIXES = ('OTEL_', 'BATON_', 'CLAUDE_CODE_')
 for _key in [k for k in os.environ if k in INHERITED or k.startswith(INHERITED_PREFIXES)]:

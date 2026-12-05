@@ -2,6 +2,7 @@
 
 Everything goes through the production commands with isolated state, a controlled clock for
 expiry and real flock contention from independent file descriptors."""
+from conftest import DAILY
 import fcntl
 import importlib.util
 import json
@@ -57,7 +58,7 @@ class Host:
         return maintenance.main(["--config", str(self.config), *args])
 
     def runner_log(self):
-        return "".join(path.read_text() for path in sorted(self.logs.rglob("runner.log")))
+        return "".join(path.read_text() for path in sorted(self.logs.rglob(DAILY)))
 
     def hold(self, name):
         path = self.state / name

@@ -23,21 +23,31 @@ import sys
 import tempfile
 import time
 
-from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors
+from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors, verify_report
 from .common import Deferred, Exhausted, RestoreFailed, child_env, git, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
 PUSH_SUPERSEDED = 80
 UNCONFIRMED_DESCRIPTION = "The runner could not confirm whether the description edit landed"
-# The verify output a repair run gets in its prompt: the tail, where the errors are. The whole
+# The verify output a repair run gets in its prompt: the status lines and failure report whole,
+# then the end of the tail, where the errors are (failure_excerpt). The whole
 # output stays in the failure file (#38: a Claude agent could not read the ctx dir with the shell).
 FAILURE_PROMPT_CAP = 20000
 
 
 def failure_excerpt(failure):
+    """FAILURE for a prompt: the status lines and the failure report (capped already) whole, then the end of the tail."""
     if len(failure) <= FAILURE_PROMPT_CAP:
         return failure
+    index = failure.find(verify_report.TAIL_MARKER)
+    if index >= 0:
+        head, tail = failure[:index], failure[index + len(verify_report.TAIL_MARKER):]
+        room = FAILURE_PROMPT_CAP - len(head) - len(verify_report.TAIL_MARKER)
+        if room > 0:
+            cut = len(tail) - room
+            return (f"{head}{verify_report.TAIL_MARKER}\n[... first {cut} characters of the tail cut; see the failure file ...]\n"
+                    + tail[-room:])
     return f"[... first {len(failure) - FAILURE_PROMPT_CAP} characters cut; see the failure file ...]\n" + failure[-FAILURE_PROMPT_CAP:]
 
 
@@ -623,13 +633,14 @@ class Runner:
             tag_round = total_rounds + local_repairs
             done = session.run_process([str(self.self_dir / "verify.sh"), str(wt), base], text=True, capture_output=True,
                                   env=child_env(VERIFY_TAG=f"{kind}-{number}-verify-{tag_round}", LOGS=str(self.env.dirs.logs),
-                                                RUNNER_LOG=str(self.env.config.paths.logs / "runner.log"), RUNNER_LOG_LABEL=notify.label(self.env),
+                                                RUNNER_LOGS=str(self.env.config.paths.logs), RUNNER_LOG_LABEL=notify.label(self.env),
                                                 E2E_GATE=gate, CI_COMMAND=repo.ci_command.replace("{base}", base),
                                                 VERIFY_HOOK=str(repo.verify_hook or ""), GATE_HOOK=str(repo.gate_hook or "")))
             failure = (done.stdout + done.stderr).rstrip("\n") if done.returncode else done.stdout.rstrip("\n")
             if done.returncode == 0:
                 if not dirty():
                     failure_file.unlink(missing_ok=True)
+                    verify_report.clear(self.ctx, kind, number)
                     event("pass", started)
                     self.gate_result = next((line for line in done.stdout.splitlines() if line.startswith("E2E gate passed:")), "")
                     if self.gate_result and kind != "issue":
@@ -637,6 +648,11 @@ class Runner:
                                      "The runner ran this.", f"PR #{number}: posting the E2E gate result failed")
                     return 0, failure, total_rounds + local_repairs
                 failure = "CI checks passed but left uncommitted or untracked files."
+            elif "full log: " in failure:
+                try:
+                    failure = verify_report.augment(failure, self.ctx, kind, number)
+                except Exception as error:   # the report is a help; the failure still goes on
+                    notify.log(f"{kind} #{number}: the failure report failed: {error}")
             failure_file.write_text(failure + "\n")
             notify.log(f"{kind} #{number}: verify failed (repair {local_repairs} of {budget} in this call)")
             event("failure", started)

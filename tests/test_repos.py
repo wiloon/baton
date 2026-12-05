@@ -1,5 +1,7 @@
 """Several watched repositories (#327): their own directories and tools, taken in turn, and the
 one-off move of a single-repository runner's files. Real Sessions, no legacy test adapter."""
+from conftest import DAILY
+import gzip
 import json
 from pathlib import Path
 import subprocess
@@ -179,7 +181,7 @@ def test_a_repository_without_work_passes_its_turn(two):
     assert handled == ["acme/shop", "acme/shop"]
     busy.clear()
     assert tick.run(ticks()) == 0
-    log = (c.paths.logs / "runner.log").read_text()
+    log = (c.paths.logs / DAILY).read_text()
     assert log.count("[acme/app] nothing here") == 3 and log.count("[acme/shop] nothing here") == 1   # each line names its repository
     assert log.endswith("no work in any repository\n") and handled == ["acme/shop", "acme/shop"]
 
@@ -352,6 +354,38 @@ def test_the_move_runs_once(legacy):
     log.write_text(log.read_text() + "2026-11-03 11:00:00 no work in any repository\n")
     assert migrate.migrate(c, "acme/app", old_clone, log=lambda m: None) == 0
     assert log.read_text().endswith(" no work in any repository\n") and "[acme/app] no work" not in log.read_text()
+
+
+def test_the_move_leaves_the_legacy_runner_log_daily_logs_and_probe_logs_at_the_top(legacy):
+    """#599: ordinary legacy files move; the shared logs, in either format, keep their place and bytes."""
+    c, old_clone = legacy
+    dirs = config.repo_dirs(c.paths, c.repos[0])
+    shared = {"runner-2026-11-04.log": b"2026-11-04 10:00:00 start issue-5\n",
+              "runner-2026-11-03.log.gz": gzip.compress(b"2026-11-03 10:00:00 start issue-5\n"),
+              "2026-11-04-100000-quota-probe-claude.jsonl": b"{}\n",
+              "2026-11-04-100100-quota-probe-codex.jsonl.gz": gzip.compress(b"{}\n")}
+    for name, data in shared.items():
+        (c.paths.logs / name).write_bytes(data)
+    legacy_text = (c.paths.logs / "runner.log").read_text()
+    assert migrate.migrate(c, "acme/app", old_clone, log=lambda m: None) > 0
+    assert (dirs.logs / "2026-11-03-100000-issue-5.jsonl").is_file()
+    assert {name: (c.paths.logs / name).read_bytes() for name in shared} == shared
+    assert not any((dirs.logs / name).exists() for name in shared)
+    # Only this actual single-repository move relabels the legacy file; the daily logs keep their lines.
+    assert (c.paths.logs / "runner.log").read_text() != legacy_text
+    assert migrate.migrate(c, "acme/app", old_clone, log=lambda m: None) == 0
+    assert {name: (c.paths.logs / name).read_bytes() for name in shared} == shared
+
+
+def test_shared_logs_alone_neither_move_nor_relabel_the_legacy_runner_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    c = load(tmp_path, TEXT)
+    c.paths.logs.mkdir(parents=True)
+    runner = "2026-11-03 10:00:00 start issue-5\n"
+    (c.paths.logs / "runner.log").write_text(runner)
+    (c.paths.logs / "runner-2026-11-03.log").write_text(runner)
+    assert migrate.migrate(c, "acme/app", "", log=lambda m: None) == 0
+    assert (c.paths.logs / "runner.log").read_text() == (c.paths.logs / "runner-2026-11-03.log").read_text() == runner
 
 
 def test_a_guard_log_at_the_logs_root_stays_put_beside_the_repositorys_own(legacy):

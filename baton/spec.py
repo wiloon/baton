@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, dispatch, e2e_gate, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, scratch, split, tiers, vendors
+from . import advisor, agents, checks as check_section, dispatch, e2e_gate, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
                      parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      restore, strip_markers)
@@ -63,6 +63,8 @@ KIND_RE = r"<!-- baton-spec-%s round=[0-9]+( human)? by=(?P<v>[a-z]+) -->"
 VERDICT_LINE = re.compile(r"^(SPEC|RESULT): ")
 ADVISOR_ANSWER = re.compile(
     r"^<!-- baton-advisor-answer round=(?P<r>\d+) questions=(?P<q>[0-9a-f]+) by=(?:claude|deepseek) -->")
+CUT_MARK = re.compile(r"^\[cut: \d+ more characters\]$", re.M)   # what review.cut leaves in a cut entry
+ACCEPTED_ADR = re.compile(r"\A---\n(?:[^\n]*\n)*?status:\s*accepted\b", re.I)
 PENDING_ACCEPT = re.compile(
     r"^<!-- baton-spec-accept-pending pr=(?P<pr>\d+)(?: head=(?P<head>[0-9a-f]{40}))? -->\n(?P<verdict>.*)", re.DOTALL)
 VERDICT_ROUND = re.compile(r"\A[^\n]*\n##[^\n]*\bround (\d+)\b")
@@ -320,7 +322,7 @@ def author_note(vendor, model):
 
 @session.scoped
 def last_model(env, issue, kind, round, vendor=""):
-    """The actual model in the latest successful run of that round, from runner.log. A retry
+    """The actual model in the latest successful run of that round, from the runner log (legacy runner.log and daily files). A retry
     (-retryK) or rerun of the round is the same round. A run is successful when it ends rc=0
     without RESULT: failed (agy ends a denied run rc=0). With VENDOR, a run another vendor started
     does not count. The latest successful run decides, also when its model is missing or unknown:
@@ -328,11 +330,9 @@ def last_model(env, issue, kind, round, vendor=""):
     env = session.resolve(env)
     tag = f"issue-{issue}-spec-{round}" if kind != "reply" else f"issue-{issue}-spec-reply-{round}"
     tags = re.compile(re.escape(tag) + r"(-retry\d+)?(-rerun)?")
-    log, found, repo = Path(str(env.config.paths.logs), "runner.log"), "", notify.label(env)
-    if not log.is_file():
-        return ""
+    found, repo = "", notify.label(env)
     started = {}
-    for line in log.read_text(errors="replace").splitlines():
+    for line in runner_log.lines(env.config.paths.logs):
         fields = line.split()
         if len(fields) < 6 or fields[2] != repo or not tags.fullmatch(fields[4]):
             continue
@@ -366,6 +366,18 @@ def trusted_comment_digest(listed, owner, login_re):
 
 def referenced_documents(cwd, texts, revision, limit, chars):
     """Read referenced ADR blobs from a commit, retaining whether the raw excerpt was cut."""
+    return [(path, text[:chars], len(text) > chars) for path, text in cited_adrs(cwd, texts, revision, limit)]
+
+
+def cited_adrs(cwd, texts, revision, limit):
+    """[(path, full text)] of the ADRs TEXTS cite, by path or bare `ADR NNNN`, read at REVISION.
+
+    An ADR the commit lists but git cannot read is left out; use `adr_blobs` to tell."""
+    return [(path, text) for path, text in adr_blobs(cwd, texts, revision, limit) if text is not None]
+
+
+def adr_blobs(cwd, texts, revision, limit):
+    """Like `cited_adrs`, but an unreadable cited ADR is kept as (path, None)."""
     if not revision:
         return []
     tree = git(cwd, "ls-tree", "--format=%(objectmode) %(objectname) %(path)", revision, "--", "docs/adr/")
@@ -383,9 +395,9 @@ def referenced_documents(cwd, texts, revision, limit, chars):
             else:
                 prefix = f"{int(match.group(2)):04d}-"
                 names.extend(name for name in documents if name.startswith(prefix))
-    found = []
+    found, readable = [], 0
     for name in dict.fromkeys(names):
-        if len(found) >= limit:
+        if readable >= limit:
             break
         if name not in documents:
             continue
@@ -394,8 +406,10 @@ def referenced_documents(cwd, texts, revision, limit, chars):
                                   capture_output=True, env=child_env(), check=True)
             text = blob.stdout.decode("utf-8")
         except (subprocess.CalledProcessError, UnicodeError, OSError):
+            found.append((f"docs/adr/{name}", None))
             continue
-        found.append((f"docs/adr/{name}", text[:chars], len(text) > chars))
+        readable += 1
+        found.append((f"docs/adr/{name}", text))
     return found
 
 
@@ -544,7 +558,8 @@ class Spec:
 
     # --- small steps ---
     def handoff(self, why, reason="spec_review_run_failed", *, snapshot="", revalidate=None, observed_actions=None,
-                transient=False, continuation=None, resume=False, grant_round="", before_labels=None):
+                transient=False, continuation=None, resume=False, grant_round="", before_labels=None,
+                fields=None):
         """The owner takes over, or a category-1 read defers (#125, #151)."""
         if reason == owner_handoff.SPEC_ADR_MERGE:
             why += (" To continue, resolve and merge the ADR PR, then remove ready-for-human: that is enough, "
@@ -565,7 +580,7 @@ class Spec:
             hooks=self.hooks, item=self.issue, episode=self.issue,
             snapshot=snapshot, revalidate=revalidate, observed_actions=observed_actions,
             after_labels=after_labels, grant_round=grant_round, transient=transient, continuation=continuation, resume=resume,
-            before_labels=before_labels)
+            before_labels=before_labels, fields=fields)
 
     def spec_binding(self, round_s, issue_body, listed):
         login_re = self.env.config.scheduling.cursor_login_re
@@ -652,7 +667,7 @@ class Spec:
         return owner_handoff.body_digest(text.strip())
 
     def comment_post_binding(self, body, round, reviewer, inputs, *, next_step, reply, max_rounds, limit_why,
-                             issue_body=None):
+                             issue_body=None, reply_cut=False):
         return {
             "issue": self.issue, "pr": self.pr or "", "round": round, "reviewer": reviewer,
             "author": self.env.owner, "body": body, "digest": owner_handoff.body_digest(body),
@@ -661,6 +676,7 @@ class Spec:
             "feedback": self.owner_feedback_digest(inputs["comments"]),
             "comment_ids": [row["id"] for row in inputs["comments"]],
             "next": next_step, "reply": reply, "max_rounds": max_rounds, "limit_why": limit_why,
+            "reply_cut": reply_cut,
         }
 
     def check_comment_post(self, binding, *, sending):
@@ -1266,7 +1282,8 @@ class Spec:
                         path = Path(self.ctx, f"issue-{n}-spec-post.md")
                         path.write_text(review.issue_context(self.env, n, data=payload))
                     if not self.at_limit(binding["round"], binding["max_rounds"], binding["reviewer"],
-                                         binding["reply"], path, binding["limit_why"]):
+                                         binding["reply"], path, binding["limit_why"],
+                                         binding.get("reply_cut", False)):
                         owner_handoff.clear_retry(self.env, n, reason)
                         return "stop"
                 if binding["next"] == "split-record":
@@ -1459,8 +1476,11 @@ class Spec:
         return problems
 
     # --- the reviewer's round ---
-    def limit_snapshot(self, round, reviewer, reply, context):
-        """(snapshot, revalidate) for the spec_limit decision point (#17 / #125)."""
+    def limit_snapshot(self, round, reviewer, reply, context, reply_cut=False):
+        """(snapshot, revalidate, adoption) for the spec_limit decision point (#17 / #125).
+
+        ADOPTION is None unless the advisor may adopt the review's points (ADR 0018): then a dict
+        with the points and the decision record's extra fields."""
         n, env = self.issue, self.env
         state = spec_state(env, n)
         try:
@@ -1468,9 +1488,28 @@ class Spec:
         except OSError:
             issue_text = ""
         diff = git(self.wt, "diff", "--stat", "origin/main...HEAD") or "no ADR changes"
-        comments = (read_issue(env, n, once=True)[0] or {}).get("comments") or ()
+        payload = read_issue(env, n, once=True)[0] or {}
+        comments = payload.get("comments") or ()
         found = {r: review.marked_comment(comments, env.owner, "baton-spec-review", r) for r in range(1, round)}
         found = {**{r: text for r, text in found.items() if text}, round: reply}
+        diff_excerpt = ""
+        if env.repo.advisor_diff_excerpts:
+            diff_excerpt = (git(self.wt, "diff", "origin/main...HEAD") or "")[:4000]
+        adopting = (None if reply_cut else
+                    self.adoption_snapshot(round, reviewer, reply, payload, found, diff, diff_excerpt))
+        if adopting:
+            snapshot, adoption, revision = adopting
+
+            def current():
+                data, _ = read_issue(env, n, once=True)
+                return (spec_state(env, n) == state and data is not None and data["state"] == "OPEN"
+                        and self.body_key(data["body"]) == self.body_key(payload["body"])
+                        and self.owner_feedback_digest(data["comments"])
+                        == self.owner_feedback_digest(payload["comments"])
+                        and not any(label["name"] == "ready-for-human" for label in data["labels"])
+                        and self.document_revision() == revision)
+
+            return snapshot, current, adoption
         baseline = (f"Decision point: spec round limit. Issue #{n} of {self.repo} used {round} spec review rounds "
                     f"and the last reviewer ({reviewer}) still asks for changes.\n"
                     "Actions: extra_round = one more revision of the issue by an agent, then one more review; "
@@ -1478,9 +1517,6 @@ class Spec:
                     f"{advisor.grant_status(env, 'spec_limit', n)}\n\n"
                     f"{advisor.round_excerpts(env, found)}\n\n"
                     f"<adr-changes>\n{diff}\n</adr-changes>\n\n{issue_text}")
-        diff_excerpt = ""
-        if env.repo.advisor_diff_excerpts:
-            diff_excerpt = (git(self.wt, "diff", "origin/main...HEAD") or "")[:4000]
         docs = []
         if env.repo.advisor_local_documents:
             revision = self.adr_head or self.document_revision()
@@ -1488,26 +1524,115 @@ class Spec:
                     for path, text, truncated in self.referenced_documents([issue_text, reply], revision, 3, 1500)]
         snapshot = advisor.augment_snapshot(env, baseline, diff_excerpt=diff_excerpt,
                                             document_excerpts=tuple(docs))
-        return snapshot, (lambda: spec_state(env, n) == state)
+        return snapshot, (lambda: spec_state(env, n) == state), None
+
+    def adoption_snapshot(self, round, reviewer, reply, payload, found, diff, diff_excerpt):
+        """(snapshot, adoption, revision) when the advisor may adopt the latest review's points, else None.
+
+        It may only when every point is decidable and the snapshot shows, uncut, what condition 2 of
+        ADR 0018 is judged against: the owner body, the owner comments and each cited accepted ADR,
+        read in full at the pinned origin/main. Only the older rounds may be dropped to fit."""
+        n, env = self.issue, self.env
+        points = advisor.extract_points(reply)
+        if not points or any(p["tag"] != "decidable" for p in points) or not payload.get("body"):
+            return None
+        issue_text = review.issue_context(env, n, data=payload)
+        limit = int(advisor.settings(env).snapshot_chars)
+        if not issue_text or CUT_MARK.search(issue_text):
+            return None
+        try:
+            owner_body = self.path("spec-owner-body").read_text()
+        except OSError:
+            return None
+        revision = self.document_revision()
+        if not revision:
+            return None
+        cited = adr_blobs(self.wt, [issue_text, reply], revision, 50)
+        if any(text is None for _, text in cited):
+            return None
+        docs = [(path, text) for path, text in cited if ACCEPTED_ADR.search(text)]
+        if docs and not env.repo.advisor_local_documents:
+            return None
+        head = (f"Decision point: spec round limit. Issue #{n} of {self.repo} used {round} spec review rounds "
+                f"and the last reviewer ({reviewer}) still asks for changes.\n"
+                "Actions: extra_round = one more revision of the issue by an agent, then one more review; "
+                "adopt_review_points = the advisor adopts every point of the latest review on the owner's "
+                "behalf, then one more revision and review; handoff = the owner takes the spec.\n"
+                f"Points of the latest review: {len(points)}, all decidable.\n"
+                f"{advisor.grant_status(env, 'spec_limit', n)}\n\n")
+        values = advisor.redaction_values(env)
+
+        def build(older, excerpt):
+            current_review = f'<round-review round="{round}">\n{reply}\n</round-review>'
+            earlier = advisor.round_excerpts(env, {r: found[r] for r in older})
+            baseline = (f"{head}<owner-body>\n{owner_body}\n</owner-body>\n\n{current_review}\n\n"
+                        + (f"{earlier}\n\n" if earlier else "")
+                        + f"<adr-changes>\n{diff}\n</adr-changes>\n\n{issue_text}")
+            return advisor.augment_snapshot(env, baseline, diff_excerpt=excerpt, document_excerpts=tuple(docs))
+
+        def fits(text):
+            return len(advisor.redact(text, values)) <= limit
+
+        excerpt = diff_excerpt
+        if not fits(build((), excerpt)):
+            return None
+        older = []
+        for r in sorted((r for r in found if r < round), reverse=True):
+            if not fits(build([*older, r], excerpt)):
+                break
+            older.append(r)
+        return (build(older, excerpt), {"points": points, "fields": {"adopted": [p["id"] for p in points]}},
+                revision)
 
     def ceiling(self, max_rounds):
         """The last round of this loop: its budget, plus what the advisor's grants allow."""
         return max(max_rounds + self.extra, self.granted_to)
 
-    def at_limit(self, round, max_rounds, reviewer, reply, context, why):
+    def at_limit(self, round, max_rounds, reviewer, reply, context, why, reply_cut=False):
         """True when the spec goes on for one advisor-granted round; otherwise hands off."""
         if round < self.ceiling(max_rounds):
             return True
         if advisor.granted(self.env, "spec_questions", self.issue):
             self.handoff(why, "spec_limit", observed_actions=())
             return False
-        snap, check = self.limit_snapshot(round, reviewer, reply, context)
-        result = self.handoff(why, "spec_limit", snapshot=snap, revalidate=check, grant_round=str(round))
-        if result.action == "extra_round":
+        snap, check, adoption = self.limit_snapshot(round, reviewer, reply, context, reply_cut)
+        result = self.handoff(why, "spec_limit", snapshot=snap, revalidate=check, grant_round=str(round),
+                              observed_actions=(("extra_round", advisor.ADOPT) if adoption else None),
+                              fields=adoption["fields"] if adoption else None)
+        if result.action in advisor.GRANTING:
             self.granted_to = round + 1
             notify.log(f"#{self.issue}: advisor granted one more spec round: {result.decision.reason}")
+            if result.action == advisor.ADOPT and adoption:
+                self.post_adoption(round, adoption["points"], result.decision)
             return True
         return False
+
+    def post_adoption(self, round, points, decision):
+        """Tell the reviser the advisor adopted the review's POINTS; a failed post only costs the note."""
+        n = self.issue
+        backend = decision.backend or "deepseek"
+        listing = "\n".join(f"{i}. [{p['tag']}] {p['text']}" for i, p in enumerate(points, 1))
+        body = (f"<!-- baton-advisor-adoption round={round} by={backend} -->\n"
+                f"## Advisor adoption ({advisor.LABELS[backend]}), round {round}\n\n"
+                "At the spec round limit the advisor adopted these points of the latest review on the owner's "
+                "behalf, as the review states them. This is not an owner decision: owner comments still win.\n\n"
+                f"{listing}\n\nReason: {decision.reason}")
+        known = set()
+        data, _ = read_issue(self.env, n, once=True)
+        if data is not None:
+            known = {row["id"] for row in data["comments"]}
+
+        def reconcile():
+            now, transient = read_issue(self.env, n, once=True)
+            if now is None:
+                return "retry" if transient else "failed"
+            return "landed" if any(row["body"] == body and row["id"] not in known
+                                   for row in now["comments"]) else "absent"
+
+        posted = pr_helpers.gh("issue", "comment", n, "-R", self.repo, "--body", body, reconcile=reconcile)
+        if posted.returncode != 0 and reconcile() != "landed":
+            notify.log(f"#{n}: could not post the advisor adoption comment{pr_helpers.why(posted)}")
+        self.fresh_payload = None   # a resumed post's cached read predates the comment
 
     def review_round(self, round, max_rounds, context, inputs):
         """"accept", "changes" or "stop" (the owner or a failure took over)."""
@@ -1622,7 +1747,7 @@ class Spec:
                         + f"{mode_note}{reply[:REPLY_CAP]}")
                 binding = self.comment_post_binding(
                     body, round, reviewer, inputs, next_step="revise", reply=reply[:REPLY_CAP],
-                    max_rounds=max_rounds,
+                    max_rounds=max_rounds, reply_cut=len(reply) > REPLY_CAP,
                     limit_why=f"{reviewer} still has points after {round} spec rounds.")
                 return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
             if outcome.startswith("SPEC: reject") and splitting:
@@ -1633,7 +1758,7 @@ class Spec:
                         f"## Split review ({reviewer}), round {round}: split refused\n\n{mode_note}{reply[:REPLY_CAP]}")
                 binding = self.comment_post_binding(
                     body, round, reviewer, inputs, next_step="ordinary-review", reply=reply[:REPLY_CAP],
-                    max_rounds=max_rounds, limit_why=f"{reviewer} refused the split after {round} spec rounds.")
+                    reply_cut=len(reply) > REPLY_CAP, max_rounds=max_rounds, limit_why=f"{reviewer} refused the split after {round} spec rounds.")
                 return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
             if outcome.startswith("SPEC: reject"):
                 self.save_last_marker(marker_vendor, marker_model)
@@ -1673,7 +1798,8 @@ class Spec:
         body = (f"{head_line}{split.PROPOSAL}\n## Spec review ({reviewer}), round {round}: split proposal\n\n"
                 f"{mode_note}{shown}\n\n{split.render_block(pieces)}")
         binding = self.comment_post_binding(
-            body, round, reviewer, inputs, next_step="split-review", reply=reply[:REPLY_CAP], max_rounds=max_rounds,
+            body, round, reviewer, inputs, next_step="split-review", reply=reply[:REPLY_CAP], reply_cut=len(reply) > REPLY_CAP,
+            max_rounds=max_rounds,
             limit_why=f"{reviewer} proposed a split that no other vendor has accepted after {round} spec rounds.")
         return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
 

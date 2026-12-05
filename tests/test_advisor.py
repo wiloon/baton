@@ -1,4 +1,5 @@
 """baton.advisor (#17, ADR 0008): the DeepSeek routine advisor at the review and spec round limits."""
+from conftest import DAILY
 import time
 import os
 import urllib.error
@@ -171,7 +172,7 @@ def test_secrets_never_reach_the_request_or_the_record(adv, monkeypatch):
     [record] = adv.records()
     assert record["failure"] == "" and record["advised"] == "handoff"
     assert record["reason"] == "saw [redacted]" and record["evidence"] == ["key [redacted]"]
-    log = Path(os.environ["LOGS"], "runner.log")
+    log = Path(os.environ["LOGS"], DAILY)
     assert not log.exists() or KEY not in log.read_text()
 
 
@@ -197,7 +198,7 @@ def test_advisor_key_from_env_file_is_redacted(adv, tmp_path, monkeypatch, echo_
     assert decision.evidence == ("[redacted]",)
     assert key not in advisor.handoff_note(decision)
     assert key not in advisor.records_path(adv.env).read_text()
-    assert key not in Path(os.environ["LOGS"], "runner.log").read_text()
+    assert key not in Path(os.environ["LOGS"], DAILY).read_text()
 
 
 def test_the_digest_is_sent_once_a_day_with_outcomes(adv):
@@ -764,7 +765,7 @@ def advise_quotes(adv, *quotes, snapshot=SENT):
     adv.replies = [quoting(*quotes)]
     decision = advisor.advise(adv.env, "review_limit", 40, snapshot, ("extra_round",), revalidate=lambda: True)
     [record] = adv.records()
-    return decision, record, Path(os.environ["LOGS"], "runner.log").read_text()
+    return decision, record, Path(os.environ["LOGS"], DAILY).read_text()
 
 
 def test_a_mismatching_quote_is_dropped_and_the_action_still_runs(adv):
@@ -846,3 +847,62 @@ def test_an_excerpted_snapshot_keeps_no_evidence_miss(adv, quotes, dropped):
     assert decision.extra_round == bool(dropped) and record.get("evidence_dropped") == dropped
     assert "evidence_miss" not in record and "evidence_miss" not in log
     assert "only_in_the_excerpt" not in log + advisor.records_path(adv.env).read_text()
+
+
+# --- adopt_review_points at the spec limit (#446, ADR 0018) --------------------------------------
+
+ADOPT = {"action": "adopt_review_points", "reason": "wording only", "evidence": []}
+BOTH = ("extra_round", "adopt_review_points")
+
+
+def test_extract_points_reads_tagged_items_with_their_continuations():
+    text = ("Prose first.\n\n### Points\n1. [decidable] Rename the step.\n   More on it.\n"
+            "2. [owner] Pick one.\n\n### Notes\nignored\n")
+    assert advisor.extract_points(text) == [
+        {"id": "p1", "tag": "decidable", "text": "Rename the step.\nMore on it."},
+        {"id": "p2", "tag": "owner", "text": "Pick one."}]
+    # No heading: the runner's own accept-refused reply is the bare list.
+    assert advisor.extract_points("1. [decidable] a\n2. [decidable] b") == [
+        {"id": "p1", "tag": "decidable", "text": "a"}, {"id": "p2", "tag": "decidable", "text": "b"}]
+
+
+@pytest.mark.parametrize("text", [
+    "", "no list at all", "### Points\nnone", "### Points\n1. no tag", "### Points\n1. [maybe] x",
+    "### Points\n1. [decidable] x\nprose at column 0", "### Points\n1. [decidable] x\n- nested at 0",
+    "### Points\n1. [decidable] x\n2. untagged"])
+def test_extract_points_fails_closed(text):
+    assert advisor.extract_points(text) == []
+
+
+def test_an_adoption_is_an_ordinary_grant_that_spends_the_cap(adv):
+    adv.replies = [ADOPT]
+    d = advisor.advise(adv.env, "spec_limit", 7, "s", BOTH, revalidate=lambda: True, grant_round="2",
+                       fields={"adopted": ["p1"]})
+    assert d.action == "adopt_review_points" and d.called
+    [record] = adv.records()
+    assert record["executed"] == record["advised"] == "adopt_review_points" and record["adopted"] == ["p1"]
+    assert advisor.reservations(adv.env, "spec_limit", 7) == {record["decision_id"]: "2"}
+    assert advisor.spent_grants(adv.env, "spec_limit", 7) == 1
+    # The cap is spent: no second call, and the handoff names the adoption's reason.
+    again = advisor.advise(adv.env, "spec_limit", 7, "s2", BOTH, grant_round="3")
+    assert again.action == "handoff" and not again.called and again.cap == 1 and again.reason == "wording only"
+    assert "extra rounds granted: 1" in advisor.handoff_note(again) and len(adv.calls) == 1
+    assert "adopt_review_points: recommended 1, executed 1" in advisor.digest(adv.env, now=10 ** 7)
+
+
+def test_observe_mode_records_an_adoption_and_hands_off(adv):
+    adv.mode = "observe"
+    adv.replies = [ADOPT]
+    d = advisor.advise(adv.env, "spec_limit", 7, "s", BOTH)
+    assert d.action == "handoff" and d.advised == "adopt_review_points"
+    assert adv.records()[0]["executed"] == "handoff" and not advisor.granted(adv.env, "spec_limit", 7)
+
+
+def test_an_adoption_needs_a_reason_and_the_round_limit_prompt_states_condition_two(adv):
+    adv.replies = [{"action": "adopt_review_points", "reason": " ", "evidence": []}]
+    d = advisor.advise(adv.env, "spec_limit", 7, "s", BOTH, revalidate=lambda: True)
+    assert d.action == "handoff" and "nonblank reason" in d.failure and not advisor.granted(adv.env, "spec_limit", 7)
+    system = advisor.instructions(("handoff", *BOTH))
+    flat = " ".join(system.split())
+    assert "adopt_review_points" in flat and "changes no decision in the owner's body, the owner's comments" in flat
+    assert "adopt_review_points" not in advisor.instructions(("handoff", "extra_round"))

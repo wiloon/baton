@@ -3,6 +3,7 @@
 The claude process is scripted below the call function (`retrospective_analyst.bounded_process`);
 no test here starts the real `claude`.
 """
+from conftest import DAILY
 import contextlib
 import json
 import os
@@ -379,7 +380,7 @@ def test_a_rejected_first_backend_keeps_its_miss_in_fallback_from(dual, second_q
     assert record["fallback_from"]["evidence_miss"] == "first\nmiss"
     assert "evidence_dropped" not in record["fallback_from"]
     assert record.get("evidence_miss") == top and record.get("evidence_dropped") == (1 if top else None)
-    log = Path(os.environ["LOGS"], "runner.log").read_text()
+    log = Path(os.environ["LOGS"], DAILY).read_text()
     assert "fallback_evidence_miss='first\\nmiss'" in log
     assert (" evidence_miss=" in log) == bool(top)
 

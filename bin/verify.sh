@@ -5,7 +5,8 @@
 # GATE_HOOK WORKTREE ARGS runs it after green checks, and its last output line is the result the
 # runner reports. Hooks live on this host, never in the repository, so a branch can't rewrite the
 # checks that judge it. The Python runner supplies these variables and the tool environment: LOGS is
-# the repository's log directory, RUNNER_LOG the shared runner.log and RUNNER_LOG_LABEL its [owner/name].
+# the repository's log directory, RUNNER_LOGS the shared logs root (default: LOGS) that holds the daily
+# runner-YYYY-MM-DD.log, chosen when the summary is written, and RUNNER_LOG_LABEL its [owner/name].
 # Both hooks get VERIFY_ARTIFACTS, an empty directory beside this attempt's log, for test output
 # worth keeping (Playwright's traces and screenshots): a later run in the same worktree would erase
 # it there. It is removed when the attempt passes or the hooks leave it empty.
@@ -14,7 +15,13 @@ set -u
 wt=$1 base=$2
 logs=${LOGS:-"$HOME/.local/state/baton/logs"}
 mkdir -p "$logs"
-runner_log=${RUNNER_LOG:-"$logs/runner.log"}
+runner_logs=${RUNNER_LOGS:-"$logs"}
+mkdir -p "$runner_logs"
+# Housekeeping skips this directory's runs while the attempt holds this lock (shared), so retention
+# cannot compress or delete its log and artifacts under it, standalone or not.
+if command -v flock >/dev/null; then
+  exec {verify_lock}>>"$logs/.verify.lock" && flock -s "$verify_lock"
+fi
 label=${RUNNER_LOG_LABEL:+"$RUNNER_LOG_LABEL "}
 tag=${VERIFY_TAG:-verify}
 [[ "$tag" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'invalid VERIFY_TAG' >&2; exit 2; }
@@ -63,7 +70,8 @@ if (( rc == 0 )); then
 else
   rmdir "$VERIFY_ARTIFACTS" 2>/dev/null || true
 fi
-printf '%s %sverify tag=%s rc=%s duration=%ss log=%s\n' "$(date '+%F %T')" "$label" "$tag" "$rc" "$duration" "$file" >> "$runner_log"
+now=$(date '+%F %T')    # one reading names the day's file and stamps the line, at the completion time
+printf '%s %sverify tag=%s rc=%s duration=%ss log=%s\n' "$now" "$label" "$tag" "$rc" "$duration" "$file" >> "$runner_logs/runner-${now%% *}.log"
 if (( rc != 0 )); then
   printf 'Verification failed (exit %s, %ss; full log: %s).\n' "$rc" "$duration" "$file" >&2
   [[ ! -d "$VERIFY_ARTIFACTS" ]] || printf 'Test output kept in %s\n' "$VERIFY_ARTIFACTS" >&2

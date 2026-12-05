@@ -1,6 +1,8 @@
 """baton.spec: the spec review loop around a real git worktree, a fake `gh` held in
 memory and stubs for the agent runs. Ported from tests/spec-round.sh (the round note) and
 the spec_loop of run.sh."""
+from conftest import DAILY
+import gzip
 import json
 import os
 import re
@@ -13,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from baton import dev, handoff, merge, pick, session, spec, tick
+from baton import dev, handoff, merge, pick, runner_log as runner_logs, session, spec, tick
 from baton.config import load
 from baton.common import Deferred, RestoreFailed
 from baton.dispatch import dispatch
@@ -235,7 +237,7 @@ def loop(worktree, tmp_path, monkeypatch):
     monkeypatch.setattr(spec.dispatch, "dispatch", agent)
     state.run = lambda: spec.Spec(env, spec.telemetry.from_env(env, issue=N), N).loop()
     state.path = lambda name: Path(env["STATE"], f"{name}-{N}")
-    state.log = lambda: Path(env["LOGS"], "runner.log").read_text() if Path(env["LOGS"], "runner.log").exists() else ""
+    state.log = lambda: Path(env["LOGS"], DAILY).read_text() if Path(env["LOGS"], DAILY).exists() else ""
     return state
 
 
@@ -1545,6 +1547,66 @@ def test_the_model_of_a_round_comes_from_its_retry_not_from_a_failed_first_run(l
     assert spec.last_model(loop.env, N, "reply", 1, "claude") == "claude-sonnet-5-5"
 
 
+def daily_log(loop, day, lines, packed=False):
+    """Lines of one local day in runner-DAY.log, or gzipped to runner-DAY.log.gz."""
+    text = "".join(f"{line}\n" for line in lines).encode()
+    path = Path(loop.env["LOGS"], f"runner-{day}.log" + (".gz" if packed else ""))
+    path.write_bytes(gzip.compress(text) if packed else text)
+
+
+def test_the_model_comes_from_the_latest_run_across_the_legacy_and_daily_logs(loop):
+    """#599: a start in one day ends in the next, a gzip day is read, and a legacy end later than a
+    daily end wins by its timestamp, not by which file it is in."""
+    pre = "[owner/app]"
+    Path(loop.env["LOGS"], "runner.log").write_text(
+        f"2026-11-25 23:59:00 {pre} start issue-{N}-spec-1 (claude spec_review, fable) in /wt (log /l)\n")
+    daily_log(loop, "2026-11-26", [
+        f"2026-11-26 00:01:00 {pre} end issue-{N}-spec-1 rc=0 claude_model=claude-fable-5-2 SPEC: changes",
+        f"2026-11-26 00:02:00 {pre} start issue-{N}-spec-1-retry1 (codex spec_review, gpt) in /wt (log /l)",
+    ], packed=True)
+    daily_log(loop, "2026-11-27", [
+        f"2026-11-27 08:00:00 {pre} end issue-{N}-spec-1-retry1 rc=0 SPEC: changes model=gpt-6.1-sol",
+    ])
+    assert spec.last_model(loop.env, N, "review", 1) == "gpt-6.1-sol"
+    assert spec.last_model(loop.env, N, "review", 1, "claude") == "claude-fable-5-2"
+    with Path(loop.env["LOGS"], "runner.log").open("a") as log:   # a previous-release writer, after the daily end
+        log.write(f"2026-11-27 09:00:00 {pre} start issue-{N}-spec-1-retry2 (claude spec_review, fable) in /wt (log /l)\n"
+                  f"2026-11-27 09:01:00 {pre} end issue-{N}-spec-1-retry2 rc=0 claude_model=claude-opus-5-5 SPEC: changes\n")
+    assert spec.last_model(loop.env, N, "review", 1) == "claude-opus-5-5"
+
+
+def test_an_unknown_model_in_the_newest_daily_run_does_not_fall_back_to_older_evidence(loop):
+    pre = "[owner/app]"
+    Path(loop.env["LOGS"], "runner.log").write_text(
+        f"2026-11-25 10:00:00 {pre} start issue-{N}-spec-1 (claude spec_review, fable) in /wt (log /l)\n"
+        f"2026-11-25 10:01:00 {pre} end issue-{N}-spec-1 rc=0 claude_model=claude-fable-5-2 SPEC: changes\n")
+    daily_log(loop, "2026-11-26", [
+        f"2026-11-26 10:00:00 {pre} start issue-{N}-spec-1-retry1 (claude spec_review, fable) in /wt (log /l)",
+        f"2026-11-26 10:01:00 {pre} end issue-{N}-spec-1-retry1 rc=0 claude_model=unknown SPEC: changes"], packed=True)
+    assert spec.last_model(loop.env, N, "review", 1, "claude") == "unknown"
+
+
+def test_a_day_with_both_a_plain_and_a_gzip_file_is_read_once_and_a_vanished_plain_file_falls_back(loop):
+    pre = "[owner/app]"
+    lines = [f"2026-11-26 10:00:00 {pre} start issue-{N}-spec-1 (claude spec_review, fable) in /wt (log /l)",
+             f"2026-11-26 10:01:00 {pre} end issue-{N}-spec-1 rc=0 claude_model=claude-fable-5-2 SPEC: changes"]
+    daily_log(loop, "2026-11-26", lines, packed=True)
+    daily_log(loop, "2026-11-26", lines[:1])   # the plain file, mid-compression: only the start line is there
+    assert runner_logs.lines(loop.env["LOGS"]) == lines[:1]
+    Path(loop.env["LOGS"], "runner-2026-11-26.log").unlink()
+    assert spec.last_model(loop.env, N, "review", 1, "claude") == "claude-fable-5-2"
+
+
+def test_the_same_timestamp_keeps_file_order_and_the_legacy_file_comes_first(loop):
+    stamp = "2026-11-26 10:00:00"
+    Path(loop.env["LOGS"], "runner.log").write_text(f"{stamp} [a/b] one\n{stamp} [a/b] two\n")
+    daily_log(loop, "2026-11-26", [f"{stamp} [a/b] three", "continuation without a stamp"])
+    daily_log(loop, "2026-11-25", [f"{stamp} [a/b] older file"], packed=True)
+    assert runner_logs.lines(loop.env["LOGS"]) == [
+        f"{stamp} [a/b] one", f"{stamp} [a/b] two", f"{stamp} [a/b] older file",
+        f"{stamp} [a/b] three", "continuation without a stamp"]
+
+
 def test_another_vendors_run_of_the_round_is_not_this_vendors_model(loop):
     runner_log(loop, [
         f"start issue-{N}-spec-1 (claude spec_review, fable) in /wt (log /l)",
@@ -1600,7 +1662,7 @@ def test_a_revision_after_a_retried_review_runs_on_the_reviewers_other_model(loo
     monkeypatch.setattr(claude_cli, "run_cli", cli)
     assert s.review_round(1, 6, path, s.issue_payload()) == "changes"
     # What the log held on SER8: the first run of the round was agy's, the one that counted a retry.
-    log = Path(env.config.paths.logs, "runner.log")
+    log = Path(env.config.paths.logs, DAILY)
     tag = f"issue-{N}-spec-1"
     assert f" {tag} " in log.read_text()
     log.write_text(
@@ -2460,6 +2522,300 @@ def test_an_oversized_early_spec_review_cannot_push_the_latest_points_out(allowe
     assert sent.index('<round-review round="2">') < sent.index('<round-review round="1">')
 
 
+
+
+# --- the advisor adopts decidable points at the spec limit (ADR 0018, #446) ----------------------
+
+POINTS = {**CHANGES, "reply": "### Points\n1. [decidable] fix the step wording\nSPEC: changes"}
+ADOPT = {"action": "adopt_review_points", "reason": "wording only", "evidence": []}
+
+
+def adoptions(loop):
+    return loop.gh.posted("<!-- baton-advisor-adoption")
+
+
+def adoptable_loop(loop, advice=ADOPT, points=POINTS):
+    loop.script = [points, reviser(), points, reviser(), points, reviser(), ACCEPT]
+    loop.advice = [advice]
+    return loop
+
+
+def test_the_advisor_adopts_decidable_points_and_one_revision_and_review_follow(advised):
+    from baton import advisor
+    assert adoptable_loop(advised).run() is True
+    [comment] = adoptions(advised)
+    assert comment.startswith("<!-- baton-advisor-adoption round=3 by=deepseek -->\n")
+    assert "fix the step wording" in comment and "wording only" in comment
+    assert [r["role"] for r in advised.runs] == ["spec_review", "spec"] * 3 + ["spec_review"]
+    assert "all decidable" in advised.advice_calls[0] and "adopt_review_points" in advised.advice_calls[0]
+    ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-3-revise-*.md"))]
+    assert any('<advisor-adoption author="DeepSeek">' in c and "fix the step wording" in c for c in ctxs)
+    assert not any(re.search(r"<issue-comment[^>]*>\n<!-- baton-advisor-adoption", c) for c in ctxs)
+    env = session.resolve(advised.env)
+    [record] = [r for r in advisor.read_records(env) if r.get("point") == "spec_limit"][:1]
+    assert record["executed"] == "adopt_review_points" and record["adopted"] == ["p1"]
+    assert record["reason"] == "wording only" and record["evidence"] == []
+
+
+def test_adoption_is_not_offered_when_a_point_is_for_the_owner(advised):
+    owner = {**CHANGES, "reply": "### Points\n1. [decidable] fix\n2. [owner] pick a price\nSPEC: changes"}
+    advised.advice = [GRANT]
+    advised.script = [owner, reviser(), owner, reviser(), owner, reviser(), ACCEPT]
+    assert advised.run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
+def test_adoption_is_not_offered_for_an_unparseable_points_block(advised):
+    assert adoptable_loop(advised, GRANT, CHANGES).run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
+def test_adoption_is_not_offered_when_the_owner_body_is_cut(advised):
+    advised.gh.body = "Goal\n" + "x" * 30000 + "\n"
+    assert adoptable_loop(advised, GRANT).run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
+def test_adoption_is_not_offered_when_the_binding_reply_was_cut_at_the_cap(advised, monkeypatch):
+    monkeypatch.setattr(spec, "REPLY_CAP", 200)
+    long = {**POINTS, "reply": "### Points\n1. [decidable] " + "y" * 400 + "\nSPEC: changes"}
+    assert adoptable_loop(advised, GRANT, long).run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
+def test_a_current_review_longer_than_a_quarter_of_the_snapshot_is_still_adopted_in_full(allowed):
+    allowed.allow(3, snapshot_chars=24000)
+    long = {**POINTS, "reply": "### Points\n1. [decidable] LONG-START " + "y" * 7000 + " LONG-END\nSPEC: changes"}
+    allowed.script = [POINTS, reviser(), POINTS, reviser(), long, reviser(), ACCEPT]
+    allowed.advice = [ADOPT]
+    assert allowed.run() is True
+    [snapshot] = allowed.advice_calls
+    assert "adopt_review_points" in snapshot and "LONG-END" in snapshot and "[excerpt truncated]" not in snapshot
+    assert len(adoptions(allowed)) == 1
+
+
+def test_adoption_is_not_offered_when_the_baseline_does_not_fit(allowed):
+    allowed.allow(3, snapshot_chars=6000)
+    allowed.gh.body = "Goal\n" + "w" * 2800 + "\n"   # the issue and the owner's copy together exceed it
+    assert adoptable_loop(allowed, GRANT).run() is True
+    assert "adopt_review_points" not in allowed.advice_calls[0] and not adoptions(allowed)
+
+
+def test_adoption_is_not_offered_when_the_diff_excerpt_would_not_fit(advised, monkeypatch):
+    from dataclasses import replace
+    from baton import advisor
+    from baton.config import Advisor
+    monkeypatch.setattr(advisor, "settings", lambda env: Advisor(
+        env_file=None, backend_order=("deepseek",), mode="live", snapshot_chars=6000))
+    real = spec.git
+    monkeypatch.setattr(spec, "git", lambda wt, *a, **k: "d" * 4000 if a[:1] == ("diff",) and "--stat" not in a
+                        else real(wt, *a, **k))
+    advised.gh.body = "Goal\n" + "w" * 1300 + "\n"
+    base = session.resolve(advised.env)
+    off = replace(base, repo=replace(base.repo, advisor_diff_excerpts=False))
+    adoptable_loop(advised)
+    assert spec.run(SimpleNamespace(issue=N), off)["rc"] == 0
+    assert "adopt_review_points" in advised.advice_calls[0] and len(adoptions(advised)) == 1   # fits without it
+    advised.advice_calls.clear()
+    advised.gh.comments.clear() if hasattr(advised.gh, "comments") else None
+    on = replace(base, repo=replace(base.repo, advisor_diff_excerpts=True))
+    adoptable_loop(advised, GRANT)
+    spec.run(SimpleNamespace(issue=N), on)
+    assert "adopt_review_points" not in advised.advice_calls[0]
+
+
+def test_the_owner_body_is_in_the_snapshot(advised):
+    assert adoptable_loop(advised).run() is True
+    assert "<owner-body>\nGoal\nOld step\n" in advised.advice_calls[0]
+    assert len(adoptions(advised)) == 1
+
+
+def test_adoption_is_not_offered_without_the_owner_body_file(advised, monkeypatch):
+    monkeypatch.setattr(spec.Spec, "keep_owner_body", lambda self, body: None)
+    assert adoptable_loop(advised, GRANT).run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
+def test_only_older_rounds_are_dropped_to_fit_the_snapshot(allowed):
+    allowed.allow(3, snapshot_chars=8500)
+    first = {**POINTS, "reply": "### Points\n1. [decidable] FIRST-ROUND " + "z" * 1400 + "\nSPEC: changes"}
+    allowed.script = [first, reviser(), POINTS, reviser(), POINTS, reviser(), ACCEPT]
+    allowed.advice = [ADOPT]
+    allowed.gh.body = "Goal\n" + "w" * 2800 + "\n"
+    assert allowed.run() is True
+    [snapshot] = allowed.advice_calls
+    assert len(snapshot) <= 8500 and "adopt_review_points" in snapshot
+    assert "Goal\n" + "w" * 2800 in snapshot and '<round-review round="3">' in snapshot
+    assert ('<round-review round="1">' not in snapshot) and len(adoptions(allowed)) == 1
+
+
+def commit_adr(loop, name, status, text="Gates are checked once.\n"):
+    root = Path(loop.repo, "docs", "adr")
+    root.mkdir(parents=True, exist_ok=True)
+    (root / name).write_text(f"---\nstatus: {status}\n---\n\n{text}")
+    sh(loop.repo, "git", "add", "-A")
+    sh(loop.repo, "git", "commit", "-q", "-m", f"docs(adr): {name}")
+    sh(loop.repo, "git", "push", "-q", "origin", "main")
+
+
+@pytest.mark.parametrize("local, by_path, offered", [(True, False, True), (True, True, True), (False, False, False)])
+def test_a_cited_accepted_adr_is_read_in_full_or_adoption_is_not_offered(advised, local, by_path, offered):
+    from dataclasses import replace
+    long = "Gates are checked once. " * 400 + "LAST-SENTENCE\n"
+    commit_adr(advised, "0008-gates.md", "accepted", long)
+    advised.gh.body = "Goal\nSee " + ("docs/adr/0008-gates.md" if by_path else "ADR 0008") + ".\n"
+    base = session.resolve(advised.env)
+    env = replace(base, repo=replace(base.repo, advisor_local_documents=local))
+    adoptable_loop(advised, ADOPT if offered else GRANT)
+    assert spec.run(SimpleNamespace(issue=N), env)["rc"] == 0
+    [snapshot] = advised.advice_calls
+    assert ("adopt_review_points" in snapshot) is offered
+    assert ("LAST-SENTENCE" in snapshot and "[excerpt truncated]" not in snapshot) is offered
+    assert len(adoptions(advised)) == int(offered)
+
+
+def test_a_cited_proposed_adr_is_not_required(advised):
+    from dataclasses import replace
+    commit_adr(advised, "0008-gates.md", "proposed")
+    advised.gh.body = "Goal\nSee ADR 0008.\n"
+    base = session.resolve(advised.env)
+    env = replace(base, repo=replace(base.repo, advisor_local_documents=False))
+    adoptable_loop(advised)
+    assert spec.run(SimpleNamespace(issue=N), env)["rc"] == 0
+    assert "adopt_review_points" in advised.advice_calls[0] and len(adoptions(advised)) == 1
+
+
+def test_the_decision_record_keeps_the_baseline_snapshot_only(advised):
+    from dataclasses import replace
+    from baton import advisor
+    commit_adr(advised, "0008-gates.md", "accepted", "ADR-FULL-TEXT\n")
+    advised.gh.body = "Goal\nSee ADR 0008.\n"
+    base = session.resolve(advised.env)
+    env = replace(base, repo=replace(base.repo, advisor_local_documents=True))
+    adoptable_loop(advised)
+    assert spec.run(SimpleNamespace(issue=N), env)["rc"] == 0
+    assert "ADR-FULL-TEXT" in advised.advice_calls[0]
+    text = Path(advisor.records_path(env)).read_text()
+    assert "ADR-FULL-TEXT" not in text and "Local documents" not in text
+
+
+def test_a_stale_snapshot_hands_off_without_a_grant_or_a_comment(advised, monkeypatch):
+    from baton import advisor
+    gh = advised.gh
+    adoptable_loop(advised)
+
+    def call(cfg, key, snapshot, actions, **_):
+        advised.advice_calls.append(snapshot)
+        gh.body += "Owner edited the issue meanwhile.\n"   # the owner moves while the advisor thinks
+        return advised.advice.pop(0), {}
+
+    monkeypatch.setattr(advisor, "call_deepseek", call)
+    assert advised.run() is False
+    assert not adoptions(advised) and "ready-for-human" in gh.labels
+    assert advisor.spent_grants(session.resolve(advised.env), "spec_limit", N) == 0
+    assert len(advised.runs) == 5
+
+
+def test_a_label_added_while_the_advisor_thinks_hands_off_without_a_grant_or_a_comment(advised, monkeypatch):
+    from baton import advisor
+    adoptable_loop(advised)
+
+    def call(cfg, key, snapshot, actions, **_):
+        advised.advice_calls.append(snapshot)
+        advised.gh.labels.add("ready-for-human")
+        return advised.advice.pop(0), {}
+
+    monkeypatch.setattr(advisor, "call_deepseek", call)
+    assert advised.run() is False
+    assert not adoptions(advised)
+    assert advisor.spent_grants(session.resolve(advised.env), "spec_limit", N) == 0
+
+
+def test_a_moved_origin_main_while_the_advisor_thinks_hands_off_without_a_grant_or_a_comment(advised, monkeypatch):
+    from baton import advisor
+    adoptable_loop(advised)
+    moved = []
+    real = spec.Spec.document_revision
+    monkeypatch.setattr(spec.Spec, "document_revision", lambda self: "moved" if moved else real(self))
+
+    def call(cfg, key, snapshot, actions, **_):
+        advised.advice_calls.append(snapshot)
+        moved.append(1)
+        return advised.advice.pop(0), {}
+
+    monkeypatch.setattr(advisor, "call_deepseek", call)
+    assert advised.run() is False
+    assert not adoptions(advised) and "ready-for-human" in advised.gh.labels
+    assert advisor.spent_grants(session.resolve(advised.env), "spec_limit", N) == 0
+
+
+def test_a_transient_failure_posts_one_adoption_comment_even_after_an_earlier_round_adopted(advised, monkeypatch):
+    call = spec.pr_helpers.call
+    earlier = ("<!-- baton-advisor-adoption round=2 by=deepseek -->\n## Advisor adoption (DeepSeek), round 2\n\n"
+               "1. [decidable] fix the step wording\n\nReason: wording only")
+    advised.gh._comment(earlier)
+    adoptable_loop(advised)
+    failed = []
+
+    def unavailable(*args, input=None, limit=None, **kw):
+        body = args[args.index("--body") + 1] if "--body" in args else ""
+        if args[:2] == ("issue", "comment") and "baton-advisor-adoption round=3" in body and not failed:
+            failed.append(1)
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+        return call(*args, input=input, limit=limit, **kw)
+
+    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+    assert advised.run() is True
+    assert failed and len([c for c in adoptions(advised) if "round=3" in c]) == 1
+
+
+def test_adoption_spends_the_one_grant_and_the_cap_hands_off_without_the_advisor(allowed):
+    allowed.allow(1)
+    allowed.script = [POINTS, reviser(), POINTS, reviser(), POINTS, reviser(), POINTS]
+    allowed.advice = [ADOPT]
+    assert allowed.run() is False
+    assert len(allowed.advice_calls) == 1 and len(adoptions(allowed)) == 1 and reviews(allowed) == 4
+    assert "ready-for-human" in allowed.gh.labels
+    assert any("Advisor was not consulted" in n and "extra rounds granted: 1" in n for n in allowed.notes)
+
+
+def test_a_failed_adoption_post_does_not_stop_the_round(advised):
+    advised.gh.fail_body_substr = "baton-advisor-adoption"
+    assert adoptable_loop(advised).run() is True
+    assert not adoptions(advised) and len(advised.runs) == 7
+    assert advised.gh.posted("<!-- baton-verdict: accept")
+
+
+def test_the_adoption_comment_reaches_the_revision_on_a_resumed_post(advised, monkeypatch):
+    clock = _spec_clock(monkeypatch)
+    call = spec.pr_helpers.call
+    advised.gh.comments = []
+    adoptable_loop(advised)
+    advised.script = [POINTS, reviser(), POINTS, reviser(), POINTS, reviser(), ACCEPT]
+
+    def unavailable(*args, input=None, limit=None, **kw):
+        body = args[args.index("--body") + 1] if "--body" in args else ""
+        if args[:2] == ("issue", "comment") and "baton-spec-review round=3" in body and clock["now"] < 1_060:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+        return call(*args, input=input, limit=limit, **kw)
+
+    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+    with pytest.raises(Deferred):
+        advised.run()
+    clock["now"] = 1_060
+    assert advised.run() is True
+    assert len(adoptions(advised)) == 1
+    ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-*revise*.md"))]
+    assert any("<advisor-adoption" in c for c in ctxs)
+
+
+def test_an_adoption_comment_is_never_an_owner_comment(advised):
+    from baton import review
+    assert adoptable_loop(advised).run() is True
+    [comment] = adoptions(advised)
+    context = review.issue_context_from(N, {"title": "T", "body": "b", "comments": [
+        {"author": {"login": "owner"}, "body": comment}]}, "owner", "^cursor$", 20000)
+    assert "<advisor-adoption" in context and "<issue-comment" not in context
 
 
 def test_a_failed_extra_review_does_not_extend_the_next_spec_episode(advised):

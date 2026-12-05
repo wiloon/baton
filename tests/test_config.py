@@ -340,6 +340,38 @@ def test_the_advisor_section_is_optional_and_validated(tmp_path):
             config.load(broken, home=tmp_path)
 
 
+def test_log_retention_is_optional_and_defaults_to_ninety_days_and_five_gigabytes(tmp_path):
+    for text in (TEXT, TEXT + "\n[log_retention]\n"):
+        c = config.load(write(tmp_path, text), home=tmp_path)
+        assert (c.log_retention.max_age_days, c.log_retention.max_total_bytes) == (90, 5_000_000_000)
+    c = config.load(write(tmp_path, TEXT + "\n[log_retention]\nmax_age_days = 7\n"), home=tmp_path)
+    assert (c.log_retention.max_age_days, c.log_retention.max_total_bytes) == (7, 5_000_000_000)
+
+
+def test_the_example_documents_log_retention_and_its_uncommented_form_validates(tmp_path):
+    assert "# [log_retention]" in TEXT and "# max_age_days = 90" in TEXT and "# max_total_bytes = 5000000000" in TEXT
+    text = TEXT.replace("# [log_retention]\n# max_age_days", "[log_retention]\nmax_age_days").replace("\n# max_total_bytes", "\nmax_total_bytes")
+    assert "\n[log_retention]\n" in text
+    c = config.load(write(tmp_path, text), home=tmp_path)
+    assert c.log_retention == config.LogRetention()
+
+
+@pytest.mark.parametrize("key", ["max_age_days", "max_total_bytes"])
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", '"90"', "true", "[]"])
+def test_log_retention_rejects_non_positive_and_non_integer_values(tmp_path, key, value):
+    with pytest.raises(config.ConfigError, match=f"log_retention.{key}"):
+        config.load(write(tmp_path, TEXT + f"\n[log_retention]\n{key} = {value}\n"), home=tmp_path)
+
+
+def test_validate_accepts_the_example_and_rejects_a_bad_log_retention(tmp_path):
+    good, bad = write(tmp_path, TEXT), tmp_path / "bad.toml"
+    bad.write_text(TEXT + "\n[log_retention]\nmax_age_days = 0\n")
+    run = lambda path: subprocess.run([sys.executable, "-m", "baton", "--config", str(path), "--validate"],
+                                      capture_output=True, text=True, cwd=ROOT, env={**os.environ, "HOME": str(tmp_path)})
+    assert run(good).returncode == 0
+    assert run(bad).returncode != 0
+
+
 def advisor_with(tmp_path, lines):
     return write(tmp_path, TEXT.split('\n[advisor]\n', 1)[0] + '\n[advisor]\nenv_file = "d.env"\n' + lines + '\n')
 

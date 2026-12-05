@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -152,26 +153,48 @@ def _probe(state, logs, vendor, model, settings=None):
         notify.log(f"quota probe {vendor}: {error}")
         record_credential(state, vendor, "auth_expired")
         return
-    log = Path(logs, f"{time.strftime('%F-%H%M%S')}-quota-probe-{vendor}.jsonl")
+    started = time.monotonic()
     hooks = telemetry.from_env()  # Global overhead, never charged to an issue's task totals.
     probe_run = hooks.begin(vendor, "probe", 2, requested_model=model if adapter.PROBE_SENDS_MODEL else "")
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as scratch:
+        capture = Path(scratch, "probe.out")    # temporary: only a failed probe's output is kept (#599)
         cmd, env = probe_command(vendor, model, directory)
-        with open(log, "w") as out:
+        with open(capture, "w") as out:
             try:
                 rc = session.run_process(["timeout", "--kill-after=10", "2m", *cmd], cwd=directory, env=child_env(**{**env, **token}),
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode
             except OSError as e:
                 out.write(f"baton: cannot start {cmd[0]}: {e}\n")
                 rc = 127
-    hooks.end(probe_run, "success" if rc == 0 else "failure", str(log))
-    record_quota(state, vendor, str(log))
-    if re.search(PROBE_AUTH, read(log), re.I):
-        result = "auth_expired"
-    else:
-        result = "authenticated" if rc == 0 else "probe_failed"
-    record_credential(state, vendor, result)
-    notify.log(f"quota probe {vendor} (log {log})")
+        hooks.end(probe_run, "success" if rc == 0 else "failure", str(capture))   # usage and actual model, while it exists
+        record_quota(state, vendor, str(capture))
+        text = read(capture)
+        if re.search(PROBE_AUTH, text, re.I):
+            result = "auth_expired"
+        else:
+            result = "authenticated" if rc == 0 else "probe_failed"
+        record_credential(state, vendor, result)
+        kept = ""
+        if result != "authenticated" and text:
+            kept = Path(logs, f"{time.strftime('%F-%H%M%S')}-quota-probe-{vendor}.jsonl")
+            try:
+                shutil.copyfile(capture, kept)
+            except OSError as error:
+                notify.log(f"quota probe {vendor}: keeping the raw output failed: {error}")
+                kept = ""
+    names = ",".join(parsed_windows(adapter, text)) or "none"
+    notify.log(f"quota probe {vendor}: {result} windows={names} duration={time.monotonic() - started:.1f}s"
+               + (f" log={kept}" if kept else ""))
+
+
+def parsed_windows(adapter, text):
+    """The quota windows one attempt's output reported."""
+    if adapter.QUOTA_SOURCE != "probe-run":
+        return []
+    try:
+        return sorted(adapter.parse_quota_log(text.splitlines()))
+    except Exception:
+        return []
 
 
 def main(argv=None):
