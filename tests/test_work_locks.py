@@ -378,6 +378,7 @@ def test_two_runs_of_one_vendor_in_different_repositories_overlap(tmp_path):
     work_tree = tmp_path / "wt"
     subprocess.run(["git", "init", "-q", str(work_tree)], check=True)
     child = {"HOME": str(home), "PATH": f"{bin_dir}{os.pathsep}{os.defpath}", "PYTHONPATH": str(ROOT)}
+    child.update({k: os.environ[k] for k in ("TZ",) if k in os.environ})  # same calendar day as this process
 
     def start():
         return subprocess.Popen([sys.executable, str(driver), str(config.source), str(work_tree), str(sync)],
