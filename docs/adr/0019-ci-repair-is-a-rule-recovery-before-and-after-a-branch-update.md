@@ -15,7 +15,8 @@ This ADR amends ADR 0008 and ADR 0016. A CI repair is a rule recovery that runs 
 the conflict fix and the interrupted-run recovery, and it runs both before and after a branch
 update: one repair of a failure that `ci.classify` accepts as code-only, once per head and once per
 merge step. Infrastructure or ambiguous failures, a head already repaired, and ADR PRs keep their
-handoff (`ci_before_merge_not_green`, `ci_after_update_not_green`).
+handoff (`ci_before_merge_not_green`, `ci_after_update_not_green`). ADR 0033 has since superseded
+ADR 0016.
 
 The repair head gets no further code review, unlike a conflict fix's result. The fixer changes code
 only to make a named, already-failing check pass, and the head must still pass green CI, the
