@@ -192,8 +192,17 @@ def test_reviewers_flag_an_unproven_limitation(name):
 @pytest.mark.parametrize("name", [*sorted(agents.ADAPTERS), "spec-review-prompt.md"])
 def test_spec_prompts_keep_the_gate_line_and_the_owners_manual_checks(name):
     prompt = reviser_prompt(name) if name in agents.ADAPTERS else text(name)
-    assert "`## E2E gate` is exactly one line" in prompt or "`## E2E gate` must be exactly one line" in prompt
-    assert "`## Checks to verify`" in prompt and "The runner refuses an accept" in prompt
+    assert "the text of `## E2E gate`, with blank lines and whitespace around it ignored, is exactly one line" in prompt
+    assert "Blank lines or whitespace around that line are not a finding and need no edit" in prompt
+    assert "raises a broken gate as a `decidable` point" in prompt
+    assert "the point comes back to the reviser" in prompt
+    assert "`## Checks to verify`" in prompt and "{{>" not in prompt
+
+
+@pytest.mark.parametrize("name", ["spec-prompt.md", "spec-review-prompt.md"])
+def test_the_gate_rule_lives_only_in_its_partial(name):
+    template = (BIN / name).read_text()
+    assert "{{> gate-rule}}" in template and "Runner sections" not in template
 
 
 # --- #38: the verify-fix agent keeps to simple commands and retries a refused one ---
@@ -673,3 +682,21 @@ def test_a_repository_template_replaces_the_shipped_review_with_or_without_the_p
     opted = prompts.render(BIN / "codex-review-prompt.md", [], env=repo, adapter=agents.ADAPTERS["codex"])
     assert plain.startswith("Mine.") and "[test] path:line" not in plain
     assert opted.startswith("Mine too.") and opted.count("[test] path:line") == 1
+
+
+# --- #574: reviews compare new code against the repository's existing implementations ----------
+
+EXISTING_CODE_SENTENCE = "search the repository (outside the diff) for an existing implementation of the same job"
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_every_review_template_renders_the_existing_code_check_once(tmp_path, name):
+    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    assert prompt.count(EXISTING_CODE_SENTENCE) == 1
+    assert "Must fix of class `other`" in prompt and "{{>" not in prompt
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_review_templates_include_the_existing_code_partial_without_its_text(name):
+    assert includes(name, "existing-code-review")
+    assert EXISTING_CODE_SENTENCE not in (BIN / name).read_text()
