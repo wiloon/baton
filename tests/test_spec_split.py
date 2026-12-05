@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from baton import codex_cli, spec, split
+from baton import codex_cli, handoff, session, spec, split
 from test_spec import _spec_clock, ACCEPT, CHANGES, N, REVISED, loop, reviser  # noqa: F401  (the loop fixture)
 
 BODY = "Goal\n\n## Acceptance\n\n- [ ] one\n- [ ] two\n- [ ] three\n\n## E2E gate\nnone\n"
@@ -166,14 +166,36 @@ def test_a_crash_after_the_plan_is_saved_reposts_the_comment_without_a_model(par
         bad.setattr(spec.pr_helpers, "call", crash)
         with pytest.raises(InterruptedError):
             loop.run()
-    assert not loop.path("split-plan").exists()   # recorded only once the comment lands
+    assert loop.path("split-plan").exists()   # saved once posting is decided, before the comment lands
     assert not [c for c in comments(loop, "review") if "baton-split-review accepted" in c]
     runs = len(loop.runs)
     clock["now"] += 60
     assert loop.run() is False
     assert len(loop.runs) == runs   # no model ran
     assert len([c for c in comments(loop, "review") if "baton-split-review accepted" in c]) == 1
+    assert loop.path("split-plan").exists()
     assert not loop.gh.posted("<!-- baton-verdict")
+
+
+def test_a_crash_after_clearing_the_retry_keeps_the_plan_without_a_model(parent, monkeypatch):
+    """Comment landed and retry cleared: the plan stays and the next loop runs no model."""
+    loop = parent
+    loop.script = [SPLIT(), ACCEPT]
+
+    def crash(self, binding):
+        raise InterruptedError("stopped after the retry was cleared")
+
+    with monkeypatch.context() as bad:
+        bad.setattr(spec.Spec, "finish_split", crash)
+        with pytest.raises(InterruptedError):
+            loop.run()
+    assert loop.path("split-plan").exists()
+    assert [c for c in comments(loop, "review") if "baton-split-review accepted" in c]
+    assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REVIEW_POST) is None
+    runs = len(loop.runs)
+    assert loop.run() is False
+    assert len(loop.runs) == runs   # no model ran
+    assert loop.path("split-plan").exists()
 
 
 def test_an_accepted_split_with_an_adr_pr_posts_after_the_merge(parent):

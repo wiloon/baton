@@ -1257,6 +1257,15 @@ class Spec:
             binding = result.continuation
             # Keep the pre-resume attempts: resume already consumed one on disk (#151).
 
+        def record_split_plan():
+            # Save once posting is decided, before clear_retry, so a crash cannot drop both (#481).
+            if reason == owner_handoff.SPEC_REVIEW_POST and binding.get("next") == "split-record":
+                self.save_split_plan(binding)
+
+        def abandon_split_plan():
+            if reason == owner_handoff.SPEC_REVIEW_POST and binding.get("next") == "split-record":
+                split.plan_path(Path(self.state), self.issue).unlink(missing_ok=True)
+
         def finish():
             if not confirmed:
                 saved = owner_handoff.load_retry(self.env, n, reason)
@@ -1277,6 +1286,7 @@ class Spec:
                                          binding["reply"], path, binding["limit_why"]):
                         owner_handoff.clear_retry(self.env, n, reason)
                         return "stop"
+                record_split_plan()
                 owner_handoff.clear_retry(self.env, n, reason)
                 if binding["next"] == "split-record":
                     return self.finish_split(binding)
@@ -1303,6 +1313,7 @@ class Spec:
         if status == "absent" and not confirmed:
             if not claimed():
                 return "stop"
+            record_split_plan()   # about to be posted
             posted = pr_helpers.gh("issue", "comment", n, "-R", self.repo, "--body", binding["body"],
                                    reconcile=reconcile)
             if posted.returncode == 0:
@@ -1310,11 +1321,14 @@ class Spec:
         if status == "landed":
             if not claimed():
                 return "stop"
+            record_split_plan()   # has landed
             return finish()
         if status == "accepted":
+            abandon_split_plan()
             owner_handoff.clear_retry(self.env, n, reason)
             return "stop"
         if status == "superseded":
+            abandon_split_plan()
             owner_handoff.clear_retry(self.env, n, reason)
             advisor.finish_episode(self.env, "issue", n, "superseded")
             self.gh("issue", "edit", n, "--remove-label", "agent-wip")
@@ -1343,6 +1357,7 @@ class Spec:
                                             {**pending, "reads": 0, "scheduled": now,
                                              "due": now + owner_handoff.DELAYS[0]})
                 raise Deferred("handoff-retry", reason, lends_slot=False)
+        abandon_split_plan()
         return stop(f"Reconciliation: {status}." + (pr_helpers.why(posted) if posted is not None else ""))
 
     def worktree(self):
@@ -1676,7 +1691,7 @@ class Spec:
 
     def split_accept(self, proposed, reviewer, model, round, mode_note, reply, inputs, max_rounds, context,
                      head_line, proposer_model):
-        """The split review accepted: merge any ADR PR, then save the plan and post it (ADR 0020)."""
+        """The split review accepted: merge any ADR PR, then post the plan (saved once posting is decided)."""
         pieces, problems = split.check(proposed["text"], inputs["body"])
         if problems:
             points = "\n".join(f"{i}. [decidable] {p}" for i, p in enumerate(problems, 1))
@@ -1740,7 +1755,7 @@ class Spec:
     def finish_split(self, binding):
         """The accepted split's comment landed: release the parent without developing it."""
         n = self.issue
-        self.save_split_plan(binding)
+        self.save_split_plan(binding)   # idempotent: post_comment already saved before clear_retry
         merge.remove_worktree(self.repo_dir, self.wt)
         self.gh("issue", "edit", n, "--remove-label", "agent-wip")
         notify.notify(f"#{n}: spec split into {len(binding['split']['pieces'])} pieces", self.url)
