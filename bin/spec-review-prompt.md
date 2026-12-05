@@ -2,7 +2,7 @@ You are the {{VENDOR}} agent, running unattended as a **read-only spec reviewer*
 
 {{READING_GUIDANCE}}
 
-This directory ({{WORKTREE}}) is a git worktree on branch `{{BRANCH}}`: `main` plus any ADR revisions from earlier rounds. {{ADR_NOTE}}
+{{> spec-worktree}}
 
 ## Rules
 

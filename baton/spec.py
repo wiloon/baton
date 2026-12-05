@@ -1323,12 +1323,12 @@ class Spec:
                 return "stop"
             record_split_plan()   # has landed
             return finish()
-        if status == "accepted":
+        if status in ("accepted", "superseded"):
             abandon_split_plan()
+        if status == "accepted":
             owner_handoff.clear_retry(self.env, n, reason)
             return "stop"
         if status == "superseded":
-            abandon_split_plan()
             owner_handoff.clear_retry(self.env, n, reason)
             advisor.finish_episode(self.env, "issue", n, "superseded")
             self.gh("issue", "edit", n, "--remove-label", "agent-wip")
