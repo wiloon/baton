@@ -143,7 +143,7 @@ def deadline(text, cooldown_hours=COOLDOWN_HOURS, now=None):
     return int(value if value is not None and value > now else now + cooldown_hours * 3600)
 
 
-def classify(vendor, rc, log_text, outcome="", cooldown_hours=COOLDOWN_HOURS):
+def classify(vendor, rc, log_text, outcome="", cooldown_hours=COOLDOWN_HOURS, no_verdict=False):
     """(status, cooldown_until): timeout, then auth, quota, busy, failure."""
     found = errors(log_text)
     if extract := getattr(ADAPTERS[vendor], "error_text", None):
@@ -157,7 +157,7 @@ def classify(vendor, rc, log_text, outcome="", cooldown_hours=COOLDOWN_HOURS):
     if re.search(BUSY, found, re.I):
         return "busy", int(time.time()) + BUSY_MINUTES * 60
     # An adapter's own overload wording counts only for a run that ended without a verdict.
-    if (pattern := getattr(ADAPTERS[vendor], "BUSY_ERROR", None)) and outcome.startswith("RESULT: failed rc=") \
+    if (pattern := getattr(ADAPTERS[vendor], "BUSY_ERROR", None)) and no_verdict \
             and re.search(pattern, found, re.I):
         return "busy", int(time.time()) + BUSY_MINUTES * 60
     if rc != 0 or outcome.startswith("RESULT: failed"):
@@ -178,7 +178,8 @@ def run(req, cooldown_hours=COOLDOWN_HOURS):
         return RunResult("auth", outcome, "", "", str(req.log), 1, False, int(time.time()) + cooldown_hours * 3600,
                          outcome, launched=False)
     r = adapter.run(req)
-    status, until = classify(req.vendor, r.rc, read(req.log), r.outcome, cooldown_hours)
+    status, until = classify(req.vendor, r.rc, read(req.log), r.outcome, cooldown_hours,
+                                 getattr(r, "no_verdict", False))
     if status == "busy" and adapter.BUSY_RERUN and req.fallback and not adapter.work_started(read(req.log)):
         # The first attempt keeps its log beside the rerun's; telemetry reads the rerun's.
         req.log.replace(f"{req.log}.busy")
@@ -187,7 +188,8 @@ def run(req, cooldown_hours=COOLDOWN_HOURS):
             shutil.rmtree(r.resume.artifacts, ignore_errors=True)
         req = replace(req, model=req.fallback, fallback_models="")
         r = adapter.run(req)
-        status, until = classify(req.vendor, r.rc, read(req.log), r.outcome, cooldown_hours)
+        status, until = classify(req.vendor, r.rc, read(req.log), r.outcome, cooldown_hours,
+                                 getattr(r, "no_verdict", False))
     # GNU timeout can start successfully and still fail its exec of the vendor.
     # The vendor itself can also return 126/127, so require the wrapper's diagnostic.
     launched = True

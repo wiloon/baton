@@ -318,6 +318,11 @@ def test_cursor_resource_exhausted_with_a_verdict_is_success(env):
     assert env.run("cursor", "review").status == "success"
 
 
+def test_cursor_resource_exhausted_with_an_explicit_failure_verdict_is_a_failure(env):
+    env.plan(stream=lines(RESOURCE_EXHAUSTED) + cursor_stream("RESULT: failed rc=1 while checking the diff"), rc=1)
+    assert env.run("cursor", "review").status == "failure"
+
+
 def test_cursor_read_only_run_is_reset(env):
     head = env.head()
     env.plan(stream=cursor_stream("REVIEW: pass"), dirty=True)

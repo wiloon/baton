@@ -109,6 +109,7 @@ class Run:
     # The CLI's own final message held no RESULT:/SPEC: line, before any outcome was invented
     # (`RESULT: failed rc=…`) or rewritten (#435). An interrupted run, if it also failed.
     no_result_line: bool = False
+    no_verdict: bool = False
     resume: Resume | None = None
     discard: bool = False  # a writable run that failed: dispatch puts the worktree back once the git controls are verified (#454)
 

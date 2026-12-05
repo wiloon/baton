@@ -288,6 +288,7 @@ def run(req):
     if used and reconnected(text):
         used += " usage=partial"
     summary = f"{outcome or 'no result line'} {used}"
+    no_verdict = not outcome
     outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
     if head and changed(req.cwd, head):
         restore(req.cwd, head)
@@ -308,7 +309,8 @@ def run(req):
                      and (row.get("type"), row.get("subtype")) == ("system", "init")), {})
         # cursor-agent reports "Auto" even for a pinned --model, so resume on the requested route.
         resume_data = resumable(init.get("session_id") or result.get("session_id"), req.model, allow_auto=True)
-    return Run(rc, outcome, reply, used, summary, model=model, no_result_line=no_result, resume=resume_data)
+    return Run(rc, outcome, reply, used, summary, model=model, no_result_line=no_result, resume=resume_data,
+               no_verdict=no_verdict)
 
 
 def reconnect_row(row):
