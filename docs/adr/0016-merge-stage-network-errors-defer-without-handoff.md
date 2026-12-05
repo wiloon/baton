@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0019)
 ---
 
 # Merge-stage network errors defer without a handoff
