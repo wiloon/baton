@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, dispatch, e2e_gate, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, scratch, split, tiers, vendors
+from . import advisor, agents, checks as check_section, dispatch, e2e_gate, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
                      parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      restore, strip_markers)
@@ -322,7 +322,7 @@ def author_note(vendor, model):
 
 @session.scoped
 def last_model(env, issue, kind, round, vendor=""):
-    """The actual model in the latest successful run of that round, from runner.log. A retry
+    """The actual model in the latest successful run of that round, from the runner log (legacy runner.log and daily files). A retry
     (-retryK) or rerun of the round is the same round. A run is successful when it ends rc=0
     without RESULT: failed (agy ends a denied run rc=0). With VENDOR, a run another vendor started
     does not count. The latest successful run decides, also when its model is missing or unknown:
@@ -330,11 +330,9 @@ def last_model(env, issue, kind, round, vendor=""):
     env = session.resolve(env)
     tag = f"issue-{issue}-spec-{round}" if kind != "reply" else f"issue-{issue}-spec-reply-{round}"
     tags = re.compile(re.escape(tag) + r"(-retry\d+)?(-rerun)?")
-    log, found, repo = Path(str(env.config.paths.logs), "runner.log"), "", notify.label(env)
-    if not log.is_file():
-        return ""
+    found, repo = "", notify.label(env)
     started = {}
-    for line in log.read_text(errors="replace").splitlines():
+    for line in runner_log.lines(env.config.paths.logs):
         fields = line.split()
         if len(fields) < 6 or fields[2] != repo or not tags.fullmatch(fields[4]):
             continue
