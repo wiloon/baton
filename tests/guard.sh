@@ -260,6 +260,10 @@ mkdir -p "$RT/nl-home" "$RT/nl-target$NL"
 ln -s "$RT/nl-target$NL" "$RT/nl-home/.ssh"
 : > "$RT/nl-target$NL/id"
 HOME="$RT/nl-home" decides secret-dir-newline deny dev "$(read_of "$RT/nl-target$NL/id")"
+# A trailing newline is part of the name: stripping it would miss this link to a secret directory.
+mkdir -p "$RT/h378/.ssh"
+ln -s "$RT/h378/.ssh" "$RT/h378/tl$NL"
+HOME="$RT/h378" decides trailing-nl-read deny dev "$(read_of "$RT/h378/tl$NL")"
 grep_of() { jq -nc --arg p "$1" '{tool_name:"Grep",tool_input:{pattern:"x",path:$p}}'; }
 glob_of() { jq -nc --arg g "$1" --arg p "${2-}" '{tool_name:"Glob",tool_input:({pattern:$g} + (if $p == "" then {} else {path:$p} end))}'; }
 mkdir -p "$RT/h378/.ssh/sub" "$RT/h378/.config/baton" "$RT/h378/.config/gh" "$RT/h378/notes" "$OUT/real"
@@ -291,6 +295,9 @@ HOME="$H3" decides grep-home deny dev "$(grep_of "$H3")"
 HOME="$H3" decides grep-root deny dev "$(grep_of /)"
 HOME="$H3" decides grep-worktree none dev "$(grep_of "$WT/sub")"
 (cd "$WT" && HOME="$H3" decides grep-empty-path none dev "$(grep_of '')")
+HOME="$H3" decides grep-trailing-nl deny dev "$(grep_of "$H3/tl$NL")"
+HOME="$H3" decides glob-path-trailing-nl deny dev "$(glob_of '*' "$H3/tl$NL")"
+HOME="$H3" decides glob-pattern-trailing-nl deny dev "$(glob_of "$H3/tl$NL")"
 HOME="$H3" decides glob-path-in-secret deny dev "$(glob_of '*' "$H3/.ssh")"
 HOME="$H3" decides glob-abs-secret deny dev "$(glob_of "$H3/.ssh/*")"
 mkdir -p "$H3/proj/wt"
