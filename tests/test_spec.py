@@ -2522,9 +2522,11 @@ def test_adoption_is_not_offered_when_the_binding_reply_was_cut_at_the_cap(advis
 
 
 def test_a_current_review_longer_than_a_quarter_of_the_snapshot_is_still_adopted_in_full(allowed):
-    allowed.allow(3, snapshot_chars=14000)
-    long = {**POINTS, "reply": "### Points\n1. [decidable] LONG-START " + "y" * 3000 + " LONG-END\nSPEC: changes"}
-    assert adoptable_loop(allowed, ADOPT, long).run() is True
+    allowed.allow(3, snapshot_chars=24000)
+    long = {**POINTS, "reply": "### Points\n1. [decidable] LONG-START " + "y" * 7000 + " LONG-END\nSPEC: changes"}
+    allowed.script = [POINTS, reviser(), POINTS, reviser(), long, reviser(), ACCEPT]
+    allowed.advice = [ADOPT]
+    assert allowed.run() is True
     [snapshot] = allowed.advice_calls
     assert "adopt_review_points" in snapshot and "LONG-END" in snapshot and "[excerpt truncated]" not in snapshot
     assert len(adoptions(allowed)) == 1
@@ -2535,6 +2537,29 @@ def test_adoption_is_not_offered_when_the_baseline_does_not_fit(allowed):
     allowed.gh.body = "Goal\n" + "w" * 2800 + "\n"   # the issue and the owner's copy together exceed it
     assert adoptable_loop(allowed, GRANT).run() is True
     assert "adopt_review_points" not in allowed.advice_calls[0] and not adoptions(allowed)
+
+
+def test_adoption_is_not_offered_when_the_diff_excerpt_would_not_fit(advised, monkeypatch):
+    from dataclasses import replace
+    from baton import advisor
+    from baton.config import Advisor
+    monkeypatch.setattr(advisor, "settings", lambda env: Advisor(
+        env_file=None, backend_order=("deepseek",), mode="live", snapshot_chars=6000))
+    real = spec.git
+    monkeypatch.setattr(spec, "git", lambda wt, *a, **k: "d" * 4000 if a[:1] == ("diff",) and "--stat" not in a
+                        else real(wt, *a, **k))
+    advised.gh.body = "Goal\n" + "w" * 1300 + "\n"
+    base = session.resolve(advised.env)
+    off = replace(base, repo=replace(base.repo, advisor_diff_excerpts=False))
+    adoptable_loop(advised)
+    assert spec.run(SimpleNamespace(issue=N), off)["rc"] == 0
+    assert "adopt_review_points" in advised.advice_calls[0] and len(adoptions(advised)) == 1   # fits without it
+    advised.advice_calls.clear()
+    advised.gh.comments.clear() if hasattr(advised.gh, "comments") else None
+    on = replace(base, repo=replace(base.repo, advisor_diff_excerpts=True))
+    adoptable_loop(advised, GRANT)
+    spec.run(SimpleNamespace(issue=N), on)
+    assert "adopt_review_points" not in advised.advice_calls[0]
 
 
 def test_the_owner_body_is_in_the_snapshot(advised):

@@ -1760,7 +1760,7 @@ class Spec:
                         f"## Split review ({reviewer}), round {round}: split refused\n\n{mode_note}{reply[:REPLY_CAP]}")
                 binding = self.comment_post_binding(
                     body, round, reviewer, inputs, next_step="ordinary-review", reply=reply[:REPLY_CAP],
-                    max_rounds=max_rounds, limit_why=f"{reviewer} refused the split after {round} spec rounds.")
+                    reply_cut=len(reply) > REPLY_CAP, max_rounds=max_rounds, limit_why=f"{reviewer} refused the split after {round} spec rounds.")
                 return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
             if outcome.startswith("SPEC: reject"):
                 self.save_last_marker(marker_vendor, marker_model)
@@ -1800,7 +1800,8 @@ class Spec:
         body = (f"{head_line}{split.PROPOSAL}\n## Spec review ({reviewer}), round {round}: split proposal\n\n"
                 f"{mode_note}{shown}\n\n{split.render_block(pieces)}")
         binding = self.comment_post_binding(
-            body, round, reviewer, inputs, next_step="split-review", reply=reply[:REPLY_CAP], max_rounds=max_rounds,
+            body, round, reviewer, inputs, next_step="split-review", reply=reply[:REPLY_CAP], reply_cut=len(reply) > REPLY_CAP,
+            max_rounds=max_rounds,
             limit_why=f"{reviewer} proposed a split that no other vendor has accepted after {round} spec rounds.")
         return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
 
