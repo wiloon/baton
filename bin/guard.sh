@@ -32,6 +32,7 @@ deny() {
 # With WALK_CB set to a function name, that function is called with every physical location the
 # walk reaches (the starting directory, each candidate before a symlink there is followed, each
 # prefix after a step); when it returns 0 the walk stops, printing nothing, with status 2.
+# With WALK_LEX set, no symlink is followed: the absolute form with . and .. collapsed.
 resolve_path() {
   local rest=$1 out='' part target hops=0 cb=${WALK_CB:-}
   [[ -n "$rest" ]] || return 1
@@ -51,7 +52,7 @@ resolve_path() {
         [[ -n $cb && -n $out ]] && "$cb" "$out" && return 2 ;;
       *)
         [[ -n $cb ]] && "$cb" "$out/$part" && return 2
-        if [[ -L "$out/$part" ]]; then
+        if [[ -z ${WALK_LEX:-} && -L "$out/$part" ]]; then
           (( ++hops <= 40 )) || return 1
           target=$(readlink "$out/$part" && echo x) || return 1
           target=${target%$'\n'x}
@@ -62,27 +63,6 @@ resolve_path() {
           [[ -n $cb ]] && "$cb" "$out" && return 2
         fi
         ;;
-    esac
-  done
-  printf '%s\n' "${out:-/}"
-}
-
-# Absolute form of $1 with . and .. collapsed and no symlink followed.
-lexical_path() {
-  local rest=$1 out='' part
-  [[ -n "$rest" ]] || return 1
-  if [[ "$rest" != /* ]]; then
-    out=$(pwd -P && echo x) || return 1
-    out=${out%$'\n'x}
-    out=${out%/}
-  fi
-  while [[ -n "$rest" ]]; do
-    part=${rest%%/*}
-    if [[ "$rest" == */* ]]; then rest=${rest#*/}; else rest=''; fi
-    case "$part" in
-      ''|.) ;;
-      ..) out=${out%/*} ;;
-      *) out=$out/$part ;;
     esac
   done
   printf '%s\n' "${out:-/}"
@@ -119,7 +99,7 @@ holds_secret() {
 # path denies as well.
 guard_secret_path() {
   local p=$1 root=${2:-} lex res rc
-  lex=$(lexical_path "$p") || deny "cannot resolve the file path"
+  lex=$(WALK_LEX=1 resolve_path "$p") || deny "cannot resolve the file path"
   ! in_secret "$lex" || deny "secrets are off limits"
   res=$(WALK_CB=in_secret resolve_path "$p"); rc=$?
   (( rc != 2 )) || deny "secrets are off limits"
