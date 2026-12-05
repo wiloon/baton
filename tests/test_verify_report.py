@@ -174,6 +174,22 @@ def test_a_large_error_context_is_not_copied_and_keeps_its_original_path(run, re
     assert not (Path(env_ctx()) / f"pr-{PR}-verify-artifacts" / "t1" / "error-context.md").exists()
 
 
+def test_a_later_failure_without_artifacts_drops_the_earlier_copy(tmp_path):
+    ctx = tmp_path / "ctx"
+    ctx.mkdir()
+    kept = tmp_path / "kept"
+    (kept / "t1").mkdir(parents=True)
+    (kept / "t1" / "error-context.md").write_text("# Page snapshot")
+    log = tmp_path / "a.log"
+    log.write_text(PLAYWRIGHT_FAILURE)
+    first = verify_report.augment(f"Verification failed (full log: {log}).\nTest output kept in {kept}\n{MARKER}\nx", ctx, "pr", 1)
+    copied = verify_report.artifacts_copy_dir(ctx, "pr", 1)
+    assert (copied / "t1" / "error-context.md").exists() and str(copied) in first
+    log.write_text("src/main.ts(3,5): error TS2322: bad\n")
+    later = verify_report.augment(f"Verification failed (full log: {log}).\n{MARKER}\nx", ctx, "pr", 1)
+    assert not copied.exists() and "Artifacts: none" in later
+
+
 def test_a_log_that_cannot_be_copied_is_said_in_the_failure_text(run, real_verify, monkeypatch):
     real_verify(PLAYWRIGHT_FAILURE)
 
@@ -190,6 +206,7 @@ def test_the_prompt_cuts_only_the_tail():
     excerpt = fix.failure_excerpt(text)
     assert excerpt.startswith(head + "Last 200 lines:\n") and excerpt.endswith("\nthe error")
     assert "tail cut" in excerpt and len(excerpt) < fix.FAILURE_PROMPT_CAP + 200
+    assert "x" * fix.FAILURE_PROMPT_CAP not in excerpt
 
 
 def test_recovery_keeps_the_report_and_drops_the_tail():

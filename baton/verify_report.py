@@ -105,9 +105,9 @@ def _copy_log(log, dest):
 
 def _artifacts(directory, copy_dir):
     """Report lines for the error-context and trace files under DIRECTORY; small error contexts are copied."""
+    shutil.rmtree(copy_dir, ignore_errors=True)   # a copy of an earlier attempt must not outlive it
     if directory is None or not directory.is_dir():
         return ["Artifacts: none (the run left no test output)."]
-    shutil.rmtree(copy_dir, ignore_errors=True)
     lines = []
     for path in sorted(directory.rglob("*")):
         if not path.is_file():

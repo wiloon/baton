@@ -30,7 +30,8 @@ REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
 PUSH_SUPERSEDED = 80
 UNCONFIRMED_DESCRIPTION = "The runner could not confirm whether the description edit landed"
-# The verify output a repair run gets in its prompt: the tail, where the errors are. The whole
+# The verify output a repair run gets in its prompt: the status lines and failure report whole,
+# then the end of the tail, where the errors are (failure_excerpt). The whole
 # output stays in the failure file (#38: a Claude agent could not read the ctx dir with the shell).
 FAILURE_PROMPT_CAP = 20000
 
