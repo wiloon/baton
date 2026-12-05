@@ -107,7 +107,7 @@ class Tick:
         self.flight = None     # eligibility.in_flight_items(), listed once under a resume bar
         self.fetch_failed = False
         self.verify_count = None
-        self.logged_once = set()
+        self.verify_block_logged = False   # pickup block logged once per tick, independent of the message
         self.verify_room = None   # observe_verify_queue(): whether a new issue may start, None before it ran
 
     # --- logging, GitHub and git --------------------------------------------------------
@@ -417,12 +417,12 @@ class Tick:
         self.verify_count = count
         marker = self.state / "verify-queue-alert"
         if count is None:
-            self.log_once(f"needs-verify queue unreadable; starting no new issue ({self.gh_repo})")
+            self.log_verify_block(f"needs-verify queue unreadable; starting no new issue ({self.gh_repo})")
             return
         if count < limit:
             marker.unlink(missing_ok=True)
             return
-        self.log_once(f"needs-verify queue at {count} of {limit}; starting no new issue ({self.gh_repo})")
+        self.log_verify_block(f"needs-verify queue at {count} of {limit}; starting no new issue ({self.gh_repo})")
         if marker.exists():
             return
         try:
@@ -440,11 +440,12 @@ class Tick:
         if sent is False:
             self.log("needs-verify alert not sent: Telegram did not accept it")
 
-    def log_once(self, line):
-        """Log LINE once per tick: the queue is read again after a settlement, and the same block is not repeated."""
-        if line not in self.logged_once:
-            self.logged_once.add(line)
-            self.log(line)
+    def log_verify_block(self, line):
+        """Log the pickup block once per tick (a flag, not the message): admission is still refreshed."""
+        if self.verify_block_logged:
+            return
+        self.verify_block_logged = True
+        self.log(line)
 
     def fresh_pickup_blocked(self):
         """The reason a new issue may not start now, or "" when the queue leaves room."""

@@ -132,6 +132,18 @@ def test_the_reason_is_logged_once_when_a_stale_wip_release_refreshes_the_queue(
     assert ctx.log().count("needs-verify queue at 2 of 2; starting no new issue") == 1
 
 
+@pytest.mark.parametrize("later", [3, None])
+def test_the_reason_is_logged_once_when_the_count_changes_while_blocked(ctx, queue, monkeypatch, later):
+    """A per-tick flag, not the message text: 2→3 or at-limit then unavailable still logs once."""
+    queue.setup(ready=numbered((12,)), wip=[5])
+    verify_queue(ctx, 2)
+    monkeypatch.setattr(tick.Tick, "release_stale", lambda self, issue: verify_queue(ctx, later))
+    ctx.make(**LIMIT).run()
+    assert queue.ran == []
+    assert ctx.log().count("starting no new issue") == 1
+    assert "needs-verify queue at 2 of 2; starting no new issue" in ctx.log()
+
+
 def manual_start_at_the_limit(ctx, queue, journal):
     queue.setup()
     ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"}}
@@ -147,10 +159,16 @@ def test_an_empty_recovery_journal_does_not_exempt_a_manual_start_at_the_limit(c
     assert queue.ran == []
 
 
-@pytest.mark.parametrize("journal", [
-    json.dumps([{"kind": "interrupted", "vendor": "claude", "log": "x.log"}]), "not json"])
-def test_a_saved_or_unreadable_recovery_journal_resumes_at_the_limit(ctx, queue, journal):
-    manual_start_at_the_limit(ctx, queue, journal)
+SAVED_RECOVERY = json.dumps([{"kind": "interrupted", "vendor": "claude", "log": "x.log"}])
+
+
+def test_a_saved_recovery_journal_resumes_at_the_limit(ctx, queue):
+    manual_start_at_the_limit(ctx, queue, SAVED_RECOVERY)
+    assert queue.ran == ["dev 7"]
+
+
+def test_an_invalid_recovery_journal_resumes_at_the_limit(ctx, queue):
+    manual_start_at_the_limit(ctx, queue, "not json")
     assert queue.ran == ["dev 7"]
 
 
@@ -268,7 +286,7 @@ def test_an_explicit_resume_of_a_saved_dev_recovery_runs_at_the_limit(ctx, queue
     ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"}}
     label_history(ctx, 7, [label_event(1, "owner")])
     ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
-    ctx.path("dev-interrupted-7.json").write_text("{}")
+    ctx.path("dev-interrupted-7.json").write_text(SAVED_RECOVERY)
     verify_queue(ctx, count)
     ctx.make("7", **LIMIT).run()
     assert queue.ran == ["dev 7"]
