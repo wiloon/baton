@@ -46,11 +46,13 @@ only reviews eligible same-repository PRs from its configured trusted accounts; 
 
 The production runner targets Linux with systemd, Bash, jq and GNU coreutils. The offline suite
 passes on macOS; GNU sed comparisons are skipped when GNU sed is unavailable. `uv` installs the
-Python version pinned in `.python-version`.
+Python version pinned in `.python-version`. The duplicate-code check runs jscpd through `npx`, so
+Node (with npx) is a development prerequisite; its tests skip when `npx` is missing.
 
 ```sh
 uv run --frozen pytest -q
 uv run --frozen python -m baton --config config.example.toml --validate
+bash bin/dup-check.sh
 gitleaks git --log-opts=--all --redact
 ```
 
