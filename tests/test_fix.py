@@ -1642,7 +1642,16 @@ def test_with_screenshot_review_the_fixer_reshoots_into_a_cleared_dir(run, monke
 def test_without_screenshot_review_the_fix_prompt_names_no_screenshots_dir(run):
     run.agent(dict(CHECKED))
     run.fix("claude")
-    assert f"pr-{PR}-shots" not in run.prompts[0]
+    assert f"pr-{PR}-shots" not in run.prompts[0] and "{{SHOTS_DIR}}" not in run.prompts[0]
+
+
+@pytest.mark.parametrize("fixer", ["claude", "codex"])
+def test_the_fix_prompt_names_the_e2e_hook_and_the_shots_path_for_the_screenshot_spec(run, monkeypatch, fixer):
+    monkeypatch.setenv("SCREENSHOT_REVIEW", "1")
+    run.agent(dict(CHECKED))
+    run.fix(fixer)
+    hook = str(session.resolve(None).repo.e2e_hook)
+    assert f"{hook} " in run.prompts[0] and f"pr-{PR}-shots" in run.prompts[0] and "{{SHOTS_DIR}}" not in run.prompts[0]
 
 
 def test_a_rejected_push_with_an_unreadable_lookup_hands_off_without_replay(run, monkeypatch):

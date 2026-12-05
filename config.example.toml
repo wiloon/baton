@@ -119,6 +119,11 @@ e2e_hook = ""
 gate_hook = ""
 # nightly WORKTREE: once a night on origin/main; exit 0 is green, its last line the summary.
 nightly_hook = ""
+# true (default): the nightly takes this repository's lock, so it excludes only this repository's
+# ticks (never another repository's) and the night is skipped when a tick of it is running. Set
+# false only when the hook binds no fixed port and writes no shared fixed path: the nightly then
+# runs alongside this repository's ticks too. Either way it holds its own nightly.lock, a work lock.
+nightly_exclusive = true
 # What a gate line may hold: targets, each matching gate_target, then options matching gate_option.
 # Both are needed with a gate_hook, such as 'e2e/[A-Za-z0-9_-]+\.spec\.ts' and '--repeat-each=([1-9]|10)'.
 gate_target = ""
@@ -144,6 +149,11 @@ auto_merge = true
 # quota or vendor choice, and has no effect without contention, on the legacy timer path, or
 # inside a child's own next_issue().
 weight = 1
+# Integer ≥ 1 (default 10). New issues of every priority wait while this many issues labelled
+# needs-verify are open, or when they cannot be counted; work already in flight goes on. The first
+# time the queue reaches it you get one notification (ADR 0032). List the queue, and clear it
+# before you tag a release, with: python -m baton [--repo OWNER/NAME] verify-queue
+needs_verify_limit = 10
 # Globs relative to the repository root (* also matches /). A PR that touches one, under its old
 # or new name, waits for the owner after review and CI pass, even with auto_merge on; no advisor
 # may release it. List the files that decide what agents may do (guard, quota, merge rules).
@@ -317,6 +327,10 @@ quota_probe_max_retry_minutes = 60
 # ticks: once the last attempt is at least this many minutes old (checked on each tick; the timer
 # sets the real gap). `python -m baton.quota refresh VENDOR` still reads it by hand.
 quota_api_probe_minutes = 10
+# A vendor resting for a quota failure (a cooldown with more than the busy rest left, not an expired
+# login) is probed at most this often, in place of the interval above for the API vendors, so a quota
+# that came back early ends the cooldown. A probe showing every window under its limit removes it.
+quota_cooldown_probe_minutes = 30
 # Same-vendor review (of a vendor's own code, or Claude revising Claude's spec) runs only when
 # every other vendor is blocked for the long term: weekly cap, expired credential, or a cooldown ending
 # later than this. A vendor back sooner (5-hour window, short cooldown) is waited for (ADR 0002).
@@ -369,6 +383,9 @@ enable_claudeai_mcp_servers = false
 # [telegram]                notifications go to this chat as well as runner.log
 # env_file = "~/.config/baton/telegram.env"   # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 # message_thread_id = 2     # optional forum topic of that chat; omit to post to the chat itself
+# digest_at = "09:00"       # optional, host local time: one daily digest of the merged PRs (with their
+#                           # screenshots) and the needs-verify and follow-up issues; unset sends none
+# digest_when_empty = "none"  # "none": send nothing for an empty window; "line": one line with the open counts
 
 # Optional evidence analysis: share review quota/preference policy, restricted to Opus/Sol/Grok 4.7.
 # Declared [vendors.*] tables determine which CLI vendors are enabled and which roles they run.

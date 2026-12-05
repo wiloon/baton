@@ -193,7 +193,7 @@ def _landed(args, input):
     return None
 
 
-def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None):
+def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, quiet=False):
     """`gh ARGS`, retried on transient failures (TLS or connection errors, 502/503/504, the
     secondary rate limit) with BACKOFF; a 4xx or any other failure is returned at once. Before
     retrying a write that is not idempotent (a comment, `pr create`, `issue create`,
@@ -204,7 +204,8 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None):
 
     REPEAT replaces `transient` as the test for an inner repeat (a call that must not be resent
     after an inconclusive failure). UNTIL is a wall-clock time (`time.time()`): every call gets only
-    the time left, is killed then, and none starts after it (#151)."""
+    the time left, is killed then, and none starts after it (#151). QUIET keeps a final transient
+    failure out of runner.log, for a read-only command that reports it on stderr."""
     retryable = repeat or transient
 
     def attempt():
@@ -235,7 +236,8 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None):
         if reconcile is not None and reconcile() == "landed":
             return subprocess.CompletedProcess(result.args, 0, "", "")
         from . import notify   # notify imports this module
-        notify.log(f"gh {' '.join(args[:2])} failed after {len(BACKOFF) + 1} tries{why(result)}")
+        if not quiet:
+            notify.log(f"gh {' '.join(args[:2])} failed after {len(BACKOFF) + 1} tries{why(result)}")
     return result
 
 
@@ -521,13 +523,16 @@ def checks_none(text):
     return checks.is_none(text)
 
 
-def gate(pr, cleared=None, carried=None):
+def gate(pr, cleared=None, carried=None, queueable=None):
     """After green CI: merge, hand off for a manual check, or queue a metadata review
     when the live description would close the wrong issue (preflight).
     CLEARED: the manual checks the screenshot review verified, all of them (#92); they
     clear the gate only while the live description still lists exactly those checks.
     CARRIED: open design findings (#96); one whose check this read of the body no longer lists
     never merges, so a body change after the caller's read cannot slip past.
+    QUEUEABLE: the checks the screenshot review judged, when the caller has decided the unverified
+    ones merge and wait in a needs-verify issue (ADR 0031); the live description must still list
+    exactly those checks.
     A checks handoff includes the body that caused it, when it could be read."""
     current = body(pr)
     if current is None:
@@ -536,7 +541,9 @@ def gate(pr, cleared=None, carried=None):
     if any(check not in listed for item in carried or () for check in item["checks"]):
         return {"action": "manual_checks", "body": current}
     verified = cleared is not None and bool(listed) and listed == check_verdicts.items(cleared)
-    if not (verified or checks_none(current)):
+    usable = queueable is not None and bool(listed) and listed == check_verdicts.items(queueable)
+    # A queueable plan was made from an earlier read: a live none must not merge it unlisted.
+    if not (verified or usable or (queueable is None and checks_none(current))):
         return {"action": "manual_checks", "body": current}
     try:
         preflight(pr)

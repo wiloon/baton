@@ -24,7 +24,7 @@ import tempfile
 import time
 
 from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors
-from .common import Deferred, Exhausted, child_env, git, outcome_line, push, strip_markers
+from .common import Deferred, Exhausted, RestoreFailed, child_env, git, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
@@ -1307,21 +1307,21 @@ class Runner:
         # Artifact fixers edit the description through a scratch file; the runner applies it (#75).
         # The adapter's FIX_TEMPLATE tells it how to reach that file.
         description.write_text(pr_helpers.body(pr) or "")
-        shots_note, env = "", None
+        shots_note, shots_dir, env = "", "", None
         if self.env.repo.screenshot_review:   # the next review looks at fresh screenshots (#50)
             shots = Path(self.ctx, f"pr-{pr}-shots")
             session.run_process(["rm", "-rf", str(shots)])
             shots.mkdir(parents=True)
+            shots_dir = str(shots)
             shots_note = (f" Then, when that section is not `none`, re-shoot every item into `{shots}` (the runner "
-                          "cleared it) the way the repository's agent docs describe, named `NN-<slug>-<variant>.png` in "
-                          "list order: the next review looks at them. Delete the screenshot script and leave the "
-                          "worktree clean.")
+                          "cleared it) as the screenshot section below says: the next review looks at them.")
             env = self.env.with_runtime(shots_dir=str(shots))
         out = self.agent(fixer, "fix", self.render(template, BASE_FACTS=base_facts, PR=str(pr), ISSUE=self.env.runtime.issue or "unknown",
                                                    GH_REPO=self.repo, WORKTREE=str(wt), SOURCE=source,
                                                    REPLY_FILE=str(fix_file),
                                                    FIX_SCOPE=fix_scope(fixer, owner_triggered), FEEDBACK=feedback,
-                                                   PR_DESCRIPTION_FILE=str(description), SHOTS_NOTE=shots_note),
+                                                   PR_DESCRIPTION_FILE=str(description), SHOTS_NOTE=shots_note,
+                                                   SHOTS_DIR=shots_dir),
                          f"pr-{pr}-fix{f'-{self.round}' if self.round else ''}", wt, str(fix_file), env, recover=pr)
         outcome, model = out["outcome"], out["model"] or "unknown"
         # Suppress failed replies from adapters with denied GitHub access. Partial commits still reach the owner.
@@ -2039,8 +2039,12 @@ def result(rc, **extra):
 @session.scoped
 def run(command, args, env=None, feedback=""):
     env = session.resolve(env)
-    runner = Runner(env, pr=args.pr if command != "verify" else (args.number if args.kind == "pr" else 0),
-                    round=env.runtime.round if env.runtime.round != "0" else "")
+    kind, number = (args.kind, args.number) if command == "verify" else ("pr", args.pr)
+    issue = number if kind == "issue" else env.runtime.issue
+    pr = number if kind == "pr" else 0
+    round = env.runtime.round if env.runtime.round != "0" else ""
+    hooks = telemetry.from_env(env, issue=issue, pr=pr, round=round)
+    runner = Runner(env, hooks=hooks, pr=pr, round=round)
     try:
         if command == "verify":
             rc, failure, rounds = runner.verify(args.wt, args.base, args.vendor, args.kind, args.number)
@@ -2052,6 +2056,10 @@ def run(command, args, env=None, feedback=""):
         return result(rc, fixer=runner.last_fixer, authors=runner.attempt_authors)
     except Deferred as deferred:
         return result(75, defer_vendor=deferred.vendor, defer=deferred.reason)
+    except RestoreFailed as failure:
+        from . import handoff as owner_handoff
+        owner_handoff.run_restore_failed(env, failure, kind=kind, number=number, hooks=hooks, episode=issue)
+        return result(1, failure=str(failure))
 
 
 def main(argv=None):

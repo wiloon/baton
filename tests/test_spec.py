@@ -15,7 +15,7 @@ import pytest
 
 from baton import dev, handoff, merge, pick, session, spec, tick
 from baton.config import load
-from baton.common import Deferred
+from baton.common import Deferred, RestoreFailed
 from baton.dispatch import dispatch
 from baton.session import resolve as resolve_session
 from conftest import issue_snapshot_pages, sh
@@ -110,6 +110,8 @@ class FakeGH:
                 return subprocess.CompletedProcess(args, 1, "", self.update_lost)
             if expected != self.head_oid and head not in self.fails:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 422: expected head sha didn't match")
+        if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
+            return subprocess.CompletedProcess(args, 0, "[[]]", "")
         key = "issue view" if head == "api graphql" else head
         if key in self.fails:
             err = self.update_stderr if head == "pr update-branch" else (
@@ -220,8 +222,9 @@ def loop(worktree, tmp_path, monkeypatch):
     state = SimpleNamespace(env=env, gh=fake, repo=worktree.repo, runs=[], script=[], ci=True, merged=[])
     monkeypatch.setattr(merge.Merger, "ci_green", lambda self, minutes: state.ci)
 
-    def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **_):
+    def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **kw):
         state.runs.append({"vendor": vendor, "role": role, "tag": tag, "prompt": prompt, "settings": settings, "output": output,
+                           "attempt_spent": kw.get("attempt_spent", False),
                            "followup": session.resolve(env).runtime.spec_followup if env else False})
         step = state.script.pop(0)
         if callable(step):
@@ -1161,13 +1164,13 @@ def test_a_reviser_without_a_reply_fails(loop):
     assert loop.run() is False
 
 
-def denied_failure(tmp_path, name="denied"):
+def denied_failure(tmp_path, name="denied", **extra):
     """A Claude run that gave up after dontAsk denied one shell command (#53)."""
     log = tmp_path / f"{name}.jsonl"
     log.write_text(json.dumps({"type": "result", "subtype": "success", "permission_denials": [
         {"tool_name": "Bash", "tool_input": {"command": "wc -l /ctx/issue.md"}}]}) + "\n")
     return {"rc": 1, "status": "failure", "outcome": "RESULT: failed Bash is denied", "reply": "", "model": "",
-            "defer": "", "log": str(log)}
+            "defer": "", "log": str(log), **extra}
 
 
 def test_a_revision_that_failed_on_a_denied_command_is_rerun_once_and_finishes(loop, tmp_path):
@@ -1177,6 +1180,27 @@ def test_a_revision_that_failed_on_a_denied_command_is_rerun_once_and_finishes(l
     assert rerun["tag"] == f"issue-{N}-spec-reply-1-rerun"
     assert "`wc -l /ctx/issue.md`" in rerun["prompt"] and rerun["prompt"].startswith(loop.runs[1]["prompt"])
     assert "rerunning once" in loop.log() and "ready-for-human" not in loop.gh.labels
+
+
+def test_a_revision_that_got_the_dispatch_denial_retry_is_not_rerun(loop, tmp_path):
+    loop.script = [CHANGES, denied_failure(tmp_path, denial_retried=True, discarded=True)]
+    assert loop.run() is False
+    assert len(loop.runs) == 2 and "ready-for-human" in loop.gh.labels
+
+
+def test_a_rerun_after_a_discarded_attempt_says_so_and_spends_the_second_attempt(loop, tmp_path):
+    loop.script = [CHANGES, denied_failure(tmp_path, denial_retried=False, discarded=True), reviser(), ACCEPT]
+    assert loop.run() is True
+    first, rerun = loop.runs[1], loop.runs[2]
+    assert (first["attempt_spent"], rerun["attempt_spent"]) == (False, True)
+    assert "changes were discarded" in rerun["prompt"] and "keeps whatever" not in rerun["prompt"]
+
+
+def test_a_rerun_after_a_kept_attempt_keeps_todays_note(loop, tmp_path):
+    loop.script = [CHANGES, denied_failure(tmp_path, discarded=False), reviser(), ACCEPT]
+    assert loop.run() is True
+    rerun = loop.runs[2]
+    assert rerun["attempt_spent"] is True and spec.DENIED_NOTE.format(command="wc -l /ctx/issue.md") in rerun["prompt"]
 
 
 def test_a_denied_revision_is_still_rerun_during_maintenance_and_the_next_step_waits(loop, tmp_path, monkeypatch):
@@ -1219,6 +1243,30 @@ def test_a_revision_failure_without_a_denial_is_not_rerun(loop, tmp_path):
                              "model": "", "defer": "", "log": str(log)}]
     assert loop.run() is False
     assert len(loop.runs) == 2
+
+
+def restore_failure(vendor, output, cwd):
+    raise RestoreFailed({"outcome": "RESULT: failed restore after a failed run: git controls not restored: hooks/x",
+                         "log": "run.log"})
+
+
+@pytest.mark.parametrize("script, runs", [
+    ([restore_failure], 1),                       # the spec review run
+    ([CHANGES, restore_failure], 2),              # the first revision run
+])
+def test_a_run_whose_worktree_could_not_be_restored_stops_the_spec_loop(loop, script, runs):
+    loop.script = list(script)
+    with pytest.raises(RestoreFailed, match="git controls not restored"):
+        loop.run()
+    assert len(loop.runs) == runs and not loop.gh.posted("<!-- baton-spec-reply")
+    assert "ready-for-human" not in loop.gh.labels   # the tick's run_restore_failed handoff owns the label
+
+
+def test_a_denied_command_rerun_whose_worktree_could_not_be_restored_stops_the_spec_loop(loop, tmp_path):
+    loop.script = [CHANGES, denied_failure(tmp_path), restore_failure]
+    with pytest.raises(RestoreFailed):
+        loop.run()
+    assert len(loop.runs) == 3 and not loop.gh.posted("<!-- baton-spec-reply")
 
 
 def test_a_quota_deferral_keeps_the_paused_marker_and_the_worktree(loop):
@@ -4220,6 +4268,20 @@ def test_a_resumed_worker_after_a_deferred_denied_rerun_keeps_the_command_and_is
     resumed = advised.runs[-1]
     assert "`wc -l /ctx/issue.md`" in resumed["prompt"]
     assert [r["role"] for r in advised.runs] == ["spec_review", "spec", "spec", "spec", "spec"]
+
+
+def test_a_resumed_denied_rerun_repeats_the_discarded_note_with_the_attempt_spent(advised, monkeypatch, tmp_path):
+    advised.gh.body = f"Goal\n{EXCERPT}\n"
+    deferral = {"rc": 75, "status": "quota", "outcome": "", "reply": None, "model": "", "defer": "quota"}
+    advised.script = [CHANGES, reviser(QUESTIONS, outcome="SPEC: human"), denied_failure(tmp_path, discarded=True),
+                      deferral, denied_failure(tmp_path, "again")]
+    advised.advice = advice(grounded())
+    monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
+    for _ in range(2):
+        spec.run(SimpleNamespace(issue=N), session.resolve(advised.env))
+    assert [r["role"] for r in advised.runs] == ["spec_review", "spec", "spec", "spec", "spec"]
+    resumed = advised.runs[-1]
+    assert resumed["attempt_spent"] is True and "changes were discarded" in resumed["prompt"]
 
 
 def test_a_resumed_denied_rerun_is_a_new_step_under_maintenance(advised, monkeypatch, tmp_path):

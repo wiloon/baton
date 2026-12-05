@@ -57,7 +57,7 @@ def with_result(line="RESULT: failed tests broke", **fields):
 
 
 def busy_run():
-    return (common.Run(1, "RESULT: failed rc=1", "", no_result_line=True), "overloaded_error: at capacity\n")
+    return (common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True), "overloaded_error: at capacity\n")
 
 
 def dev(runner, **options):  # noqa: F811
@@ -87,7 +87,7 @@ def test_a_success_is_not_interrupted(runner, monkeypatch):
 
 
 def test_a_quota_stop_is_not_interrupted(runner, monkeypatch):
-    install(monkeypatch, "claude", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True),
+    install(monkeypatch, "claude", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
                                      '{"type":"error","error":"usage limit reached, resets in 2 hours"}\n')])
     out = dev(runner, recover_interrupt=True)
     assert (out["rc"], out["interrupted"]) == (75, False)
@@ -257,6 +257,26 @@ def test_the_denial_retry_of_a_recovering_request_carries_no_fallback(runner, mo
     assert fake.requests[1].fallback_models == ""
 
 
+def test_a_cursor_resource_exhausted_run_defers_without_a_resume(runner, monkeypatch):
+    fake = install(monkeypatch, "cursor", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
+                                            "RetriableError: [resource_exhausted] Error\n")])
+    out = runner.run(vendor="cursor", role="dev", recover_interrupt=True)
+    assert (out["status"], out["rc"], out["interrupted"], len(fake.requests)) == ("busy", 75, False, 1)
+
+
+def test_a_cursor_resource_exhausted_review_defers_with_no_recovery_or_handoff(runner, monkeypatch):
+    from baton import review
+    from baton.common import Deferred
+    fake = install(monkeypatch, "cursor", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
+                                            "RetriableError: [resource_exhausted] Error\n")])
+    stub = type("Loop", (), {"wt": runner.worktree, "env": runner.env, "hooks": None})()
+    with pytest.raises(Deferred):
+        review.Review.agent(stub, "cursor", "review", "p", "t")
+    assert len(fake.requests) == 1
+    assert [p.name for p in runner.state_dir.iterdir()
+            if "recover" in p.name or "handoff" in p.name or "pending" in p.name] == []
+
+
 def test_claude_reports_a_missing_result_line(env):
     env.plan(stream=claude_stream("half way"), rc=1)
     assert env.run("claude", "dev").no_result_line is True
@@ -358,15 +378,14 @@ def test_cursor_offers_no_resume_without_a_session_id(env):
     assert env.run("cursor", "dev", recover_interrupt=True).resume is None
 
 
-def hurt(head=None):
-    return common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, restore_head=head)
+def hurt(discard=False):
+    return common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, discard=discard)
 
 
 @pytest.mark.parametrize("recovery, kept", [("", False), ("resume", True)])
 def test_a_busy_run_restores_its_head_unless_it_is_an_unavailable_recovery(runner, monkeypatch, recovery, kept):
     wt = runner.worktree
-    head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     (wt / "stray.txt").write_text("edits of an earlier interrupted run\n")
-    install(monkeypatch, "codex", [(hurt(head), "overloaded_error: at capacity\n")], busy_rerun=False)
+    install(monkeypatch, "codex", [(hurt(True), "overloaded_error: at capacity\n")], busy_rerun=False)
     out = runner.run(vendor="codex", role="dev", recovery=recovery)
     assert (out["rc"], (wt / "stray.txt").exists()) == (75, kept)

@@ -110,16 +110,20 @@ def telegram(method, build, timeout, fail):
                 body, content_type, timeout, fail, rejected)
 
 
-def notify(title, text=""):
-    """Every notification also goes to runner.log, so an early exit leaves a trace there."""
+def notify(title, text="", strict=False):
+    """Every notification also goes to runner.log, so an early exit leaves a trace there. Returns
+    whether it was delivered (True when no Telegram is configured). STRICT counts any HTTP error
+    answer as undelivered, where otherwise only a connection failure is."""
     log(title + (f" | {text}" if text else ""))
     if not configured():
-        return
+        return True
     form = lambda chat, extra: (urllib.parse.urlencode({
         "chat_id": chat, "text": f"baton {label()}: {title}\n{text}", "disable_web_page_preview": "true",
         **dict(extra)}).encode(), "application/x-www-form-urlencoded")
-    if not telegram("sendMessage", form, 15, False):
+    if not telegram("sendMessage", form, 15, strict):
         log("notify failed")
+        return False
+    return True
 
 
 def multipart(fields, files):
@@ -132,8 +136,8 @@ def multipart(fields, files):
     return b"".join(parts) + f"--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
 
 
-def shots(pr, ctx):
-    """The PR's valid screenshots in name order, at most SHOTS_MAX; the rest are logged."""
+def shots(pr, ctx, limit=SHOTS_MAX):
+    """The PR's valid screenshots in name order, at most LIMIT; the rest are logged."""
     try:
         entries = sorted(Path(ctx, f"pr-{pr}-shots").iterdir(), key=lambda p: os.fsencode(p.name))
     except OSError:
@@ -148,8 +152,8 @@ def shots(pr, ctx):
         if path.stat().st_size > SHOT_MAX_BYTES or signature != PNG:
             log(f"PR #{pr}: skipped screenshot {path.name} (size or PNG signature)")
             continue
-        if len(files) >= SHOTS_MAX:
-            log(f"PR #{pr}: skipped screenshot {path.name} ({SHOTS_MAX} photo limit)")
+        if len(files) >= limit:
+            log(f"PR #{pr}: skipped screenshot {path.name} ({limit} photo limit)")
             continue
         files.append(path)
     return files
@@ -170,10 +174,16 @@ def send_shots(pr, note="", left=None):
     if left is None:   # a direct call: every check the description lists
         left = check_items.recovery_items(pr_helpers.body(pr) or "")
     checks = check_items.bullets(left)
+    send_album(files, f"PR #{pr}: {note or 'checks left for you'}\n{url}\n{files[0].name}\n{checks}", f"PR #{pr}: send_shots")
+
+
+def send_album(files, caption, failure):
+    """FILES (objects with .name and .read_bytes()) as albums of ALBUM. CAPTION goes on the first photo;
+    the others carry their file name. A failed group is logged as FAILURE."""
     for start in range(0, len(files), ALBUM):
         group = list(enumerate(files[start:start + ALBUM], start))
-        captions = [(f"PR #{pr}: {note or 'checks left for you'}\n{url}\n{p.name}\n{checks}"[:CAPTION_MAX].rstrip("\n")
-                     if j == 0 else p.name) for j, p in group]
+        captions = [(caption[:CAPTION_MAX].rstrip("\n") if j == 0 else p.name)
+                    for j, p in group]
         if len(group) == 1:   # Telegram albums need at least two photos.
             method, fields, attach = "sendPhoto", [("caption", captions[0])], [("photo", group[0][1])]
         else:
@@ -184,7 +194,7 @@ def send_shots(pr, note="", left=None):
             attach = [(f"photo{j}", p) for j, p in group]
         build = lambda chat, extra, fields=fields, attach=attach: multipart([("chat_id", chat), *fields, *extra], attach)
         if not telegram(method, build, 120, True):
-            log(f"PR #{pr}: send_shots failed (group {start // ALBUM + 1})")
+            log(f"{failure} failed (group {start // ALBUM + 1})")
 
 
 def main(argv=None):

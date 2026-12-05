@@ -15,7 +15,7 @@ This directory ({{WORKTREE}}) is a git worktree on branch `{{BRANCH}}`: `main` p
    - **Gaps:** behaviour the issue leaves open (error cases, edge inputs, concurrency, migrations, what the UI shows), acceptance criteria that can't be tested, missing tests.
    - **Wrong or risky plans:** a fix that breaks another caller (follow the call path end to end, into every caller), a plan that conflicts with an ADR, AGENTS.md or a principle, a smaller or more correct alternative.
    - **Agent limits:** agents have no GitHub access, so a plan can't ask one to file an issue. A bug outside the issue goes under the PR's `## Follow-ups` as `[bug]`: the runner files it when the PR opens and posts its number on the PR, and a fix round writes that number where the PR refers to it.
-   - **Runner sections:** `## E2E gate` must be exactly one line (targets and options, or `none`) with nothing after it. The runner refuses an accept that breaks it, so raise it as a `decidable` point.
+   {{> gate-rule}}
    {{> checks-keep}}
    {{REPO_NOTES}}
    - **Test seams:** for behaviour changes, identify per acceptance item the production entry point a test goes through (caller, interface, switch) and the behaviour it observes. Equivalent verification described elsewhere in the issue satisfies this requirement; a missing heading alone is not a finding. For pure deletion or another change with no new behaviour, an explicit explanation of why existing tests, compilation and static checks suffice is enough; require neither a new test nor a new seam. Raise one `decidable` point only when verification is materially missing or stops short of the production code path (a helper nothing calls yet).

@@ -350,6 +350,33 @@ def sh(cwd, *cmd):
 
 
 @pytest.fixture
+def failed_restore(monkeypatch):
+    """Fail dispatch's control verification after the agent runs and record subsequent Git calls."""
+    import subprocess
+    from types import SimpleNamespace
+    from baton import agents, gitcontrol
+
+    failure = SimpleNamespace(armed=False, detected=False, git=[], check="git controls not restored: config")
+    real_matches, real_run = gitcontrol.matches, subprocess.run
+    monkeypatch.setattr(agents, "preflight", lambda *a, **k: None)
+
+    def matches(snapshot):
+        if failure.armed:
+            failure.detected = True
+            return ["config"]
+        return real_matches(snapshot)
+
+    def run(args, *a, **k):
+        if failure.detected and isinstance(args, (list, tuple)) and args[0] == "git":
+            failure.git.append(args)
+        return real_run(args, *a, **k)
+
+    monkeypatch.setattr(gitcontrol, "matches", matches)
+    monkeypatch.setattr(subprocess, "run", run)
+    return failure
+
+
+@pytest.fixture
 def worktree(tmp_path):
     return make_worktree(tmp_path)
 
@@ -408,6 +435,17 @@ def runner_logs_stay_temporary(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(notify, 'append', append)
 
 
+_FULL_CONFIGS = {}
+
+
+def _full_config(load, home):
+    """The parsed FULL file, once per home and installed-layout switch: Config is frozen, so sharing it is safe."""
+    key = (str(home), os.environ.get('BATON_RELEASE', ''))
+    if key not in _FULL_CONFIGS:
+        _FULL_CONFIGS[key] = load(FULL, home=home)
+    return _FULL_CONFIGS[key]
+
+
 @pytest.fixture(autouse=True)
 def typed_legacy_test_inputs(request, monkeypatch, tmp_path):
     """Port legacy test vectors at the test boundary, never in production loading.
@@ -417,7 +455,7 @@ def typed_legacy_test_inputs(request, monkeypatch, tmp_path):
     Without LOGS, the logs directory is the test's own, never the one under HOME (#380).
     """
     if request.path.name in (
-        'test_config.py', 'test_initialization.py', 'test_bootstrap.py', 'test_repos.py',
+        'test_config.py', 'test_initialization.py', 'test_bootstrap.py', 'test_repos.py', 'test_digest.py',
         'test_integrations.py', 'test_maintenance.py',
     ) or ('telemetry' in str(request.path) and request.path.name != 'test_task_hooks.py'):
         return
@@ -433,7 +471,7 @@ def typed_legacy_test_inputs(request, monkeypatch, tmp_path):
         if value is not None:
             env.update(value)
         home = Path(env.get('HOME', str(Path.home())))
-        config = load(FULL, home=home)
+        config = _full_config(load, home)
         if 'LOGS' not in env:
             logs = tmp_path / 'default-logs'   # not 'logs': tests and `gh` make that one themselves
             logs.mkdir(exist_ok=True)

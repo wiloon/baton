@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, scratch, tiers, vendors
-from .common import Deferred, Exhausted, PROFILE_MARKER, changed, git, restore, strip_markers
+from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, strip_markers
 from . import recovery as task_recovery
 
 REPLY_CAP = 60000
@@ -352,6 +352,44 @@ def ordinary_fix_cutoff(comments, owner):
         if body.startswith("<!-- baton-fix") and not FIX_NEEDS_INFO.match(body):
             fixes.append(c.get("createdAt") or "")
     return max(fixes, default="")
+
+
+MUST_FIX_CLASSES = ("test", "evidence", "ui", "behaviour", "security", "payments", "data", "decision", "other")
+MUST_FIX_ITEM = re.compile(r"(\d+)[.)][ \t]+(.*)")
+MUST_FIX_TAG = re.compile(r"\[([a-z]+)\](?:[ \t]+|$)")
+
+
+def must_fix_items(text):
+    """The numbered items of the `## Must fix` section of a posted review comment, in order, as
+    (number, class, text). Only top-level lines `N. ` or `N) ` open an item; every other line
+    (continuations, indented sub-bullets, numbered or not) belongs to the item before it. A
+    recognized lowercase `[class]` right after the number is stripped; a missing, unknown, mixed-case
+    or malformed tag leaves the text whole and the class `other` (ADR 0031)."""
+    items, on = [], False
+    for line in (text or "").split("\n"):
+        if line.startswith("## "):
+            on = line.startswith("## Must fix")
+            continue
+        if not on:
+            continue
+        match = MUST_FIX_ITEM.match(line)
+        if match:
+            body, kind = match[2], "other"
+            tag = MUST_FIX_TAG.match(body)
+            if tag and tag[1] in MUST_FIX_CLASSES:
+                kind, body = tag[1], body[tag.end():]
+            items.append([int(match[1]), kind, body.rstrip()])
+        elif items:
+            items[-1][2] += "\n" + line.rstrip()
+    return [(number, kind, body.strip()) for number, kind, body in items]
+
+
+def open_classes(code, screenshot):
+    """The `Open Must fix classes` block for the last round's code and screenshot review comments:
+    one `- <source> <number> [<class>]` line per item, "" when neither has items."""
+    rows = [f"- {source} {number} [{kind}]" for source, text in (("code", code), ("screenshot", screenshot))
+            for number, kind, _ in must_fix_items(text)]
+    return "Open Must fix classes:\n" + "\n".join(rows) if rows else ""
 
 
 def must_fix_section(body):
@@ -969,7 +1007,7 @@ class Review:
         try:
             pr_helpers.preflight(pr)
         except ValueError as error:
-            text += (f"\n<runner-preflight>\n{error}\nReport this as Must fix; description-only changes use the "
+            text += (f"\n<runner-preflight>\n{error}\nReport this as one Must fix item of class `other`; description-only changes use the "
                      "runner artifact.\n</runner-preflight>\n")
         context.write_text(text)
         adapter = agents.ADAPTERS[reviewer]
@@ -1029,7 +1067,7 @@ class Review:
         """The screenshot reviewer's look at the manual-check screenshots (#50): every valid PNG,
         or one Must fix when there are none."""
         if not shots:
-            return (f"This PR has `## {check_section.HEADING}` but there are no screenshots: report one Must fix asking the "
+            return (f"This PR has `## {check_section.HEADING}` but there are no screenshots: report one Must fix item of class `evidence` asking the "
                     "author to shoot every manual-check item the way the repository's agent docs describe.")
         listed = "".join(f"\n   - `{path}`" for path in shots)
         tool = agents.ADAPTERS[vendor].SCREENSHOT_TOOL
@@ -1209,9 +1247,14 @@ class Review:
         files = len(numstat.splitlines())
         lines = sum(int(f) for row in numstat.splitlines() for f in row.split()[:2] if f.isdecimal())
         found = {}
+        self.open_classes = ""
         for r in range(1, round + 1):
-            code = "".join(must_fix_first(agent_review(self.repo, self.owner, pr, r))[:2])
-            shot = must_fix_first(agent_comment(self.repo, self.owner, pr, "baton-screenshot-review", r))[2]
+            raw_code = agent_review(self.repo, self.owner, pr, r)
+            raw_shot = agent_comment(self.repo, self.owner, pr, "baton-screenshot-review", r)
+            if r == round:
+                self.open_classes = open_classes(raw_code, raw_shot)
+            code = "".join(must_fix_first(raw_code)[:2])
+            shot = must_fix_first(raw_shot)[2]
             found[r] = f"Screenshot review must fix:\n{shot}\n\n{code}" if shot else code
         baseline = (f"Decision point: review round limit. PR #{pr} of {self.repo} used all {round} review rounds "
                     f"(max_review_rounds = {self.max_rounds}) and the last review still has must-fix items.\n"
@@ -1220,6 +1263,7 @@ class Review:
                     "Actions: extra_round = one more fix by a fixer the vendor rules pick, then one more review; "
                     "handoff = the owner takes the PR.\n"
                     f"{advisor.grant_status(self.env, 'review_limit', pr)}\n\n"
+                    f"{self.open_classes + chr(10) * 2 if self.open_classes else ''}"
                     f"{advisor.round_excerpts(self.env, found)}\n\n{review_context(self.env, pr, self.issue)}")
         diff_excerpt = ""
         if self.env.repo.advisor_diff_excerpts:
@@ -1509,7 +1553,8 @@ class Review:
                     snap, check = self.limit_snapshot(round, reviewer, fixer)
                     result = self.handoff(
                         "review_limit", f"PR #{pr} needs you",
-                        f"Still has must-fix items after {round} review rounds. {self.url}",
+                        f"Still has must-fix items after {round} review rounds. {self.url}"
+                        + (f"\n\n{self.open_classes}" if self.open_classes else ""),
                         snapshot=snap, revalidate=check, grant_round=f"{self.loop_id}:{round}")
                     if result.action == "extra_round":
                         extra += 1
@@ -1616,6 +1661,9 @@ def run(args, env=None, note=""):
         return fix.result(review.loop(note, args.fixer, args.reviewer))
     except Deferred as deferred:
         return fix.result(75, defer_vendor=deferred.vendor, defer=deferred.reason)
+    except RestoreFailed as failure:
+        owner_handoff.run_restore_failed(env, failure, kind="pr", number=args.pr, hooks=hooks, episode=args.issue)
+        return fix.result(1, failure=str(failure))
 
 
 def main(argv=None):

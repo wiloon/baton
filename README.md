@@ -106,7 +106,9 @@ the others are out for the week, logged out, or resting past `same_vendor_wait_m
 ([ADR 0002](docs/adr/0002-same-vendor-review-waits-for-short-blocks.md)). From the rest it takes the one
 with the highest required burn rate (the headroom under its cap divided by the time to its
 weekly reset), so quota about to reset is used first. `[preferences]` only breaks ties. Quota readings come
-from the vendors' CLIs, refreshed by a one-turn probe run when older than `quota_stale_minutes`.
+from the vendors' CLIs, refreshed by a one-turn probe run when older than `quota_stale_minutes`. A vendor resting for a quota
+failure is probed every `quota_cooldown_probe_minutes` (default 30), and the rest ends early when the
+probe shows its quota back.
 
 The fixer of a review round's findings is the vendor with the highest burn rate among all that may
 fix, pool and extra alike, even when it wrote the PR; rates within 5% follow the fixer preference,
@@ -164,6 +166,14 @@ Fork PRs require maintainer review and are not run by baton's unattended agent p
 
 See the [orchestration landscape review](docs/research/agent-orchestration-landscape.md) for
 existing alternatives, replacement criteria and the proposed boundary for model-assisted scheduling.
+The [prior-art review](docs/research/prior-art-recovery-and-execution.md) maps baton's recovery
+work to durable execution (Temporal) and its execution model to one-pod-per-run designs (Kelos,
+Agent Sandbox).
+
+**Acknowledgement.** baton's planned pod-based execution layer (#538) follows the approach of
+[Kelos](https://github.com/kelos-dev/kelos) (Apache-2.0): one throwaway pod per agent run with a
+fresh clone. Designs taken from other projects are credited in the ADR or PR that adopts them;
+any copied code keeps its notice and is listed in [NOTICE](NOTICE).
 
 ## Requirements
 
@@ -262,10 +272,24 @@ python -m baton pr N             an agent PR with owner feedback, as with agent-
 python -m baton review N         review PR N, as with agent-review
 python -m baton scan [N|list]    scan area N (default: the next one) and keep the draft
 python -m baton file-scan DRAFT  file a kept draft as claude-found + needs-triage
+python -m baton verify-queue     list the open needs-verify issues (number, title, age, link), oldest first
 ```
 
 With several `[[repos]]`, put `--repo OWNER/NAME` before the command. Manual runs keep working
 beside the supervisor: the repository lock keeps them apart.
+
+**The verification queue** ([ADR 0032](docs/adr/0032-the-advisor-decides-at-every-stop-and-only-one-way-doors-wait.md)).
+A PR may merge with checks only you can settle; they wait in a `needs-verify` issue. `[[repos]]`
+`needs_verify_limit` (an integer ≥ 1, default 10) bounds that queue: while that many `needs-verify`
+issues are open, or when they cannot be counted, baton starts no new issue of any priority (`P0`
+too) and logs why once per tick. Work already in flight goes on: spec steps, PR openings, review,
+fixes and merges. The first time the queue reaches the limit you get one notification with the count,
+the limit and the command below; it is sent again only after the queue has dropped below the limit.
+`python -m baton [--repo OWNER/NAME] verify-queue` prints one tab-separated row per open issue
+(`#number`, title, age in whole days, link), oldest first, and changes nothing. Exit 0: the queue
+is empty. Exit 1: it lists issues, so clear them before you tag a release. Exit 2: invalid usage or
+configuration, or the queue could not be read completely (no rows are printed). The daily digest
+counts the same open issues.
 
 ### Supervisor
 
@@ -373,7 +397,7 @@ python -m baton.maintenance [--config PATH] status
 While the flag is on, ticks (supervisor, timer, manual and chained), the nightly run and the retrospectives
 worker start no new work; they log `maintenance (REASON)` and exit 0 (retrospectives print
 `{"state":"maintenance",...}`). Work already running finishes. `on --wait` returns 0 once every work
-lock (each repository's, the housekeeping, scan and retrospectives locks) is free, and 75 when `--timeout` passes first (the flag
+lock (each repository's, each repository's `nightly.lock`, the housekeeping, scan and retrospectives locks) is free, and 75 when `--timeout` passes first (the flag
 stays on) or when `off` or a newer `on` replaced the request. A DURATION is a positive integer with an
 `s`, `m` or `h` suffix, such as `90s`, `30m` or `2h`. `--timeout` and `--ttl` default to `2h`. The flag
 expires after the TTL so an abandoned deploy cannot stop the pipeline: plain `on` lasts the TTL, `on
@@ -389,12 +413,21 @@ directory, none ever waited for):
 | Lock | Held by |
 | --- | --- |
 | `repos/OWNER/NAME/lock` | a tick or manual command while it works that repository; ticks for different repositories may overlap, and one finding it held logs `busy (another tick holds the lock)` and goes on |
+| `repos/OWNER/NAME/nightly.lock` | that repository's nightly run, for the whole run; a second nightly of the repository finding it held is skipped (75). `status` lists it as `nightly lock OWNER/NAME` for each repository with a `nightly_hook` and each one on disk |
 | `housekeeping.lock` | a tick doing the runner-wide chores; skipped when held |
 | `scan.lock` | the scan, one at a time; skipped when held |
 | `retrospectives/worker.lock` | the retrospectives worker |
 
-The nightly run and `baton.migrate` take every repository lock at once (migrate also the
-housekeeping and scan locks) and give up with 75 when one is held; `--preflight` reports 75 then.
+A repository's nightly run takes its `nightly.lock` and, by default (`nightly_exclusive = true`),
+its own repository lock, both or neither; it takes no other repository's lock, so it never waits
+for or skips because of another repository's ticks. It gives up with 75 when its own repository
+lock (a tick of that repository is running) or its `nightly.lock` is held. With
+`nightly_exclusive = false` it takes only `nightly.lock` and runs alongside that repository's ticks
+too; set it only when the hook binds no fixed port and writes no shared fixed path
+([ADR 0029](docs/adr/0029-a-nightly-run-never-locks-other-repositories.md)). `baton.migrate` takes every
+repository lock and every nightly lock at once (and the housekeeping and scan locks) and gives up
+with 75 when one is held; `--preflight` reports 75 when any repository lock or `nightly.lock` on
+disk is held.
 
 ### Agent scratch files
 

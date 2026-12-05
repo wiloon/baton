@@ -58,6 +58,20 @@ def test_dev_prompt_asks_for_as_many_acceptance_items_as_one_pr_holds():
     assert "Implement the next safely deployable slice" not in prompt
 
 
+HUMAN_ONLY = "real credentials, a third-party account or a person's judgement"
+
+
+def test_every_dev_review_and_fix_prompt_carries_the_human_only_rule():
+    vendors = ("", "codex-", "cursor-", "agy-", "stub-")
+    names = ["dev-prompt.md"] + [f"{v}{kind}-prompt.md" for v in vendors for kind in ("review", "fix")]
+    for name in names:
+        prompt = text(name)
+        assert HUMAN_ONLY in prompt and "`## Checks to verify`" in prompt, name
+        if "review" in name:
+            assert "is not \"an acceptance criterion of the issue not met\"" in prompt, name
+            assert "`partial` for it is the wrong task relation" in prompt, name
+
+
 def test_dev_prompt_keeps_closing_keywords_to_its_own_issue():
     assert "To mention another issue, write its number without one" in text("dev-prompt.md")
 
@@ -178,8 +192,17 @@ def test_reviewers_flag_an_unproven_limitation(name):
 @pytest.mark.parametrize("name", [*sorted(agents.ADAPTERS), "spec-review-prompt.md"])
 def test_spec_prompts_keep_the_gate_line_and_the_owners_manual_checks(name):
     prompt = reviser_prompt(name) if name in agents.ADAPTERS else text(name)
-    assert "`## E2E gate` is exactly one line" in prompt or "`## E2E gate` must be exactly one line" in prompt
-    assert "`## Checks to verify`" in prompt and "The runner refuses an accept" in prompt
+    assert "the text of `## E2E gate`, with blank lines and whitespace around it ignored, is exactly one line" in prompt
+    assert "Blank lines or whitespace around that line are not a finding and need no edit" in prompt
+    assert "raises a broken gate as a `decidable` point" in prompt
+    assert "the point comes back to the reviser" in prompt
+    assert "`## Checks to verify`" in prompt and "{{>" not in prompt
+
+
+@pytest.mark.parametrize("name", ["spec-prompt.md", "spec-review-prompt.md"])
+def test_the_gate_rule_lives_only_in_its_partial(name):
+    template = (BIN / name).read_text()
+    assert "{{> gate-rule}}" in template and "Runner sections" not in template
 
 
 # --- #38: the verify-fix agent keeps to simple commands and retries a refused one ---
@@ -594,3 +617,86 @@ def test_shared_commit_prompt_lets_the_last_milestone_commit_satisfy_the_pre_ci_
 
 def test_the_shared_commit_prompt_makes_no_promise_about_interrupted_runs():
     assert "interrupted" not in (BIN / "partials" / "milestone-commits.md").read_text()
+
+
+# --- #526: agents shoot screenshots and run e2e only through the repository's e2e hook ---
+
+HOOK_TEMPLATES = ("dev-prompt.md", "fix-prompt.md", "codex-fix-prompt.md", "cursor-fix-prompt.md", "agy-fix-prompt.md",
+                  "stub-fix-prompt.md", "verify-fix-prompt.md")
+
+
+@pytest.mark.parametrize("name", HOOK_TEMPLATES)
+def test_prompts_name_the_e2e_hook_only_when_it_is_set(tmp_path, name):
+    pairs = [("WORKTREE", "/wt"), ("SHOTS_DIR", "/shots")]
+    hook = str(session.resolve(None).repo.e2e_hook)
+    assert hook.startswith("/")
+    set_prompt = prompts.render(BIN / name, pairs)
+    empty_prompt = prompts.render(BIN / name, pairs, env=other_repo(tmp_path))
+    assert f"`{hook} /wt [playwright arguments]`" in set_prompt
+    assert hook not in empty_prompt and "e2e.sh" not in empty_prompt
+    assert "prompt_notes" not in set_prompt and "prompt_notes" not in empty_prompt
+    assert "{{E2E_HOOK}}" not in set_prompt and "{{E2E_HOOK}}" not in empty_prompt
+
+
+def test_claude_settings_allow_the_e2e_hook_and_no_command_runner():
+    import fnmatch
+    import json
+    allow = json.loads((BIN / "settings.json").read_text())["permissions"]["allow"]
+    globs = [e[len("Bash("):-1] for e in allow if e.startswith("Bash(")]
+
+    def matching(command):
+        return [g for g in globs if fnmatch.fnmatchcase(command, g)]
+    assert matching("fnm exec --using=x -- pnpm exec playwright test") == []
+    assert len(matching("/opt/x/baton/hooks/e2e.sh /wt e2e/zz-shots.spec.ts")) == 1
+
+
+def test_the_screenshot_naming_rule_lives_in_one_partial():
+    holders = [p.relative_to(BIN).as_posix() for p in BIN.rglob("*.md") if "NN-<slug>-<variant>.png" in p.read_text()]
+    assert holders == ["partials/screenshots.md"]
+
+
+def test_an_empty_shots_dir_tells_the_agent_to_take_no_screenshots():
+    prompt = prompts.render(BIN / "fix-prompt.md", [("WORKTREE", "/wt"), ("SHOTS_DIR", "")])
+    assert "If that path is empty, take no screenshots" in prompt and "{{SHOTS_DIR}}" not in prompt
+
+
+MUST_FIX_TEMPLATES = ("review-prompt.md", "codex-review-prompt.md", "cursor-review-prompt.md", "agy-review-prompt.md",
+                    "stub-review-prompt.md", "screenshot-review-prompt.md")
+
+
+@pytest.mark.parametrize("name", MUST_FIX_TEMPLATES)
+def test_every_review_template_renders_the_shared_must_fix_classes_once(tmp_path, name):
+    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    assert prompt.count("`1. [test] path:line — what is wrong — what to do`") == 1
+    assert prompt.count("- `payments`:") == 1 and "{{>" not in prompt
+    assert "numbered; each item" not in prompt
+
+
+def test_a_repository_template_replaces_the_shipped_review_with_or_without_the_partial(tmp_path):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / "review-prompt.md").write_text("Mine.\n")
+    (custom / "codex-review-prompt.md").write_text("Mine too.\n{{> must-fix-classes}}\n")
+    repo = other_repo(tmp_path, prompt_dir=str(custom))
+    plain = prompts.render(BIN / "review-prompt.md", [], env=repo, adapter=agents.ADAPTERS["claude"])
+    opted = prompts.render(BIN / "codex-review-prompt.md", [], env=repo, adapter=agents.ADAPTERS["codex"])
+    assert plain.startswith("Mine.") and "[test] path:line" not in plain
+    assert opted.startswith("Mine too.") and opted.count("[test] path:line") == 1
+
+
+# --- #574: reviews compare new code against the repository's existing implementations ----------
+
+EXISTING_CODE_SENTENCE = "search the repository (outside the diff) for an existing implementation of the same job"
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_every_review_template_renders_the_existing_code_check_once(tmp_path, name):
+    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    assert prompt.count(EXISTING_CODE_SENTENCE) == 1
+    assert "Must fix of class `other`" in prompt and "{{>" not in prompt
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_review_templates_include_the_existing_code_partial_without_its_text(name):
+    assert includes(name, "existing-code-review")
+    assert EXISTING_CODE_SENTENCE not in (BIN / name).read_text()

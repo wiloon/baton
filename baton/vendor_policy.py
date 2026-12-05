@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
-from . import quota, statefile
+from . import agents, quota, statefile
 
 
 SHORT, LONG = 'short', 'long'
@@ -23,10 +23,15 @@ class Availability:
     horizon: str = ''
 
 
+def cooldown_path(state, vendor):
+    """The one place a vendor's cooldown file path is built."""
+    return Path(state) / f'{vendor}-cooldown-until'
+
+
 def cooldown_until(state, vendor, now):
     """The epoch VENDOR's cooldown ends at, or None when it is not resting."""
     try:
-        value = (Path(state) / f'{vendor}-cooldown-until').read_text().splitlines()[0]
+        value = cooldown_path(state, vendor).read_text().splitlines()[0]
     except (OSError, IndexError):
         return None
     return int(value) if value.isdecimal() and now < int(value) else None
@@ -34,7 +39,7 @@ def cooldown_until(state, vendor, now):
 
 def rest(state, vendor, deadline):
     """Write VENDOR's cooldown until DEADLINE, unless a later one is already there."""
-    path = Path(state) / f'{vendor}-cooldown-until'
+    path = cooldown_path(state, vendor)
     new = str(deadline)
     with statefile.locked(state):
         try:
@@ -45,9 +50,51 @@ def rest(state, vendor, deadline):
             statefile.replace(path, new + '\n')
 
 
+def rest_failed(state, vendor, kind, deadline, now):
+    """The one entry point for a failed run's cooldown: KIND is auth, quota or busy and
+    DEADLINE the end parsed from the failure (an epoch, string or int; may be empty).
+    A quota end is bounded by the saved window resets; callers record this run's windows
+    first. Rests until the returned end, whatever wall-clock now says."""
+    if kind == 'quota':
+        deadline = quota.quota_deadline(state, vendor, deadline, now)
+    rest(state, vendor, deadline)
+    return deadline
+
+
 def cooldown(state, vendor, now):
     until = cooldown_until(state, vendor, now)
     return f'cooldown until epoch {until}' if until is not None else ''
+
+
+def quota_cooldown(state, vendor, busy_minutes, now):
+    """The epoch of VENDOR's quota cooldown, or None. The file holds only its end, so a live cooldown
+    counts as a quota cooldown when the vendor is not logged out and more than the longest busy rest
+    is left: a busy rest is written for at most that long (agents.BUSY_MINUTES or the configured
+    busy_minutes) and `rest` never shortens a later one."""
+    until = cooldown_until(state, vendor, now)
+    if until is None or quota.credential_expired(state, vendor):
+        return None
+    bound = max(agents.BUSY_MINUTES, busy_minutes) * 60
+    return until if until - now > bound else None
+
+
+def end_quota_cooldown(state, settings, vendor, seen, began, now):
+    """Remove VENDOR's cooldown when a probe that started at BEGAN shows quota back. SEEN is the
+    epoch the probe was allowed under. True when it ended. Every required window must be observed by
+    that probe, reset after NOW and be under the limit `quota.assess` uses; a cooldown rewritten
+    since SEEN stays."""
+    windows = quota.reading(state, vendor, now, settings.quota_stale_minutes).snapshot['windows']
+    limits = dict(five_hour=settings.five_hour_max_of(vendor), seven_day=settings.cap_of(vendor))
+    for name in agents.ADAPTERS[vendor].QUOTA_WINDOWS:
+        window = windows.get(name)
+        if (window is None or window.get('observed_at', 0) < began or window['resets_at'] <= now
+                or name not in limits or window['used'] >= limits[name]):
+            return False
+    with statefile.locked(state):
+        if cooldown_until(state, vendor, now) != seen:
+            return False
+        cooldown_path(state, vendor).unlink(missing_ok=True)
+    return True
 
 
 def cooldown_horizon(state, settings, vendor, until, now):
@@ -115,4 +162,4 @@ def observe_failure(state, vendor, result, now):
         quota.credential(state, vendor, 'auth_expired', now)
     until = result.get('cooldown_until')
     if result['state'] in ('auth', 'quota', 'busy') and type(until) is int and until > now:
-        rest(state, vendor, until)
+        rest_failed(state, vendor, result['state'], until, now)

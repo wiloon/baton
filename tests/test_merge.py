@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from baton import advisor, ci, merge, notify, pick, pr as pr_helpers
+from baton import advisor, ci, digest, merge, notify, pick, pr as pr_helpers
 from baton.config import Advisor
 from conftest import sh, watch_retirement
 from test_notify import PNG, Telegram
@@ -90,6 +90,14 @@ def test_the_merged_pr_loses_its_screenshots_and_its_task_is_recovered(run):
     assert not shots.exists()
     # Closes #297 and the issue still open: GitHub's transition is pending, so no marker yet.
     assert not Path(run.env["STATE"], f"task-merged-pr-{PR}").exists()
+
+
+def test_the_merge_offers_the_shots_to_the_digest_before_deleting_them(run, monkeypatch):
+    shots = Path(run.env["CTX"], f"pr-{PR}-shots")
+    seen = []
+    monkeypatch.setattr(digest, "spool", lambda env, pr, merged_at, now=None: seen.append((str(pr), shots.is_dir())))
+    run.go()
+    assert seen == [(str(PR), True)] and not shots.exists()
 
 
 def test_a_ci_failure_gets_one_repair_round_then_merges_when_green(run):
@@ -372,12 +380,10 @@ def test_checks_all_verified_by_the_screenshot_review_merge_and_the_shots_still_
     assert "notify PR #335 merged" in run.events
 
 
-def test_only_the_checks_left_for_the_owner_are_handed_over(run):
+def test_only_the_checks_left_for_the_owner_are_sent_and_the_pr_merges(run):
     run.gh.set(body=CLEAN.replace("none", TWO))
     run.go(screenshot={"checks": TWO, "comment": verdicts("1. verified", "2. owner — a real sign-up")})
-    assert run.labelled("ready-for-human") and not run.merged() and len(run.captions()) == 1
-    text = run.texts["PR #335 needs a manual check"]
-    assert "left these checks for you" in text and SIGNUP in text and ONE not in text
+    assert run.merged() and not run.labelled("ready-for-human") and len(run.captions()) == 1
     assert run.captions()[0].splitlines()[3:] == [f"- {SIGNUP}"]
 
 
@@ -408,26 +414,8 @@ FINDING = {"id": "D1.1", "checks": [ONE], "text": "a.css: bottom 24 px vs top 18
 def test_a_check_an_open_design_finding_blocks_is_never_cleared_by_its_verified_line(run):
     run.gh.set(body=CLEAN.replace("none", TWO))
     run.go(screenshot={"checks": TWO, "comment": verdicts("1. verified", "2. verified"), "design": [FINDING]})
-    assert run.labelled("ready-for-human") and not run.merged()
-    text = run.texts["PR #335 needs a manual check"]
-    assert ONE in text and SIGNUP not in text and FINDING["text"] in text
-
-
-def test_a_design_disagreement_hand_off_quotes_both_positions(run):
-    run.gh.set(body=CLEAN.replace("none", TWO))
-    disputed = {**FINDING, "disagree": {"reviewer": "still 24 px at 390 px", "fixer": "24 px is the brand spacing"},
-                "answer": {"kind": "rejected", "why": "24 px is the brand spacing", "earlier": True}}
-    run.go(screenshot={"checks": TWO, "comment": verdicts("1. verified", "2. verified"), "design": [disputed]})
-    text = run.texts["PR #335 needs a manual check"]
-    assert "design disagreement" in text and "reviewer: still 24 px at 390 px" in text
-    assert "fixer: 24 px is the brand spacing" in text
-
-
-def test_an_answered_design_finding_hand_off_shows_the_fixer_answer(run):
-    run.gh.set(body=CLEAN.replace("none", TWO))
-    answered = {**FINDING, "answer": {"kind": "adopted", "why": "now 18 px", "earlier": False}}
-    run.go(screenshot={"checks": TWO, "comment": verdicts("1. verified", "2. verified"), "design": [answered]})
-    assert "fixer answer: adopted — now 18 px" in run.texts["PR #335 needs a manual check"]
+    assert run.merged() and not run.labelled("ready-for-human")   # queued, not cleared
+    assert run.captions()[0].splitlines()[3:] == [f"- {ONE}"]
 
 
 def test_design_findings_with_unusable_verdicts_send_every_check_to_the_owner(run):
@@ -438,11 +426,14 @@ def test_design_findings_with_unusable_verdicts_send_every_check_to_the_owner(ru
 
 
 @pytest.mark.parametrize("body", ["none", "- Another check."])
-def test_a_carried_finding_whose_check_is_gone_hands_the_pr_to_the_owner(run, body):
+def test_a_carried_finding_whose_check_is_gone_is_never_dropped(run, body):
     run.gh.set(body=CLEAN.replace("none", body))
     run.go(screenshot={"checks": TWO, "comment": verdicts("1. verified", "2. verified"), "design": [FINDING]})
-    assert run.labelled("ready-for-human") and not run.merged()
-    assert "D1.1: a.css: bottom 24 px" in run.texts["PR #335 needs a manual check"]
+    if body == "none":   # queued as the finding itself (ADR 0031)
+        assert run.merged() and run.captions()[0].splitlines()[3:] == [f"- D1.1: {FINDING['text']}"]
+    else:
+        assert run.labelled("ready-for-human") and not run.merged()
+        assert "D1.1: a.css: bottom 24 px" in run.texts["PR #335 needs a manual check"]
 
 
 def test_gate_own_read_drops_the_check_of_a_carried_finding_after_the_first_read(run, monkeypatch):
@@ -500,14 +491,11 @@ def two_checks(heading):
 
 
 @BOTH_HEADINGS
-def test_verdicts_clear_or_partly_hand_off_under_either_name(run, heading):
+def test_verdicts_clear_or_partly_queue_under_either_name(run, heading):
     run.gh.set(body=two_checks(heading))
     run.go(screenshot={"checks": TWO, "comment": verdicts("1. verified", "2. owner")})
-    text = run.texts["PR #335 needs a manual check"]
-    assert not run.merged() and SIGNUP in text and ONE not in text and "left these checks for you" in text
+    assert run.merged() and not run.labelled("ready-for-human")   # ADR 0031: merged, the check queued
     assert run.captions()[0].splitlines()[3:] == [f"- {SIGNUP}"]
-    run.go(screenshot={"checks": TWO, "comment": verdicts("1. verified", "2. verified")})
-    assert run.merged()
 
 
 @pytest.mark.parametrize("body", [

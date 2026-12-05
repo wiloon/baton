@@ -20,7 +20,7 @@ def main(argv=None):
     parser.add_argument('--resume-rank', metavar='R', help=argparse.SUPPRESS)   # serve child's resume bar
     parser.add_argument('--repo', default='', metavar='OWNER/NAME',
                         help='The repository a command is for; needed when several are configured')
-    parser.add_argument('command', nargs='*', help='serve | ISSUE | pr N | review N | scan [N|list] | file-scan DRAFT')
+    parser.add_argument('command', nargs='*', help='serve | ISSUE | pr N | review N | scan [N|list] | file-scan DRAFT | verify-queue')
     args = parser.parse_args(argv)
     serving = args.command[:1] == ['serve']
     if serving and (len(args.command) > 1 or args.repo or args.serve_child):
@@ -60,9 +60,12 @@ def main(argv=None):
         invocation = session.create(config, repo=config.repos[0])
         from . import maintenance
         state = config.paths.state
-        if locked := maintenance.repositories(state):   # a held lock has a file
+        locked = maintenance.repositories(state)   # a held lock has a file
+        nights = maintenance.nightly_repositories(state)
+        if locked or nights:
             with maintenance.admission(state):
-                busy = any([maintenance.held(maintenance.repository_lock(state, name)) for name in locked])
+                busy = any([*(maintenance.held(maintenance.repository_lock(state, name)) for name in locked),
+                            *(maintenance.held(maintenance.nightly_lock(state, name)) for name in nights)])
             if busy:
                 print('Pipeline is busy', file=sys.stderr)
                 return 75
@@ -80,6 +83,14 @@ def main(argv=None):
                 return 1
         print('Preflight passed: configuration, locks, GitHub authentication and agent executables')
         return 0
+    if args.command[:1] == ['verify-queue']:
+        if len(args.command) > 1 or args.chain:
+            print('usage: python -m baton [--repo OWNER/NAME] verify-queue', file=sys.stderr)
+            return 2
+        from . import needs_verify
+        repo = config.repo(args.repo) if args.repo else config.repos[0]
+        session.bind(session.create(config, repo=repo))
+        return needs_verify.list_command(repo)
     from . import migrate
     from .tick import Tick, Stop, run
     if legacy := migrate.pending(config):

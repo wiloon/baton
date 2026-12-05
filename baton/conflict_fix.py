@@ -8,7 +8,7 @@ from os import fsdecode, fsencode
 from pathlib import Path
 
 from . import agents, fix, notify, pick, pr as pr_helpers, session, statefile, vendors
-from .common import Deferred, Exhausted, MAINTENANCE_PREFIX, git, push, restore
+from .common import Deferred, Exhausted, MAINTENANCE_PREFIX, RestoreFailed, git, push, restore_run
 
 SIDE_CHARS = 12000   # per side of the conflict in the fixer's prompt
 PUBLISH_FAILED = object()   # the publish was handed off; finish the merge checkpoint
@@ -84,7 +84,9 @@ def resume_publish(merger, wt, approved):
         if (local == merge_head
                 and git(wt, "symbolic-ref", "--short", "-q", "HEAD") == attempt.branch
                 and git(wt, "status", "--porcelain") == ""):
-            attempt.restore()
+            if check := attempt.restore():
+                attempt.restore_failed(check)
+                return PUBLISH_FAILED
         return attempt.push_failed("the saved merge is not at the remote head")
     # An inconclusive push can have rolled back the local merge before we confirmed it landed.
     if local == approved and git(wt, "symbolic-ref", "--short", "-q", "HEAD") == attempt.branch:
@@ -99,6 +101,7 @@ class ConflictFix:
         self.pr, self.url = str(merger.pr), merger.url
         self.head = merger.merge_head   # the validated head: the approved one GitHub just reported
         self.base = self.base_head = self.branch = self.fixer = ""
+        self.untrusted = False   # a restore_failed handoff: no further git command, keep the merge marker
 
     # --- the ways out ---
     def fail(self, why):
@@ -145,15 +148,22 @@ class ConflictFix:
                 and subject == fsencode(self.merge_subject))
 
     def restore(self):
-        if git(self.wt, "symbolic-ref", "--short", "-q", "HEAD") != self.branch:
-            git(self.wt, "checkout", "-qf", self.branch)
-        restore(self.wt, self.head)
+        """Put the PR branch back at the approved head. "" on success, else the failed check."""
+        return restore_run(self.wt, f"refs/heads/{self.branch}", self.head)
+
+    def restore_failed(self, check, detail=""):
+        """Hand off a worktree that could not be restored; never a merge_failed advisor offer."""
+        self.untrusted = True
+        notify.log(f"PR #{self.pr}: conflict fix: worktree restore failed: {check}")
+        self.merger.handoff("run_restore_failed", f"PR #{self.pr} worktree restore failed",
+                            f"{self.url} Conflict fix: worktree restore failed: {check}{detail}. Worktree left as it is.")
 
     def abandon(self, why, outcome="failed"):
         """The fix ran and nothing may be pushed."""
         self.mark()
         self.record_outcome(outcome)
-        self.restore()
+        if check := self.restore():
+            return self.restore_failed(check)
         self.fail(why)
 
     # --- the run ---
@@ -183,10 +193,14 @@ class ConflictFix:
         if self.marker.exists():
             return self.fail("this PR head and base head were already conflict-fixed once")
         statefile.replace(self.merge_state, json.dumps(dict(wt=wt, head=self.head, base_head=self.base_head)))
+        trusted = True
         try:
             return self.merge_base()
+        except RestoreFailed:
+            trusted = False
+            raise
         finally:
-            if not git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+            if trusted and not self.untrusted and not git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
                 self.merge_state.unlink(missing_ok=True)
 
     def merge_base(self):
@@ -197,7 +211,8 @@ class ConflictFix:
             return self.resolve()
         merge_head = git(wt, "rev-parse", "HEAD")
         if parents(wt, merge_head) != [self.head, self.base_head]:
-            self.restore()
+            if check := self.restore():
+                return self.restore_failed(check)
             return self.fail("git made no merge commit")
         runner = fix.Runner(self.env, merger.hooks, self.pr, str(merger.review_round))
         if self.verify(runner, repairs=0) is None:
@@ -211,14 +226,16 @@ class ConflictFix:
         merger, wt = self.merger, self.wt
         files = listed(wt, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=U")
         if not files:
-            self.restore()
+            if check := self.restore():
+                return self.restore_failed(check)
             return self.fail("git merge failed without a conflict")
         if what := self.owner_paths(files):
             return self.owner_hit(what)
         try:
             prompt_inputs = self.prompt_inputs(files)
         except ValueError as error:
-            self.restore()
+            if check := self.restore():
+                return self.restore_failed(check)
             return self.fail(str(error))
         runner = fix.Runner(self.env, merger.hooks, self.pr, str(merger.review_round))
         try:
@@ -228,7 +245,8 @@ class ConflictFix:
             prompt = runner.render("conflict-fix-prompt.md", agents.ADAPTERS.get(fixer), VENDOR=fixer, **prompt_inputs)
             out = runner.agent(fixer, "fix", prompt, f"pr-{self.pr}-conflict-fix", wt)
         except (Deferred, Exhausted) as deferred:
-            self.restore()
+            if check := self.restore():
+                return self.restore_failed(check)
             if isinstance(deferred, Deferred) and (deferred.vendor == "handoff-retry"
                                                    or deferred.reason.startswith(MAINTENANCE_PREFIX)):
                 raise
@@ -253,7 +271,8 @@ class ConflictFix:
             rc, failure, rounds = runner.verify(self.wt, self.base_head, self.fixer, "pr", self.pr, repairs=repairs)
         except Deferred as deferred:
             if deferred.vendor == "handoff-retry" or deferred.reason.startswith(MAINTENANCE_PREFIX):
-                self.restore()
+                if check := self.restore():
+                    return self.restore_failed(check)
                 raise
             return self.abandon(f"verification could not be repaired now: {deferred.reason}")
         if rc != 0:
@@ -295,7 +314,8 @@ class ConflictFix:
     def owner_hit(self, what):
         self.mark()
         self.record_outcome("owner_path")
-        self.restore()
+        if check := self.restore():
+            return self.restore_failed(check)
         self.owner(what)
 
     def publish(self, model=""):
@@ -315,10 +335,14 @@ class ConflictFix:
             try:
                 remote = self.remote_head()
             except Deferred:
-                self.restore()
+                if check := self.restore():
+                    self.restore_failed(check, f"; the push outcome is unknown, the saved merge commit is {merge_head}")
+                    return None   # the saved publish stays: whether it landed is unknown
                 raise
             if remote != merge_head:
-                self.restore()
+                if check := self.restore():
+                    self.restore_failed(check)
+                    return PUBLISH_FAILED
                 return self.push_failed(pushed.detail)
         return self.landed(merge_head, model)
 

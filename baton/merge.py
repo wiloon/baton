@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, conflict_fix, design_findings, fix, hooks as telemetry, names, notify, pick, pr as pr_helpers, pr_contract, statefile
+from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, conflict_fix, design_findings, digest, fix, hooks as telemetry, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, statefile
 from .common import Deferred, MAINTENANCE_PREFIX, git
 
 
@@ -292,6 +292,10 @@ class Merger:
 
     def after_merge(self):
         try:
+            needs_verify.file(self.state, self.repo, self.pr)
+        except Exception as exc:
+            notify.log(f"PR #{self.pr}: needs-verify filing failed: {exc}")
+        try:
             after_merge.follow_ups(str(self.pr), self.issue)
             after_merge.owner_actions(str(self.pr), self.issue)
         except Exception as exc:
@@ -317,6 +321,43 @@ class Merger:
         held = design_findings.blocked(screenshot.get("design") or ())
         return [item for item, verdict in zip(listed, verdicts) if verdict != "verified" or item in held]
 
+    def queue_plan(self, screenshot, body):
+        """What merges and waits in a needs-verify issue (ADR 0031, decision 2): {"checks", "findings",
+        "usable"}, or None when the PR goes to the owner as before. A plan needs usable verdicts
+        with no `broken` one, or a well-formed none section; missing information never merges."""
+        if body is None:
+            return None
+        left = self.left_for_owner(screenshot, body)
+        design = (screenshot or {}).get("design") or ()
+        if left is None:
+            if not pr_helpers.checks_none(body):
+                return None
+            return {"checks": [], "findings": self.orphaned_design(screenshot, body), "usable": None,
+                    "design": list(design)}
+        listed = checks.items(body)
+        comment = screenshot.get("comment") or ""
+        if "broken" in (check_verdicts.parse(comment, len(listed)) or ()):
+            return None
+        queued, orphans = needs_verify.entries(listed, left, comment, design)
+        return {"checks": queued, "findings": orphans, "usable": screenshot["checks"], "design": list(design)}
+
+    def record_queue(self, plan, left, body):
+        """After the merge and before ctx goes: record what waits for the owner and send its shots."""
+        pr = self.pr
+        if plan and (plan["checks"] or plan["findings"]):
+            try:
+                title = (pr_helpers.view(pr, "title") or {}).get("title") or ""
+                shots = [p.name for p in notify.shots(pr, str(self.env.dirs.ctx))]
+                needs_verify.record(self.state, pr, title=title, url=self.url, issue=self.issue,
+                                    queued=plan["checks"], design=plan["design"], shots=shots)
+            except Exception as exc:
+                notify.log(f"PR #{pr}: needs-verify record failed: {exc}")
+            owed = [entry["check"] for entry in plan["checks"]] or [
+                f"{item['id']}: {item['text']}" for item in plan["findings"]]
+            notify.send_shots(pr, note="needs verify", left=owed)
+        elif left == []:   # merged on the screenshot review: the owner can still look
+            notify.send_shots(pr, note="merged after screenshot review", left=checks.items(body))
+
     def orphaned_design(self, screenshot, body):
         """The open design findings whose check no current check carries (the checks changed after
         the review that raised them, or the section is now none): the owner decides."""
@@ -328,6 +369,10 @@ class Merger:
         """What a hand-off shows the owner: the checks left after a usable screenshot review,
         else every current check (of every checks section when the body is not well-formed)."""
         return left if left is not None else checks.recovery_items(body or "")
+
+    def planned(self, plan):
+        """The checks a plan queued, for a hand-off whose live body no longer lists any."""
+        return [entry["check"] for entry in plan["checks"]] if plan else []
 
     def left_text(self, left, owed, design=()):
         """The hand-off list; a check an open design finding blocks carries the finding's text."""
@@ -675,18 +720,25 @@ class Merger:
             self.handoff("owner_review_paths", f"PR #{pr} review and CI passed",
                          f"Not auto-merged: {what}. Ready for you. {url}")
             return
-        body, left = None, None
+        body, left, plan = None, None, None
+
+        def gate_for(plan):
+            """pr.gate for the live body: a plan lets its queueable checks and orphaned findings through."""
+            design = (screenshot or {}).get("design") or ()
+            carried = design if plan is None else [item for item in design if item not in plan["findings"]]
+            return pr_helpers.gate(pr, cleared=screenshot["checks"] if left == [] else None, carried=carried,
+                                   queueable=plan["usable"] if plan else None)
         try:
             body = pr_helpers.body(pr)
-            orphans = self.orphaned_design(screenshot, body)
+            plan = self.queue_plan(screenshot, body)
+            orphans = [] if plan is not None else self.orphaned_design(screenshot, body)
             if orphans:
                 self.handoff("manual_checks", f"PR #{pr} needs a manual check",
                              "Review and CI passed, but open design findings no longer match the PR's checks:"
                              + "".join(f"\n- {item['id']}: {item['text']}" for item in orphans) + f"\n{url}")
                 return
             left = self.left_for_owner(screenshot, body)
-            gate = pr_helpers.gate(pr, cleared=screenshot["checks"] if left == [] else None,
-                                   carried=(screenshot or {}).get("design"))
+            gate = gate_for(plan)
         except Exception:
             gate = {"action": "manual_checks"}
         if gate.get("action") == "queue_review":
@@ -697,7 +749,7 @@ class Merger:
         if gate.get("action") != "merge":   # the checks, or no answer: the owner decides
             live_body = gate.get("body")
             left = self.left_for_owner(screenshot, live_body)
-            owed = self.owed(left, live_body if live_body is not None else body)
+            owed = self.owed(left, live_body if live_body is not None else body) or self.planned(plan)
             listed = self.left_text(left, owed, (screenshot or {}).get("design") or ())
             listed += "".join(f"\n- open design finding {item['id']}: {item['text']}"
                               for item in self.orphaned_design(screenshot, live_body))
@@ -708,12 +760,12 @@ class Merger:
 
         def recheck():
             """After a branch update, re-run checks clearance and metadata preflight (ADR 0006)."""
-            nonlocal body, left
+            nonlocal body, left, plan
             try:
                 body = pr_helpers.body(pr)
+                plan = self.queue_plan(screenshot, body)
                 left = self.left_for_owner(screenshot, body)
-                return pr_helpers.gate(pr, cleared=screenshot["checks"] if left == [] else None,
-                                       carried=(screenshot or {}).get("design"))
+                return gate_for(plan)
             except Exception:
                 return {"action": "manual_checks"}
 
@@ -736,7 +788,7 @@ class Merger:
                     return
                 live_body = gate.get("body")
                 left = self.left_for_owner(screenshot, live_body)
-                owed = self.owed(left, live_body if live_body is not None else body)
+                owed = self.owed(left, live_body if live_body is not None else body) or self.planned(plan)
                 listed = self.left_text(left, owed, (screenshot or {}).get("design") or ())
                 self.handoff("manual_checks", f"PR #{pr} needs a manual check",
                              "Review and CI passed." + (f" {listed}\n{url}" if listed else f" {url}"))
@@ -751,8 +803,8 @@ class Merger:
         # A partial PR keeps its issue open; release it for the next slice below.
         if remove_worktree(str(self.env.dirs.clone), wt):
             notify.log(f"cleaned up worktree {wt}")
-        if left == []:   # merged on the screenshot review: the owner can still look
-            notify.send_shots(pr, note="merged after screenshot review", left=checks.items(body))
+        self.record_queue(plan, left, body)
+        digest.spool(self.env, pr, time.time())   # the daily digest sends them after ctx is emptied (ADR 0031)
         session.run_process(["rm", "-rf", str(Path(self.ctx, f"pr-{pr}-shots"))])
         if self.issue:
             pr_helpers.gh("issue", "edit", self.issue, "-R", self.repo, "--remove-label", "agent-wip")

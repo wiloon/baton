@@ -192,6 +192,8 @@ class ByRepo:
 
     def __call__(self, *args, input=None):
         repo = args[args.index("-R") + 1] if "-R" in args else ""
+        if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
+            return subprocess.CompletedProcess(args, 0, "[[]]", "")
         if args[:2] == ("api", "graphql"):
             fields = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "-f")
             repo = f"{fields['owner']}/{fields['repo']}"
@@ -297,6 +299,7 @@ def legacy(tmp_path, monkeypatch):
         "pr-11-authors": "cursor\n", "scan-area": "3\n", "spec-paused-5": "",
         "quota-claude.json": "{}", "credential-codex.json": "{}", "claude-cooldown-until": "1\n",
         "runs-2026-11-03": "4\n", "codex-runs-2026-11-03": "2\n", "telemetry/runs/r.json": "{}", "lock": "",
+        "telemetry-enabled": "",
     }
     for name, text in files.items():
         (state / name).write_text(text)
@@ -319,7 +322,7 @@ def test_the_move_takes_the_repositorys_files_and_leaves_the_machines(legacy):
     assert migrate.migrate(c, "acme/app", old_clone, log=lambda m: None) > 0
     assert sorted(p.name for p in c.paths.state.iterdir()) == sorted([
         "claude-cooldown-until", "codex-runs-2026-11-03", "credential-codex.json", "ctx", "lock", "logs",
-        "quota-claude.json", "repos", "runs-2026-11-03", "telemetry"])
+        "quota-claude.json", "repos", "runs-2026-11-03", "telemetry", "telemetry-enabled"])
     assert sorted(p.name for p in dirs.state.iterdir()) == ["pr-11-authors", "review-pending-11", "scan-area", "spec-paused-5"]
     # The checkpoint's saved paths follow the move, and the worktree still works off the moved clone.
     assert (dirs.state / "review-pending-11").read_text() == \
@@ -331,6 +334,14 @@ def test_the_move_takes_the_repositorys_files_and_leaves_the_machines(legacy):
     assert str(dirs.worktrees / "agent-5") in sh(dirs.clone, "git", "worktree", "list")
     assert (c.paths.logs / "runner.log").read_text() == \
         "2026-11-03 10:00:00 [acme/app] start issue-5\n2026-11-03 10:05:00 [acme/app] end issue-5 rc=0\n"
+    assert migrate.pending(c) == ""
+
+
+def test_the_state_telemetry_switch_is_the_machines(legacy):
+    # <state>/telemetry-enabled (#529) is a machine-wide switch, not single-repository state.
+    c, old_clone = legacy
+    migrate.migrate(c, "acme/app", old_clone, log=lambda m: None)
+    assert (c.paths.state / "telemetry-enabled").is_file()
     assert migrate.pending(c) == ""
 
 

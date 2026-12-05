@@ -91,6 +91,27 @@ def test_an_interrupted_run_is_resumed_once_and_a_result_line_continues_the_fix(
     assert prod.pushed()
 
 
+def test_fix_verify_cli_hands_off_an_untrusted_repair_once(prod, failed_restore, monkeypatch):
+    prod.verify_script("lint failed")
+    notices = []
+    monkeypatch.setattr(handoff.notify, "notify", lambda title, text: notices.append((title, text)))
+    underlying = agents.run
+
+    def run(*args):
+        result = underlying(*args)
+        failed_restore.armed = True
+        return result
+
+    monkeypatch.setattr(agents, "run", run)
+    prod.script = [ok()]
+    assert prod.verify()["rc"] == 1
+    assert failed_restore.detected and not failed_restore.git
+    assert len(prod.requests) == 1 and len(prod.handoff_labels()) == 1
+    comment, = prod.handoff_texts()
+    assert "run_restore_failed" in comment and failed_restore.check in comment
+    assert len(notices) == 1 and failed_restore.check in notices[0][1]
+
+
 @pytest.mark.parametrize("plan", ["interrupted-twice", "no-session"])
 def test_an_impossible_or_interrupted_resume_discards_and_hands_off_without_another_vendor(prod, plan):
     prod.script = [interrupted(), interrupted(dirty=False)] if plan == "interrupted-twice" else [interrupted(session=False)]
