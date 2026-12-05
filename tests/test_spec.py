@@ -2462,6 +2462,194 @@ def test_an_oversized_early_spec_review_cannot_push_the_latest_points_out(allowe
 
 
 
+# --- the advisor adopts decidable points at the spec limit (ADR 0018, #446) ----------------------
+
+POINTS = {**CHANGES, "reply": "### Points\n1. [decidable] fix the step wording\nSPEC: changes"}
+ADOPT = {"action": "adopt_review_points", "reason": "wording only", "evidence": []}
+
+
+def adoptions(loop):
+    return loop.gh.posted("<!-- baton-advisor-adoption")
+
+
+def adoptable_loop(loop, advice=ADOPT, points=POINTS):
+    loop.script = [points, reviser(), points, reviser(), points, reviser(), ACCEPT]
+    loop.advice = [advice]
+    return loop
+
+
+def test_the_advisor_adopts_decidable_points_and_one_revision_and_review_follow(advised):
+    from baton import advisor
+    assert adoptable_loop(advised).run() is True
+    [comment] = adoptions(advised)
+    assert comment.startswith("<!-- baton-advisor-adoption round=3 by=deepseek -->\n")
+    assert "fix the step wording" in comment and "wording only" in comment
+    assert [r["role"] for r in advised.runs] == ["spec_review", "spec"] * 3 + ["spec_review"]
+    assert "all decidable" in advised.advice_calls[0] and "adopt_review_points" in advised.advice_calls[0]
+    ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-3-revise-*.md"))]
+    assert any('<advisor-adoption author="DeepSeek">' in c and "fix the step wording" in c for c in ctxs)
+    assert not any(re.search(r"<issue-comment[^>]*>\n<!-- baton-advisor-adoption", c) for c in ctxs)
+    env = session.resolve(advised.env)
+    [record] = [r for r in advisor.read_records(env) if r.get("point") == "spec_limit"][:1]
+    assert record["executed"] == "adopt_review_points" and record["adopted"] == ["p1"]
+    assert record["reason"] == "wording only" and record["evidence"] == []
+
+
+def test_adoption_is_not_offered_when_a_point_is_for_the_owner(advised):
+    owner = {**CHANGES, "reply": "### Points\n1. [decidable] fix\n2. [owner] pick a price\nSPEC: changes"}
+    advised.advice = [GRANT]
+    advised.script = [owner, reviser(), owner, reviser(), owner, reviser(), ACCEPT]
+    assert advised.run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
+def test_adoption_is_not_offered_for_an_unparseable_points_block(advised):
+    assert adoptable_loop(advised, GRANT, CHANGES).run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
+def test_adoption_is_not_offered_when_the_owner_body_is_cut(advised):
+    advised.gh.body = "Goal\n" + "x" * 30000 + "\n"
+    assert adoptable_loop(advised, GRANT).run() is True
+    assert "adopt_review_points" not in advised.advice_calls[0] and not adoptions(advised)
+
+
+def test_adoption_is_not_offered_when_the_current_review_would_be_cut(allowed):
+    allowed.allow(3, snapshot_chars=4000)
+    long = {**POINTS, "reply": "### Points\n1. [decidable] " + "y" * 3000 + "\nSPEC: changes"}
+    assert adoptable_loop(allowed, GRANT, long).run() is True
+    assert "adopt_review_points" not in allowed.advice_calls[0] and not adoptions(allowed)
+
+
+def test_only_older_rounds_are_dropped_to_fit_the_snapshot(allowed):
+    allowed.allow(3, snapshot_chars=6000)
+    first = {**POINTS, "reply": "### Points\n1. [decidable] FIRST-ROUND " + "z" * 1400 + "\nSPEC: changes"}
+    allowed.script = [first, reviser(), POINTS, reviser(), POINTS, reviser(), ACCEPT]
+    allowed.advice = [ADOPT]
+    allowed.gh.body = "Goal\n" + "w" * 2800 + "\n"
+    assert allowed.run() is True
+    [snapshot] = allowed.advice_calls
+    assert len(snapshot) <= 6000 and "adopt_review_points" in snapshot
+    assert "Goal\n" + "w" * 2800 in snapshot and '<round-review round="3">' in snapshot
+    assert ('<round-review round="1">' not in snapshot) and len(adoptions(allowed)) == 1
+
+
+def commit_adr(loop, name, status, text="Gates are checked once.\n"):
+    root = Path(loop.repo, "docs", "adr")
+    root.mkdir(parents=True, exist_ok=True)
+    (root / name).write_text(f"---\nstatus: {status}\n---\n\n{text}")
+    sh(loop.repo, "git", "add", "-A")
+    sh(loop.repo, "git", "commit", "-q", "-m", f"docs(adr): {name}")
+    sh(loop.repo, "git", "push", "-q", "origin", "main")
+
+
+@pytest.mark.parametrize("local, by_path, offered", [(True, False, True), (True, True, True), (False, False, False)])
+def test_a_cited_accepted_adr_is_read_in_full_or_adoption_is_not_offered(advised, local, by_path, offered):
+    from dataclasses import replace
+    long = "Gates are checked once. " * 400 + "LAST-SENTENCE\n"
+    commit_adr(advised, "0008-gates.md", "accepted", long)
+    advised.gh.body = "Goal\nSee " + ("docs/adr/0008-gates.md" if by_path else "ADR 0008") + ".\n"
+    base = session.resolve(advised.env)
+    env = replace(base, repo=replace(base.repo, advisor_local_documents=local))
+    adoptable_loop(advised, ADOPT if offered else GRANT)
+    assert spec.run(SimpleNamespace(issue=N), env)["rc"] == 0
+    [snapshot] = advised.advice_calls
+    assert ("adopt_review_points" in snapshot) is offered
+    assert ("LAST-SENTENCE" in snapshot and "[excerpt truncated]" not in snapshot) is offered
+    assert len(adoptions(advised)) == int(offered)
+
+
+def test_a_cited_proposed_adr_is_not_required(advised):
+    from dataclasses import replace
+    commit_adr(advised, "0008-gates.md", "proposed")
+    advised.gh.body = "Goal\nSee ADR 0008.\n"
+    base = session.resolve(advised.env)
+    env = replace(base, repo=replace(base.repo, advisor_local_documents=False))
+    adoptable_loop(advised)
+    assert spec.run(SimpleNamespace(issue=N), env)["rc"] == 0
+    assert "adopt_review_points" in advised.advice_calls[0] and len(adoptions(advised)) == 1
+
+
+def test_the_decision_record_keeps_the_baseline_snapshot_only(advised):
+    from dataclasses import replace
+    from baton import advisor
+    commit_adr(advised, "0008-gates.md", "accepted", "ADR-FULL-TEXT\n")
+    advised.gh.body = "Goal\nSee ADR 0008.\n"
+    base = session.resolve(advised.env)
+    env = replace(base, repo=replace(base.repo, advisor_local_documents=True))
+    adoptable_loop(advised)
+    assert spec.run(SimpleNamespace(issue=N), env)["rc"] == 0
+    assert "ADR-FULL-TEXT" in advised.advice_calls[0]
+    text = Path(advisor.records_path(env)).read_text()
+    assert "ADR-FULL-TEXT" not in text and "Local documents" not in text
+
+
+def test_a_stale_snapshot_hands_off_without_a_grant_or_a_comment(advised, monkeypatch):
+    from baton import advisor
+    gh = advised.gh
+    adoptable_loop(advised)
+
+    def call(cfg, key, snapshot, actions, **_):
+        advised.advice_calls.append(snapshot)
+        gh.body += "Owner edited the issue meanwhile.\n"   # the owner moves while the advisor thinks
+        return advised.advice.pop(0), {}
+
+    monkeypatch.setattr(advisor, "call_deepseek", call)
+    assert advised.run() is False
+    assert not adoptions(advised) and "ready-for-human" in gh.labels
+    assert advisor.spent_grants(session.resolve(advised.env), "spec_limit", N) == 0
+    assert len(advised.runs) == 5
+
+
+def test_adoption_spends_the_one_grant_and_the_cap_hands_off_without_the_advisor(allowed):
+    allowed.allow(1)
+    allowed.script = [POINTS, reviser(), POINTS, reviser(), POINTS, reviser(), POINTS]
+    allowed.advice = [ADOPT]
+    assert allowed.run() is False
+    assert len(allowed.advice_calls) == 1 and len(adoptions(allowed)) == 1 and reviews(allowed) == 4
+    assert "ready-for-human" in allowed.gh.labels
+    assert any("Advisor was not consulted" in n and "extra rounds granted: 1" in n for n in allowed.notes)
+
+
+def test_a_failed_adoption_post_does_not_stop_the_round(advised):
+    advised.gh.fail_body_substr = "baton-advisor-adoption"
+    assert adoptable_loop(advised).run() is True
+    assert not adoptions(advised) and len(advised.runs) == 7
+    assert advised.gh.posted("<!-- baton-verdict: accept")
+
+
+def test_the_adoption_comment_reaches_the_revision_on_a_resumed_post(advised, monkeypatch):
+    clock = _spec_clock(monkeypatch)
+    call = spec.pr_helpers.call
+    advised.gh.comments = []
+    adoptable_loop(advised)
+    advised.script = [POINTS, reviser(), POINTS, reviser(), POINTS, reviser(), ACCEPT]
+
+    def unavailable(*args, input=None, limit=None, **kw):
+        body = args[args.index("--body") + 1] if "--body" in args else ""
+        if args[:2] == ("issue", "comment") and "baton-spec-review round=3" in body and clock["now"] < 1_060:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+        return call(*args, input=input, limit=limit, **kw)
+
+    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+    with pytest.raises(Deferred):
+        advised.run()
+    clock["now"] = 1_060
+    assert advised.run() is True
+    assert len(adoptions(advised)) == 1
+    ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-*revise*.md"))]
+    assert any("<advisor-adoption" in c for c in ctxs)
+
+
+def test_an_adoption_comment_is_never_an_owner_comment(advised):
+    from baton import review
+    assert adoptable_loop(advised).run() is True
+    [comment] = adoptions(advised)
+    context = review.issue_context_from(N, {"title": "T", "body": "b", "comments": [
+        {"author": {"login": "owner"}, "body": comment}]}, "owner", "^cursor$", 20000)
+    assert "<advisor-adoption" in context and "<issue-comment" not in context
+
+
 def test_a_failed_extra_review_does_not_extend_the_next_spec_episode(advised):
     failed = {**CHANGES, "rc": 1, "status": "failure", "outcome": "RESULT: failed reviewer crashed"}
     advised.script = [CHANGES, reviser(), CHANGES, reviser(), CHANGES, reviser(), failed]
