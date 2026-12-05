@@ -190,7 +190,7 @@ VERDICTS = {
     "screenshot_review": ("REVIEW: pass", "REVIEW: changes"),
     "spec": ("SPEC: revised", "SPEC: human"),
     "fix": ("RESULT: fixed", "RESULT: needs-info"),
-    "spec_review": ("SPEC: accept", "SPEC: changes", "SPEC: reject"),
+    "spec_review": ("SPEC: accept", "SPEC: changes", "SPEC: reject", "SPEC: split"),
     "dev": ("RESULT: ready",),
 }
 # Fixed context the runner's agents never use (measured with codex-cli 0.163.0: a "reply

@@ -129,7 +129,7 @@ class Telemetry:
     def verdict(self, kind, vendor, head, round, outcome, reply, review_file="", *, run_id=None, author_agent=""):
         verdict = next((v for prefix, v in (("REVIEW: pass", "pass"), ("REVIEW: changes", "changes"),
                                             ("SPEC: accept", "accept"), ("SPEC: changes", "changes"),
-                                            ("SPEC: reject", "reject")) if outcome.startswith(prefix)), "")
+                                            ("SPEC: reject", "reject"), ("SPEC: split", "split")) if outcome.startswith(prefix)), "")
         if not verdict:
             return
         round = number(round)

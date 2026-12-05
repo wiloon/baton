@@ -1462,6 +1462,18 @@ def test_revision_admission_yields_when_agy_is_free_and_pool_is_blocked(ctx, mon
     assert "DEFERRED" not in ctx.log()
 
 
+@pytest.mark.parametrize("created, skipped", [([], True), ([12, 13], False)], ids=["waiting", "sub-issues-created"])
+def test_a_parent_with_an_accepted_split_plan_waits_until_its_sub_issues_exist(ctx, created, skipped):
+    """Tick.runnable skips the parent without a payload read, a vendor pick or a label change (#481)."""
+    from baton import split
+
+    issues(ctx, ready=[issue(12)])
+    ctx.gh.answers["issue view"] = {"title": "T", "body": "B", "comments": []}
+    t = ctx.make()
+    split.save(t.state, "12", {"parent": 12, "pieces": [], "created": created})
+    assert t.next_issue() == ("" if skipped else "12")
+
+
 @pytest.mark.parametrize("labels, pr, ok", [
     (["ready-for-agent"], "", True), (["claude-found", "needs-triage"], "", True), (["claude-found"], "", True),
     (["needs-triage"], "", False), (["ready-for-agent"], "5", False)])
@@ -4933,3 +4945,14 @@ def test_a_closed_pr_with_malformed_attempts_is_handed_off_not_deleted(after_fai
     assert not path.exists() and len(stuck_records(ctx)) == 1 and ready_for_human(ctx, 5)
 
 
+def test_a_closed_issue_keeps_its_accepted_split_plan(ctx):
+    """A closed issue can retire the pending retry while retaining its accepted split (#481)."""
+    from baton import split
+
+    ctx.gh.answers["issue view"] = {"state": "CLOSED", "labels": []}
+    t = ctx.make()
+    handoff.retry_path(t.env, "12", handoff.SPEC_REVIEW_POST, "12").write_text("{}")   # damaged state still pends
+    split.save(t.state, "12", {"parent": 12, "pieces": [], "created": []})
+    assert t.resume_specs() is None
+    assert split.plan_path(t.state, "12").exists()
+    assert handoff.load_retry(t.env, "12", handoff.SPEC_REVIEW_POST) is None

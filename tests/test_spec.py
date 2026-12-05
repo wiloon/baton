@@ -160,7 +160,7 @@ class FakeGH:
             out = "" if "--jq" in args else json.dumps([{"number": int(self.adr_pr), "headRefName": f"docs/spec-issue-{N}",
                                "baseRefName": "main", "headRefOid": self.head_oid, "isCrossRepository": False,
                                "headRepository": {"name": "app"}, "headRepositoryOwner": {"login": "owner"}}]
-                             if self.adr_pr else [])
+                             if self.adr_pr and self.pr_state == "OPEN" else [])   # the list is --state open
         elif head == "pr create":
             self.adr_pr = "77"
             out = "https://github.com/owner/app/pull/77\n"
