@@ -121,9 +121,25 @@ case "$tool" in
       rest=${rest%\$}
       [[ -z $rest || $rest == [[:space:]]* ]] || continue
       operand=0
+      skip_target=0
+      redir_bare='^([0-9]+)?(&>|>>|>|<)$'
+      redir_any='^([0-9]+)?(&>|>>|>|<)'
+      redir_dup='^[0-9]+>&[0-9]+$'
       read -ra words <<<"$rest"
       for w in ${words[@]+"${words[@]}"}; do
+        if (( skip_target )); then
+          skip_target=0
+          continue
+        fi
         [[ $w == -- ]] && continue
+        # A redirection is not a name operand; the word after a bare operator is its target.
+        if [[ $w =~ $redir_bare ]]; then
+          skip_target=1
+          continue
+        fi
+        if [[ $w =~ $redir_any || $w =~ $redir_dup ]]; then
+          continue
+        fi
         if [[ $w == -* ]]; then
           [[ $w == *p* ]] && deny "no dumping the environment"
         else

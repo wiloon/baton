@@ -104,10 +104,12 @@ env_deny "$heredoc"$'\nprintenv'
 for c in 'export -p' 'export -fp' 'export -pf' 'export -p -f' 'export' 'export -n' 'export -f' 'export --' 'export -n --' \
   'env' 'printenv' 'printenv HOME' 'export FOO=1; export -p' 'export FOO=$(printenv)' 'true && export' \
   'export $(true)' 'export $(echo -p)' 'export -n $(true)' 'export $`echo -p`' \
-  'printenv;' 'printenv&true' 'printenv|cat' '`printenv`'; do
+  'printenv;' 'printenv&true' 'printenv|cat' '`printenv`' \
+  'export > /tmp/x' 'export >/tmp/x' 'export 2>/dev/null'; do
   env_deny "$c"
 done
-for c in 'export FOO=$(echo bar)' 'export FOO=1' 'export FOO' 'export -n FOO' 'export -f foo' 'exportx' 'echo export'; do env_pass "$c"; done
+for c in 'export FOO=$(echo bar)' 'export FOO=1' 'export FOO' 'export -n FOO' 'export -f foo' \
+  'export FOO=1 > /dev/null' 'exportx' 'echo export'; do env_pass "$c"; done
 # #75: the fixer edits the description through a scratch file; create/edit go through the runner.
 [[ $(guard_decision fix '{"tool_name":"Bash","tool_input":{"command":"gh pr create --fill"}}') == deny ]] || fail guard-fix-pr-create
 [[ $(guard_decision fix '{"tool_name":"Bash","tool_input":{"command":"gh pr edit 1 --body x"}}') == deny ]] || fail guard-fix-pr-edit
