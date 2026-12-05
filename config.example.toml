@@ -15,7 +15,7 @@ clones = "~/baton/repos"
 wt_root = "~/baton/worktrees"
 # Checkpoints, cooldowns, quota snapshots, run counts and the telemetry ledger.
 state = "~/.local/state/baton"
-# runner.log and one log per agent run.
+# runner-YYYY-MM-DD.log (one per day) and one log per agent run.
 logs = "~/.local/state/baton/logs"
 # The context files given to agents (issue, comments, diffs); removed after 14 days.
 ctx = "~/.local/state/baton/ctx"
@@ -81,7 +81,11 @@ poll_seconds = 60
 # Optional: how long per-run logs and artifacts under logs/ are kept, and how large that tree may grow.
 # Both are positive integers; omitted keys (or the whole table) take the values shown. Add this table
 # only once every release you may roll back to knows it: a release without it rejects the table.
-# Nothing is removed or compressed until the release that enforces it.
+# Housekeeping enforces it: runs (a log plus its -artifacts directory) older than max_age_days go, then
+# the oldest go until the tree fits; plain logs older than 7 days are gzipped (find one at its old path
+# plus `.gz`). Daily runner-YYYY-MM-DD.log files are gzipped from the day before yesterday and deleted
+# after 90 days whatever these say. The legacy runner.log and guard.log are never touched, and a run
+# whose repository, nightly or probe lock is held, or that changed within a day, is skipped.
 # [log_retention]
 # max_age_days = 90               # per-run logs and artifacts older than this are removed
 # max_total_bytes = 5000000000    # the oldest runs go first until logs/ is within this size (5 GB)

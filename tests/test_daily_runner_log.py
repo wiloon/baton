@@ -65,6 +65,24 @@ def test_verify_sh_writes_its_summary_to_the_completion_date_and_keeps_output_in
     assert not list(shared.glob("*-t.log"))
 
 
+def test_a_failed_verification_still_reads_its_log_and_artifacts_after_a_retention_sweep(world, tmp_path):
+    import datetime
+    from baton import log_retention, verify_report
+    from baton.config import LogRetention
+    Path(f"{world.fail}-verify").touch()
+    env = {**os.environ, "LOGS": str(tmp_path / "logs"), "VERIFY_TAG": "t", "E2E_GATE": "", "CI_COMMAND": "",
+           "VERIFY_HOOK": str(world.verify_hook), "GATE_HOOK": "", "WRITE_ARTIFACT": "error-context.md"}
+    done = subprocess.run([str(BIN / "verify.sh"), str(tmp_path / "wt"), "origin/main"], capture_output=True, text=True, env=env)
+    assert done.returncode != 0
+    # A size cap the run alone exceeds: its recent change, not its age, keeps the files.
+    log_retention.sweep(tmp_path / "logs", tmp_path / "state", LogRetention(max_total_bytes=1), datetime.datetime.now())
+    ctx = tmp_path / "ctx"
+    ctx.mkdir()
+    report = verify_report.augment(done.stderr, ctx, "pr", 1)
+    assert "Searchable copy of the full log" in report and "could not be copied" not in report
+    assert "Artifacts:" in report and "error-context.md" in report
+
+
 def test_verify_sh_without_a_shared_directory_writes_beside_its_logs(world, tmp_path):
     env = {**os.environ, "LOGS": str(tmp_path / "logs"), "VERIFY_TAG": "t", "E2E_GATE": "", "CI_COMMAND": "true",
            "VERIFY_HOOK": "", "GATE_HOOK": "", "RUNNER_LOGS": ""}
