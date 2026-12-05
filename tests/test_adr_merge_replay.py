@@ -25,7 +25,7 @@ def owner_handoffs(loop):
                for c in loop.gh.calls if c[:2] == ["issue", "edit"])
 
 
-def failing_merges(loop, count=4):
+def failing_merges(loop, count=5):
     loop.gh.flaky["pr merge"] = [FAIL] * count
 
 
@@ -35,7 +35,7 @@ def test_a_transport_failed_adr_merge_replays_after_60s_without_a_second_worker(
     failing_merges(loop)
     with pytest.raises(Deferred, match=REASON):
         loop.run()
-    assert len(merges(loop)) == 4 and retry_files(loop)
+    assert len(merges(loop)) == 5 and retry_files(loop)
     assert "ready-for-human" not in loop.gh.labels
     before = len(loop.gh.calls)
     with pytest.raises(Deferred, match=REASON):   # no early attempt: nothing is read or written
@@ -43,7 +43,7 @@ def test_a_transport_failed_adr_merge_replays_after_60s_without_a_second_worker(
     assert len(loop.gh.calls) == before
     clock["now"] = 1_060
     assert loop.run() is True
-    assert pin(merges(loop)[-1]) == SAVED and len(merges(loop)) == 5
+    assert pin(merges(loop)[-1]) == SAVED and len(merges(loop)) == 6
     assert len(loop.gh.posted(ACCEPTED)) == 1 and loop.runs == []
     assert not retry_files(loop)
 
@@ -62,7 +62,7 @@ def test_an_adr_merge_that_keeps_failing_replays_twice_then_hands_off_once(loop,
         loop.run()
     clock["now"] = 1_360
     assert loop.run() is False
-    assert len(merges(loop)) == 12
+    assert len(merges(loop)) == 15
     assert owner_handoffs(loop) == 1 and "ready-for-human" in loop.gh.labels
     assert not retry_files(loop) and not loop.gh.posted(ACCEPTED)
 
@@ -85,7 +85,7 @@ def test_an_adr_merge_that_landed_before_the_replay_publishes_without_a_second_m
     loop.gh.pr_state = "MERGED"
     clock["now"] = 1_060
     assert loop.run() is True
-    assert len(merges(loop)) == 4 and len(loop.gh.posted(ACCEPTED)) == 1
+    assert len(merges(loop)) == 5 and len(loop.gh.posted(ACCEPTED)) == 1
 
 
 def test_a_changed_adr_head_during_the_wait_hands_off_instead_of_merging(loop, monkeypatch):
@@ -97,7 +97,7 @@ def test_a_changed_adr_head_during_the_wait_hands_off_instead_of_merging(loop, m
     loop.gh.head_oid = "c" * 40
     clock["now"] = 1_060
     assert loop.run() is False
-    assert owner_handoffs(loop) == 1 and len(merges(loop)) == 4 and not retry_files(loop)
+    assert owner_handoffs(loop) == 1 and len(merges(loop)) == 5 and not retry_files(loop)
 
 
 def test_a_damaged_adr_merge_record_hands_off_without_a_merge(loop, monkeypatch):
@@ -110,7 +110,7 @@ def test_a_damaged_adr_merge_record_hands_off_without_a_merge(loop, monkeypatch)
     retry.write_text("{")
     clock["now"] = 1_060
     assert loop.run() is False
-    assert owner_handoffs(loop) == 1 and len(merges(loop)) == 4
+    assert owner_handoffs(loop) == 1 and len(merges(loop)) == 5
 
 
 def test_the_tick_finds_a_waiting_adr_merge_from_saved_state(loop, monkeypatch):
@@ -153,7 +153,7 @@ def test_an_owner_comment_during_the_wait_hands_off_instead_of_merging(loop, mon
     loop.gh.comments.append({"author": {"login": "owner"}, "body": "wait, one more thing"})
     clock["now"] = 1_060
     assert loop.run() is False
-    assert owner_handoffs(loop) == 1 and len(merges(loop)) == 4 and not retry_files(loop)
+    assert owner_handoffs(loop) == 1 and len(merges(loop)) == 5 and not retry_files(loop)
     assert not loop.gh.posted(ACCEPTED) and not update_file(loop).exists()
 
 
@@ -201,7 +201,7 @@ def test_a_closed_issue_during_the_wait_ends_the_replay_quietly(loop, monkeypatc
     loop.gh.issue_state = "CLOSED"
     clock["now"] = 1_060
     assert loop.run() is False
-    assert len(merges(loop)) == 4 and owner_handoffs(loop) == 0
+    assert len(merges(loop)) == 5 and owner_handoffs(loop) == 0
     assert not retry_files(loop) and not update_file(loop).exists()
 
 
@@ -213,7 +213,7 @@ def test_an_acceptance_completed_another_way_publishes_nothing_and_clears_the_re
     loop.gh.comments[:] = [{"author": {"login": "owner"}, "body": verdict}]
     clock["now"] = 1_060
     assert loop.run() is True
-    assert len(merges(loop)) == 4 and owner_handoffs(loop) == 0
+    assert len(merges(loop)) == 5 and owner_handoffs(loop) == 0
     assert not retry_files(loop) and not update_file(loop).exists()
 
 
