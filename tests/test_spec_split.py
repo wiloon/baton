@@ -1,11 +1,11 @@
 """`SPEC: split` (ADR 0020, #481): the spec loop on fake vendors and a fake GitHub, no network."""
 import json
-from pathlib import Path
-import time
+import subprocess
 
 import pytest
 
-from baton import codex_cli, handoff, session, spec, split
+from baton import codex_cli, handoff, session, spec, split, tick
+from baton.common import Deferred
 from test_spec import _spec_clock, ACCEPT, CHANGES, N, REVISED, loop, reviser  # noqa: F401  (the loop fixture)
 
 BODY = "Goal\n\n## Acceptance\n\n- [ ] one\n- [ ] two\n- [ ] three\n\n## E2E gate\nnone\n"
@@ -166,49 +166,76 @@ def stop_at_accepted_comment(sends, sent_on=None):
     return crash
 
 
-def test_a_crash_after_the_plan_is_saved_reposts_the_comment_without_a_model(parent, monkeypatch):
+def test_an_unposted_split_does_not_block_the_reopened_parent(parent, monkeypatch):
     loop = parent
     clock = _spec_clock(monkeypatch)
     loop.script = [SPLIT(), ACCEPT]
-    crash = stop_at_accepted_comment([])
     with monkeypatch.context() as bad:
-        bad.setattr(spec.pr_helpers, "call", crash)
+        bad.setattr(spec.pr_helpers, "call", stop_at_accepted_comment([]))
         with pytest.raises(InterruptedError):
             loop.run()
-    assert loop.path("split-plan").exists()   # saved once posting is decided, before the comment lands
+    assert not loop.path("split-plan").exists()
     assert not [c for c in comments(loop, "review") if "baton-split-review accepted" in c]
-    runs = len(loop.runs)
-    clock["now"] += 60
-    assert loop.run() is False
-    assert len(loop.runs) == runs   # no model ran
-    assert len([c for c in comments(loop, "review") if "baton-split-review accepted" in c]) == 1
-    assert loop.path("split-plan").exists()
-    assert not loop.gh.posted("<!-- baton-verdict")
+    clock["now"] += handoff.DELAYS[0]
+    loop.gh.issue_state = "CLOSED"
+    assert tick.Tick(loop.env, argv=(N,)).resume_specs() is None
+    assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REVIEW_POST) is None
+    loop.gh.issue_state = "OPEN"
+    pickup = tick.Tick(loop.env, argv=(N,))
+    assert list(pickup.runnable([N], set())) == [N]
+    assert not loop.path("split-plan").exists()
 
 
-@pytest.mark.parametrize("landed", [False, True], ids=["unsent", "sent"])
-def test_a_crash_at_the_final_attempt_reconciles_the_split_post_before_any_handoff(parent, monkeypatch, landed):
+def test_an_inconclusive_split_post_read_keeps_the_retry_without_a_plan(parent, monkeypatch):
     loop = parent
     clock = _spec_clock(monkeypatch)
     loop.script = [SPLIT(), ACCEPT]
-    sends = []
-    crash = stop_at_accepted_comment(sends, sent_on=handoff.MAX_ATTEMPTS + 1 if landed else None)
     with monkeypatch.context() as bad:
-        bad.setattr(spec.pr_helpers, "call", crash)
+        bad.setattr(spec.pr_helpers, "call", stop_at_accepted_comment([], sent_on=1))
         with pytest.raises(InterruptedError):
             loop.run()
-        for delay in handoff.DELAYS:   # each resume consumes one attempt; the last one stops mid-post
-            clock["now"] += delay
-            with pytest.raises(InterruptedError):
-                loop.run()
-    assert loop.path("split-plan").exists()
-    runs = len(loop.runs)
-    clock["now"] += 60
-    assert loop.run() is False
-    assert len(loop.runs) == runs   # no model ran
-    assert len(sends) == handoff.MAX_ATTEMPTS + 1   # the exhausted resume sends nothing
-    assert loop.path("split-plan").exists() is landed
-    assert ("ready-for-human" in loop.gh.labels) is not landed
+    loop.gh.fails.add("issue view")
+    clock["now"] += handoff.DELAYS[0]
+    with pytest.raises(Deferred, match=handoff.SPEC_REVIEW_POST):
+        loop.run()
+    pending = handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REVIEW_POST)
+    assert pending["attempts"] == 1 and not pending.get("confirmed")
+    assert not loop.path("split-plan").exists()
+    assert len(loop.runs) == 2
+
+
+def test_an_ordinary_changes_comment_on_the_last_attempt_claims_before_revision(loop, monkeypatch):
+    clock = _spec_clock(monkeypatch)
+    call = spec.pr_helpers.call
+    sends = []
+
+    def post(*args, input=None, limit=None):
+        if args[:2] == ("issue", "comment") and args[-1].startswith("<!-- baton-spec-review round=1"):
+            sends.append(1)
+            if len(sends) <= handoff.MAX_ATTEMPTS:
+                raise InterruptedError
+            call(*args, input=input, limit=limit)
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+        return call(*args, input=input, limit=limit)
+
+    def revise(vendor, output, cwd):
+        assert "agent-wip" in loop.gh.labels
+        assert spec.git(cwd, "rev-parse", "--abbrev-ref", "HEAD") == f"docs/spec-issue-{N}"
+        return reviser()(vendor, output, cwd)
+
+    loop.script = [CHANGES, revise, ACCEPT]
+    monkeypatch.setattr(spec.pr_helpers, "call", post)
+    with pytest.raises(InterruptedError):
+        loop.run()
+    for delay in handoff.DELAYS[:-1]:
+        clock["now"] += delay
+        with pytest.raises(InterruptedError):
+            loop.run()
+    loop.gh.labels.discard("agent-wip")
+    clock["now"] += handoff.DELAYS[-1]
+    assert loop.run() is True
+    assert len(sends) == handoff.MAX_ATTEMPTS + 1
+    assert len(loop.gh.posted("<!-- baton-spec-review round=1")) == 1
 
 
 def test_a_crash_after_clearing_the_retry_keeps_the_plan_without_a_model(parent, monkeypatch):

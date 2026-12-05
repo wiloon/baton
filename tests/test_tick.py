@@ -4945,8 +4945,8 @@ def test_a_closed_pr_with_malformed_attempts_is_handed_off_not_deleted(after_fai
     assert not path.exists() and len(stuck_records(ctx)) == 1 and ready_for_human(ctx, 5)
 
 
-def test_a_closed_issue_drops_its_saved_split_plan_with_its_unposted_review(ctx):
-    """The runner stopped after saving the plan, before the comment posted: closing must not leave it (#481)."""
+def test_a_closed_issue_keeps_its_accepted_split_plan(ctx):
+    """A closed issue can retire the pending retry while retaining its accepted split (#481)."""
     from baton import split
 
     ctx.gh.answers["issue view"] = {"state": "CLOSED", "labels": []}
@@ -4954,5 +4954,5 @@ def test_a_closed_issue_drops_its_saved_split_plan_with_its_unposted_review(ctx)
     handoff.retry_path(t.env, "12", handoff.SPEC_REVIEW_POST, "12").write_text("{}")   # damaged state still pends
     split.save(t.state, "12", {"parent": 12, "pieces": [], "created": []})
     assert t.resume_specs() is None
-    assert not split.plan_path(t.state, "12").exists()
+    assert split.plan_path(t.state, "12").exists()
     assert handoff.load_retry(t.env, "12", handoff.SPEC_REVIEW_POST) is None
