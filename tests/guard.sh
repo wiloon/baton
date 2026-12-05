@@ -25,8 +25,12 @@ decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=cursor"}}' \
 found=$(find "$NOLOG_HOME/.local/state/baton/logs" -mindepth 1) || fail "find under the logs root failed"
 [[ -z "$found" ]] || fail "guard wrote under the logs root without BATON_AGENT_LOGS"
 # Stderr is a pipe whose reader is gone: the decision must still come out (no SIGPIPE).
-decision=$( { printf '{"tool_name":"Write","tool_input":{"content":"by=cursor"}}' \
-  | env -u BATON_AGENT_LOGS HOME="$NOLOG_HOME" BATON_AGENT=1 bash "$BIN/guard.sh" 2> >(true); } )
+CLOSED_PIPE='import os, subprocess, sys
+r, w = os.pipe()
+os.close(r)
+sys.exit(subprocess.run(["bash", sys.argv[1]], stderr=w).returncode)'
+decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=cursor"}}' \
+  | env -u BATON_AGENT_LOGS HOME="$NOLOG_HOME" BATON_AGENT=1 python3 -I -c "$CLOSED_PIPE" "$BIN/guard.sh")
 [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard deny with a closed stderr pipe"
 [[ -s "$STATE/guard.log" ]] || fail "guard.log missing with BATON_AGENT_LOGS set"
 # Implementers commit but never push or write to GitHub; a spec reviewer is read-only.

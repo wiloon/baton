@@ -383,6 +383,8 @@ def test_a_lone_root_guard_log_is_not_moved_and_does_not_label_runner_log(tmp_pa
     assert not (dirs.logs / "guard.log").exists()
     assert (c.paths.logs / "runner.log").read_text() == runner
     assert migrate.migrate(c, "acme/app", "", log=lambda m: None) == 0
+    assert (c.paths.logs / "guard.log").read_bytes() == root_bytes
+    assert not (dirs.logs / "guard.log").exists()
 
 
 def test_another_stray_logs_root_file_still_refuses_to_overwrite(legacy):
