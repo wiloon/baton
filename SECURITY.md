@@ -40,6 +40,11 @@ Claude agents from reading. No agent inherits these keys; the setup-token goes o
 `claude` processes baton starts, never to another vendor's agent, a verify hook or a CI command.
 It is in those processes' environment, so a command a Claude run executes can read it.
 
+Files in the secret directories (`~/.config/baton`, `~/.ssh`, `~/.config/gh`) must be regular
+files, not symlinks: the guard protects only paths inside those directories, so a symlink's
+target elsewhere is not protected. The guard checks `Read`, `Grep` and `Glob` calls; Bash
+commands such as `rg` or `find` are not filtered.
+
 Host-side verify and gate hooks keep their definitions outside a PR, but execute the code being
 tested. They do not create an execution sandbox. Review the first runs with `auto_merge = false`.
 
