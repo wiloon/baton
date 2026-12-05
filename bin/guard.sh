@@ -117,6 +117,8 @@ case "$tool" in
     # does not apply: `export FOO=1; export -p` still dumps.
     while IFS= read -r seg; do
       rest=${seg#*export}
+      # The match stops before ( or a backtick, leaving the $ of $( / $` behind: not an operand.
+      rest=${rest%\$}
       [[ -z $rest || $rest == [[:space:]]* ]] || continue
       operand=0
       read -ra words <<<"$rest"
