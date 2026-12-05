@@ -86,6 +86,26 @@ for f in "$WT/baton/review.py" "$WT/README.md" "$SCRATCH/reply.md" "$SCRATCH/tes
   [[ $(guard_decision dev "$(marker_write "$f")") == deny ]] || fail "guard-marker-non-test $f"
 done
 [[ $(guard_decision dev '{"tool_name":"Bash","tool_input":{"command":"echo by=codex > tests/x"}}') == deny ]] || fail guard-marker-bash
+# #571: only the printing forms of export are denied, on every line, heredoc bodies included.
+bash_reason() {   # COMMAND -> "none" or "deny: <reason>"
+  local out
+  out=$(jq -nc --arg cmd "$1" '{tool_name:"Bash",tool_input:{command:$cmd}}' \
+    | BATON_AGENT=1 BATON_AGENT_ROLE=dev BATON_AGENT_WORKTREE="$WT" BATON_AGENT_LOGS="$STATE" \
+      BATON_AGENT_SCRATCH="$SCRATCH" bash "$BIN/guard.sh" | jq -r '.hookSpecificOutput | "\(.permissionDecision // "none"): \(.permissionDecisionReason // "")"')
+  out=${out%: }
+  echo "${out:-none}"
+}
+env_deny() { [[ $(bash_reason "$1") == "deny: baton guard: no dumping the environment" ]] || fail "guard-env-deny [$1]: $(bash_reason "$1")"; }
+env_pass() { [[ $(bash_reason "$1") == none ]] || fail "guard-env-pass [$1]: $(bash_reason "$1")"; }
+heredoc=$'python3 -I - <<\'EOF\'\nexport const A = 1\nexport function f() {}\nexport default A\nEOF'
+env_pass "$heredoc"
+env_deny "$heredoc"$'\nexport -p'
+env_deny "$heredoc"$'\nprintenv'
+for c in 'export -p' 'export -fp' 'export -pf' 'export -p -f' 'export' 'export -n' 'export -f' 'export --' 'export -n --' \
+  'env' 'printenv' 'printenv HOME' 'export FOO=1; export -p' 'export FOO=$(printenv)' 'true && export'; do
+  env_deny "$c"
+done
+for c in 'export FOO=1' 'export FOO' 'export -n FOO' 'export -f foo' 'exportx' 'echo export'; do env_pass "$c"; done
 # #75: the fixer edits the description through a scratch file; create/edit go through the runner.
 [[ $(guard_decision fix '{"tool_name":"Bash","tool_input":{"command":"gh pr create --fill"}}') == deny ]] || fail guard-fix-pr-create
 [[ $(guard_decision fix '{"tool_name":"Bash","tool_input":{"command":"gh pr edit 1 --body x"}}') == deny ]] || fail guard-fix-pr-edit
