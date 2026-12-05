@@ -264,6 +264,68 @@ def test_housekeeping_runs_the_sweep_and_reports_what_it_removed(tick_host):
     assert "log retention: removed 1 runs older than 90 days" in daily.read_text()
 
 
+def test_two_old_probe_logs_of_one_vendor_are_both_removed_with_an_unlocked_lock_file_on_disk(host):
+    logs, state = host
+    for days in (200, 150):
+        put(logs / f"{run_name(days, 'quota-probe-claude')}.jsonl", "probe")
+    (state / "quota-probes").mkdir()
+    (state / "quota-probes" / "claude.lock").touch()
+    sweep(host)
+    assert not list(logs.glob("*quota-probe*"))
+
+
+def test_a_directory_this_pass_skips_does_not_keep_the_other_lock_it_took(host, monkeypatch):
+    logs, state = host
+    old = run_name(200)
+    put(logs / "acme" / "app" / f"{old}.log", "held")
+    put(logs / "acme" / "other" / f"{old}.log", "free")
+    work = state / "repos" / "acme" / "app" / "lock"
+    work.parent.mkdir(parents=True)
+    work.touch()
+    real = log_retention._remove
+    during = []
+
+    def probe(run):
+        try:
+            with flocked(work, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                during.append("free")
+        except OSError:
+            during.append("held")
+        real(run)
+    monkeypatch.setattr(log_retention, "_remove", probe)
+    with flocked(state / "repos" / "acme" / "app" / "nightly.lock", fcntl.LOCK_EX):
+        sweep(host)
+    assert during == ["free"]
+
+
+def test_age_cuts_use_the_whole_timestamp_not_whole_days(host):
+    logs, _ = host
+    just_over, just_under = run_name(90, "a"), run_name(90, "b", hour=13)
+    put(logs / f"{just_over}.log", "x")
+    put(logs / f"{just_under}.log", "x")
+    week_over, week_under = run_name(7, "c"), run_name(7, "d", hour=13)
+    put(logs / f"{week_over}.log", "x")
+    put(logs / f"{week_under}.log", "x")
+    sweep(host)
+    names = {path.name for path in logs.iterdir()}
+    assert f"{just_over}.log" not in names and f"{just_over}.log.gz" not in names
+    assert f"{just_under}.log.gz" in names
+    assert f"{week_over}.log.gz" in names and f"{week_under}.log" in names
+
+
+def test_a_log_that_cannot_be_compressed_still_counts_toward_the_size_cap(host, monkeypatch):
+    logs, _ = host
+    name = run_name(10)
+    put(logs / f"{name}.log", "x" * 1000)
+
+    def broken(path):
+        raise PermissionError("denied")
+    monkeypatch.setattr(log_retention, "_compress", broken)
+    report = sweep(host, max_total_bytes=100)
+    assert not (logs / f"{name}.log").exists()
+    assert any("denied" in line for line in report)
+
+
 def test_a_sweep_that_fails_does_not_stop_housekeeping(tick_host, monkeypatch):
     from baton import tick
     monkeypatch.setattr(tick.log_retention, "sweep", lambda *a: 1 / 0)

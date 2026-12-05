@@ -1,5 +1,6 @@
 """The quota probe's capture is temporary (#599): one summary per attempt, raw output kept only for an
 expired login or a failed probe, and telemetry reads the capture before it is discarded."""
+import contextlib
 import json
 from pathlib import Path
 import re
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from baton import settle
+from baton import session, settle
 from test_settle import log, probe_cli  # noqa: F401  the stub CLI harness of the probe tests
 
 WINDOW = json.dumps({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
@@ -43,6 +44,28 @@ def test_a_successful_probe_summarises_once_hands_its_capture_to_telemetry_and_k
     assert not Path(ended[0][1]).exists()
     assert not list((tmp_path / "logs").glob("*quota-probe*"))
     assert json.loads((tmp_path / "state" / "quota-claude.json").read_text())["windows"]["five_hour"]["used"] == 0.1
+
+
+def test_the_saved_telemetry_run_of_a_successful_probe_carries_usage_and_the_actual_model_from_the_capture(
+        gh, tmp_path, probe_cli, monkeypatch):
+    """Telemetry's real end path (bin/telemetry.py) reads the capture before the probe discards it."""
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    (state / "telemetry-enabled").touch()
+    monkeypatch.setenv("FAKE_OUT", "\n".join([
+        json.dumps({"type": "system", "subtype": "init", "model": "claude-probe-1"}),
+        json.dumps({"type": "result", "usage": {"input_tokens": 11, "cache_read_input_tokens": 5,
+                                                 "cache_creation_input_tokens": 3, "output_tokens": 7}}),
+        WINDOW]))
+    selfdir = session.resolve().config.paths.self_dir      # the test configuration's own bin/: link the real one
+    with contextlib.suppress(FileExistsError):                  # parallel workers share it
+        selfdir.symlink_to(Path(__file__).resolve().parents[1] / "bin")
+    settle.probe(str(state), str(tmp_path / "logs"), "claude", "m")
+    [saved] = [json.loads(path.read_text()) for path in (state / "telemetry" / "runs").glob("*.json")]
+    assert saved["status"] == "success" and saved["usage_state"] == "complete"
+    assert (saved["input_tokens"], saved["cache_read_tokens"], saved["cache_write_tokens"], saved["output_tokens"]) == (11, 5, 3, 7)
+    assert saved["actual_model"] == "claude-probe-1"
+    assert not list((tmp_path / "logs").glob("*quota-probe*"))
 
 
 @pytest.mark.parametrize("out, rc, result", [

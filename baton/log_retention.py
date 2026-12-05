@@ -203,6 +203,7 @@ def sweep(logs, state, retention, now):
         report.append(f"log retention: {logs}: {error}")
     clock = now.timestamp()
     eligible, removed_old, compressed = [], 0, 0
+    probes = {}
     with contextlib.ExitStack() as stack:
         for directory in _directories(logs):
             try:
@@ -214,34 +215,43 @@ def sweep(logs, state, retention, now):
                 continue
             relative = directory.relative_to(logs)
             locks = [state / "repos" / relative / "lock", state / "repos" / relative / "nightly.lock"] if relative.parts else []
-            with _held([*locks], stack) as free:
-                if not free:
-                    continue
-            verify = directory / VERIFY_LOCK
-            if verify.exists():
-                file = _try_lock(verify)       # a standalone verifier holds it shared for its whole attempt
-                if file is None:
-                    continue
-                stack.callback(file.close)
+            with contextlib.ExitStack() as taken:
+                with _held([*locks], taken) as free:
+                    if not free:
+                        continue
+                verify = directory / VERIFY_LOCK
+                if verify.exists():
+                    file = _try_lock(verify)       # a standalone verifier holds it shared for its whole attempt
+                    if file is None:
+                        continue
+                    taken.callback(file.close)
+                stack.push(taken.pop_all())
             for key in sorted(runs):
                 run = runs[key]
-                if run.probe and not _held_free(state / "quota-probes" / f"{run.probe}.lock", stack):
-                    continue
+                if run.probe:
+                    if run.probe not in probes:
+                        probes[run.probe] = _held_free(state / "quota-probes" / f"{run.probe}.lock", stack)
+                    if not probes[run.probe]:
+                        continue
                 if clock - run.newest() < GRACE_SECONDS:
                     continue
                 try:
-                    if (now - run.when).days > retention.max_age_days:
+                    age = now - run.when
+                    if age > datetime.timedelta(days=retention.max_age_days):
                         _remove(run)
                         removed_old += 1
                         continue
-                    for path in run.paths:
-                        if (not path.is_dir() and not path.name.endswith(".gz")
-                                and (now - run.when).days > COMPRESS_AFTER_DAYS):
-                            _compress(path)
-                            compressed += 1
                 except OSError as error:
                     report.append(f"log retention: {run.key}: {error}")
                     continue
+                for path in run.paths:
+                    if (not path.is_dir() and not path.name.endswith(".gz")
+                            and age > datetime.timedelta(days=COMPRESS_AFTER_DAYS)):
+                        try:
+                            _compress(path)
+                            compressed += 1
+                        except OSError as error:
+                            report.append(f"log retention: {run.key}: {error}")
                 eligible.append(run)
         evicted = 0
         total = _tree_size(logs)

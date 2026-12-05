@@ -1,7 +1,7 @@
 """baton.fix: fix runs against a real git worktree with a bare origin, the fake `gh`
 of conftest, and a stub for the agent run. Ported from tests/manual-checks.sh,
 tests/completion.sh and the fix half of tests/verify.sh."""
-from conftest import DAILY
+from conftest import DAILY, FULL
 from dataclasses import replace
 import json
 import os
@@ -1552,6 +1552,39 @@ def test_verification_gets_the_repositorys_hooks_and_ci_command(run):
     verify_hook, gate_hook, ci, base = (run.root / "hook-env").read_text().split("|")
     assert verify_hook.endswith("/hooks/verify.sh") and gate_hook.endswith("/hooks/gate.sh")
     assert ci == f"task ci:changed BASE={base}"
+
+
+def test_verification_run_by_the_runner_writes_its_summary_to_the_shared_root_on_the_completion_date(run, monkeypatch):
+    """The real bin/verify.sh under the Runner's child environment, finishing after midnight."""
+    (run.bin / "verify.sh").unlink(missing_ok=True)
+    (run.bin / "verify.sh").symlink_to(BIN / "verify.sh")
+    fake = run.root / "fakebin"
+    fake.mkdir()
+    ran = run.root / "checks-ran"
+    (fake / "date").write_text(
+        f'#!/bin/sh\n[ "$1" = +%s ] && exec /usr/bin/date +%s\n'
+        f'if [ -e {ran} ]; then at="2026-12-06 00:00:01"; else at="2026-12-05 23:59:59"; fi\n'
+        'exec /usr/bin/date -d "$at" "$@"\n')
+    (fake / "date").chmod(0o755)
+    hook = FULL.parent / "hooks" / "verify.sh"       # the repository's verify hook of the test configuration
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f'#!/bin/sh\ntouch {ran}\n')
+    hook.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    passed = []
+    real = fix.session.run_process
+
+    def spy(argv, *args, **kwargs):
+        passed.append(kwargs.get("env") or {})
+        return real(argv, *args, **kwargs)
+    monkeypatch.setattr(fix.session, "run_process", spy)
+    assert run.verify()["rc"] == 0
+    [given] = [child for child in passed if "RUNNER_LOGS" in child]     # the shared root travels to verify.sh
+    assert given["RUNNER_LOGS"]
+    shared = Path(given["RUNNER_LOGS"])
+    assert " verify tag=pr-" in (shared / "runner-2026-12-06.log").read_text()
+    assert not (shared / "runner-2026-12-05.log").exists() or " verify tag=" not in (shared / "runner-2026-12-05.log").read_text()
+    assert len(list(Path(given["LOGS"]).glob("*-verify-0.log"))) == 1
 
 
 def test_verification_gives_up_after_the_configured_repairs(run):
