@@ -673,3 +673,21 @@ def test_a_repository_template_replaces_the_shipped_review_with_or_without_the_p
     opted = prompts.render(BIN / "codex-review-prompt.md", [], env=repo, adapter=agents.ADAPTERS["codex"])
     assert plain.startswith("Mine.") and "[test] path:line" not in plain
     assert opted.startswith("Mine too.") and opted.count("[test] path:line") == 1
+
+
+# --- #574: reviews compare new code against the repository's existing implementations ----------
+
+EXISTING_CODE_SENTENCE = "search the repository (outside the diff) for an existing implementation of the same job"
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_every_review_template_renders_the_existing_code_check_once(tmp_path, name):
+    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    assert prompt.count(EXISTING_CODE_SENTENCE) == 1
+    assert "Must fix of class `other`" in prompt and "{{>" not in prompt
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_review_templates_include_the_existing_code_partial_without_its_text(name):
+    assert includes(name, "existing-code-review")
+    assert EXISTING_CODE_SENTENCE not in (BIN / name).read_text()
