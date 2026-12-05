@@ -32,6 +32,7 @@ QUOTA_SOURCE = "api"
 QUOTA_WINDOWS = frozenset({"seven_day"})
 QUOTA_ERROR = (r"usage limit (reached|exceeded)|(monthly|weekly|daily) (usage |request )?limit "
                r"(reached|exceeded)|(insufficient|exhausted) quota")
+BUSY_ERROR = r"\[resource_exhausted\]"  # server overload; only a run with no verdict is busy
 IMAGES = True
 SCAN = False
 ROUTE_FIELDS = frozenset({"model"})

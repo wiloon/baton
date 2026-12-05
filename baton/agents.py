@@ -156,6 +156,10 @@ def classify(vendor, rc, log_text, outcome="", cooldown_hours=COOLDOWN_HOURS):
         return "quota", deadline(found, cooldown_hours)
     if re.search(BUSY, found, re.I):
         return "busy", int(time.time()) + BUSY_MINUTES * 60
+    # An adapter's own overload wording counts only for a run that ended without a verdict.
+    if (pattern := getattr(ADAPTERS[vendor], "BUSY_ERROR", None)) and outcome.startswith("RESULT: failed rc=") \
+            and re.search(pattern, found, re.I):
+        return "busy", int(time.time()) + BUSY_MINUTES * 60
     if rc != 0 or outcome.startswith("RESULT: failed"):
         return "failure", None
     return "success", None

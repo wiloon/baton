@@ -257,6 +257,13 @@ def test_the_denial_retry_of_a_recovering_request_carries_no_fallback(runner, mo
     assert fake.requests[1].fallback_models == ""
 
 
+def test_a_cursor_resource_exhausted_run_defers_without_a_resume(runner, monkeypatch):
+    fake = install(monkeypatch, "cursor", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True),
+                                            "RetriableError: [resource_exhausted] Error\n")])
+    out = runner.run(vendor="cursor", role="dev", recover_interrupt=True)
+    assert (out["status"], out["rc"], out["interrupted"], len(fake.requests)) == ("busy", 75, False, 1)
+
+
 def test_claude_reports_a_missing_result_line(env):
     env.plan(stream=claude_stream("half way"), rc=1)
     assert env.run("claude", "dev").no_result_line is True

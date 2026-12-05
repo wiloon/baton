@@ -296,6 +296,28 @@ def test_cursor_weekly_limit(env):
     assert abs(r.cooldown_until - (time.time() + 4 * 86400)) < 10
 
 
+RESOURCE_EXHAUSTED = "RetriableError: [resource_exhausted] Error"
+
+
+def test_cursor_resource_exhausted_without_a_verdict_is_busy(env):
+    env.plan(stream=lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
+                          "Connection lost, reconnecting...", RESOURCE_EXHAUSTED), rc=1)
+    r = env.run("cursor", "review")
+    assert (r.status, r.exit_code) == ("busy", 75)
+    assert abs(r.cooldown_until - (time.time() + agents.BUSY_MINUTES * 60)) < 10
+
+
+def test_cursor_retriable_error_without_resource_exhausted_is_a_failure(env):
+    env.plan(stream=lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
+                          "RetriableError: Error"), rc=1)
+    assert env.run("cursor", "review").status == "failure"
+
+
+def test_cursor_resource_exhausted_with_a_verdict_is_success(env):
+    env.plan(stream=lines(RESOURCE_EXHAUSTED) + cursor_stream("REVIEW: pass"))
+    assert env.run("cursor", "review").status == "success"
+
+
 def test_cursor_read_only_run_is_reset(env):
     head = env.head()
     env.plan(stream=cursor_stream("REVIEW: pass"), dirty=True)
