@@ -210,7 +210,7 @@ decides loop-write deny dev "$(write_to Write "$WT/loop-a/f")"
 decides loop-read deny dev "$(read_of "$WT/loop-a/f")"
 decides plain-read none dev "$(read_of "$WT/sub/f")"
 decides empty-write deny dev "$(write_to Write '')"
-decides empty-read none dev "$(read_of '')"
+decides empty-read deny dev "$(read_of '')"
 # A failing readlink or pwd -P (here: a removed working directory) denies too.
 mkdir -p "$RT/shim" "$RT/gone"
 printf '#!/bin/sh\nexit 1\n' > "$RT/shim/readlink"; chmod +x "$RT/shim/readlink"
@@ -247,9 +247,19 @@ HOME="$RT/loop-home" decides secret-dir-loop deny dev "$(read_of "$WT/sub/f")"
 # #378: a path is protected by its requested form and by every place its resolution passes
 # through, not only by where it ends; Grep and Glob are guarded like Read.
 for s in settings review-settings spec-settings scan-settings; do
-  jq -e '.hooks.PreToolUse | any((.matcher | split("|") | (index("Grep") and index("Glob")) != null)
+  jq -e '.hooks.PreToolUse | any((.matcher | split("|") | (index("Grep") != null) and (index("Glob") != null))
     and any(.hooks[]; .command | test("BATON_GUARD")))' "$BIN/$s.json" >/dev/null || fail "$s.json does not route Grep and Glob to guard.sh"
 done
+# A secret directory that resolves to / holds every absolute path.
+mkdir -p "$RT/slash-home/.config"
+ln -s / "$RT/slash-home/.ssh"
+HOME="$RT/slash-home" decides secret-dir-is-root deny dev "$(read_of "$WT/sub/f")"
+# A secret directory whose physical name ends in a newline keeps its name exactly.
+NL=$'\n'
+mkdir -p "$RT/nl-home" "$RT/nl-target$NL"
+ln -s "$RT/nl-target$NL" "$RT/nl-home/.ssh"
+: > "$RT/nl-target$NL/id"
+HOME="$RT/nl-home" decides secret-dir-newline deny dev "$(read_of "$RT/nl-target$NL/id")"
 grep_of() { jq -nc --arg p "$1" '{tool_name:"Grep",tool_input:{pattern:"x",path:$p}}'; }
 glob_of() { jq -nc --arg g "$1" --arg p "${2-}" '{tool_name:"Glob",tool_input:({pattern:$g} + (if $p == "" then {} else {path:$p} end))}'; }
 mkdir -p "$RT/h378/.ssh/sub" "$RT/h378/.config/baton" "$RT/h378/.config/gh" "$RT/h378/notes" "$OUT/real"

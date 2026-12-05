@@ -68,13 +68,24 @@ resolve_path() {
   printf '%s\n' "${out:-/}"
 }
 
+# resolve_into VAR PATH: VAR gets resolve_path's output, every newline of a name kept (command
+# substitution would strip trailing ones). Returns resolve_path's status.
+resolve_into() {
+  local _o _rc
+  _o=$(resolve_path "$2"; printf 'x%s' "$?")
+  _rc=${_o##*x}
+  _o=${_o%x*}
+  printf -v "$1" '%s' "${_o%$'\n'}"
+  return "$_rc"
+}
+
 # The secret directories, literal and resolved. An unresolvable one denies.
 SECRETS=()
 load_secrets() {
   local secret dir
   SECRETS=()
   for secret in "$HOME/.config/baton" "$HOME/.ssh" "$HOME/.config/gh"; do
-    dir=$(resolve_path "$secret") || deny "cannot resolve $secret"
+    resolve_into dir "$secret" || deny "cannot resolve $secret"
     SECRETS+=("$secret" "$dir")
   done
 }
@@ -82,6 +93,7 @@ load_secrets() {
 in_secret() {
   local s
   for s in "${SECRETS[@]}"; do
+    s=${s%/}   # the root becomes '', so "$s"/* matches every absolute path
     [[ "$1" == "$s" || "$1" == "$s"/* ]] && return 0
   done
   return 1
@@ -99,9 +111,9 @@ holds_secret() {
 # path denies as well.
 guard_secret_path() {
   local p=$1 root=${2:-} lex res rc
-  lex=$(WALK_LEX=1 resolve_path "$p") || deny "cannot resolve the file path"
+  WALK_LEX=1 resolve_into lex "$p" || deny "cannot resolve the file path"
   ! in_secret "$lex" || deny "secrets are off limits"
-  res=$(WALK_CB=in_secret resolve_path "$p"); rc=$?
+  WALK_CB=in_secret resolve_into res "$p"; rc=$?
   (( rc != 2 )) || deny "secrets are off limits"
   (( rc == 0 )) || deny "cannot resolve the file path"
   [[ -n "$root" ]] || return 0
@@ -147,17 +159,16 @@ case "$tool" in
     fi
     ;;
   Read)
-    p=$(jq -r '.tool_input.file_path // ""' <<<"$input")
-    if [[ -n "$p" ]]; then
-      load_secrets
-      guard_secret_path "$p"
-    fi
+    p=$(jq -j '.tool_input.file_path // ""' <<<"$input"; echo x); p=${p%x}
+    # An empty path fails closed: guard_secret_path cannot resolve it and denies.
+    load_secrets
+    guard_secret_path "$p"
     ;;
   Grep|Glob)
-    sp=$(jq -r '.tool_input.path // ""' <<<"$input")
+    sp=$(jq -j '.tool_input.path // ""' <<<"$input"; echo x); sp=${sp%x}
     root=$sp
     if [[ "$tool" == Glob ]]; then
-      pat=$(jq -r '.tool_input.pattern // ""' <<<"$input")
+      pat=$(jq -j '.tool_input.pattern // ""' <<<"$input"; echo x); pat=${pat%x}
       # The pattern's literal prefix: its leading components before the first glob character.
       prefix='' rest=$pat
       [[ "$rest" != /* ]] || { prefix=/; rest=${rest#/}; }
