@@ -204,6 +204,51 @@ def test_an_inconclusive_split_post_read_keeps_the_retry_without_a_plan(parent, 
     assert len(loop.runs) == 2
 
 
+@pytest.mark.parametrize("exhausted", [False, True], ids=["closed-and-reopened", "exhausted"])
+def test_a_landed_split_comment_rebuilds_the_cache_without_a_model(parent, monkeypatch, exhausted):
+    loop = parent
+    clock = _spec_clock(monkeypatch)
+    loop.script = [SPLIT(), answer("SPEC: accept", model="accepting-model")]
+    sends = []
+    sent_on = handoff.MAX_ATTEMPTS + 1 if exhausted else 1
+    with monkeypatch.context() as bad:
+        bad.setattr(spec.pr_helpers, "call", stop_at_accepted_comment(sends, sent_on))
+        with pytest.raises(InterruptedError):
+            loop.run()
+        if exhausted:
+            for delay in handoff.DELAYS:
+                clock["now"] += delay
+                with pytest.raises(InterruptedError):
+                    loop.run()
+    assert not loop.path("split-plan").exists()
+    accepted, = [c for c in comments(loop, "review") if "baton-split-review accepted" in c]
+    clock["now"] += handoff.DELAYS[0]
+    if exhausted:
+        assert loop.run() is False
+        assert "ready-for-human" in loop.gh.labels
+        assert not loop.path("split-plan").exists()
+        loop.gh.labels.remove("ready-for-human")
+    else:
+        loop.gh.issue_state = "CLOSED"
+        assert tick.Tick(loop.env, argv=(N,)).resume_specs() is None
+        loop.gh.issue_state = "OPEN"
+    assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REVIEW_POST) is None
+
+    # The accepted comment is durable even if the owner later edits the parent.
+    loop.gh.body = "Parent tracking issue"
+    loop.gh._comment(accepted.replace('"id": "a"', '"id": "spoofed"'), author="other")
+    assert loop.run() is False
+    assert len(loop.runs) == 2 and len(sends) == sent_on
+    plan = json.loads(loop.path("split-plan").read_text())
+    assert plan == {
+        "parent": N,
+        "pieces": [{**PIECES[0], "parallel_safe": True}, {**PIECES[1], "parallel_safe": False}],
+        "proposed_by": {"vendor": loop.runs[0]["vendor"], "model": ""},
+        "accepted_by": {"vendor": loop.runs[1]["vendor"], "model": "accepting-model"},
+        "created": [],
+    }
+
+
 def test_an_ordinary_changes_comment_on_the_last_attempt_claims_before_revision(loop, monkeypatch):
     clock = _spec_clock(monkeypatch)
     call = spec.pr_helpers.call

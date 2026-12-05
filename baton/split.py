@@ -10,6 +10,8 @@ from . import statefile
 FENCE = re.compile(r"^```baton-split[ \t]*\n(.*?)\n```[ \t]*$", re.S | re.M)
 PROPOSAL = "<!-- baton-split proposal -->"
 REVIEW_PREFIX = "<!-- baton-split-review "
+ACCEPTED = REVIEW_PREFIX + "accepted -->"
+MODELS_PREFIX = "<!-- baton-split-models "
 STRINGS = ("id", "title", "scope")
 LISTS = ("acceptance", "touches", "depends_on")
 MIN_PIECES, MAX_PIECES = 2, 5
@@ -56,9 +58,9 @@ def _cycle(pieces):
     return any(visit(node) for node in graph)
 
 
-def check(text, body):
-    """(pieces, problems): the validated pieces of the block in TEXT against the parent BODY.
-    PIECES is None whenever there are problems."""
+def check(text, body=None):
+    """(pieces, problems): validate the block and, when given BODY, its parent acceptance coverage.
+    An accepted comment can be replayed after the parent body changes."""
     raw = block_of(text)
     if raw is None:
         return None, ["The reply has no fenced `baton-split` block."]
@@ -87,18 +89,19 @@ def check(text, body):
     ids = [p["id"] for p in pieces]
     if len(set(ids)) != len(ids):
         problems.append("Piece ids must be unique.")
-    parent = acceptance_lines(body)
-    seen = {}
-    for p in pieces:
-        for line in p["acceptance"]:
-            seen[line.strip()] = seen.get(line.strip(), 0) + 1
-    lost = [line for line in parent if seen.get(line, 0) == 0]
-    twice = [line for line in parent if seen.get(line, 0) > 1]
-    invented = [line for line in seen if line not in parent]
-    for what, lines in (("lost (in no piece)", lost), ("in more than one piece", twice),
-                        ("not a line of the parent's `## Acceptance`", invented)):
-        if lines:
-            problems.append(f"Acceptance lines {what}:\n" + "\n".join(f"   {line}" for line in lines))
+    if body is not None:
+        parent = acceptance_lines(body)
+        seen = {}
+        for p in pieces:
+            for line in p["acceptance"]:
+                seen[line.strip()] = seen.get(line.strip(), 0) + 1
+        lost = [line for line in parent if seen.get(line, 0) == 0]
+        twice = [line for line in parent if seen.get(line, 0) > 1]
+        invented = [line for line in seen if line not in parent]
+        for what, lines in (("lost (in no piece)", lost), ("in more than one piece", twice),
+                            ("not a line of the parent's `## Acceptance`", invented)):
+            if lines:
+                problems.append(f"Acceptance lines {what}:\n" + "\n".join(f"   {line}" for line in lines))
     for p in pieces:
         for dep in p["depends_on"]:
             if dep == p["id"]:
@@ -121,10 +124,11 @@ def with_marks(pieces):
 
 def stage(owner_bodies):
     """The split state read from the owner's spec comments (OWNER_BODIES in order): a dict with
-    `live` (a proposal awaits a split review), `proposer`, `round` (of the proposal), `block` (the
+    `live` (a proposal awaits a split review), `proposer`, `round` (of the proposal), `text` (the
     latest comment text holding the plan) and `next_review` (the latest review comment leaves a
-    split review or an ordinary review as the next step, not a revision)."""
-    out = {"live": False, "proposer": "", "round": 0, "text": "", "next_review": False}
+    split review or an ordinary review as the next step), and `accepted` (the latest accepted
+    comment and its proposer and reviewer, if any)."""
+    out = {"live": False, "proposer": "", "round": 0, "text": "", "next_review": False, "accepted": None}
     for body in owner_bodies:
         head = re.match(r"<!-- baton-spec-(review|reply) round=(\d+)(?: human)?(?: by=([a-z]+))? -->", body)
         if not head:
@@ -140,11 +144,38 @@ def stage(owner_bodies):
             out["next_review"] = False
         elif marker == REVIEW_PREFIX + "refused -->":
             out.update(live=False, proposer="", text="", next_review=True)
-        elif marker == REVIEW_PREFIX + "accepted -->":
-            out.update(live=False, next_review=False)
+        elif marker == ACCEPTED:
+            out.update(live=False, next_review=False, accepted=(body, out["proposer"], head[3] or ""))
         else:
             out.update(live=False, proposer="", text="", next_review=False)
     return out
+
+
+def make_plan(issue, pieces, proposed_by, accepted_by):
+    return {"parent": issue, "pieces": with_marks(pieces),
+            "proposed_by": {"vendor": proposed_by[0], "model": proposed_by[1]},
+            "accepted_by": {"vendor": accepted_by[0], "model": accepted_by[1]}, "created": []}
+
+
+def accepted_plan(issue, accepted):
+    """Rebuild a cache from the latest accepted comment selected by stage()."""
+    if accepted is None:
+        return None
+    body, proposer, reviewer = accepted
+    pieces, problems = check(body)
+    if problems:
+        return None
+    # Older accepted comments recorded the vendors in the review trail but omitted the models.
+    models = ["", ""]
+    line = body.split("\n", 3)[2]
+    if line.startswith(MODELS_PREFIX) and line.endswith(" -->"):
+        try:
+            models = json.loads(line[len(MODELS_PREFIX):-4])
+        except ValueError:
+            return None
+        if not isinstance(models, list) or len(models) != 2 or any(not isinstance(m, str) for m in models):
+            return None
+    return make_plan(issue, pieces, (proposer, models[0]), (reviewer, models[1]))
 
 
 def plan_path(state, issue):

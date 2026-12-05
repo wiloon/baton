@@ -1692,14 +1692,14 @@ class Spec:
             return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
         if self.pr and not self.merge_adr_for_split(reviewer):
             return "stop"
-        marked = split.with_marks(pieces)
-        plan = {"parent": self.issue, "pieces": marked,
-                "proposed_by": {"vendor": proposed["proposer"], "model": proposer_model},
-                "accepted_by": {"vendor": reviewer, "model": model}, "created": []}
+        plan = split.make_plan(self.issue, pieces, (proposed["proposer"], proposer_model), (reviewer, model))
+        marked = plan["pieces"]
         listing = "\n".join(
             f"- `{p['id']}` {p['title']}" + (f" (after {', '.join(p['depends_on'])})" if p["depends_on"] else "")
             + (" (parallel-safe)" if p["parallel_safe"] else "") for p in marked)
-        body = (f"{head_line}{split.REVIEW_PREFIX}accepted -->\n## Split review ({reviewer}), round {round}: "
+        models = json.dumps([proposer_model, model])
+        body = (f"{head_line}{split.ACCEPTED}\n{split.MODELS_PREFIX}{models} -->\n"
+                f"## Split review ({reviewer}), round {round}: "
                 f"accept\n\nThe split was proposed by {proposed['proposer']} and accepted by {reviewer}. The plan is "
                 f"recorded; the parent waits for its sub-issues.\n\n{listing}\n\n{mode_note}"
                 f"{split.FENCE.sub('', reply)[:REPLY_CAP].rstrip()}\n\n{split.render_block(marked)}")
@@ -3058,6 +3058,12 @@ class Spec:
                 if issue_payload is None or issue_payload["state"] == "CLOSED":
                     return False
                 listed = issue_payload["comments"]
+                split_stage = split.stage(owner_bodies_from(listed, env.owner))
+                if not split.plan_path(Path(self.state), n).exists():
+                    if plan := split.accepted_plan(n, split_stage["accepted"]):
+                        self.save_split_plan(plan)
+                        self.finish_split(plan)
+                        return False
                 pending = accept_pending(env, n, listed=listed)
                 if pending:
                     self.gh("issue", "edit", n, "--remove-label", "ready-for-human", "--add-label", "agent-wip")
@@ -3065,7 +3071,7 @@ class Spec:
                                "issue_body": issue_payload["body"], "adr_head": pending["head"]}
                     return self.resume_pending_accept(binding, issue_payload)
                 kind, round = state_from(listed, env.owner)
-                if kind == "review" and split.stage(owner_bodies_from(listed, env.owner))["next_review"]:
+                if kind == "review" and split_stage["next_review"]:
                     step, round = "review", round + 1   # a proposed or refused split
                 elif pending_role(kind) == "reviser":
                     step = "revise"   # the reviewer asked for changes, or the owner answered
