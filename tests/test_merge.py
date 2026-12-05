@@ -439,14 +439,14 @@ def test_a_carried_finding_whose_check_is_gone_is_never_dropped(run, body):
 def test_gate_own_read_drops_the_check_of_a_carried_finding_after_the_first_read(run, monkeypatch):
     # merge_or_handoff's read still lists the check; only pr.gate's later read has turned the section none.
     reads = iter([CLEAN.replace("none", TWO)])
-    monkeypatch.setattr(pr_helpers, "body", lambda pr: next(reads, CLEAN))
+    monkeypatch.setattr(pr_helpers, "body", lambda pr, **kw: next(reads, CLEAN))
     run.go(screenshot={"checks": TWO, "comment": verdicts("1. verified", "2. verified"), "design": [FINDING]})
     assert run.labelled("ready-for-human") and not run.merged()
     assert "D1.1: a.css: bottom 24 px" in run.texts["PR #335 needs a manual check"]
 
 
 def test_gate_takes_carried_findings_and_never_merges_when_their_check_is_gone(monkeypatch):
-    monkeypatch.setattr(pr_helpers, "body", lambda pr: CLEAN)
+    monkeypatch.setattr(pr_helpers, "body", lambda pr, **kw: CLEAN)
     assert pr_helpers.gate("335", carried=[FINDING])["action"] == "manual_checks"
     monkeypatch.setattr(pr_helpers, "preflight", lambda pr: None)
     assert pr_helpers.gate("335", carried=[])["action"] == "merge"
@@ -547,7 +547,7 @@ def test_a_check_added_between_reads_is_in_both_gate_handoff_messages(run, monke
     initial = two_checks("Checks to verify")
     edited = initial + "- Added later.\n"
     reads = iter([initial, edited])
-    monkeypatch.setattr(pr_helpers, "body", lambda pr: next(reads))
+    monkeypatch.setattr(pr_helpers, "body", lambda pr, **kw: next(reads))
     run.go(screenshot={"checks": TWO, "comment": verdicts("1. verified", "2. verified")})
     assert not run.merged() and run.labelled("ready-for-human")
     expected = [f"- {ONE}", f"- {SIGNUP}", "- Added later."]
@@ -834,7 +834,7 @@ def test_a_ci_repair_deferred_for_maintenance_keeps_the_merge_step(repair, monke
 
     monkeypatch.setattr(merge.Merger, "ci_fix_round", ci_fix_round)
     # The classification must name the approved head.
-    monkeypatch.setattr(merge.ci, "classify", lambda *a: {"head": head, "feedback": "unused helper"})
+    monkeypatch.setattr(merge.ci, "classify", lambda *a, **k: {"head": head, "feedback": "unused helper"})
     hooks = merge.telemetry.from_env(repair.env, issue=297, pr=PR)
     loop = review_mod.Review(repair.env, hooks, str(PR), str(repair.wt), "297", "")
     assert loop.finish_review(cp.read(pending)) == 75
@@ -1099,7 +1099,7 @@ def test_metadata_preflight_failure_after_update_queues_review(run, monkeypatch)
     run.greens = [True, True]
     calls = {"n": 0}
 
-    def preflight(pr):
+    def preflight(pr, **kw):
         calls["n"] += 1
         if any(c[:2] == ["pr", "update-branch"] for c in run.gh.calls()):
             raise ValueError("closes the wrong issue")   # only the post-update recheck fails
@@ -1212,7 +1212,7 @@ def test_ci_log_excerpt_is_sent_only_with_its_flag_and_for_the_failed_check(run,
                "detailsUrl": "https://github.com/o/r/actions/runs/111/job/1"},
               {"status": "COMPLETED", "conclusion": "FAILURE", "name": "tests",
                "detailsUrl": "https://github.com/o/r/actions/runs/222/job/2"}]
-    monkeypatch.setattr(pr_helpers, "view", lambda pr, fields: {
+    monkeypatch.setattr(pr_helpers, "view", lambda pr, fields, **kw: {
         "state": "OPEN", "headRefOid": OLD, "baseRefName": "main", "statusCheckRollup": rollup})
     runs = []
 
@@ -1267,7 +1267,7 @@ def test_a_merge_that_keeps_failing_with_the_github_error_hands_off_after_the_bo
     github_errors(run, monkeypatch, [GRAPHQL] * 10)
     run.go()
     assert run.labelled("ready-for-human") and run.gh.pr.get("state") != "MERGED"
-    assert run.tries == len(pr_helpers.BACKOFF) + 1
+    assert run.tries == len(pr_helpers.MERGE_BACKOFF) + 1
     assert "notify PR #335 merge failed" in run.events
 
 

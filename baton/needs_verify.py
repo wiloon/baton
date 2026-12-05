@@ -83,11 +83,11 @@ def render(data):
     return "\n".join(lines) + "\n"
 
 
-def existing(repo, pr):
+def existing(repo, pr, *, backoff=pr_helpers.BACKOFF):
     """The number of an open or closed `Verify #PR:` issue labelled needs-verify; None when there
     is none, False when the lookup failed."""
     found = pr_helpers.gh("issue", "list", "-R", repo, "--state", "all", "--label", LABEL,
-                          "--limit", "200", "--json", "number,title")
+                          "--limit", "200", "--json", "number,title", **pr_helpers.retry(backoff))
     if found.returncode != 0:
         return False
     try:
@@ -111,7 +111,7 @@ def settled(state_dir, pr):
     return bool(data.get("needs_verify_issue") or not data.get("checks") and not data.get("findings"))
 
 
-def file(state_dir, repo, pr):
+def file(state_dir, repo, pr, *, backoff=pr_helpers.BACKOFF):
     """File the issue once. True when the PR has nothing (left) to file; False when a retry is due."""
     target = path(state_dir, pr)
     try:
@@ -123,13 +123,13 @@ def file(state_dir, repo, pr):
         return False
     if data.get("needs_verify_issue") or not data.get("checks") and not data.get("findings"):
         return True
-    found = existing(repo, pr)
+    found = existing(repo, pr, **pr_helpers.retry(backoff))
     if found is False:
         notify.log(f"PR #{pr}: needs-verify lookup failed; retried on the next replay")
         return False
     if found is None:
         result, _ = pr_helpers.create_issue(repo, title=f"Verify #{pr}: {data['title']}", labels=[LABEL],
-                                            body=render(data), context=f"PR #{pr}")
+                                            body=render(data), context=f"PR #{pr}", **pr_helpers.retry(backoff))
         match = ISSUE_URL.search(result.stdout or "") if result.returncode == 0 else None
         if not match:
             notify.log(f"PR #{pr}: needs-verify issue not created{pr_helpers.why(result)}; retried on the next replay")
