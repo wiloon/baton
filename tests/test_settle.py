@@ -192,7 +192,7 @@ def test_a_claude_probe_records_quota_and_a_working_login(gh, tmp_path, probe_cl
     assert args[:4] == ["-p", "Reply with the word ok.", "--model", "haiku-test"]
     assert json.loads((state / "credential-claude.json").read_text())["result"] == "authenticated"
     assert json.loads((state / "quota-claude.json").read_text())["probed_at"] > 0
-    assert log(tmp_path)[-1].startswith("quota probe claude (log ")
+    assert log(tmp_path)[-1].startswith("quota probe claude: authenticated windows=five_hour duration=")
 
 
 def test_a_codex_probe_has_no_usable_credentials(gh, tmp_path, probe_cli):
