@@ -5,12 +5,12 @@ import subprocess
 
 import pytest
 from test_adr_update import SAVED, UPDATED
-from test_merge import PR, run as run  # noqa: PLC0414
+from test_merge import NEW, OLD, PR, run as run  # noqa: PLC0414
 from test_pr import scripted as scripted  # noqa: PLC0414
-from test_spec import ACCEPTED, merges, resume_pending, updates
+from test_spec import ACCEPTED, N, REAL_CI_GREEN, merges, resume_pending, updates
 from test_spec import loop as loop  # noqa: PLC0414
 
-from baton import git_retry, notify, pr
+from baton import git_retry, handoff, merge, notify, pr, session, spec
 from baton.common import Deferred
 
 
@@ -183,15 +183,129 @@ def test_an_adr_merge_that_outlasts_the_backoff_leaves_todays_replay_record(loop
 
 def test_an_adr_base_branch_read_that_outlasts_the_backoff_hands_off_with_no_replay(loop, monkeypatch):
     resume_pending(loop, monkeypatch)
-    flaky_pauses(loop, monkeypatch)
+    pauses = flaky_pauses(loop, monkeypatch)
+    handoffs, perform = [], spec.owner_handoff.perform
+    monkeypatch.setattr(spec.owner_handoff, "perform",
+                        lambda env, reason, **kw: handoffs.append(reason) or perform(env, reason, **kw))
     loop.gh.merge_state = "BEHIND"
     real = loop.gh.__call__
+    reads = []
 
     def call(*args, input=None):
         if args[:2] == ("pr", "view") and "baseRefName" in args:
+            reads.append(args)
             return subprocess.CompletedProcess(args, 1, "", "net/http: TLS handshake timeout")
         return real(*args, input=input)
     monkeypatch.setattr(pr, "call", lambda *args, input=None, limit=None, **_: call(*args, input=input))
     assert loop.run() is False
+    assert len(reads) == 5 and pauses == list(pr.MERGE_BACKOFF)
     assert merges(loop) == [] and updates(loop) == []
     assert "ready-for-human" in loop.gh.labels
+    assert handoffs == ["spec_adr_merge_failed"]
+    assert not replay_records(loop)
+
+
+# --- #453 review round 1 ---
+
+@pytest.mark.parametrize("stderr", [
+    "fatal: unable to access 'https://github.com/rustls/rustls.git/': The requested URL returned error: 403",
+    "fatal: repository 'https://github.com/o/tls-gnutls-OpenSSL.git/' not found",
+    "fatal: unable to access 'https://x/tls.git/': The requested URL returned error: 404"])
+def test_a_remote_url_with_tls_letters_does_not_make_a_permanent_failure_transient(monkeypatch, stderr):
+    assert git_retry.network_failure(stderr) is False
+    done, pauses = fetch(monkeypatch, [(128, stderr)], network=True)
+    assert done.returncode == 128 and pauses == []
+
+
+@pytest.mark.parametrize("stderr", ["fatal: unable to access 'x': OpenSSL SSL_connect: Connection reset by peer",
+                                    "fatal: unable to access 'x': gnutls_handshake() failed: Error in the pull function.",
+                                    "fatal: unable to access 'x': SSL_ERROR_SYSCALL, errno 104"])
+def test_tls_errors_are_still_transport_failures(stderr):
+    assert git_retry.network_failure(stderr) is True
+
+
+@pytest.mark.parametrize("prefix", [("pr", "checks"), ("pr", "update-branch")])
+def test_ci_and_update_branch_reads_that_clear_within_the_backoff_still_merge(run, monkeypatch, prefix):
+    monkeypatch.setattr(merge.Merger, "ci_green", REAL_CI_GREEN)
+    run.gh.set(mergeStateStatus="BEHIND", headRefOid=OLD, update_heads=[NEW], after_update_status="CLEAN")
+    run.gh.watches((0, ""), (0, ""))
+    network_errors(run, monkeypatch, prefix, ["net/http: TLS handshake timeout"] * 4)
+    run.go()
+    assert run.merged() and not run.labelled("ready-for-human")
+    assert run.pauses == list(pr.MERGE_BACKOFF)
+
+
+def test_a_ci_read_that_outlasts_the_backoff_hands_off_as_ci_not_green(run, monkeypatch):
+    monkeypatch.setattr(merge.Merger, "ci_green", REAL_CI_GREEN)
+    run.repair = 1
+    network_errors(run, monkeypatch, ("pr", "checks"), ["Could not resolve host: api.github.com"] * 40)
+    run.go()
+    assert run.pauses[:4] == list(pr.MERGE_BACKOFF)
+    assert run.labelled("ready-for-human") and not run.merged()
+    assert "notify PR #335: CI not green" in run.events
+
+
+def test_the_merger_fetch_retries_a_connection_reset_only_while_each_pause_ends_before_the_deadline(run, monkeypatch):
+    pauses = []
+    monkeypatch.setattr(git_retry, "sleep", pauses.append)
+    monkeypatch.setattr(git_retry, "clock", lambda: 1000.0)
+    monkeypatch.setattr(merge.time, "time", lambda: 1000.0)
+    attempts = []
+
+    def runner(argv, **options):
+        attempts.append(argv)
+        return subprocess.CompletedProcess(argv, 128, "", "fatal: Connection reset by peer")
+    monkeypatch.setattr(session, "run_process", runner)
+    done = run.merger().bounded(1000.0 + sum(pr.MERGE_BACKOFF[:2]) + 0.5, ["git", "fetch", "-q", "origin"])
+    assert done is not None and len(attempts) == 3 and pauses == list(pr.MERGE_BACKOFF[:2])
+
+
+def replay_records(loop):
+    return handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_ADR_MERGE)
+
+
+def adr_errors(loop, monkeypatch, prefix, count, marker=None):
+    """Fail the first COUNT calls that start with PREFIX (and carry MARKER) with a network error."""
+    queue, real = ["Could not resolve host: api.github.com"] * count, loop.gh.__call__
+    pauses = flaky_pauses(loop, monkeypatch)
+
+    def call(*args, input=None):
+        if args[:len(prefix)] == prefix and (marker is None or marker in args) and queue:
+            loop.gh.calls.append(list(args))
+            return subprocess.CompletedProcess(args, 1, "", queue.pop(0))
+        return real(*args, input=input)
+    monkeypatch.setattr(pr, "call", lambda *args, input=None, limit=None, **_: call(*args, input=input))
+    return pauses
+
+
+def test_an_adr_ci_read_that_clears_within_the_backoff_still_merges(loop, monkeypatch):
+    resume_pending(loop, monkeypatch)
+    monkeypatch.setattr(merge.Merger, "ci_green", REAL_CI_GREEN)
+    pauses = adr_errors(loop, monkeypatch, ("pr", "checks"), 4)
+    assert loop.run() is True
+    assert len(merges(loop)) == 1 and pauses[:4] == list(pr.MERGE_BACKOFF)
+
+
+def test_an_adr_ci_read_that_outlasts_the_backoff_hands_off_before_merge_with_no_replay(loop, monkeypatch):
+    resume_pending(loop, monkeypatch)
+    monkeypatch.setattr(merge.Merger, "ci_green", REAL_CI_GREEN)
+    pauses = adr_errors(loop, monkeypatch, ("pr", "checks"), 40)
+    assert loop.run() is False
+    assert pauses[:4] == list(pr.MERGE_BACKOFF) and merges(loop) == []
+    assert "ready-for-human" in loop.gh.labels and not loop.gh.posted(ACCEPTED)
+    assert not replay_records(loop)
+
+
+def test_an_adr_ci_read_that_outlasts_the_backoff_after_an_update_hands_off_with_no_replay(loop, monkeypatch):
+    resume_pending(loop, monkeypatch)
+    reads = []
+
+    def ci_green(self, minutes):
+        reads.append(minutes)
+        return True if len(reads) == 1 else REAL_CI_GREEN(self, minutes)   # the gate before the update is green
+    monkeypatch.setattr(merge.Merger, "ci_green", ci_green)
+    loop.gh.merge_state, loop.gh.update_heads = "BEHIND", [UPDATED]
+    pauses = adr_errors(loop, monkeypatch, ("pr", "checks"), 40)
+    assert loop.run() is False
+    assert merges(loop) == [] and len(updates(loop)) == 1 and pauses[:4] == list(pr.MERGE_BACKOFF)
+    assert "ready-for-human" in loop.gh.labels and not replay_records(loop)

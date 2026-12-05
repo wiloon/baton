@@ -16,8 +16,10 @@ BACKOFF = (1, 2)
 LOCK_HELD = re.compile(r"Unable to create '[^\n]*\.lock': File exists")
 NETWORK = re.compile(
     r"Could not resolve host|Failed to connect|Connection timed out|Operation timed out|Connection reset"
-    r"|Connection refused|SSL[_ ]|OpenSSL|TLS|gnutls|early EOF|The remote end hung up unexpectedly"
-    r"|The requested URL returned error: 5\d\d", re.IGNORECASE)
+    r"|Connection refused|\bSSL[_ ](?:connect|read|write|error|SYSCALL)|OpenSSL (?:SSL_|error)"
+    r"|\bTLS (?:connection|handshake)|gnutls_\w+|GnuTLS recv error|early EOF"
+    r"|The remote end hung up unexpectedly|The requested URL returned error: 5\d\d", re.IGNORECASE)
+PERMANENT = re.compile(r"The requested URL returned error: 4\d\d")
 _VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 
 
@@ -41,7 +43,9 @@ def network_failure(stderr):
     `unable to access` alone is not enough; a 401/403/404 answer is permanent."""
     if isinstance(stderr, bytes):
         stderr = stderr.decode("utf-8", "replace")
-    return bool(stderr) and NETWORK.search(stderr) is not None
+    if not stderr or PERMANENT.search(stderr):
+        return False
+    return NETWORK.search(stderr) is not None
 
 
 def _split(command):
