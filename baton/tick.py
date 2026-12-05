@@ -1302,6 +1302,8 @@ class Tick:
                 if data["state"] == "CLOSED":
                     if reason == owner_handoff.SPEC_ADR_MERGE and post:
                         merge.Merger(self.env, None, post["continuation"]["pr"], issue).clear_update()
+                    if reason == owner_handoff.SPEC_REVIEW_POST:
+                        split.plan_path(Path(self.state), issue).unlink(missing_ok=True)   # never posted (#481)
                     owner_handoff.clear_episode(self.env, issue)
                     continue
                 labels = data.get("labels")

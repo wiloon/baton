@@ -151,17 +151,26 @@ def test_a_refused_split_drops_the_proposal_and_the_next_round_is_an_ordinary_re
     assert not loop.path("split-plan").exists() and loop.gh.posted("<!-- baton-verdict: accept")
 
 
-def test_a_crash_after_the_plan_is_saved_reposts_the_comment_without_a_model(parent, monkeypatch):
-    loop = parent
-    clock = _spec_clock(monkeypatch)
-    loop.script = [SPLIT(), ACCEPT]
+def stop_at_accepted_comment(sends, sent_on=None):
+    """A pr call that stops the runner at each accepted-split comment, after sending the SENT_ON-th."""
     call = spec.pr_helpers.call
 
     def crash(*args, input=None, limit=None):
         body = args[args.index("--body") + 1] if "--body" in args else ""
         if args[:2] == ("issue", "comment") and "baton-split-review accepted" in body:
+            sends.append(1)
+            if len(sends) == sent_on:
+                call(*args, input=input, limit=limit)
             raise InterruptedError
         return call(*args, input=input, limit=limit)
+    return crash
+
+
+def test_a_crash_after_the_plan_is_saved_reposts_the_comment_without_a_model(parent, monkeypatch):
+    loop = parent
+    clock = _spec_clock(monkeypatch)
+    loop.script = [SPLIT(), ACCEPT]
+    crash = stop_at_accepted_comment([])
     with monkeypatch.context() as bad:
         bad.setattr(spec.pr_helpers, "call", crash)
         with pytest.raises(InterruptedError):
@@ -175,6 +184,31 @@ def test_a_crash_after_the_plan_is_saved_reposts_the_comment_without_a_model(par
     assert len([c for c in comments(loop, "review") if "baton-split-review accepted" in c]) == 1
     assert loop.path("split-plan").exists()
     assert not loop.gh.posted("<!-- baton-verdict")
+
+
+@pytest.mark.parametrize("landed", [False, True], ids=["unsent", "sent"])
+def test_a_crash_at_the_final_attempt_reconciles_the_split_post_before_any_handoff(parent, monkeypatch, landed):
+    loop = parent
+    clock = _spec_clock(monkeypatch)
+    loop.script = [SPLIT(), ACCEPT]
+    sends = []
+    crash = stop_at_accepted_comment(sends, sent_on=handoff.MAX_ATTEMPTS + 1 if landed else None)
+    with monkeypatch.context() as bad:
+        bad.setattr(spec.pr_helpers, "call", crash)
+        with pytest.raises(InterruptedError):
+            loop.run()
+        for delay in handoff.DELAYS:   # each resume consumes one attempt; the last one stops mid-post
+            clock["now"] += delay
+            with pytest.raises(InterruptedError):
+                loop.run()
+    assert loop.path("split-plan").exists()
+    runs = len(loop.runs)
+    clock["now"] += 60
+    assert loop.run() is False
+    assert len(loop.runs) == runs   # no model ran
+    assert len(sends) == handoff.MAX_ATTEMPTS + 1   # the exhausted resume sends nothing
+    assert loop.path("split-plan").exists() is landed
+    assert ("ready-for-human" in loop.gh.labels) is not landed
 
 
 def test_a_crash_after_clearing_the_retry_keeps_the_plan_without_a_model(parent, monkeypatch):

@@ -1248,14 +1248,6 @@ class Spec:
                 pending.update(scheduled=now, due=now + owner_handoff.DELAYS[reads])
             owner_handoff.restore_retry(self.env, n, reason, n, pending)
             consumed = True
-        if not initial and not confirmed:
-            result = self.handoff(text(), reason, resume=True)
-            if result.action == owner_handoff.DEFER:
-                raise Deferred("handoff-retry", reason, lends_slot=False)
-            if result.action != owner_handoff.RETRY:
-                return "stop"
-            binding = result.continuation
-            # Keep the pre-resume attempts: resume already consumed one on disk (#151).
 
         def record_split_plan():
             # Save once posting is decided, before clear_retry, so a crash cannot drop both (#481).
@@ -1307,6 +1299,22 @@ class Spec:
 
         def claimed():
             return initial or claim is None or claim()
+
+        if not initial and not confirmed:
+            if (reason == owner_handoff.SPEC_REVIEW_POST and pending is not None
+                    and pending["attempts"] >= owner_handoff.MAX_ATTEMPTS):
+                # The last attempt may have sent the comment before a stop: reconcile without sending (#481).
+                if reconcile() == "landed":
+                    record_split_plan()
+                    return finish()
+                abandon_split_plan()
+            resumed = self.handoff(text(), reason, resume=True)
+            if resumed.action == owner_handoff.DEFER:
+                raise Deferred("handoff-retry", reason, lends_slot=False)
+            if resumed.action != owner_handoff.RETRY:
+                return "stop"
+            binding = resumed.continuation
+            # Keep the pre-resume attempts: resume already consumed one on disk (#151).
 
         status = reconcile(sending=initial)
         posted = None
