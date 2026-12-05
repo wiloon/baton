@@ -702,3 +702,30 @@ def test_check_push_local_allows_detached_only_when_opted_in(tmp_path):
     subprocess.run(["git", "-C", str(wt), "checkout", "-q", "-b", "other/branch"], check=True)
     assert handoff.check_push_local(binding, allow_detached=True) is False
 
+
+def test_the_spec_limit_offers_adoption_on_the_round_limit_path(env, monkeypatch):
+    # #446: adopt_review_points is a round-limit grant, so it keeps category=None and the nonblank-reason check.
+    seen = []
+    monkeypatch.setattr(handoff, "label_ready", lambda *a, **k: None)
+    monkeypatch.setattr(handoff.notify, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(handoff.advisor, "settings", lambda e: Advisor(env_file=None, backend_order=("deepseek",), mode="live"))
+    monkeypatch.setattr(handoff.advisor, "enabled", lambda e: True)
+
+    def advise(env, reason, number, snapshot, actions, **kw):
+        seen.append((actions, kw.get("category"), kw.get("fields"), kw.get("grant_round")))
+        return handoff.advisor.Decision("adopt_review_points", "wording", (), "adopt_review_points", "", True)
+
+    monkeypatch.setattr(handoff.advisor, "advise", advise)
+    hooks, _ = _hooks()
+    result = handoff.perform(
+        env, "spec_limit", kind="issue", number="9", title="t", text="limit", hooks=hooks, snapshot="snap",
+        revalidate=lambda: True, grant_round="3", observed_actions=("extra_round", "adopt_review_points"),
+        fields={"adopted": ["p1"]})
+    assert result.action == "adopt_review_points" and not result.handed_off
+    assert seen == [(("extra_round", "adopt_review_points"), None, {"adopted": ["p1"]}, "3")]
+    # Without the opt-in the limit still offers extra_round alone.
+    seen.clear()
+    handoff.perform(env, "spec_limit", kind="issue", number="9", title="t", text="limit", hooks=hooks,
+                    snapshot="snap", revalidate=lambda: True, grant_round="3")
+    assert seen[0][0] == ("extra_round",) and seen[0][1] is None
+
