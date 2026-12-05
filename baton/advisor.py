@@ -30,17 +30,21 @@ from .common import analyst_result
 
 LABELS = {"claude": "Claude", "deepseek": "DeepSeek"}
 CLAUDE_OUTPUT_BYTES = 512 * 1024
-PROMPT_VERSION = "7"
+PROMPT_VERSION = "8"
 OBSERVATION_PROMPT_VERSION = "4"
 QUESTIONS_PROMPT_VERSION = "6"
 KEY = "DEEPSEEK_API_KEY"
 HANDOFF = "handoff"
+ADOPT = "adopt_review_points"   # an extra round the advisor takes on the owner's behalf (ADR 0018)
+GRANTING = ("extra_round", ADOPT)
 LIMIT_POINTS = ("review_limit", "spec_limit")   # extra rounds, one at a time (ADR 0014)
 USED = "recovery already attempted in this episode"
 GRANTED = "recovery already granted in this episode"
 DIGEST_SECONDS = 24 * 3600
 QUESTIONS_HEADING = re.compile(r"^### Questions for the owner\s*$", re.M)
 QUESTION_ITEM = re.compile(r"^[-*]\s+(\S.*)$")
+POINTS_HEADING = re.compile(r"^### Points\s*$", re.M)
+POINT_ITEM = re.compile(r"^\d+\.\s+\[(decidable|owner)\]\s+(\S.*)$")
 CITATION_LINE = re.compile(
     r"^\[(?P<id>c\d+)\] \((?P<source>[^)]+)\): (?P<text>.*)$", re.M)
 TRUNCATED = " [excerpt truncated]"   # appended by the runner to a citation row it had to cut
@@ -67,6 +71,12 @@ ROUNDS_SYSTEM = """At a round limit the snapshot lists each round's open points,
 current open points repeat an earlier disagreement, need an owner decision, or are no narrower than
 the previous round's. Also choose handoff when the snapshot does not show enough of both the current
 and the previous round to compare them."""
+
+ADOPT_SYSTEM = """adopt_review_points means you adopt every listed point as the review states. Choose it only when
+every point is decidable and adopting it changes no decision in the owner's body, the owner's comments or an
+accepted ADR (a wording fix, a clarified detail, a test or a narrower step is fine; reversing or widening one
+is not). Points that repeat or are no narrower than the round before do not rule it out. Choose handoff when
+the snapshot does not show the owner body, owner comments and cited accepted ADRs needed to check this."""
 
 QUESTIONS_SYSTEM = """When answer_spec_questions is allowed, answer every listed question or choose handoff.
 For answer_spec_questions return the same JSON fields plus
@@ -117,6 +127,10 @@ class Decision:
     def extra_round(self):
         return self.action == "extra_round"
 
+    @property
+    def adopted(self):
+        return self.action == ADOPT
+
 
 @dataclass(frozen=True)
 class ReplyTask:
@@ -146,6 +160,31 @@ def extract_questions(text):
             continue
         questions.append({"id": f"q{len(questions) + 1}", "text": item.group(1).strip()})
     return questions
+
+
+def extract_points(text):
+    """[{"id": "pN", "tag": "decidable"|"owner", "text"}] of a spec review's points; [] when unparseable.
+
+    The block is the text under ### Points up to the next ### heading, or the whole text with no such
+    heading (the runner's own reply is a bare list). Indented lines continue an item; any other
+    non-blank line makes the whole block unparseable."""
+    text = text or ""
+    match = POINTS_HEADING.search(text)
+    rest = text[match.end():] if match else text
+    if stop := re.search(r"^###\s", rest, re.M):
+        rest = rest[:stop.start()]
+    points = []
+    for line in rest.splitlines():
+        item = POINT_ITEM.match(line)
+        if item:
+            points.append({"id": f"p{len(points) + 1}", "tag": item.group(1), "text": item.group(2).strip()})
+        elif not line.strip():
+            continue
+        elif points and line[:1] in " \t":
+            points[-1]["text"] += "\n" + line.strip()
+        else:
+            return []
+    return points
 
 
 def parse_citations(snapshot):
@@ -343,7 +382,7 @@ def grants(env, point, item, pending):
     record count once, and a reservation without a record stays spent."""
     held = dict.fromkeys(reservations(env, point, item), ("", ""))
     for record in pending:
-        if record["point"] == point and record["executed"] == "extra_round":
+        if record["point"] == point and record["executed"] in GRANTING:
             held[record["decision_id"]] = (record.get("reason", ""), record.get("backend") or "deepseek")
     return held
 
@@ -485,8 +524,10 @@ def enabled(env):
 def instructions(actions, category=None):
     """The system text, the same for both backends."""
     system = SYSTEM
-    if "extra_round" in actions:
+    if any(action in actions for action in GRANTING):
         system += "\n" + ROUNDS_SYSTEM
+    if ADOPT in actions:
+        system += "\n" + ADOPT_SYSTEM
     if "answer_spec_questions" in actions:
         system += "\n" + QUESTIONS_SYSTEM
     elif category == 2:
@@ -755,7 +796,7 @@ class Unrevalidated(str):
 
 
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
-           category=None, task=None, grant_round=""):
+           category=None, task=None, grant_round="", fields=None):
     """The action to execute at POINT for ITEM (a PR or issue number). ACTIONS always contains
     HANDOFF. REVALIDATE() is called before a non-handoff action executes and must return True when
     the state still matches the snapshot, or else False or an Unrevalidated reason. MODE overrides the configured global mode when the
@@ -770,7 +811,7 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
         return Decision(rule)
     try:
         pending = pending_decisions(env, task_kind, item)
-        limit = point in LIMIT_POINTS and "extra_round" in actions
+        limit = point in LIMIT_POINTS and any(action in actions for action in GRANTING)
         if limit:
             if effective == "live" and grant_round and grant_round in reservations(env, point, item).values():
                 notify.log(f"advisor {point} #{item}: resuming the round already granted")
@@ -812,7 +853,8 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     record = {"kind": "decision", "ts": int(time.time()), "point": point, "repo": env.repo.gh_repo, "item": str(item),
               "task_kind": task_kind, "episode": pending[0]["episode"] if pending else decision_id,
               "decision_id": decision_id, "snapshot_sha": digest, "actions": list(actions),
-              "prompt_version": version, "mode": effective, "rule": rule, **(task.fields if task else {})}
+              "prompt_version": version, "mode": effective, "rule": rule, **(task.fields if task else {}),
+              **(fields or {})}
     tries = []
     for backend in cfg.backend_order:
         tries.append(attempt_backend(env, cfg, backend, key, key_failure, text, actions, category=category,
@@ -1040,7 +1082,7 @@ def digest(env, now=None):
                      + (f" (advised {r.get('advised')})" if r.get("advised") and r.get("advised") != r.get("executed") else "")
                      + (f" [failure: {r.get('failure')}]" if r.get("failure") else "")
                      + f", outcome {end}. {r.get('reason', '')[:160]}")
-    extra = [r for r in decisions if r.get("executed") == "extra_round"]
+    extra = [r for r in decisions if r.get("executed") in GRANTING]
     won = sum(outcome_of(r) in ("merged", "accept") for r in extra)
     earlier = len(reported) - len(decisions)
     recommended = Counter(r["advised"] for r in decisions if r.get("advised")
