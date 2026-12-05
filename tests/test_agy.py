@@ -5,6 +5,7 @@ events keyed by `event` (init, step_update, result), a denied tool still exits 0
 response, and the model appears in `cli.log` as a display label when `init` has none. The
 `cli.log` line shape and the usage keys are modelled on those notes, not copied from a real file.
 """
+from conftest import DAILY
 import json
 import math
 import os
@@ -204,7 +205,7 @@ def agy_runner(tmp_path, monkeypatch):
             return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
         def runner_log(self):
-            return "".join(path.read_text() for path in logs.rglob("runner.log"))
+            return "".join(path.read_text() for path in logs.rglob(DAILY))
 
         def run_logs(self):
             return sorted(p for p in logs.rglob("*.jsonl") if "-t" in p.name and p.name.endswith("-agy.jsonl"))

@@ -1,6 +1,7 @@
 """baton.dispatch and baton.hooks: one run from start to settled, with the telemetry
 record around it, against fake CLIs and a fake bin/telemetry.py. Ported from the telemetry
 and dispatch sections of tests/roles.sh and tests/cooldown.sh."""
+from conftest import DAILY
 import json
 import os
 from pathlib import Path
@@ -78,7 +79,7 @@ def runner(tmp_path, monkeypatch):
                                      settings=options.pop("settings", REAL_SETTINGS), **options)
 
         def runner_log(self):
-            path = logs / "runner.log"
+            path = logs / DAILY
             return [line.split(" ", 3)[3] for line in path.read_text().splitlines()] if path.exists() else []   # after time and [owner/name]
 
         def child_env(self):
