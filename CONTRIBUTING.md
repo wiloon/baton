@@ -47,7 +47,9 @@ only reviews eligible same-repository PRs from its configured trusted accounts; 
 The production runner targets Linux with systemd, Bash, jq and GNU coreutils. The offline suite
 passes on macOS; GNU sed comparisons are skipped when GNU sed is unavailable. `uv` installs the
 Python version pinned in `.python-version`. The duplicate-code check runs jscpd through `npx`, so
-Node (with npx) is a development prerequisite; its tests skip when `npx` is missing.
+Node (with npx) is a development prerequisite; its tests skip when `npx` is missing. The check
+scans the committed `HEAD` and reports only clones the merge-base with `origin/main` (or
+`origin/$GITHUB_BASE_REF`) does not have; it needs that ref locally and does not fetch.
 
 ```sh
 uv run --frozen pytest -q

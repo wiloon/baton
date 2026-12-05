@@ -101,14 +101,7 @@ class Host:
 
 
 @pytest.fixture
-def tz_guard():
-    """Set up before monkeypatch, so it is torn down after the TZ env is restored."""
-    yield
-    time.tzset()
-
-
-@pytest.fixture
-def host(tz_guard, tmp_path, monkeypatch):
+def host(tmp_path, monkeypatch):
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
     home = tmp_path / "home"
@@ -198,6 +191,13 @@ def test_two_repositories_list_their_merged_prs_with_relation_and_albums(host):
     assert not list(host.spool(app).glob("pr-*")) and not list(host.spool(shop).glob("pr-*"))
     assert "baton [" not in text and "acme" in text
     assert slot_value(host) == at(4, "09:00")
+
+
+def test_the_process_time_zone_is_back_in_step_with_TZ_after_a_host_test():
+    """Must stay right after a `host` test and run under a TZ other than UTC to mean anything."""
+    before = (time.timezone, time.altzone, time.tzname)
+    time.tzset()
+    assert (time.timezone, time.altzone, time.tzname) == before
 
 
 def test_a_pr_past_the_photo_limit_shows_its_url_and_the_omitted_count(host):
