@@ -1,5 +1,7 @@
 """The needs-verify queue pauses pickup and alerts the owner (ADR 0032, decision 7), through the
 production tick (`Tick.run` / `Tick.work`) with the fake `gh` and the queue fixture of test_tick."""
+import json
+
 import pytest
 
 from baton import notify, tick
@@ -121,6 +123,35 @@ def test_the_reason_is_logged_once_per_tick(ctx, queue):
     verify_queue(ctx, None)
     ctx.make(**LIMIT).run()
     assert ctx.log().count("needs-verify queue unreadable; starting no new issue") == 1
+
+
+def test_the_reason_is_logged_once_when_a_stale_wip_release_refreshes_the_queue(ctx, queue):
+    queue.setup(ready=numbered((12,)), wip=[5])
+    verify_queue(ctx, 2)
+    ctx.make(**LIMIT).run()
+    assert ctx.log().count("needs-verify queue at 2 of 2; starting no new issue") == 1
+
+
+def manual_start_at_the_limit(ctx, queue, journal):
+    queue.setup()
+    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"}}
+    label_history(ctx, 7, [label_event(1, "owner")])
+    ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
+    ctx.path("dev-interrupted-7.json").write_text(journal)
+    verify_queue(ctx, 2)
+    return ctx.make("7", **LIMIT).run()
+
+
+def test_an_empty_recovery_journal_does_not_exempt_a_manual_start_at_the_limit(ctx, queue):
+    assert manual_start_at_the_limit(ctx, queue, "[]") == 2
+    assert queue.ran == []
+
+
+@pytest.mark.parametrize("journal", [
+    json.dumps([{"kind": "interrupted", "vendor": "claude", "log": "x.log"}]), "not json"])
+def test_a_saved_or_unreadable_recovery_journal_resumes_at_the_limit(ctx, queue, journal):
+    manual_start_at_the_limit(ctx, queue, journal)
+    assert queue.ran == ["dev 7"]
 
 
 # --- the alert: a marker in the repository state directory ----------------------------------------------

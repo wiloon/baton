@@ -517,12 +517,13 @@ def test_a_queue_read_that_uses_the_pass_budget_does_not_fail_the_in_flight_rank
             if args[:2] == ("pr", "list"):
                 self.calls.append(args)
                 return [{"number": 50, "headRefName": "agent/issue-5", "labels": [{"name": "agent-review"}]}]
-            out = super().__call__(*args)
             if args[0] == "api" and "labels=needs-verify" in args[1]:
                 self.t = 10_000.0
-            return out
+                return None   # the queue call reaches the deadline and is unavailable
+            return super().__call__(*args)
 
     gh = SlowQueue()
     found = eligibility.list_due(two_repos(tmp_path), ["acme/app"], gh_json=gh, clock=lambda: gh.t)
     listing = found["acme/app"]
     assert not listing.failed and listing.in_flight and [i.number for i in listing.items] == ["50"]
+    assert listing.candidates == []
