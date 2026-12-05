@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # A task profile selects the route tier
@@ -19,8 +19,8 @@ claude = { model = "claude_fast", effort = "medium" }
 [models.routes.dev_light]           # optional; an absent tier entry inherits the standard one
 claude = { model = "claude_fast", effort = "low" }
 
-[models.routes.review_heavy]
-codex  = { model = "codex_strong", effort = "xhigh" }
+[models.routes.dev_heavy]
+claude = { model = "claude_strong", effort = "high" }
 ```
 
 ## Rules
@@ -57,9 +57,16 @@ codex  = { model = "codex_strong", effort = "xhigh" }
   cooldowns, the owner's `[preferences]` order, and review independence (the reviewer of an
   issue or a PR is a different vendor from its author whenever one can run; ADR 0002). Judgement
   decides the model and the effort of a step, through the tier, and nothing else.
-- The intake decision point starts in observation mode: the runner records the profile and the
-  tier it would use, and dispatches the standard tier. Going live needs evaluation evidence from
-  observation (tokens per task, review rounds, bounce rate per tier), per ADR 0008.
+- Effort follows the tier for every tiered role: `light` is `low`, `standard` is `medium` and
+  `heavy` is `high`; no tier uses `xhigh`. On Claude, `heavy` also moves up one model (Sonnet to
+  Opus); other vendors keep their model and only raise effort. These are the baseline routes;
+  the owner may still override any entry in config.
+- One global switch, `observe` or `live`, with no per-repository setting. In `observe` the runner
+  records the profile and the tier it would use, and dispatches the standard tier. In `live` it
+  dispatches the floored tier. Telemetry records the advised, floored and dispatched tier of every
+  run, so a tier that costs more or bounces more shows up per tier and vendor, and the owner can
+  switch back to `observe`. The switch and this telemetry take the place of a prior observation
+  period: going live does not wait for evaluation evidence first.
 
 ## Considered options
 
