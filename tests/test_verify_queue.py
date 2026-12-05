@@ -5,7 +5,7 @@ import json
 import pytest
 
 from baton import notify, tick
-from test_tick import (VERIFY_HEAD, ctx, env, issue, label_event, label_history, numbered,  # noqa: F401
+from test_tick import (VERIFY_HEAD, ctx, env, label_event, label_history, numbered,  # noqa: F401
                        queue)
 
 REAL_NOTIFY = notify.notify
@@ -63,20 +63,28 @@ def test_a_housekeeping_turn_starts_no_p0_at_the_limit(ctx, queue):
     assert queue.ran == []
 
 
-def test_a_fresh_manual_start_at_the_limit_exits_2_and_says_why(ctx, queue, capsys):
+@pytest.fixture
+def manual_start(ctx, queue):
     queue.setup()
     ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"}}
     label_history(ctx, 7, [label_event(1, "owner")])
     ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
-    verify_queue(ctx, 2)
-    assert ctx.make("7", **LIMIT).run() == 2
+
+    def run(count, *, journal=None):
+        if journal is not None:
+            ctx.path("dev-interrupted-7.json").write_text(journal)
+        verify_queue(ctx, count)
+        return ctx.make("7", **LIMIT).run()
+    return run
+
+
+def test_a_fresh_manual_start_at_the_limit_exits_2_and_says_why(manual_start, queue, capsys):
+    assert manual_start(2) == 2
     assert queue.ran == []
     assert "#7 not started: the needs-verify queue of owner/app is at 2 of 2" in capsys.readouterr().err
-    verify_queue(ctx, None)
-    assert ctx.make("7", **LIMIT).run() == 2
+    assert manual_start(None) == 2
     assert "cannot be read" in capsys.readouterr().err
-    verify_queue(ctx, 1)
-    ctx.make("7", **LIMIT).run()
+    manual_start(1)
     assert queue.ran == ["dev 7"]
 
 
@@ -144,31 +152,21 @@ def test_the_reason_is_logged_once_when_the_count_changes_while_blocked(ctx, que
     assert "needs-verify queue at 2 of 2; starting no new issue" in ctx.log()
 
 
-def manual_start_at_the_limit(ctx, queue, journal):
-    queue.setup()
-    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"}}
-    label_history(ctx, 7, [label_event(1, "owner")])
-    ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
-    ctx.path("dev-interrupted-7.json").write_text(journal)
-    verify_queue(ctx, 2)
-    return ctx.make("7", **LIMIT).run()
-
-
-def test_an_empty_recovery_journal_does_not_exempt_a_manual_start_at_the_limit(ctx, queue):
-    assert manual_start_at_the_limit(ctx, queue, "[]") == 2
+def test_an_empty_recovery_journal_does_not_exempt_a_manual_start_at_the_limit(manual_start, queue):
+    assert manual_start(2, journal="[]") == 2
     assert queue.ran == []
 
 
 SAVED_RECOVERY = json.dumps([{"kind": "interrupted", "vendor": "claude", "log": "x.log"}])
 
 
-def test_a_saved_recovery_journal_resumes_at_the_limit(ctx, queue):
-    manual_start_at_the_limit(ctx, queue, SAVED_RECOVERY)
+def test_a_saved_recovery_journal_resumes_at_the_limit(manual_start, queue):
+    manual_start(2, journal=SAVED_RECOVERY)
     assert queue.ran == ["dev 7"]
 
 
-def test_an_invalid_recovery_journal_resumes_at_the_limit(ctx, queue):
-    manual_start_at_the_limit(ctx, queue, "not json")
+def test_an_invalid_recovery_journal_resumes_at_the_limit(manual_start, queue):
+    manual_start(2, journal="not json")
     assert queue.ran == ["dev 7"]
 
 
@@ -281,12 +279,6 @@ def test_releasing_a_stale_merge_that_fills_the_queue_pauses_the_pickup(ctx, que
 
 
 @pytest.mark.parametrize("count", [2, None])
-def test_an_explicit_resume_of_a_saved_dev_recovery_runs_at_the_limit(ctx, queue, count):
-    queue.setup()
-    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"}}
-    label_history(ctx, 7, [label_event(1, "owner")])
-    ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
-    ctx.path("dev-interrupted-7.json").write_text(SAVED_RECOVERY)
-    verify_queue(ctx, count)
-    ctx.make("7", **LIMIT).run()
+def test_an_explicit_resume_of_a_saved_dev_recovery_runs_at_the_limit(manual_start, queue, count):
+    manual_start(count, journal=SAVED_RECOVERY)
     assert queue.ran == ["dev 7"]

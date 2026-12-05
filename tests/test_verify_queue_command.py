@@ -11,6 +11,7 @@ from baton import bootstrap, pr as pr_helpers, tick
 from test_repos import TWO
 
 NOW = 1_800_000_000
+REAL_GH = pr_helpers.gh
 
 
 def iso(days_ago, extra=0):
@@ -92,28 +93,28 @@ def test_malformed_data_exits_2_with_no_rows(cli, capsys, pages):
     assert cli.untouched()
 
 
-def test_a_transient_failure_before_the_logs_exist_still_exits_2(cli, capsys, monkeypatch):
-    monkeypatch.undo()   # the real pr.gh, which logs a final transient failure
-    monkeypatch.setattr(bootstrap, "prepare", lambda _: pytest.fail("verify-queue prepares no state"))
+@pytest.fixture
+def transient_cli(cli, monkeypatch):
+    """Exercise pr.gh's retry and logging paths over a failing subprocess."""
+    monkeypatch.setattr(pr_helpers, "gh", REAL_GH)
     monkeypatch.setattr(pr_helpers, "sleep", lambda _: None)
     monkeypatch.setattr(pr_helpers, "call",
                         lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "HTTP 502"))
-    assert cli.run("--repo", "acme/app", "verify-queue") == 2
+    return cli
+
+
+def test_a_transient_failure_before_the_logs_exist_still_exits_2(transient_cli, capsys):
+    assert transient_cli.run("--repo", "acme/app", "verify-queue") == 2
     captured = capsys.readouterr()
     assert captured.out == "" and "could not be read completely" in captured.err
-    assert cli.untouched()
+    assert transient_cli.untouched()
 
 
-def test_a_transient_failure_leaves_an_existing_runner_log_untouched(cli, capsys, monkeypatch, tmp_path):
+def test_a_transient_failure_leaves_an_existing_runner_log_untouched(transient_cli, capsys, tmp_path):
     from baton import config
     logs = config.load(tmp_path / "config.toml").paths.logs
     logs.mkdir(parents=True)
-    monkeypatch.undo()   # the real pr.gh, which logs a final transient failure unless asked not to
-    monkeypatch.setattr(bootstrap, "prepare", lambda _: pytest.fail("verify-queue prepares no state"))
-    monkeypatch.setattr(pr_helpers, "sleep", lambda _: None)
-    monkeypatch.setattr(pr_helpers, "call",
-                        lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "HTTP 502"))
-    assert cli.run("--repo", "acme/app", "verify-queue") == 2
+    assert transient_cli.run("--repo", "acme/app", "verify-queue") == 2
     captured = capsys.readouterr()
     assert captured.out == "" and "could not be read completely" in captured.err
     assert list(logs.iterdir()) == []
