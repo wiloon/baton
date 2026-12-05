@@ -78,6 +78,14 @@ scan_max_waiting = 2
 # A failing one waits twice as long each time, up to an hour. At least 10.
 poll_seconds = 60
 
+# Optional: how long per-run logs and artifacts under logs/ are kept, and how large that tree may grow.
+# Both are positive integers; omitted keys (or the whole table) take the values shown. Add this table
+# only once every release you may roll back to knows it: a release without it rejects the table.
+# Nothing is removed or compressed until the release that enforces it.
+# [log_retention]
+# max_age_days = 90               # per-run logs and artifacts older than this are removed
+# max_total_bytes = 5000000000    # the oldest runs go first until logs/ is within this size (5 GB)
+
 [[repos]]
 # A repository the runner works on, one [[repos]] entry each; the runner takes them in turn.
 # Its conventions (tests, CI, commit style) are in its own AGENTS.md. This entry is an example:

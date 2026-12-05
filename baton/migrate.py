@@ -12,6 +12,7 @@ OWNER/NAME's RepoDirs, holding every repository lock and the housekeeping and sc
   ctx/<file>, logs/<file> -> ctx/OWNER/NAME/, logs/OWNER/NAME/
   OLD_CLONE               -> clones/OWNER/NAME
   logs/runner.log         its lines get the [OWNER/NAME] label the runner now writes
+  logs/runner-DATE.log[.gz], logs/*-quota-probe-VENDOR.*   shared: stay where they are, unchanged
 
 What stays global is GLOBAL_STATE. Running it again finds nothing to move. The runner refuses to
 start while `pending` finds single-repository files, so nothing is read from the old places.
@@ -33,7 +34,9 @@ from .config import ConfigError, default_config_path, load, repo_dirs
 GLOBAL_STATE = re.compile(r"lock|housekeeping\.lock|scan\.lock|maintenance(?:\.lock)?|last-repo|chain-next|telemetry(?:-enabled)?|retrospectives|vendor-leases|quota-locks|quota-probes|deploy-backups|advisor|repos|serve\.json|"
                           r"(?:[a-z]+-)?cooldown-until|(?:[a-z]+-)?runs-\d{4}-\d\d-\d\d|"
                           r"(?:quota|credential)-[a-z]+\.json")
-LABELLED = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[[^\]\s]+/[^\]\s]+\] ")
+# Shared logs at the top of logs/ in either format (#599): the daily runner logs and the quota probes' output.
+SHARED_LOG = re.compile(r"runner-\d{4}-\d\d-\d\d\.log(?:\.gz)?|\d{4}-\d\d-\d\d-\d{6}-quota-probe-[\w-]+\.(?:log|jsonl)(?:\.gz)?")
+LABELLED =re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[[^\]\s]+/[^\]\s]+\] ")
 
 
 def _legacy_state(config):
@@ -74,7 +77,8 @@ def _legacy_files(config, root, keep=()):
     except OSError:
         return []
     owners = _repo_roots(config, root)
-    return [p for p in entries if p not in owners and p.name not in keep and p not in (config.paths.logs, config.paths.ctx)]
+    return [p for p in entries if p not in owners and p.name not in keep and p not in (config.paths.logs, config.paths.ctx)
+            and not (root == config.paths.logs and SHARED_LOG.fullmatch(p.name))]
 
 
 def pending(config):

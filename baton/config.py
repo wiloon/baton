@@ -304,6 +304,14 @@ class Serve:
 
 
 @dataclass(frozen=True)
+class LogRetention:
+    """Optional (#599): how long per-run logs and artifacts live and how large `logs/` may grow.
+    Loaded and validated now; nothing enforces it until the daily-writer release."""
+    max_age_days: int = 90
+    max_total_bytes: int = 5_000_000_000
+
+
+@dataclass(frozen=True)
 class Environment:
     path_prefix: tuple[Path, ...]
     # Host settings: "" leaves the tools whatever the runner's own environment has.
@@ -357,6 +365,7 @@ class Config:
     retrospectives: Retrospectives = Retrospectives()
     advisor: Advisor = Advisor(env_file=None)
     serve: Serve = Serve()
+    log_retention: LogRetention = LogRetention()
     # Resolved ANALYST_ALIAS of each retrospective-capable adapter without a model_<id> setting.
     analyst_models: Pairs = ()
 
@@ -419,7 +428,7 @@ SECTIONS = {"paths": Paths, "scheduling": Scheduling, "models": ModelSettings,
             "quota": QuotaSettings, "environment": Environment}
 # Integrations a runner may go without (#328): no section, no integration.
 OPTIONAL = {"linear": Linear, "telegram": Telegram, "retrospectives": Retrospectives, "advisor": Advisor,
-            "serve": Serve}
+            "serve": Serve, "log_retention": LogRetention}
 VENDORS = frozenset(agents.ADAPTERS)
 ROLES = {"dev", "reviewer", "fixer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective", "scan"}
 MOVED_QUOTA = {
@@ -733,7 +742,7 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
     required = set(SECTIONS) | {"repos", "preferences", "vendors"}
     if not required <= data.keys() or data.keys() - required - OPTIONAL.keys():
         raise ConfigError("configuration sections do not match the schema (paths, scheduling, repos, vendors, models, "
-                          "quota, environment, preferences; optional: linear, telegram, retrospectives, advisor, serve)")
+                          "quota, environment, preferences; optional: linear, telegram, retrospectives, advisor, serve, log_retention)")
     models = data["models"]
     if not isinstance(models, dict):
         raise ConfigError("models: expected a table")
