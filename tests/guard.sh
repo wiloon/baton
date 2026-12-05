@@ -244,6 +244,53 @@ for d in .ssh .config/baton .config/gh; do
 done
 mkdir -p "$RT/loop-home"; ln -s .ssh "$RT/loop-home/.ssh"
 HOME="$RT/loop-home" decides secret-dir-loop deny dev "$(read_of "$WT/sub/f")"
+# #378: a path is protected by its requested form and by every place its resolution passes
+# through, not only by where it ends; Grep and Glob are guarded like Read.
+for s in settings review-settings spec-settings scan-settings; do
+  jq -e '.hooks.PreToolUse | any((.matcher | split("|") | (index("Grep") and index("Glob")) != null)
+    and any(.hooks[]; .command | test("BATON_GUARD")))' "$BIN/$s.json" >/dev/null || fail "$s.json does not route Grep and Glob to guard.sh"
+done
+grep_of() { jq -nc --arg p "$1" '{tool_name:"Grep",tool_input:{pattern:"x",path:$p}}'; }
+glob_of() { jq -nc --arg g "$1" --arg p "${2-}" '{tool_name:"Glob",tool_input:({pattern:$g} + (if $p == "" then {} else {path:$p} end))}'; }
+mkdir -p "$RT/h378/.ssh/sub" "$RT/h378/.config/baton" "$RT/h378/.config/gh" "$RT/h378/notes" "$OUT/real"
+: > "$OUT/real/f.env"
+H3="$RT/h378"
+ln -s "$OUT/real/f.env" "$H3/.config/baton/x.env"
+ln -s "$OUT/real/f.env" "$H3/.ssh/x.env"
+HOME="$H3" decides symlinked-secret-file deny dev "$(read_of "$H3/.config/baton/x.env")"
+# $HOME and the secret directory both behind symlinks, request in the physical spelling.
+mkdir -p "$RT/phys/home" "$RT/elsewhere/ssh"
+ln -s "$RT/phys/home" "$RT/home378"; ln -s "$RT/elsewhere/ssh" "$RT/phys/home/.ssh"
+ln -s "$OUT/real/f.env" "$RT/elsewhere/ssh/x.env"
+HOME="$RT/home378" decides physical-home-secret-link deny dev "$(read_of "$RT/phys/home/.ssh/x.env")"
+# A directory symlink followed by `..` that lands in a secret directory.
+ln -s "$H3/.ssh/sub" "$WT/lnk"
+HOME="$H3" decides dir-link-dotdot deny dev "$(read_of "$WT/lnk/../x.env")"
+(cd "$H3/.ssh" && HOME="$H3" decides relative-from-secret deny dev "$(read_of ../notes)")
+ln -s "$H3/.ssh/id" "$WT/to-secret"
+HOME="$H3" decides worktree-link-to-secret deny dev "$(read_of "$WT/to-secret")"
+HOME="$H3" decides ssh-dotdot-378 deny dev "$(read_of "$H3/notes/../.ssh/id_rsa")"
+HOME="$H3" decides ordinary-worktree-read none dev "$(read_of "$WT/sub/f")"
+ln -s "$H3" "$RT/h378-link"
+HOME="$RT/h378-link" decides home-link-literal deny dev "$(read_of "$RT/h378-link/.ssh/id_rsa")"
+HOME="$RT/h378-link" decides home-link-resolved deny dev "$(read_of "$H3/.ssh/id_rsa")"
+HOME="$H3" decides grep-in-secret deny dev "$(grep_of "$H3/.ssh/sub")"
+HOME="$H3" decides grep-symlinked-file deny dev "$(grep_of "$H3/.ssh/x.env")"
+HOME="$H3" decides grep-home deny dev "$(grep_of "$H3")"
+HOME="$H3" decides grep-root deny dev "$(grep_of /)"
+HOME="$H3" decides grep-worktree none dev "$(grep_of "$WT/sub")"
+(cd "$WT" && HOME="$H3" decides grep-empty-path none dev "$(grep_of '')")
+HOME="$H3" decides glob-path-in-secret deny dev "$(glob_of '*' "$H3/.ssh")"
+HOME="$H3" decides glob-abs-secret deny dev "$(glob_of "$H3/.ssh/*")"
+mkdir -p "$H3/proj/wt"
+(cd "$H3/proj/wt" && HOME="$H3" decides glob-rel-dotdot deny dev "$(glob_of '../../.ssh/*')")
+(cd "$H3/notes" && HOME="$H3" decides glob-rel-dotdot-real deny dev "$(glob_of '../.ssh/*')")
+(cd "$WT" && HOME="$H3" decides glob-rel-worktree none dev "$(glob_of 'sub/*.py')")
+(cd "$H3" && HOME="$H3" decides glob-abs-worktree-cwd-home none dev "$(glob_of "$WT/sub/*.py")")
+(cd "$WT" && HOME="$H3" decides glob-recursive-cwd none dev "$(glob_of '**/*.py')")
+HOME="$H3" decides glob-abs-root deny dev "$(glob_of '/**/*.env')"
+(cd "$WT" && HOME="$H3" decides grep-unresolvable deny dev "$(grep_of "$WT/loop-a/f")")
+(cd "$WT" && HOME="$H3" decides glob-unresolvable deny dev "$(glob_of '*' "$WT/loop-a/f")")
 # Where GNU `realpath -m` exists, resolve_path agrees with it (loops excluded: it fails there).
 if realpath -m / >/dev/null 2>&1; then
   eval "$(sed -n '/^resolve_path() {/,/^}/p' "$BIN/guard.sh")"

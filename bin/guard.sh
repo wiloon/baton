@@ -29,11 +29,49 @@ deny() {
 # components need not exist. Fails, printing nothing, on an empty path, a symlink loop (more
 # than 40 links) or a readlink / `pwd -P` error. Bash 3.2; splitting by expansion never globs.
 # The trailing `x` keeps $(…) from eating newlines that belong to a name.
+# With WALK_CB set to a function name, that function is called with every physical location the
+# walk reaches (the starting directory, each candidate before a symlink there is followed, each
+# prefix after a step); when it returns 0 the walk stops, printing nothing, with status 2.
 resolve_path() {
-  local rest=$1 out='' part target hops=0
+  local rest=$1 out='' part target hops=0 cb=${WALK_CB:-}
   [[ -n "$rest" ]] || return 1
   if [[ "$rest" != /* ]]; then
     # Physical, as getcwd: a logical $PWD through a symlink would look like it is inside.
+    out=$(pwd -P && echo x) || return 1
+    out=${out%$'\n'x}
+    out=${out%/}
+    [[ -n $cb && -n $out ]] && "$cb" "$out" && return 2
+  fi
+  while [[ -n "$rest" ]]; do
+    part=${rest%%/*}
+    if [[ "$rest" == */* ]]; then rest=${rest#*/}; else rest=''; fi
+    case "$part" in
+      ''|.) ;;
+      ..) out=${out%/*}   # symlinks before it are already followed
+        [[ -n $cb && -n $out ]] && "$cb" "$out" && return 2 ;;
+      *)
+        [[ -n $cb ]] && "$cb" "$out/$part" && return 2
+        if [[ -L "$out/$part" ]]; then
+          (( ++hops <= 40 )) || return 1
+          target=$(readlink "$out/$part" && echo x) || return 1
+          target=${target%$'\n'x}
+          [[ "$target" != /* ]] || out=''
+          rest=$target/$rest
+        else
+          out=$out/$part
+          [[ -n $cb ]] && "$cb" "$out" && return 2
+        fi
+        ;;
+    esac
+  done
+  printf '%s\n' "${out:-/}"
+}
+
+# Absolute form of $1 with . and .. collapsed and no symlink followed.
+lexical_path() {
+  local rest=$1 out='' part
+  [[ -n "$rest" ]] || return 1
+  if [[ "$rest" != /* ]]; then
     out=$(pwd -P && echo x) || return 1
     out=${out%$'\n'x}
     out=${out%/}
@@ -43,21 +81,52 @@ resolve_path() {
     if [[ "$rest" == */* ]]; then rest=${rest#*/}; else rest=''; fi
     case "$part" in
       ''|.) ;;
-      ..) out=${out%/*} ;;   # symlinks before it are already followed
-      *)
-        if [[ -L "$out/$part" ]]; then
-          (( ++hops <= 40 )) || return 1
-          target=$(readlink "$out/$part" && echo x) || return 1
-          target=${target%$'\n'x}
-          [[ "$target" != /* ]] || out=''
-          rest=$target/$rest
-        else
-          out=$out/$part
-        fi
-        ;;
+      ..) out=${out%/*} ;;
+      *) out=$out/$part ;;
     esac
   done
   printf '%s\n' "${out:-/}"
+}
+
+# The secret directories, literal and resolved. An unresolvable one denies.
+SECRETS=()
+load_secrets() {
+  local secret dir
+  SECRETS=()
+  for secret in "$HOME/.config/baton" "$HOME/.ssh" "$HOME/.config/gh"; do
+    dir=$(resolve_path "$secret") || deny "cannot resolve $secret"
+    SECRETS+=("$secret" "$dir")
+  done
+}
+# 0 when $1 is a secret directory or inside one.
+in_secret() {
+  local s
+  for s in "${SECRETS[@]}"; do
+    [[ "$1" == "$s" || "$1" == "$s"/* ]] && return 0
+  done
+  return 1
+}
+# 0 when a secret directory is $1 or inside it.
+holds_secret() {
+  local s
+  for s in "${SECRETS[@]}"; do
+    [[ "$1" == / || "$s" == "$1" || "$s" == "$1"/* ]] && return 0
+  done
+  return 1
+}
+# Denies a path that is protected: lexically, or at any point of its resolution, inside a
+# secret directory. With a second argument (a search root), a secret directory inside the
+# path denies as well.
+guard_secret_path() {
+  local p=$1 root=${2:-} lex res rc
+  lex=$(lexical_path "$p") || deny "cannot resolve the file path"
+  ! in_secret "$lex" || deny "secrets are off limits"
+  res=$(WALK_CB=in_secret resolve_path "$p"); rc=$?
+  (( rc != 2 )) || deny "secrets are off limits"
+  (( rc == 0 )) || deny "cannot resolve the file path"
+  [[ -n "$root" ]] || return 0
+  ! holds_secret "$lex" || deny "secrets are off limits"
+  ! holds_secret "$res" || deny "secrets are off limits"
 }
 
 case "$tool" in
@@ -100,13 +169,33 @@ case "$tool" in
   Read)
     p=$(jq -r '.tool_input.file_path // ""' <<<"$input")
     if [[ -n "$p" ]]; then
-      p=$(resolve_path "$p") || deny "cannot resolve the file path"
-      # Resolved like $p: $HOME or one of these may sit behind a symlink.
-      for secret in "$HOME/.config/baton" "$HOME/.ssh" "$HOME/.config/gh"; do
-        dir=$(resolve_path "$secret") || deny "cannot resolve $secret"
-        [[ "$p" == "$dir"/* ]] && deny "secrets are off limits"
-      done
+      load_secrets
+      guard_secret_path "$p"
     fi
+    ;;
+  Grep|Glob)
+    sp=$(jq -r '.tool_input.path // ""' <<<"$input")
+    root=$sp
+    if [[ "$tool" == Glob ]]; then
+      pat=$(jq -r '.tool_input.pattern // ""' <<<"$input")
+      # The pattern's literal prefix: its leading components before the first glob character.
+      prefix='' rest=$pat
+      [[ "$rest" != /* ]] || { prefix=/; rest=${rest#/}; }
+      while [[ -n "$rest" ]]; do
+        part=${rest%%/*}
+        [[ "$part" != *[\*?\[\{]* ]] || break
+        if [[ "$rest" == */* ]]; then rest=${rest#*/}; else rest=''; fi
+        prefix=$prefix$part/
+      done
+      if [[ "$pat" == /* ]]; then
+        root=$prefix
+      elif [[ -n "$prefix" ]]; then
+        root=${sp:+$sp/}$prefix
+      fi
+    fi
+    [[ -n "$root" ]] || root=.
+    load_secrets
+    guard_secret_path "$root" root
     ;;
   Bash)
     c=$(jq -r '.tool_input.command // ""' <<<"$input")
