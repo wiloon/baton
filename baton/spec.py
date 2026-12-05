@@ -44,6 +44,14 @@ AUTHOR_EDIT_MARKER = "<!-- baton-spec-author-edit -->"
 DENIED_NOTE = ("\n\nA previous attempt at this round ended with `RESULT: failed` after this command was denied: "
                "`{command}`. Only that command was refused. Finish the round with the other allowed commands "
                "and the Read, Edit and Write tools; the worktree keeps whatever that attempt left.\n")
+DENIED_NOTE_DISCARDED = ("\n\nA previous attempt at this round ended with `RESULT: failed` after this command was "
+                         "denied: `{command}`. Only that command was refused. Finish the round with the other "
+                         "allowed commands and the Read, Edit and Write tools; that attempt's changes were "
+                         "discarded.\n")
+
+
+def denied_note(command, discarded):
+    return (DENIED_NOTE_DISCARDED if discarded else DENIED_NOTE).format(command=command)
 # Every registered vendor marks its verdicts; "cursor" also stands for the external Cursor identity.
 VERDICT = re.compile(r"<!-- baton-verdict: (accept|revise)( by=(%s))? -->" % "|".join(
     re.escape(vendor) for vendor in dict.fromkeys(("cursor", *agents.ADAPTERS))))
@@ -446,13 +454,15 @@ class Spec:
         return preferred
 
     def agent(self, vendor, role, prompt, tag, settings, output="", followup=False, round_s="",
-              *, continues_step=False):
+              *, continues_step=False, attempt_spent=False):
         env = self.env.with_runtime(spec_followup=followup)
         saved_role = {"spec_review": "spec_reviewer", "spec": "reviser"}.get(role)
         # A saved grant is consumed before the step runs; a short block settles it (recovery.dispatching).
         with recovery.dispatching(self.env, self.issue, self.issue, lambda: self.retry_binding(round_s),
                                   role=saved_role):
             extra = {"continues_step": True} if continues_step else {}
+            if attempt_spent:
+                extra["attempt_spent"] = True
             out = dispatch.dispatch(vendor, role, prompt, tag, str(self.wt), str(self.self_dir / settings), output,
                                     env, self.hooks, **extra)
             if out["rc"] == 75:
@@ -465,13 +475,14 @@ class Spec:
             self.clear_answer_intent()
             owner_handoff.clear_retry(self.env, self.issue, owner_handoff.SPEC_REPLY_POST)
 
-    def keep_denied_spent(self, answer_intent, command):
+    def keep_denied_spent(self, answer_intent, command, discarded=False):
         """Persist the selected rerun with the validated advisor continuation before dispatch."""
         if answer_intent is None:
             return True
         try:
             atomic_json(self.answer_intent_path(),
-                        {**answer_intent, "denied_spent": True, "denied_command": command})
+                        {**answer_intent, "denied_spent": True, "denied_command": command,
+                         "denied_discarded": discarded})
         except OSError:
             self.handoff("Could not save the advisor answer intent for the denied-command rerun.", "spec_questions")
             return False
@@ -2580,7 +2591,8 @@ class Spec:
         saved_answer = answer_intent or {}
         denied_spent = bool(budget.get("denied_spent")) or saved_answer.get("denied_spent") is True
         denied_command = budget.get("denied_command") or str(saved_answer.get("denied_command") or "")
-        if denied_spent and not self.keep_denied_spent(answer_intent, denied_command):
+        denied_discarded = (budget.get("denied_discarded") is True or saved_answer.get("denied_discarded") is True)
+        if denied_spent and not self.keep_denied_spent(answer_intent, denied_command, denied_discarded):
             return "stop"
         attempt = int(bool(pending))
         restored = denied_spent  # a saved, already-spent denied retry: the first dispatch repeats its note
@@ -2596,22 +2608,27 @@ class Spec:
             tag = f"issue-{n}-spec-reply-{round}" + (f"-retry{attempt}" if attempt else "")
             if restored and denied_command:
                 # A resumed worker keeps the denied-command instruction of the rerun it replaces.
-                prompt += DENIED_NOTE.format(command=denied_command)
+                prompt += denied_note(denied_command, denied_discarded)
                 tag += "-rerun"
                 restored = False
+                spent = True
+            else:
+                spent = False
             out = self.agent(reviser, "spec", prompt, tag, "spec-settings.json", out_base, followup=followup,
-                             round_s=str(round))
+                             round_s=str(round), attempt_spent=spent)
             denied = permission_denials(out.get("log", "")) if out["outcome"].startswith("RESULT: failed") else []
-            if denied and not denied_spent:
-                if not self.keep_denied_spent(answer_intent, denied[0]):
+            # The dispatch denial retry is the step's one second attempt: no rerun after a launched one.
+            if denied and not denied_spent and not out.get("denial_retried"):
+                discarded = bool(out.get("discarded"))
+                if not self.keep_denied_spent(answer_intent, denied[0], discarded):
                     return "stop"
-                denied_spent, denied_command = True, denied[0]
+                denied_spent, denied_command, denied_discarded = True, denied[0], discarded
                 notify.log(f"#{n}: spec revision round {round} failed after a denied command ({denied[0]}); rerunning once")
                 for suffix in (".body", ".comment"):
                     Path(f"{out_base}{suffix}").unlink(missing_ok=True)
-                out = self.agent(reviser, "spec", prompt + DENIED_NOTE.format(command=denied[0]), f"{tag}-rerun",
+                out = self.agent(reviser, "spec", prompt + denied_note(denied[0], discarded), f"{tag}-rerun",
                                  "spec-settings.json", out_base, followup=followup, round_s=str(round),
-                                 continues_step=True)
+                                 continues_step=True, attempt_spent=True)
                 denied = permission_denials(out.get("log", "")) if out["outcome"].startswith("RESULT: failed") else []
             self.settle_answer_intent()
             outcome, model = out["outcome"], out["model"] or ""
@@ -2638,7 +2655,8 @@ class Spec:
                 f"{reviser} spec run failed: {outcome}{why}", "spec_revision_run_failed", reviser, outcome,
                 role="reviser", round_s=str(round), issue_body=issue_body, listed=listed,
                 last_vendor=last_vendor, other_model=other_model, spec_followup=alt_followup,
-                budget={"denied_spent": denied_spent, "denied_command": denied_command})
+                budget={"denied_spent": denied_spent, "denied_command": denied_command,
+                        "denied_discarded": denied_discarded})
             if not retry:
                 return "stop"
             _, reviser = retry

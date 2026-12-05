@@ -220,8 +220,9 @@ def loop(worktree, tmp_path, monkeypatch):
     state = SimpleNamespace(env=env, gh=fake, repo=worktree.repo, runs=[], script=[], ci=True, merged=[])
     monkeypatch.setattr(merge.Merger, "ci_green", lambda self, minutes: state.ci)
 
-    def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **_):
+    def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **kw):
         state.runs.append({"vendor": vendor, "role": role, "tag": tag, "prompt": prompt, "settings": settings, "output": output,
+                           "attempt_spent": kw.get("attempt_spent", False),
                            "followup": session.resolve(env).runtime.spec_followup if env else False})
         step = state.script.pop(0)
         if callable(step):
@@ -1161,13 +1162,13 @@ def test_a_reviser_without_a_reply_fails(loop):
     assert loop.run() is False
 
 
-def denied_failure(tmp_path, name="denied"):
+def denied_failure(tmp_path, name="denied", **extra):
     """A Claude run that gave up after dontAsk denied one shell command (#53)."""
     log = tmp_path / f"{name}.jsonl"
     log.write_text(json.dumps({"type": "result", "subtype": "success", "permission_denials": [
         {"tool_name": "Bash", "tool_input": {"command": "wc -l /ctx/issue.md"}}]}) + "\n")
     return {"rc": 1, "status": "failure", "outcome": "RESULT: failed Bash is denied", "reply": "", "model": "",
-            "defer": "", "log": str(log)}
+            "defer": "", "log": str(log), **extra}
 
 
 def test_a_revision_that_failed_on_a_denied_command_is_rerun_once_and_finishes(loop, tmp_path):
@@ -1177,6 +1178,27 @@ def test_a_revision_that_failed_on_a_denied_command_is_rerun_once_and_finishes(l
     assert rerun["tag"] == f"issue-{N}-spec-reply-1-rerun"
     assert "`wc -l /ctx/issue.md`" in rerun["prompt"] and rerun["prompt"].startswith(loop.runs[1]["prompt"])
     assert "rerunning once" in loop.log() and "ready-for-human" not in loop.gh.labels
+
+
+def test_a_revision_that_got_the_dispatch_denial_retry_is_not_rerun(loop, tmp_path):
+    loop.script = [CHANGES, denied_failure(tmp_path, denial_retried=True, discarded=True)]
+    assert loop.run() is False
+    assert len(loop.runs) == 2 and "ready-for-human" in loop.gh.labels
+
+
+def test_a_rerun_after_a_discarded_attempt_says_so_and_spends_the_second_attempt(loop, tmp_path):
+    loop.script = [CHANGES, denied_failure(tmp_path, denial_retried=False, discarded=True), reviser(), ACCEPT]
+    assert loop.run() is True
+    first, rerun = loop.runs[1], loop.runs[2]
+    assert (first["attempt_spent"], rerun["attempt_spent"]) == (False, True)
+    assert "changes were discarded" in rerun["prompt"] and "keeps whatever" not in rerun["prompt"]
+
+
+def test_a_rerun_after_a_kept_attempt_keeps_todays_note(loop, tmp_path):
+    loop.script = [CHANGES, denied_failure(tmp_path, discarded=False), reviser(), ACCEPT]
+    assert loop.run() is True
+    rerun = loop.runs[2]
+    assert rerun["attempt_spent"] is True and spec.DENIED_NOTE.format(command="wc -l /ctx/issue.md") in rerun["prompt"]
 
 
 def test_a_denied_revision_is_still_rerun_during_maintenance_and_the_next_step_waits(loop, tmp_path, monkeypatch):
@@ -4244,6 +4266,19 @@ def test_a_resumed_worker_after_a_deferred_denied_rerun_keeps_the_command_and_is
     resumed = advised.runs[-1]
     assert "`wc -l /ctx/issue.md`" in resumed["prompt"]
     assert [r["role"] for r in advised.runs] == ["spec_review", "spec", "spec", "spec", "spec"]
+
+
+def test_a_resumed_denied_rerun_repeats_the_discarded_note_with_the_attempt_spent(advised, monkeypatch, tmp_path):
+    advised.gh.body = f"Goal\n{EXCERPT}\n"
+    deferral = {"rc": 75, "status": "quota", "outcome": "", "reply": None, "model": "", "defer": "quota"}
+    advised.script = [CHANGES, reviser(QUESTIONS, outcome="SPEC: human"), denied_failure(tmp_path, discarded=True),
+                      deferral, denied_failure(tmp_path, "again")]
+    advised.advice = advice(grounded())
+    monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
+    for _ in range(2):
+        spec.run(SimpleNamespace(issue=N), session.resolve(advised.env))
+    resumed = advised.runs[-1]
+    assert resumed["attempt_spent"] is True and "changes were discarded" in resumed["prompt"]
 
 
 def test_a_resumed_denied_rerun_is_a_new_step_under_maintenance(advised, monkeypatch, tmp_path):
