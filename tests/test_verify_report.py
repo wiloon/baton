@@ -235,3 +235,47 @@ def test_the_fixers_add_dirs_are_unchanged(run, real_verify, monkeypatch):
     assert claude["context_dir"] == ctx and agy["add_dirs"] == [ctx] and codex["add_dirs"] == list(map(str, env.caches))
     for options in (claude, agy, codex):
         assert logs not in str(options) and "artifacts" not in str(options)
+
+
+def jscpd_log(new_at=66, total=600):
+    """jscpd's console report: baseline clones with one [NEW] clone near the top, the ERROR line last."""
+    lines = [f"Clone found (python)\n - baton/old{i}.py [1:1 - 9:9]\n   baton/older{i}.py [1:1 - 9:9]" for i in range(total // 3)]
+    lines.insert(new_at // 3, "Clone found (python) [NEW]\n - baton/added.py [10:1 - 40:2] (30 lines, 200 tokens)\n   baton/other.py [3:1 - 33:2]")
+    return "\n".join(lines) + "\nFound 201 clones (1 new).\nERROR: jscpd found 1 new clones\n"
+
+
+def test_parse_keeps_a_jscpd_new_clone_far_from_the_end_and_marks_the_omitted_ranges():
+    [report] = verify_report.parse(jscpd_log())
+    assert "Clone found (python) [NEW]" in report and "baton/added.py [10:1 - 40:2]" in report
+    assert "baton/other.py [3:1 - 33:2]" in report and "ERROR: jscpd found 1 new clones" in report
+    assert re.search(r"\[… \d+ lines omitted …\]", report) and "old100.py" not in report
+    assert len(report) < verify_report.REPORT_CAP
+
+
+def test_parse_keeps_every_marker_in_log_order_within_the_cap():
+    log = "".join(f"line {i}\n" + (f"error TS{i}: bad\n" if i % 7 == 0 else "") for i in range(3000))
+    [report] = verify_report.parse(log)
+    assert report.index("error TS0:") < report.index("error TS7:") and "omitted" in report
+    assert len(report) < verify_report.REPORT_CAP and report.count("\n") < 80
+
+
+def test_parse_leaves_playwright_jest_and_go_entries_alone():
+    entries = verify_report.parse("ok\n[NEW] noise\n" + PLAYWRIGHT_FAILURE)
+    assert len(entries) == 1 and entries[0].lstrip().startswith("1) [chromium]") and "[NEW]" not in entries[0]
+    assert verify_report.parse("--- FAIL: TestSum (0.00s)\n    sum_test.go:12: no\nFAIL\n") == ["--- FAIL: TestSum (0.00s)\n    sum_test.go:12: no"]
+
+
+def test_a_jscpd_failure_reaches_the_prompt_with_the_clone_location(run, real_verify):
+    real_verify(jscpd_log())
+    fails(run)
+    block = run.prompts[0].split("<failure>")[1].split("</failure>")[0]
+    assert "baton/added.py [10:1 - 40:2]" in block and str(log_copy()) in block and "omitted" in block
+    assert "baton/added.py" not in failure_text().split(MARKER)[1]
+
+
+def test_a_jscpd_failure_is_in_the_posted_note(run, real_verify):
+    real_verify(jscpd_log())
+    run.agent({"commit": True}, {"commit": True}, {"commit": True})
+    run.fix()
+    comment = next(c for c in run.comments() if c.startswith("<!-- baton-verify-failed -->"))
+    assert "baton/added.py [10:1 - 40:2]" in comment and str(log_copy()) in comment
