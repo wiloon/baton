@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
+from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, subissues, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
                      parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      restore, strip_markers)
@@ -1892,6 +1892,8 @@ class Spec:
         notify.notify(f"#{n}: spec split into {len(plan['pieces'])} pieces", self.url)
         advisor.finish_episode(self.env, "issue", n, "accept")
         recovery.clear(self.env, n, n)
+        subissues.materialize(subissues.client(), self.repo, Path(self.state), n, now=subissues.utc_now,
+                              notify=subissues.hand_off(self.env))
         self.finish()
         return "split"
 

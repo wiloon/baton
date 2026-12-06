@@ -53,6 +53,17 @@ def test_a_forced_run_takes_an_inherited_child_and_refuses_a_foreign_one(ctx, mo
     assert "needs the ready-for-agent label" in capsys.readouterr().err
 
 
+def test_every_tick_resumes_incomplete_split_plans_before_admission(ctx, monkeypatch):
+    from baton import split, subissues
+
+    t = ctx.make()
+    split.save(t.state, 7, {"parent": 7, "pieces": [], "created": []})
+    resumed = []
+    monkeypatch.setattr(subissues, "resume", lambda api, repo, state, **kw: resumed.append((repo, state)))
+    t.pick_issue()
+    assert resumed == [(t.gh_repo, t.state)]
+
+
 @pytest.mark.parametrize("attached_by, bound", [("owner", True), ("stranger", False)])
 def test_dev_recovery_binds_an_inherited_child_without_its_own_label(ctx, monkeypatch, attached_by, bound):
     inherited_world(ctx, monkeypatch, attached_by=attached_by)
