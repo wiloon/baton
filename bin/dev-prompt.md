@@ -4,6 +4,8 @@ You are the {{VENDOR}} coding agent, running unattended: no human is watching. I
 
 {{> base-note}}
 
+{{> reuse-rules}}
+
 This directory ({{WORKTREE}}) is a git worktree on branch `{{BRANCH}}`. Edit files only inside it; `{{SHOTS_DIR}}` (screenshots only), the context and PR-description files named below are the exceptions.
 {{RESUME_NOTE}}
 

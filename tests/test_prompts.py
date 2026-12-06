@@ -707,3 +707,24 @@ def test_every_review_template_renders_the_existing_code_check_once(tmp_path, na
 def test_review_templates_include_the_existing_code_partial_without_its_text(name):
     assert includes(name, "existing-code-review")
     assert EXISTING_CODE_SENTENCE not in (BIN / name).read_text()
+
+
+# --- #641: writers are told that the reuse rules cover blocks the change writes twice ----------
+
+REUSE_SENTENCE = "including blocks the change itself writes twice"
+WITHIN_DIFF_SENTENCE = "blocks added together in the diff that repeat the same logic or test setup"
+REUSE_TEMPLATES = ["dev-prompt.md", *(adapter.FIX_TEMPLATE for adapter in agents.ADAPTERS.values())]
+
+
+@pytest.mark.parametrize("name", REUSE_TEMPLATES)
+def test_dev_and_fix_templates_render_the_reuse_rules_once(tmp_path, name):
+    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    assert prompt.count(REUSE_SENTENCE) == 1 and "{{>" not in prompt
+    assert includes(name, "reuse-rules") and REUSE_SENTENCE not in (BIN / name).read_text()
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_every_review_template_renders_the_within_the_diff_check_once(tmp_path, name):
+    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    assert prompt.count(WITHIN_DIFF_SENTENCE) == 1
+    assert prompt.count(EXISTING_CODE_SENTENCE) == 1

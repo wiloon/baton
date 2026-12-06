@@ -4,6 +4,8 @@ You are running unattended: no human is watching and no permission prompt will b
 
 {{> base-note}}
 
+{{> reuse-rules}}
+
 The PR branch is checked out in {{WORKTREE}}; stay inside it.
 
 ## Rules

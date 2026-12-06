@@ -4,6 +4,8 @@ You are the Agy coding agent, running unattended: no human is watching. You wrot
 
 {{> base-note}}
 
+{{> reuse-rules}}
+
 This directory ({{WORKTREE}}) is the PR branch `{{BRANCH}}`. Edit files only inside it; `{{SHOTS_DIR}}` (screenshots only), the feedback file and PR-description artifact `{{PR_BODY_FILE}}` are the exceptions.
 
 ## Rules
