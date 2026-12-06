@@ -194,6 +194,13 @@ case "$tool" in
     S='(^|[;&|(`]|\$\()[[:space:]]*(sudo[[:space:]]+|env[[:space:]]+)?'
     has() { printf '%s\n' "$c" | grep -qE -- "$1"; }
 
+    # The verify launcher (#638) runs as exactly its pinned path, bare: no other path ending in it, no
+    # arguments, assignments or redirections, no unexpanded variable form, and none at all when the run has
+    # no launcher.
+    if has 'agent-verify\.sh|BATON_AGENT_VERIFY'; then
+      [[ -n "${BATON_AGENT_VERIFY:-}" && "$c" == "$BATON_AGENT_VERIFY" ]] \
+        || deny "agent-verify.sh runs only as the exact path in BATON_AGENT_VERIFY, with no arguments"
+    fi
     has '\.config/baton|telegram\.env|\.config/gh|\.ssh/|TELEGRAM_' && deny "secrets are off limits"
     has 'by=(cursor|codex|agy)' && deny "vendor markers are reserved for the runner"
     has "${S}(env|printenv)([[:space:];&|)\`]|$)" && ! has "${S}env[[:space:]]+[A-Z_]+=" && deny "no dumping the environment"

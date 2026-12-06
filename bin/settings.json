@@ -27,7 +27,8 @@
       "Bash(echo *)", "Bash(printf *)", "Bash(pwd)", "Bash(cd *)", "Bash(test *)", "Bash(which *)",
       "Bash(basename *)", "Bash(dirname *)", "Bash(date *)", "Bash(sqlite3 *)", "Bash(timeout *)",
       "Bash(curl http://localhost*)", "Bash(curl -s http://localhost*)",
-      "Bash(*/baton/hooks/e2e.sh *)", "Bash(*/baton/hooks/e2e-homelab.sh *)"
+      "Bash(*/baton/hooks/e2e.sh *)", "Bash(*/baton/hooks/e2e-homelab.sh *)",
+      "Bash(*/bin/agent-verify.sh)"
     ],
     "deny": [
       "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "PushNotification", "SendMessage", "ListAgents", "DesignSync", "EnterWorktree", "ExitWorktree",

@@ -163,6 +163,25 @@ def _remove_new_paths(path, before):
         p.unlink(missing_ok=True)
 
 
+VERIFY_ROLES = ("dev", "fix")
+
+
+def write_verify_request(adapter, env, role, cwd, run_log, extra_env, repo):
+    """The verify request bin/agent-verify.sh reads (#638), in the run's log directory, for a dev or fix run of an
+    adapter with the VERIFY_LAUNCHER capability whose caller named the base it will verify. Returns its path, or ""."""
+    base = env.runtime.verify_base
+    if not (getattr(adapter, "VERIFY_LAUNCHER", False) and role in VERIFY_ROLES and base):
+        return ""
+    kind, number = ("pr", env.runtime.pr) if env.runtime.pr else ("issue", env.runtime.issue)
+    path = run_log.with_name(f"{run_log.stem}.verify-request.json")
+    request = {"worktree": str(Path(cwd)), "repo": repo, "base": base,
+               "ci_command": env.repo.ci_command.replace("{base}", base), "verify_hook": str(env.repo.verify_hook or ""),
+               "logs": str(env.dirs.logs), "runner_logs": str(env.config.paths.logs), "runner_log_label": notify.label(env),
+               "verify_tag": f"{kind}-{number}-agent-verify", "unset": adapter.verify_unset_names(extra_env)}
+    path.write_text(json.dumps(request))
+    return str(path)
+
+
 def _run_log_path(logs, tag, suffix, retry=""):
     """A unique per-run log path; a retry must not overwrite the first, even in the same second."""
     stamp = time.strftime("%F-%H%M%S")
@@ -265,9 +284,11 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         child_overrides.update(secret_overrides(env, role))
         # Claude's setup-token, for this child only (#255); {} for any other adapter.
         child_overrides.update(claude_cli.oauth_env(vendor_settings))
+        verify_request = write_verify_request(adapter, env, role, cwd, run_log, child_overrides, run_options.get("repo", ""))
         request = Request(vendor=vendor, role=role, prompt=prompt_text, cwd=Path(cwd), log=run_log,
                           minutes=run_minutes, model=model, otel=adapter.request_otel(run),
-                          env=child_overrides, recover_interrupt=recover_interrupt, resume=resume, **run_options)
+                          env=child_overrides, recover_interrupt=recover_interrupt, resume=resume,
+                          verify_request=verify_request, **run_options)
         # No run may change what git executes for the runner afterwards (config, hooks).
         git_control = gitcontrol.snapshot(cwd)
         before = read_state(cwd)

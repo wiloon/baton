@@ -243,7 +243,7 @@ class ConflictFix:
                                 pr=self.pr, exclude=merger.fix_exclude, issue=merger.issue)
             notify.log(f"PR #{self.pr}: conflict with {self.base} in {', '.join(map(display_path, files))}; fix by {fixer}")
             prompt = runner.render("conflict-fix-prompt.md", agents.ADAPTERS.get(fixer), VENDOR=fixer, **prompt_inputs)
-            out = runner.agent(fixer, "fix", prompt, f"pr-{self.pr}-conflict-fix", wt)
+            out = runner.agent(fixer, "fix", prompt, f"pr-{self.pr}-conflict-fix", wt, verify_base=self.base_head)
         except (Deferred, Exhausted) as deferred:
             if check := self.restore():
                 return self.restore_failed(check)
