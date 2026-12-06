@@ -1420,3 +1420,53 @@ def test_a_pr_handoff_does_not_label_the_issue(run):
     run.gh.set(mergeStateStatus="DIRTY", headRefOid=OLD, merge_results=[1], merge_fail_status=["DIRTY"])
     run.go()
     assert not any(c[:2] == ["issue", "edit"] and "ready-for-human" in c for c in run.gh.calls())
+
+
+# --- review round 1 of #650 ---
+
+def test_a_merged_partial_slice_with_a_dirty_worktree_keeps_it_through_the_runners_own_merge(run):
+    run.gh.set(body=PARTIAL, open_prs=[], closingIssuesReferences=[])
+    (run.wt / "dirty.txt").write_text("x")
+    run.go()
+    assert run.merged() and run.wt.exists() and (run.wt / "dirty.txt").exists()
+    assert not queued(run)
+
+
+def test_an_unreadable_worktree_status_keeps_the_worktree_for_retry(run, monkeypatch):
+    squashed(run)
+    real = merge.git
+    monkeypatch.setattr(merge, "git", lambda cwd, *a: None if a[:1] == ("status",) else real(cwd, *a))
+    assert not run.merger().finish_merged_task()
+    assert run.wt.exists() and not queued(run)
+
+
+def test_a_merged_pr_whose_branch_is_already_on_main_does_not_wait_for_the_delete(run, monkeypatch):
+    head = squashed(run)
+    sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
+    sh(run.repo, "git", "fetch", "-q", "origin")
+    monkeypatch.setattr(merge, "push", lambda *a, **k: False)   # a rejected delete must not matter
+    assert run.merger().finish_merged_task()
+    assert origin_ref(run, "refs/heads/cursor/issue-297") == head and queued(run)
+
+
+def test_the_branch_delete_is_leased_to_the_sha_that_was_read(run, monkeypatch):
+    head = squashed(run)
+    real = merge.push
+    theirs = []
+
+    def racing(clone, ref, **kw):   # the branch moves between the read and the delete
+        theirs.append(other_commit(run, "refs/heads/cursor/issue-297", parent=head))
+        return real(clone, ref, **kw)
+    monkeypatch.setattr(merge, "push", racing)
+    assert not run.merger().finish_merged_task()
+    assert origin_ref(run, "refs/heads/cursor/issue-297") == theirs[0] and not queued(run)
+
+
+def test_an_earlier_merged_pr_in_the_history_can_cover_the_worktree(run):
+    head = sh(run.wt, "git", "rev-parse", "HEAD")
+    sh(run.wt, "git", "push", "-q", "origin", ":cursor/issue-297")
+    run.gh.set(open_prs=[], body=PARTIAL, state="OPEN", headRefOid="f" * 40,
+               pulls_api=[{"number": 300, "state": "closed", "merged_at": "2026-12-01T00:00:00Z", "base": {"ref": "main"},
+                           "head": {"ref": "cursor/issue-297", "sha": head, "repo": {"full_name": "owner/app"}}}])
+    assert run.merger().finish_merged_task()
+    assert not run.wt.exists() and queued(run)

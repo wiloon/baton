@@ -24,7 +24,8 @@ import sys
 import time
 
 from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, conflict_fix, design_findings, digest, fix, hooks as telemetry, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, statefile
-from .common import Deferred, MAINTENANCE_PREFIX, git, push
+from .common import Deferred, MAINTENANCE_PREFIX, fetch_pull_head, git, push
+from .handoff import observe_remote
 
 
 def remove_worktree(repo_dir, wt):
@@ -273,7 +274,8 @@ class Merger:
                 if item.get("merged_at") and (item.get("head") or {}).get("sha"):
                     merged_heads.setdefault(item["number"], item["head"]["sha"])
             if wt.is_dir():
-                if git(wt, "status", "--porcelain"):
+                status = git(wt, "status", "--porcelain")
+                if status is None or status:   # unreadable is not clean
                     notify.log(f"PR #{pr}: retained unmerged or dirty worktree {wt}")
                     return False
                 merged = self.worktree_merged(wt, merged_heads)
@@ -303,6 +305,17 @@ class Merger:
         Path(state_dir, f"task-merged-pr-{pr}").touch()
         return True
 
+    def partial_slice(self):
+        """Is this PR a slice of a larger task? Also True when the PR cannot be read: leave the worktree
+        for finish_merged_task's retry rather than force-remove it."""
+        data = pr_helpers.view(self.pr, "headRefName,body")
+        if data is None:
+            return True
+        try:
+            return pr_contract.relation(data)[1] == "partial"
+        except ValueError:
+            return False
+
     def worktree_merged(self, wt, merged_heads):
         """Does WT hold no unmerged commits? True when its HEAD is on origin/main or is, or is behind,
         a merged PR head ({number: SHA}); False when it has others; None when a merged head could not be
@@ -318,8 +331,7 @@ class Merger:
         for number, sha in merged_heads.items():
             if head != sha and not session.run_process(["git", "-C", str(wt), "cat-file", "-e", f"{sha}^{{commit}}"],
                                                        capture_output=True).returncode == 0:
-                clone = str(self.env.dirs.clone)
-                if git(clone, "fetch", "-q", "origin", f"refs/pull/{number}/head") is None or git(clone, "rev-parse", "FETCH_HEAD") != sha:
+                if not fetch_pull_head(str(self.env.dirs.clone), number, sha):
                     notify.log(f"PR #{self.pr}: could not fetch merged head {sha} of PR #{number}")
                     return None
             if head == sha or ancestor("HEAD", sha):
@@ -330,21 +342,20 @@ class Merger:
         """Delete the issue's agent branch on origin when it survived its squash-merged PR at the merged
         head, so the next slice's push is not rejected. False: retry later and do not re-queue."""
         clone = str(self.env.dirs.clone)
-        listed = git(clone, "ls-remote", "origin", f"refs/heads/{branch}")
-        if listed is None:
+        sha, _ = observe_remote(clone, branch)
+        if sha is None:
             notify.log(f"PR #{self.pr}: cannot read origin/{branch}")
             return False
-        if not listed.strip():
+        if not sha:
             return True
-        sha = listed.split()[0]
+        if session.run_process(["git", "-C", clone, "merge-base", "--is-ancestor", sha, "origin/main"],
+                               capture_output=True).returncode == 0:
+            return True   # a pre-cutover merge commit: the next push fast-forwards it
         if data.get("state") == "MERGED" and sha == data.get("headRefOid"):
             if not push(clone, f":refs/heads/{branch}", lease=sha):
                 notify.log(f"PR #{self.pr}: could not delete the merged branch {branch}")
                 return False
             return True
-        if session.run_process(["git", "-C", clone, "merge-base", "--is-ancestor", sha, "origin/main"],
-                               capture_output=True).returncode == 0:
-            return True   # a pre-cutover merge commit: the next push fast-forwards it
         notify.log(f"PR #{self.pr}: origin/{branch} is at {sha}, not the merged head; left alone")
         return False
 
@@ -858,8 +869,9 @@ class Merger:
             return
         self.hooks.task("merged", "merged")
         notify.notify(f"PR #{pr} merged", url)
-        # A partial PR keeps its issue open; release it for the next slice below.
-        if remove_worktree(str(self.env.dirs.clone), wt):
+        # A partial PR keeps its issue open: its worktree goes through finish_merged_task below, which
+        # keeps one with unmerged commits or changes. Only a finished task's worktree is force-removed.
+        if not self.partial_slice() and remove_worktree(str(self.env.dirs.clone), wt):
             notify.log(f"cleaned up worktree {wt}")
         self.record_queue(plan, left, body)
         digest.spool(self.env, pr, time.time())   # the daily digest sends them after ctx is emptied (ADR 0031)
