@@ -30,8 +30,8 @@ from .config import ConfigError, default_config_path, load, repo_dirs
 # The machine's, not a repository's: the work locks and the tick's turn (`lock` and `chain-next` are
 # old files that stay on disk), vendor cooldowns and run counts,
 # quota and credential snapshots, telemetry/retrospectives and the telemetry switch (#529), vendor leases,
-# advisor decisions, and old deploy backups.
-GLOBAL_STATE = re.compile(r"lock|housekeeping\.lock|scan\.lock|maintenance(?:\.lock)?|last-repo|chain-next|telemetry(?:-enabled)?|retrospectives|vendor-leases|quota-locks|quota-probes|deploy-backups|advisor|repos|serve\.json|"
+# advisor decisions, old deploy backups, and the daily digest's claimed slot.
+GLOBAL_STATE = re.compile(r"lock|housekeeping\.lock|scan\.lock|maintenance(?:\.lock)?|last-repo|chain-next|telemetry(?:-enabled)?|retrospectives|vendor-leases|quota-locks|quota-probes|deploy-backups|advisor|repos|serve\.json|digest-slot|"
                           r"(?:[a-z]+-)?cooldown-until|(?:[a-z]+-)?runs-\d{4}-\d\d-\d\d|"
                           r"(?:quota|credential)-[a-z]+\.json")
 # Shared logs at the top of logs/ in either format (#599): the daily runner logs and the quota probes' output.
