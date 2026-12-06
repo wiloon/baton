@@ -137,7 +137,7 @@ def test_the_guard_allows_the_exact_pinned_path_and_the_settings_match_it():
 
 
 @pytest.mark.parametrize("command", [
-    "/home/x/worktree/agent-verify.sh",
+    "/srv/work/worktree/agent-verify.sh",
     "./bin/agent-verify.sh",
     f"{LAUNCHER} --help",
     f"{LAUNCHER} ''",
