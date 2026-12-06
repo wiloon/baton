@@ -694,12 +694,14 @@ def test_a_repository_template_replaces_the_shipped_review_with_or_without_the_p
 # --- #574: reviews compare new code against the repository's existing implementations ----------
 
 EXISTING_CODE_SENTENCE = "search the repository (outside the diff) for an existing implementation of the same job"
+WITHIN_DIFF_SENTENCE = "blocks added together in the diff that repeat the same logic or test setup"
 
 
 @pytest.mark.parametrize("name", REVIEW_TEMPLATES)
 def test_every_review_template_renders_the_existing_code_check_once(tmp_path, name):
     prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
     assert prompt.count(EXISTING_CODE_SENTENCE) == 1
+    assert prompt.count(WITHIN_DIFF_SENTENCE) == 1
     assert "Must fix of class `other`" in prompt and "{{>" not in prompt
 
 
@@ -712,19 +714,11 @@ def test_review_templates_include_the_existing_code_partial_without_its_text(nam
 # --- #641: writers are told that the reuse rules cover blocks the change writes twice ----------
 
 REUSE_SENTENCE = "including blocks the change itself writes twice"
-WITHIN_DIFF_SENTENCE = "blocks added together in the diff that repeat the same logic or test setup"
 REUSE_TEMPLATES = ["dev-prompt.md", *(adapter.FIX_TEMPLATE for adapter in agents.ADAPTERS.values())]
 
 
 @pytest.mark.parametrize("name", REUSE_TEMPLATES)
 def test_dev_and_fix_templates_render_the_reuse_rules_once(tmp_path, name):
-    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    prompt = render_for(name, "claude", tmp_path)
     assert prompt.count(REUSE_SENTENCE) == 1 and "{{>" not in prompt
     assert includes(name, "reuse-rules") and REUSE_SENTENCE not in (BIN / name).read_text()
-
-
-@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
-def test_every_review_template_renders_the_within_the_diff_check_once(tmp_path, name):
-    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
-    assert prompt.count(WITHIN_DIFF_SENTENCE) == 1
-    assert prompt.count(EXISTING_CODE_SENTENCE) == 1
