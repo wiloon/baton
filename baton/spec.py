@@ -1365,7 +1365,18 @@ class Spec:
                 raise Deferred("handoff-retry", reason, lends_slot=False)
         return stop(f"Reconciliation: {status}." + (pr_helpers.why(posted) if posted is not None else ""))
 
+    def refresh_main(self):
+        """Fetch origin/main, which document_revision and the prompts read, whatever the checkout
+        base is. A failed or stalled fetch leaves the cached ref in place (#624)."""
+        done = git_retry.run(["git", "-C", self.repo_dir, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+                             timeout=120, kill=True, network=True, capture_output=True, text=True)
+        if done is not None and done.returncode == 0:
+            return
+        lines = (done.stderr or "").strip().splitlines() if done is not None else []
+        notify.log(f"spec #{self.issue}: origin/main fetch failed, using the cached ref" + (f": {lines[-1]}" if lines else ""))
+
     def worktree(self):
+        self.refresh_main()
         if self.path("spec-paused").is_file() and self.wt.is_dir():
             return True   # Retain partial edits/commits from an interrupted revision.
         if self.wt.is_dir():
