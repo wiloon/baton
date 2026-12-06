@@ -578,6 +578,8 @@ class RepoGH:
         self.calls.append(args)
         if args[0] == 'api' and 'labels=needs-verify' in args[1]:   # an empty needs-verify queue
             return [[]]
+        if args[0] == 'api' and '/sub_issues?' in args[1]:   # no sub-issues
+            return [[]]
         name = args[3] if args[0] != 'api' else '/'.join(args[1].split('/')[1:3])
         data = self.repos[name]
         issues = data.get('issues', {})

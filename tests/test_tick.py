@@ -46,9 +46,13 @@ class FakeGH:
         head = "issue view" if graphql else " ".join(args[:2])
         if head in self.fails:
             return subprocess.CompletedProcess(args, 1, "", "boom")
+        if args[0] == "api" and args[1].endswith("/parent") and head not in self.answers:
+            return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")   # no parent
         answer = self.answers.get(head, "[]" if list(args[1:2]) == ["list"] else "")
         if head.startswith(VERIFY_HEAD) and head not in self.answers:
             answer = "[[]]"   # an empty needs-verify queue, as `--paginate --slurp` returns it
+        if args[0] == "api" and "/sub_issues?" in args[1] and head not in self.answers:
+            answer = "[[]]"   # no sub-issues unless a test says otherwise
         if callable(answer):
             issue = next(arg.removeprefix("issue=") for arg in args if arg.startswith("issue=")) if graphql else None
             answer = answer(("issue", "view", issue, "--json", "title,body,comments") if graphql else args)

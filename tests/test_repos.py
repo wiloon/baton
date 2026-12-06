@@ -196,6 +196,8 @@ class ByRepo:
         repo = args[args.index("-R") + 1] if "-R" in args else ""
         if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
             return subprocess.CompletedProcess(args, 0, "[[]]", "")
+        if args[0] == "api" and "/sub_issues?" in args[1]:   # no sub-issues
+            return subprocess.CompletedProcess(args, 0, "[[]]", "")
         if args[:2] == ("api", "graphql"):
             fields = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "-f")
             repo = f"{fields['owner']}/{fields['repo']}"

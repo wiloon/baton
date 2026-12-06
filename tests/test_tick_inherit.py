@@ -71,3 +71,43 @@ def test_dev_recovery_binds_an_inherited_child_without_its_own_label(ctx, monkey
     monkeypatch.setattr(dev, "issue_binding", lambda wt, issue, branch, fresh: "binding")
     t = ctx.make()
     assert dev.live_issue_binding(t, t.env, "/wt", "11", "agent/issue-11") == ("binding" if bound else None)
+
+
+def runner_world(ctx, monkeypatch, plan_parent="7"):
+    """Parent 7 owner-authorized, with the runner-created sub-issue 11 recorded in a complete plan whose
+    parent is saved as Spec saves it: a string."""
+    from baton import split
+
+    inherited_world(ctx, monkeypatch, author="runner", attached_by="runner")
+    body = f"{split.child_marker('owner/app', 7, 'a')}\nscope"
+    ctx.gh.answers["issue view"] = lambda args: {
+        "number": 11, "author": {"login": "runner"}, "body": body, "labels": [], "state": "OPEN",
+        "blockedBy": {"nodes": [], "totalCount": 0}}
+    t = ctx.make()
+    split.save(t.state, 7, {"parent": plan_parent, "pieces": [], "created": {"a": 11}, "complete": True})
+    return t
+
+
+def test_a_runner_created_child_with_a_string_parent_record_is_admitted_everywhere(ctx, monkeypatch):
+    t = runner_world(ctx, monkeypatch)
+    assert t.child_authorized("11") and t.child_authorized(11)
+    assert t.assigned_ready("11")                     # eligible_candidates reads the plan records
+    assert t.candidates() == [11]
+    ctx.gh.answers["pr list"] = ""
+    assert ctx.make("11").forced_issue() == "11"
+    monkeypatch.setattr(dev.spec, "read_issue", lambda env, issue, **kw: ({"labels": []}, False))
+    monkeypatch.setattr(dev, "issue_binding", lambda wt, issue, branch, fresh: "binding")
+    assert dev.live_issue_binding(t, t.env, "/wt", "11", "agent/issue-11") == "binding"
+
+
+def test_a_saved_run_of_an_inherited_child_resumes_after_its_parent_lost_the_label(ctx, monkeypatch):
+    t = runner_world(ctx, monkeypatch)
+    started = []
+    monkeypatch.setattr(dev, "run", lambda tick, n: started.append(n) or 80)
+    label_history(ctx, 7, [label_event(1, "owner"), label_event(2, "owner", "unlabeled")])
+    t.pick_issue()
+    assert started == []                              # a fresh dispatch is refused
+    (t.state / "dev-interrupted-11.json").write_text("{}")
+    monkeypatch.setattr(tick.Tick, "has_saved_runs", lambda self, issue: str(issue) == "11")
+    t.pick_issue()
+    assert started == ["11"]
