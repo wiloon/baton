@@ -3737,12 +3737,22 @@ def test_acceptance_of_an_inherited_sub_issue_adds_no_ready_for_agent(loop, monk
     assert not [c for c in loop.gh.calls if c[:2] == ["issue", "edit"] and "ready-for-agent" in c]
 
 
-def test_acceptance_with_an_unreadable_parent_link_never_grants_ready_for_agent(loop):
+def test_acceptance_with_an_unreadable_parent_link_never_grants_ready_for_agent(loop, monkeypatch):
+    clock = _spec_clock(monkeypatch)
     loop.gh.parent_unreadable = True
     loop.script = [ACCEPT]
-    assert loop.run() is not True
-    assert "ready-for-agent" not in loop.gh.labels
+    with pytest.raises(Deferred, match="spec_accept_post_failed"):
+        loop.run()
+    assert len(loop.gh.posted("<!-- baton-verdict: accept")) == 1
+    assert "ready-for-agent" not in loop.gh.labels and "ready-for-human" not in loop.gh.labels
     assert not [c for c in loop.gh.calls if c[:2] == ["issue", "edit"] and "ready-for-agent" in c]
+    saved = handoff.load_retry(session.resolve(loop.env), N, "spec_accept_post_failed")
+    assert saved["confirmed"] is True and saved["attempts"] == 0
+    loop.gh.parent_unreadable = False
+    clock["now"] = 1_060
+    assert loop.run() is True
+    assert "ready-for-agent" in loop.gh.labels and "needs-triage" not in loop.gh.labels
+    assert not list(Path(loop.env["STATE"]).glob("handoff-*-*spec_accept_post_failed.json"))
 
 
 def test_acceptance_of_a_detached_runner_created_sub_issue_adds_no_ready_for_agent(loop):

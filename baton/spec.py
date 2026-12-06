@@ -874,7 +874,7 @@ class Spec:
                 confirmed = True
 
         def continue_after_post():
-            nonlocal edited
+            nonlocal edited, status
             if pending_kind:
                 if adr_state == "MERGED":
                     return self.publish_accept(binding)
@@ -894,6 +894,7 @@ class Spec:
                 # An inherited sub-issue stays revocable: the parent's label authorizes it, not one of its own.
                 inherited = self.inherited()
                 if inherited is None:    # the parent link is unreadable: retry, never grant the owner's label
+                    status = "retry"
                     return None
                 grant = () if inherited else ("--add-label", "ready-for-agent")
                 edited = pr_helpers.gh("issue", "edit", n, "-R", self.repo, "--remove-label", "needs-triage",
