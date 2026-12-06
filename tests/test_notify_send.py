@@ -58,3 +58,15 @@ def test_send_without_telegram_only_logs(tmp_path, monkeypatch):
     config, fake = explicit(tmp_path, monkeypatch)
     assert notify.send(config, "acme/shop", "title", "body") is True
     assert fake.requests == [] and logged(tmp_path) == ["[acme/shop] title | body"]
+
+
+def test_the_supervisor_default_notifier_delivers_for_a_repository_removed_from_the_config(tmp_path, monkeypatch):
+    from baton import serve
+    config, fake = explicit(tmp_path, monkeypatch, TELEGRAM)
+    supervisor = serve.Supervisor(config.source)   # notifier=None: the production default, Supervisor.send
+    supervisor.config = config
+    supervisor.notify("acme/gone", "failing", "exited 1")
+    supervisor.outbox.join()
+    [(url, data, _, _)] = fake.requests
+    assert urllib.parse.parse_qs(data.decode())["text"] == ["baton [acme/gone]: failing\nexited 1"]
+    assert logged(tmp_path) == ["[acme/gone] failing | exited 1"]

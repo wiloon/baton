@@ -184,6 +184,7 @@ def test_an_alerted_streak_ends_with_one_notice_on_exit_0_80_or_81(tmp_path, cod
     world.plan = {APP: [(1, 1)] * 3 + [(1, code)]}
     world.run(500)
     assert [m[1] for m in world.sent] == ['failing', 'no longer failing']
+    assert world.sent[1][0] == APP
     assert f'exited {code} after 3 consecutive failures' in world.sent[1][2]
 
 
@@ -198,11 +199,16 @@ def test_a_failing_or_blocked_notifier_never_delays_scheduling(tmp_path, capsys)
     import threading
     release, entered = threading.Event(), threading.Event()
 
+    def expected_broken(path):
+        reference = World(path)
+        reference.plan = {APP: [(1, 1)] * 3 + [(1, 0)]}
+        return reference.run(500)[:4]
+
     def blocked(name, title, text):
         entered.set()
-        release.wait(10)
+        assert release.wait(10)
         world.record(name, title, text)
-    for sub in ('ref', 'blocked', 'broken'):
+    for sub in ('ref', 'ref2', 'blocked', 'broken'):
         (tmp_path / sub).mkdir()
     reference = World(tmp_path / 'ref')
     reference.plan = {APP: [(1, 1)] * 6}
@@ -211,15 +217,15 @@ def test_a_failing_or_blocked_notifier_never_delays_scheduling(tmp_path, capsys)
     world.plan = {APP: [(1, 1)] * 6}
     world.notifier = blocked
     world.supervisor.notifier = blocked
-    world.at(900, release.set)
     assert world.run(1000) == expected
+    assert entered.is_set() and world.sent == []   # still blocked at t = 900+
+    release.set()
     world.supervisor.outbox.join()
-    assert entered.is_set()
 
     broken = World(tmp_path / 'broken')
     broken.plan = {APP: [(1, 1)] * 3 + [(1, 0)]}
     broken.supervisor.notifier = lambda *message: (_ for _ in ()).throw(OSError('disk full'))
-    broken.run(500)
+    assert broken.run(500)[:4] == [(t, n) for t, n in expected_broken(tmp_path / 'ref2')]
     assert 'serve: notify failed: OSError' in capsys.readouterr().out
     assert broken.supervisor.outbox.unfinished_tasks == 0
 
@@ -230,8 +236,10 @@ def test_alert_then_notice_arrive_in_order_after_a_stall(tmp_path):
     world = World(tmp_path, ONE)
     world.plan = {APP: [(1, 1)] * 3 + [(1, 0)]}
     world.supervisor.notifier = lambda *message: (release.wait(10), world.record(*message))
-    world.at(400, release.set)
-    world.run(500)
+    world.at(600, release.set)   # after the shutdown drain gave up
+    world.run(430)   # the 4th child exits 0 at t = 424: the notice queues behind the stalled alert
+    assert world.sent == [] and world.supervisor.outbox.unfinished_tasks == 2
+    release.set()
     world.supervisor.outbox.join()
     assert [m[1] for m in world.sent] == ['failing', 'no longer failing']
 
@@ -808,3 +816,14 @@ def test_sigterm_drains_without_signalling_the_child(tmp_path):
     assert not list(tmp_path.glob('signalled-*'))
     assert not (tmp_path / 'started-acme-shop').exists()
     assert f'serve: {APP} exited 0' in log.read_text()
+
+
+def test_drain_never_sleeps_a_negative_time_when_the_clock_jumps_past_the_deadline(tmp_path):
+    world = World(tmp_path, ONE)
+    world.supervisor.outbox.put(('x', 'y', 'z'))   # no worker: one task stays unfinished
+    readings = iter([0, 59, 100])
+    slept = []
+    world.supervisor.clock = lambda: next(readings)
+    world.supervisor.sleep = slept.append
+    world.supervisor.drain_outbox()
+    assert slept == [serve.POLL]

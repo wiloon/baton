@@ -75,7 +75,7 @@ scan_max_waiting = 2
 # this whole file again on every loop; while the file is invalid it starts nothing.
 [serve]
 # Seconds between its loops, and how long a finished or idle repository waits before its next tick.
-# A failing one waits twice as long each time, up to an hour. At least 10.
+# A failing one waits twice as long each time, up to 15 minutes. At least 10.
 poll_seconds = 60
 
 # Optional: how long per-run logs and artifacts under logs/ are kept, and how large that tree may grow.

@@ -113,8 +113,11 @@ class Supervisor:
     def drain_outbox(self):
         """Wait at most NOTIFY_DRAIN seconds until nothing is queued or in flight."""
         deadline = self.clock() + NOTIFY_DRAIN
-        while self.outbox.unfinished_tasks and self.clock() < deadline:
-            self.sleep(min(POLL, deadline - self.clock()))
+        while self.outbox.unfinished_tasks:
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return
+            self.sleep(min(POLL, remaining))
 
     def wait(self, seconds, stopping):
         """Up to SECONDS; less when a child exits or a stop arrives (STOPPING: as it was before)."""
