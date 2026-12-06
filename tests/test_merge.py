@@ -634,14 +634,19 @@ def test_an_unreadable_parent_link_never_grants_ready_for_agent_and_is_retried(r
     assert not [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
 
 
+def finish_with_one_removal_only_edit(run):
+    assert run.merger().finish_merged_task()
+    edits = [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
+    assert len(edits) == 1 and "--add-label" not in edits[0]
+    return edits
+
+
 def test_a_detached_runner_created_sub_issue_still_gets_no_ready_for_agent(run):
     run.gh.set(open_prs=[], body=PARTIAL)
     sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
     sh(run.repo, "git", "fetch", "-q", "origin")
     Path(run.env["STATE"], "split-child-297").write_text("{}")
-    assert run.merger().finish_merged_task()
-    edits = [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
-    assert len(edits) == 1 and "--add-label" not in edits[0]
+    finish_with_one_removal_only_edit(run)
 
 
 def test_the_chain_flag_belongs_to_the_merged_tasks_repository(run, tmp_path):
@@ -710,10 +715,8 @@ def test_an_unmerged_or_dirty_worktree_is_retained_and_the_recovery_retried(run)
 
 def test_a_closed_issue_loses_its_agent_labels(run):
     run.gh.set(issues={"297": {"state": "CLOSED"}})
-    assert run.merger().finish_merged_task()
-    edits = [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
-    assert len(edits) == 1 and "--add-label" not in edits[0]
-    removed = [edits[0][i + 1] for i, arg in enumerate(edits[0]) if arg == "--remove-label"]
+    edits = finish_with_one_removal_only_edit(run)
+    removed =[edits[0][i + 1] for i, arg in enumerate(edits[0]) if arg == "--remove-label"]
     assert removed == ["agent-wip", "ready-for-agent"]
 
 
