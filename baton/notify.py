@@ -47,24 +47,28 @@ def append(logs, line):
         os.close(fd)
 
 
-def log(message):
+def log(message, config=None, name=None):
+    """A runner-log line for the session's repository, or, given CONFIG, for NAME (no session)."""
+    if config is not None:
+        append(config.paths.logs, f"[{name}] {message}" if name else message)
+        return
     env = session.resolve()
     append(env.config.paths.logs, f"{label(env)} {message}")
 
 
-def credentials():
+def credentials(config=None):
     """The bot token and chat ([telegram], baton.credentials); None without a token."""
-    telegram = session.resolve().config.telegram
+    telegram = (config or session.resolve().config).telegram
     try:
         values = runner_credentials.load(telegram.env_file, ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"))
     except runner_credentials.CredentialError as error:
-        log(f"Telegram: {error}")
+        log(f"Telegram: {error}", config)
         return None
     return values if values.get("TELEGRAM_BOT_TOKEN") else None
 
 
-def configured():
-    return session.resolve().config.telegram is not None
+def configured(config=None):
+    return (config or session.resolve().config).telegram is not None
 
 
 def post(url, body, content_type, timeout, fail, rejected=None):
@@ -91,41 +95,55 @@ def post(url, body, content_type, timeout, fail, rejected=None):
     return delivered
 
 
-def topic():
+def topic(config=None):
     """The configured message_thread_id as extra request fields: none without one."""
-    thread = session.resolve().config.telegram.message_thread_id
+    thread = (config or session.resolve().config).telegram.message_thread_id
     return [] if thread is None else [("message_thread_id", str(thread))]
 
 
-def telegram(method, build, timeout, fail):
-    """build(chat_id, extra) -> (body, content type); extra is the topic's request fields."""
-    creds = credentials()
+def telegram(method, build, timeout, fail, config=None):
+    """build(chat_id, extra) -> (body, content type); extra is the topic's request fields. CONFIG
+    replaces the session's."""
+    given = {} if config is None else {"config": config}   # a patched zero-argument helper still works
+    creds = credentials(**given)
     if creds is None:
         return False
-    extra = topic()
+    extra = topic(**given)
 
     def rejected(code):   # never the URL: it carries the bot's secret
         if extra:
-            log(f"Telegram {method}: HTTP {code} for message_thread_id {extra[0][1]}")
+            log(f"Telegram {method}: HTTP {code} for message_thread_id {extra[0][1]}", **given)
     body, content_type = build(creds.get("TELEGRAM_CHAT_ID", ""), extra)
     return post(f"https://api.telegram.org/bot{creds['TELEGRAM_BOT_TOKEN']}/{method}",
                 body, content_type, timeout, fail, rejected)
+
+
+def deliver(label_text, title, text, strict, config=None, name=None):
+    """The body of notify() and send(): the runner-log line, then Telegram. CONFIG, when given,
+    replaces the session in every helper; helpers are called without it otherwise."""
+    given = {} if config is None else {"config": config}
+    log(title + (f" | {text}" if text else ""), **given, **({} if config is None else {"name": name}))
+    if not configured(**given):
+        return True
+    form = lambda chat, extra: (urllib.parse.urlencode({
+        "chat_id": chat, "text": f"baton {label_text}: {title}\n{text}", "disable_web_page_preview": "true",
+        **dict(extra)}).encode(), "application/x-www-form-urlencoded")
+    if not telegram("sendMessage", form, 15, strict, **given):
+        log("notify failed", **given, **({} if config is None else {"name": name}))
+        return False
+    return True
 
 
 def notify(title, text="", strict=False):
     """Every notification also goes to runner.log, so an early exit leaves a trace there. Returns
     whether it was delivered (True when no Telegram is configured). STRICT counts any HTTP error
     answer as undelivered, where otherwise only a connection failure is."""
-    log(title + (f" | {text}" if text else ""))
-    if not configured():
-        return True
-    form = lambda chat, extra: (urllib.parse.urlencode({
-        "chat_id": chat, "text": f"baton {label()}: {title}\n{text}", "disable_web_page_preview": "true",
-        **dict(extra)}).encode(), "application/x-www-form-urlencoded")
-    if not telegram("sendMessage", form, 15, strict):
-        log("notify failed")
-        return False
-    return True
+    return deliver(label(), title, text, strict)
+
+
+def send(config, name, title, text="", strict=False):
+    """notify() for repository NAME of CONFIG, without a bound session (`serve` has none)."""
+    return deliver(f"[{name}]", title, text, strict, config, name)
 
 
 def multipart(fields, files):

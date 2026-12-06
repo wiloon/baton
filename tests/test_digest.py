@@ -1,7 +1,6 @@
 """The daily Telegram digest (ADR 0031, #523): driven through tick.housekeeping and tick.Tick.cleanup,
 with the Telegram requests captured the way tests/test_notify.py does and the slot file read directly.
 Real Sessions over a two-repository config; `gh` is a per-repository fake."""
-from conftest import DAILY
 import calendar
 import json
 import os
@@ -333,7 +332,8 @@ def test_a_failed_send_is_not_retried_and_leaves_no_spool_behind(host):
     host.housekeeping()
     tries = len(host.telegram.requests)
     assert tries and {host.telegram.method(i) for i in range(tries)} == {"sendMessage"}   # no album follows
-    assert "digest: sendMessage failed" in (host.config.paths.logs / DAILY).read_text()
+    # The fixture runs in UTC, so the file's date is UTC's, which DAILY (named in the machine's zone at import) may not be.
+    assert "digest: sendMessage failed" in (host.config.paths.logs / time.strftime("runner-%F.log")).read_text()
     assert slot_value(host) == at(4, "09:00") and not list(host.spool(app).glob("pr-*"))
     host.telegram.fail = []
     host.housekeeping()
