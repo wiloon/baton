@@ -2268,19 +2268,26 @@ class Spec:
             "author_edit": bool(author_edit),
         }
 
-    def check_adr_push(self, binding):
-        """Revalidate the saved ADR push before touching the remote or running its continuation."""
+    def read_saved_state(self, binding):
+        """Re-read the issue for a saved binding: (data, None), or (None, verdict) when it cannot proceed."""
         data, transient = read_issue(self.env, self.issue, once=True)
         if data is None:
-            return "retry" if transient else "failed"
+            return None, "retry" if transient else "failed"
         self.adr_read = data   # the continuation reuses this read instead of making a second one
         if data["state"] == "CLOSED":
-            return "superseded"
+            return None, "superseded"
         labels = {label["name"] for label in data["labels"]}
         if "ready-for-human" in labels:
-            return "paused"
+            return None, "paused"
         if self.accepted_since_binding(labels, data, binding):
-            return "superseded"
+            return None, "superseded"
+        return data, None
+
+    def check_adr_push(self, binding):
+        """Revalidate the saved ADR push before touching the remote or running its continuation."""
+        data, verdict = self.read_saved_state(binding)
+        if verdict:
+            return verdict
         if (self.body_key(data["body"]) != binding["issue_body"]
                 or self.owner_feedback_digest(data["comments"]) != binding["feedback"]):
             return "changed"
@@ -2328,17 +2335,9 @@ class Spec:
 
     def check_body_edit(self, binding):
         """Revalidate a saved body edit before rewriting or running its continuation."""
-        data, transient = read_issue(self.env, self.issue, once=True)
-        if data is None:
-            return "retry" if transient else "failed"
-        self.adr_read = data
-        if data["state"] == "CLOSED":
-            return "superseded"
-        labels = {label["name"] for label in data["labels"]}
-        if "ready-for-human" in labels:
-            return "paused"
-        if self.accepted_since_binding(labels, data, binding):
-            return "superseded"
+        data, verdict = self.read_saved_state(binding)
+        if verdict:
+            return verdict
         if self.owner_feedback_digest(data["comments"]) != binding["feedback"]:
             return "changed"
         kind, round = state_from(data["comments"], self.env.owner)
@@ -2500,17 +2499,9 @@ class Spec:
 
     def check_adr_open(self, binding):
         """Revalidate a saved ADR open before creating the PR or running its continuation."""
-        data, transient = read_issue(self.env, self.issue, once=True)
-        if data is None:
-            return "retry" if transient else "failed"
-        self.adr_read = data
-        if data["state"] == "CLOSED":
-            return "superseded"
-        labels = {label["name"] for label in data["labels"]}
-        if "ready-for-human" in labels:
-            return "paused"
-        if self.accepted_since_binding(labels, data, binding):
-            return "superseded"
+        data, verdict = self.read_saved_state(binding)
+        if verdict:
+            return verdict
         if (self.body_key(data["body"]) != binding["issue_body"]
                 or self.owner_feedback_digest(data["comments"]) != binding["feedback"]):
             return "changed"
