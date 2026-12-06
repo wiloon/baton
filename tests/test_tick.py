@@ -2783,6 +2783,26 @@ def test_a_dirty_worktree_is_not_pushed(devrun):
     assert "agent/issue-300" not in sh(devrun.repo, "git", "ls-remote", "--heads", "origin")
 
 
+def test_a_script_committed_executable_but_644_on_disk_is_not_refused_as_dirty(devrun):
+    seen = []
+
+    def script(cwd, output):
+        implements()(cwd, output)
+        path = Path(cwd, "bin", "tool.sh")
+        seen.append(path)
+        path.parent.mkdir()
+        path.write_text("#!/bin/sh\n")
+        sh(cwd, "git", "add", "--chmod=+x", "bin/tool.sh")
+        sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "tool")
+        path.chmod(0o644)
+        return dict(DONE)
+    devrun.script = [script]
+    devrun.go()
+    assert not any("left uncommitted or untracked files" in body_of(call) for call in devrun.gh.ran("issue", "comment"))
+    assert seen[0].stat().st_mode & 0o111 == 0o111
+    assert "agent/issue-300" in sh(devrun.repo, "git", "ls-remote", "--heads", "origin")
+
+
 @pytest.mark.parametrize("saved_base", [True, False])
 def test_a_transient_dev_push_defers_then_recovers_without_a_second_worker(devrun, monkeypatch, saved_base):
     """dev_push_failed: no early replay, one worker, landed after 60s (#151)."""

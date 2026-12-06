@@ -90,6 +90,7 @@ def check_result(tick, dev, outcome, wt, base, body):
             paths = restart.pathspecs(restart.provisioned_excludes(wt, require_untracked=True))
         except restart.Failed as exc:
             return str(exc)
+        fix.sync_executable_bits(wt)
         if git(wt, "status", "--porcelain", *paths):
             return f"{dev} left uncommitted or untracked files"
         return ""

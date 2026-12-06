@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -33,6 +34,17 @@ def env_ctx():
 
 def sh(cwd, *cmd):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit_script(cwd, name, text="#!/bin/sh\n", disk_mode=0o644):
+    """Commit NAME as 100755 in the index, the way an agent without chmod does, and leave DISK_MODE on disk."""
+    path = Path(cwd, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    sh(cwd, "git", "--literal-pathspecs", "add", "--chmod=+x", "--", name)
+    sh(cwd, "git", "commit", "-q", "-m", name)
+    path.chmod(disk_mode)
+    return path
 
 
 @pytest.fixture
@@ -142,6 +154,8 @@ def fix_worktree(gh, tmp_path, monkeypatch):
                 "request_directory": False, **state.plans.pop(0)}
         if plan["rc"] == 75:
             return {"rc": 75, "status": "quota", "outcome": "", "reply": None, "model": "", "defer": "quota exhausted"}
+        if plan.get("script"):   # a commit through `git add --chmod=+x` that leaves the file 644 on disk
+            commit_script(cwd, plan["script"])
         if plan["commit"]:
             name = f"f{len(state.agent_calls)}.txt"
             Path(cwd, name).write_text("x\n")
@@ -1642,6 +1656,91 @@ def test_verification_refuses_a_dirty_worktree(run):
     (run.worktree / "stray.txt").write_text("x")
     out = run.verify()
     assert out["rc"] == 1 and out["failure"].startswith("Verification refused") and run.agent_calls == []
+
+
+EXEC = 0o111
+
+
+def refused(run):
+    out = run.verify()
+    assert out["rc"] == 1 and out["failure"].startswith("Verification refused") and run.agent_calls == []
+
+
+@pytest.mark.parametrize("file_mode", ["true", "false"])
+def test_a_script_committed_executable_but_644_on_disk_verifies_and_ends_executable(run, file_mode):
+    sh(run.worktree, "git", "config", "core.fileMode", file_mode)
+    script = commit_script(run.worktree, "bin/tool.sh")
+    out = run.verify()
+    assert out["rc"] == 0 and run.agent_calls == []
+    assert script.stat().st_mode & EXEC == EXEC
+
+
+def test_a_verification_fix_that_commits_the_mode_leaves_a_clean_tree(run):
+    run.verify_script("broken", "pass")
+    run.agent({"commit": False, "script": "bin/tool.sh"})
+    out = run.verify()
+    assert out["rc"] == 0 and len(run.agent_calls) == 1
+    assert Path(run.worktree, "bin/tool.sh").stat().st_mode & EXEC == EXEC
+
+
+def test_a_mode_change_beside_a_content_change_is_left_alone(run):
+    script = commit_script(run.worktree, "tool.sh")
+    script.write_text("#!/bin/sh\necho changed\n")
+    refused(run)
+    assert script.stat().st_mode & EXEC == 0
+
+
+def test_an_untracked_file_is_left_alone(run):
+    stray = Path(run.worktree, "stray.sh")
+    stray.write_text("#!/bin/sh\n")
+    stray.chmod(0o644)
+    refused(run)
+    assert stray.stat().st_mode & EXEC == 0
+
+
+def test_a_symlink_where_the_index_has_an_executable_is_left_alone(run):
+    script = commit_script(run.worktree, "tool.sh")
+    script.unlink()
+    script.symlink_to("a.txt")
+    refused(run)
+    assert script.is_symlink() and Path(run.worktree, "a.txt").stat().st_mode & EXEC == 0
+
+
+def test_a_filename_with_pathspec_syntax_names_only_itself(run):
+    commit_script(run.worktree, "bin/a.sh")
+    script = commit_script(run.worktree, "bin/[ab].sh")
+    script.write_text("#!/bin/sh\necho changed\n")
+    refused(run)
+    assert script.stat().st_mode & EXEC == 0
+
+
+def test_a_candidate_with_a_second_hard_link_is_left_alone(run):
+    script = commit_script(run.worktree, "tool.sh")
+    other = run.root / "elsewhere.sh"
+    os.link(script, other)
+    refused(run)
+    assert script.stat().st_mode & EXEC == 0 and other.stat().st_mode & EXEC == 0
+
+
+def test_an_executable_on_disk_but_644_in_the_index_is_left_alone(run):
+    script = Path(run.worktree, "tool.sh")
+    script.write_text("#!/bin/sh\n")
+    sh(run.worktree, "git", "add", "tool.sh")
+    sh(run.worktree, "git", "commit", "-q", "-m", "tool")
+    script.chmod(0o755)
+    refused(run)
+    assert script.stat().st_mode & EXEC == EXEC
+
+
+def test_a_ci_run_that_removes_an_execute_bit_is_still_reported_dirty(run):
+    script = commit_script(run.worktree, "bin/tool.sh", disk_mode=0o755)
+    (run.bin / "verify.sh").write_text(f'#!/bin/sh\n[ -e "{run.root}/ran" ] || {{ touch "{run.root}/ran"; chmod -x "$1/bin/tool.sh"; }}\n'
+                                       'echo "Verification passed"\n')
+    (run.bin / "verify.sh").chmod(0o755)
+    run.agent({"commit": False})
+    out = run.verify()
+    assert out["rc"] == 1 and out["failure"] == "CI checks passed but left uncommitted or untracked files."
+    assert script.stat().st_mode & stat.S_IXUSR == 0
 
 
 def test_a_fix_that_fails_verification_comments_and_hands_off(run):
