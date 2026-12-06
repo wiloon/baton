@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -79,6 +80,9 @@ def run(gh, worktree, tmp_path, monkeypatch):
 def test_a_green_pr_with_no_manual_checks_merges_in_the_contract_order(run):
     run.go()
     assert run.events == ["ci", "pr merge", "notify PR #335 merged", "issue edit agent-wip", "after_merge"]
+    merge_call, = [c for c in run.gh.calls() if c[:2] == ["pr", "merge"]]
+    assert "--squash" in merge_call and "--merge" not in merge_call
+    assert "--subject" not in merge_call and "--body" not in merge_call
     assert not run.wt.exists() and not run.captions()
     assert any("cleaned up worktree" in line for line in run.log())
     assert not run.labelled("ready-for-human")
@@ -677,6 +681,117 @@ def test_an_unmerged_or_dirty_worktree_is_retained_and_the_recovery_retried(run)
     assert not run.merger().finish_merged_task()
     assert any("retained unmerged or dirty worktree" in line for line in run.log())
     assert not Path(run.env["STATE"], f"task-merged-pr-{PR}").exists()
+
+
+# A squash-merged PR's head is not an ancestor of main (ADR 0037): "merged" is read from the PR.
+
+def squashed(run, **fields):
+    """The PR as GitHub reports it after a squash merge: MERGED at the worktree's HEAD
+    (or at HEAD_OID), with that head in the issue's PR history."""
+    head = fields.pop("headRefOid", None) or sh(run.wt, "git", "rev-parse", "HEAD")
+    branch = fields.get("headRefName", "cursor/issue-297")
+    run.gh.set(open_prs=[], body=PARTIAL, state="MERGED", headRefOid=head, **fields,
+               pulls_api=[{"number": PR, "state": "closed", "merged_at": "2026-12-01T00:00:00Z", "base": {"ref": "main"},
+                           "head": {"ref": branch, "sha": head, "repo": {"full_name": "owner/app"}}}])
+    return head
+
+
+def origin_ref(run, ref):
+    done = subprocess.run(["git", "-C", str(run.wt.parent.parent / "origin.git"), "rev-parse", "--verify", "-q", ref],
+                          capture_output=True, text=True)
+    return done.stdout.strip() or None
+
+
+def other_commit(run, ref, parent=None, name="other"):
+    """A commit that exists only on origin, pushed to REF by another clone; returns its SHA."""
+    root = run.wt.parent.parent
+    clone = root / name
+    sh(root, "git", "clone", "-q", str(root / "origin.git"), str(clone))
+    for key, value in (("user.name", "t"), ("user.email", "t@example.invalid")):
+        sh(clone, "git", "config", key, value)
+    if parent:
+        sh(clone, "git", "checkout", "-q", "--detach", parent)
+    (clone / f"{name}.txt").write_text(name)
+    sh(clone, "git", "add", "-A")
+    sh(clone, "git", "commit", "-q", "-m", name)
+    sha = sh(clone, "git", "rev-parse", "HEAD")
+    sh(clone, "git", "push", "-q", "-f", "origin", f"{sha}:{ref}")
+    return sha
+
+
+def queued(run):
+    return any(c[:2] == ["issue", "edit"] and "ready-for-agent" in c for c in run.gh.calls())
+
+
+def test_a_squash_merged_slice_removes_its_worktree_and_its_surviving_branch_then_requeues(run):
+    head = squashed(run)
+    sh(run.repo, "git", "merge", "-q", "--squash", "cursor/issue-297")
+    sh(run.repo, "git", "commit", "-q", "-m", "PR (#335)")
+    sh(run.repo, "git", "push", "-q", "origin", "main")
+    sh(run.repo, "git", "fetch", "-q", "origin")
+    assert origin_ref(run, "refs/heads/cursor/issue-297") == head
+    assert run.merger().finish_merged_task()
+    assert not run.wt.exists() and origin_ref(run, "refs/heads/cursor/issue-297") is None
+    assert queued(run) and Path(run.env["STATE"], "chain-next").exists()
+
+
+def test_a_head_github_moved_before_the_merge_is_fetched_from_the_pull_ref(run):
+    old = sh(run.wt, "git", "rev-parse", "HEAD")
+    moved = other_commit(run, "refs/pull/335/head", parent=old)
+    sh(run.wt, "git", "push", "-q", "origin", ":cursor/issue-297")   # deleted on merge
+    squashed(run, headRefOid=moved)
+    assert subprocess.run(["git", "-C", str(run.repo), "cat-file", "-e", f"{moved}^{{commit}}"]).returncode != 0
+    assert run.merger().finish_merged_task()
+    assert not run.wt.exists() and queued(run)
+
+
+@pytest.mark.parametrize("pull_ref", ["absent", "other"])
+def test_a_merged_head_that_cannot_be_fetched_as_named_keeps_the_worktree_and_retries(run, pull_ref):
+    old = sh(run.wt, "git", "rev-parse", "HEAD")
+    moved = other_commit(run, "refs/pull/999/head", parent=old)   # exists on origin, not under this PR
+    if pull_ref == "other":
+        other_commit(run, "refs/pull/335/head", parent=old, name="third")
+    squashed(run, headRefOid=moved)
+    assert not run.merger().finish_merged_task()
+    assert run.wt.exists() and not queued(run)
+    assert not Path(run.env["STATE"], f"task-merged-pr-{PR}").exists()
+
+
+def test_a_merged_pr_on_a_non_agent_branch_frees_the_worktree_and_leaves_its_branch(run):
+    squashed(run, headRefName="owner/fix")
+    theirs = other_commit(run, "refs/heads/owner/fix")
+    assert run.merger().finish_merged_task()
+    assert not run.wt.exists() and queued(run) and origin_ref(run, "refs/heads/owner/fix") == theirs
+
+
+def test_a_squash_merged_worktree_with_unmerged_commits_or_changes_is_kept(run):
+    squashed(run)
+    (run.wt / "c.txt").write_text("c")
+    sh(run.wt, "git", "add", "-A")
+    sh(run.wt, "git", "commit", "-q", "-m", "after the merge")
+    assert not run.merger().finish_merged_task()
+    assert run.wt.exists() and not queued(run)
+    sh(run.wt, "git", "reset", "-q", "--hard", "HEAD~1")
+    (run.wt / "dirty.txt").write_text("x")
+    assert not run.merger().finish_merged_task()
+    assert run.wt.exists() and not queued(run)
+
+
+def test_an_agent_branch_surviving_at_another_sha_blocks_the_requeue(run):
+    squashed(run)
+    theirs = other_commit(run, "refs/heads/cursor/issue-297", parent=sh(run.wt, "git", "rev-parse", "HEAD"))
+    assert not run.merger().finish_merged_task()
+    assert origin_ref(run, "refs/heads/cursor/issue-297") == theirs
+    assert not queued(run) and not Path(run.env["STATE"], "chain-next").exists()
+    assert not Path(run.env["STATE"], f"task-merged-pr-{PR}").exists()
+
+
+def test_a_fork_pr_never_touches_a_same_named_branch_of_origin(run):
+    head = squashed(run, isCrossRepository=True)
+    assert origin_ref(run, "refs/heads/cursor/issue-297") == head
+    assert run.merger().finish_merged_task()
+    assert origin_ref(run, "refs/heads/cursor/issue-297") == head
+    assert queued(run) and Path(run.env["STATE"], "chain-next").exists()
 
 
 def test_a_closed_issue_loses_its_agent_labels(run):

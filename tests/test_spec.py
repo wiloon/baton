@@ -778,7 +778,7 @@ def test_adr_edits_are_pushed_as_a_docs_pr_that_merges_on_accept(loop):
     loop.script = [CHANGES, reviser(commit=True), ACCEPT]
     assert loop.run() is True
     assert loop.gh.ran("pr", "create", "--head", f"docs/spec-issue-{N}", "--base", "main")
-    assert any(c[:3] == ["pr", "merge", "77"] and "--merge" in c for c in loop.gh.calls)
+    assert any(c[:3] == ["pr", "merge", "77"] and "--squash" in c for c in loop.gh.calls)
     assert loop.gh.posted("<!-- baton-spec-accept-pending pr=77")
     reply, = loop.gh.posted("<!-- baton-spec-reply round=1 by=")
     assert "\nADR revisions: #77\n" in reply
