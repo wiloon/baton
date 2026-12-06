@@ -1172,7 +1172,7 @@ class Review:
             return 0
         if not waiting:
             try:
-                data = pr_helpers.view(pr, "state,headRefOid")
+                data = pr_helpers.view(pr, "state,headRefOid", backoff=pr_helpers.MERGE_BACKOFF)
             except ValueError:
                 data = None
             if isinstance(data, dict) and data.get("state") in ("MERGED", "CLOSED"):
