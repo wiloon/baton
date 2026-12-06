@@ -3755,6 +3755,20 @@ def test_acceptance_with_an_unreadable_parent_link_never_grants_ready_for_agent(
     assert not list(Path(loop.env["STATE"]).glob("handoff-*-*spec_accept_post_failed.json"))
 
 
+@pytest.mark.parametrize("parent", [
+    {"number": 7, "repository_url": "https://api.github.com/repos/owner/other"},
+    {"number": "7"},
+])
+def test_acceptance_with_a_non_same_repo_parent_answer_defers_without_granting_ready_for_agent(loop, monkeypatch, parent):
+    _spec_clock(monkeypatch)
+    loop.gh.parent = parent
+    loop.script = [ACCEPT]
+    with pytest.raises(Deferred, match="spec_accept_post_failed"):
+        loop.run()
+    assert "ready-for-agent" not in loop.gh.labels and "ready-for-human" not in loop.gh.labels
+    assert not [c for c in loop.gh.calls if c[:2] == ["issue", "edit"] and "ready-for-agent" in c]
+
+
 def test_acceptance_of_a_detached_runner_created_sub_issue_adds_no_ready_for_agent(loop):
     Path(loop.env["STATE"], f"split-child-{N}").write_text("{}")
     loop.script = [ACCEPT]

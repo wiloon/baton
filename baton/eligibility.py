@@ -212,9 +212,9 @@ def inherited_now(repo, issue, owner, state=None):
     """Whether ISSUE runs on inheritance, read through the shared GitHub client without a failure log:
     for the writers that decide whether to add ready-for-agent (spec acceptance, slice settlement).
     True: leave it off. False: the issue confirmably has no parent (HTTP 404) and is no runner-created
-    sub-issue, or has its own owner label event. None: the parent link cannot be read, so the caller
-    must retry rather than grant. A runner-created sub-issue (STATE holds its `split-child-N`) never
-    gets ready-for-agent, even when it was detached."""
+    sub-issue, or has its own owner label event. None: the parent link cannot be read or is not a
+    same-repo parent, so the caller must retry rather than grant. A runner-created sub-issue (STATE
+    holds its `split-child-N`) never gets ready-for-agent, even when it was detached."""
     if state is not None and Path(state, f"split-child-{issue}").exists():
         return True
     from . import pr as pr_helpers
@@ -226,10 +226,8 @@ def inherited_now(repo, issue, owner, state=None):
         data = json.loads(result.stdout)
     except (TypeError, ValueError):
         return None
-    if not isinstance(data, dict):
-        return None
     if inherit.parent_number(data, repo) is None:
-        return False
+        return None
     return not owner_ready(lambda *args: default_gh_json(*args, quiet=True), repo, issue, owner)
 
 

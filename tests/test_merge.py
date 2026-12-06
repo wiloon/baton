@@ -626,8 +626,13 @@ def test_a_merged_partial_slice_of_an_inherited_sub_issue_adds_no_ready_for_agen
     assert "ready-for-agent" not in edits[0] and "--add-label" not in edits[0]
 
 
-def test_an_unreadable_parent_link_never_grants_ready_for_agent_and_is_retried(run):
-    run.gh.set(open_prs=[], body=PARTIAL, parent_unreadable=True)
+@pytest.mark.parametrize("parent_state", [
+    {"parent_unreadable": True},
+    {"parents": {"297": {"number": 7, "repository_url": "https://api.github.com/repos/owner/other"}}},
+    {"parents": {"297": {"number": "7"}}},
+])
+def test_an_unreadable_parent_link_never_grants_ready_for_agent_and_is_retried(run, parent_state):
+    run.gh.set(open_prs=[], body=PARTIAL, **parent_state)
     sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
     sh(run.repo, "git", "fetch", "-q", "origin")
     assert not run.merger().finish_merged_task()
