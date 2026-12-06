@@ -24,7 +24,8 @@ import sys
 import time
 
 from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, conflict_fix, design_findings, digest, fix, hooks as telemetry, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, statefile
-from .common import Deferred, MAINTENANCE_PREFIX, git
+from .common import Deferred, MAINTENANCE_PREFIX, fetch_pull_head, git, push
+from .handoff import observe_remote
 
 
 def remove_worktree(repo_dir, wt):
@@ -237,7 +238,7 @@ class Merger:
         advisor.finish_episode(self.env, "pr", pr, "merged")
         if Path(state_dir, f"task-merged-pr-{pr}").exists():
             return True
-        data = pr_helpers.view(pr, "headRefName,body")
+        data = pr_helpers.view(pr, "state,headRefName,headRefOid,isCrossRepository,body")
         if data is None:
             return False
         try:
@@ -266,12 +267,26 @@ class Merger:
                 wt = names.worktree_for(str(self.env.dirs.worktrees), head_branch)
             else:
                 _, wt = names.for_issue(str(self.env.dirs.worktrees), issue)
+            merged_heads = {}   # "Merged" is read from the PR, never from ancestry: a squash leaves no ancestor (ADR 0037)
+            if data.get("state") == "MERGED" and data.get("headRefOid"):
+                merged_heads[int(pr)] = data["headRefOid"]
+            for item in history:
+                if item.get("merged_at") and (item.get("head") or {}).get("sha"):
+                    merged_heads.setdefault(item["number"], item["head"]["sha"])
             if wt.is_dir():
-                if git(wt, "status", "--porcelain") or session.run_process(
-                        ["git", "-C", str(wt), "merge-base", "--is-ancestor", "HEAD", "origin/main"]).returncode != 0:
+                status = git(wt, "status", "--porcelain")
+                if status is None or status:   # unreadable is not clean
                     notify.log(f"PR #{pr}: retained unmerged or dirty worktree {wt}")
                     return False
+                merged = self.worktree_merged(wt, merged_heads)
+                if merged is not True:
+                    if merged is False:
+                        notify.log(f"PR #{pr}: retained unmerged or dirty worktree {wt}")
+                    return False
                 if not remove_worktree(str(self.env.dirs.clone), wt):
+                    return False
+            if names.issue_of(head_branch) == issue and not data.get("isCrossRepository"):
+                if not self.remove_merged_branch(head_branch, data):
                     return False
             if gh("issue", "edit", issue, "--remove-label", "agent-wip", "--add-label", "ready-for-agent").returncode != 0:
                 return False
@@ -289,6 +304,60 @@ class Merger:
             return True   # A closing keyword may still be awaiting GitHub's state transition.
         Path(state_dir, f"task-merged-pr-{pr}").touch()
         return True
+
+    def partial_slice(self):
+        """Is this PR a slice of a larger task? Also True when the PR cannot be read: leave the worktree
+        for finish_merged_task's retry rather than force-remove it."""
+        data = pr_helpers.view(self.pr, "headRefName,body")
+        if data is None:
+            return True
+        try:
+            return pr_contract.relation(data)[1] == "partial"
+        except ValueError:
+            return False
+
+    def worktree_merged(self, wt, merged_heads):
+        """Does WT hold no unmerged commits? True when its HEAD is on origin/main or is, or is behind,
+        a merged PR head ({number: SHA}); False when it has others; None when a merged head could not be
+        fetched (retry later). A head GitHub moved past the worktree may exist only at refs/pull/N/head."""
+        def ancestor(rev, tip):
+            return session.run_process(["git", "-C", str(wt), "merge-base", "--is-ancestor", rev, tip],
+                                       capture_output=True).returncode == 0
+        if ancestor("HEAD", "origin/main"):
+            return True
+        head = git(wt, "rev-parse", "HEAD")
+        if head is None:
+            return None
+        for number, sha in merged_heads.items():
+            if head != sha and not session.run_process(["git", "-C", str(wt), "cat-file", "-e", f"{sha}^{{commit}}"],
+                                                       capture_output=True).returncode == 0:
+                if not fetch_pull_head(str(self.env.dirs.clone), number, sha):
+                    notify.log(f"PR #{self.pr}: could not fetch merged head {sha} of PR #{number}")
+                    return None
+            if head == sha or ancestor("HEAD", sha):
+                return True
+        return False
+
+    def remove_merged_branch(self, branch, data):
+        """Delete the issue's agent branch on origin when it survived its squash-merged PR at the merged
+        head, so the next slice's push is not rejected. False: retry later and do not re-queue."""
+        clone = str(self.env.dirs.clone)
+        sha, _ = observe_remote(clone, branch)
+        if sha is None:
+            notify.log(f"PR #{self.pr}: cannot read origin/{branch}")
+            return False
+        if not sha:
+            return True
+        if session.run_process(["git", "-C", clone, "merge-base", "--is-ancestor", sha, "origin/main"],
+                               capture_output=True).returncode == 0:
+            return True   # a pre-cutover merge commit: the next push fast-forwards it
+        if data.get("state") == "MERGED" and sha == data.get("headRefOid"):
+            if not push(clone, f":refs/heads/{branch}", lease=sha):
+                notify.log(f"PR #{self.pr}: could not delete the merged branch {branch}")
+                return False
+            return True
+        notify.log(f"PR #{self.pr}: origin/{branch} is at {sha}, not the merged head; left alone")
+        return False
 
     def after_merge(self):
         try:
@@ -642,7 +711,7 @@ class Merger:
                     gate = before_merge()
                     if gate is not None and gate.get("action") != "merge":
                         return {"ok": False, "reason": "gate", "detail": "", "gate": gate}
-            args = ["pr", "merge", pr, "-R", repo, "--merge"]
+            args = ["pr", "merge", pr, "-R", repo, "--squash"]
             if match_sha:
                 args.extend(["--match-head-commit", match_sha])
             merged = pr_helpers.gh(*args, backoff=pr_helpers.MERGE_BACKOFF)
@@ -800,8 +869,9 @@ class Merger:
             return
         self.hooks.task("merged", "merged")
         notify.notify(f"PR #{pr} merged", url)
-        # A partial PR keeps its issue open; release it for the next slice below.
-        if remove_worktree(str(self.env.dirs.clone), wt):
+        # A partial PR keeps its issue open: its worktree goes through finish_merged_task below, which
+        # keeps one with unmerged commits or changes. Only a finished task's worktree is force-removed.
+        if not self.partial_slice() and remove_worktree(str(self.env.dirs.clone), wt):
             notify.log(f"cleaned up worktree {wt}")
         self.record_queue(plan, left, body)
         digest.spool(self.env, pr, time.time())   # the daily digest sends them after ctx is emptied (ADR 0031)
