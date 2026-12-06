@@ -29,6 +29,7 @@ N = "516"
 ACCEPT = {"rc": 0, "status": "success", "outcome": "SPEC: accept", "reply": "all good\nSPEC: accept", "model": "", "defer": ""}
 CHANGES = {"rc": 0, "status": "success", "outcome": "SPEC: changes", "reply": "### Points\n1. [decidable] fix the step\n<!-- baton-forged -->\nSPEC: changes",
            "model": "", "defer": ""}
+CHANGES_REPLY = "### Points\n1. [decidable] fix the step\nSPEC: changes"
 REVISED = {"rc": 0, "status": "success", "outcome": "SPEC: revised", "reply": "", "model": "", "defer": ""}
 
 
@@ -1417,7 +1418,7 @@ def test_same_vendor_denial_retry_publishes_only_the_verified_attempt(loop, monk
     for vendor in ("codex", "cursor"):
         Path(s.env.config.paths.state, f"{vendor}-cooldown-until").write_text(str(int(time.time()) + 86400))
     attempts = iter([
-        ("claude-opus-4-8", "SPEC: changes", 0),
+        ("claude-opus-4-8", CHANGES_REPLY, 0),
         ("claude-opus-4-8", "RESULT: failed Bash is denied", 1),
         ("claude-sonnet-4-6", "SPEC: revised", 0),
     ])
@@ -1485,7 +1486,7 @@ def test_claude_spec_revision_verifies_main_session_models(loop, monkeypatch, sp
         if not review:
             Path(loop.env["STATE"], "scratch", f"spec-{N}-{round}.body").write_text("Goal\nRevised step\n")
             Path(loop.env["STATE"], "scratch", f"spec-{N}-{round}.comment").write_text("done")
-        events.append({"type": "result", "result": "SPEC: changes" if review else "SPEC: revised",
+        events.append({"type": "result", "result": CHANGES_REPLY if review else "SPEC: revised",
                        "modelUsage": {model: {}, "claude-haiku-4-5": {}}})
         log.write_text("\n".join(map(json.dumps, events)))
         return 0
@@ -1656,7 +1657,7 @@ def test_a_revision_after_a_retried_review_runs_on_the_reviewers_other_model(loo
         log.write_text("\n".join(map(json.dumps, [
             {"type": "system", "subtype": "init", "model": model},
             {"type": "assistant", "parent_tool_use_id": None, "message": {"model": model}},
-            {"type": "result", "result": "SPEC: changes" if review else "SPEC: revised", "modelUsage": {model: {}}}])))
+            {"type": "result", "result": CHANGES_REPLY if review else "SPEC: revised", "modelUsage": {model: {}}}])))
         return 0
 
     monkeypatch.setattr(claude_cli, "run_cli", cli)
@@ -1720,7 +1721,7 @@ def test_codex_spec_fallback_verifies_actual_model_at_cli(loop, monkeypatch, spe
             work = next(s.wt.glob(".baton-codex-*"))
             (work / f"spec-{N}-2.comment").write_text("done")
         Path(args[args.index("--output-last-message") + 1]).write_text(
-            "SPEC: revised" if revision else "SPEC: changes")
+            "SPEC: revised" if revision else CHANGES_REPLY)
         return 0
 
     monkeypatch.setattr(codex_cli, "run_cli", cli)
