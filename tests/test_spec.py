@@ -54,6 +54,7 @@ class FakeGH:
         self.owner, self.calls = owner, []
         self.body, self.comments, self.labels = "Goal\nOld step\n", [], {"needs-triage", "ready-for-human"}
         self.issue_state = "OPEN"
+        self.parent, self.parent_unreadable = None, False
         self.adr_pr, self.fails = "", set()
         self.flaky = {}   # "issue edit --body-file": [(stderr, landed), ...] failures before it works
         self.pr_state = "OPEN"
@@ -114,6 +115,12 @@ class FakeGH:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 422: expected head sha didn't match")
         if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
             return subprocess.CompletedProcess(args, 0, "[[]]", "")
+        if args[0] == "api" and args[1].endswith("/parent"):   # no parent (404) unless a test sets one
+            if self.parent_unreadable:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+            if self.parent is None:
+                return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+            return subprocess.CompletedProcess(args, 0, json.dumps(self.parent), "")
         key = "issue view" if head == "api graphql" else head
         if key in self.fails:
             err = self.update_stderr if head == "pr update-branch" else (
@@ -3722,12 +3729,27 @@ def test_a_lost_accept_response_is_recognized_without_a_second_write(loop, monke
 
 
 def test_acceptance_of_an_inherited_sub_issue_adds_no_ready_for_agent(loop, monkeypatch):
-    monkeypatch.setattr(spec.eligibility, "inherited_now", lambda repo, issue, owner: True)
+    loop.gh.parent = {"number": 7}
     loop.script = [ACCEPT]
     assert loop.run() is True
     assert len(loop.gh.posted("<!-- baton-verdict: accept")) == 1
     assert "needs-triage" not in loop.gh.labels and "ready-for-agent" not in loop.gh.labels
     assert not [c for c in loop.gh.calls if c[:2] == ["issue", "edit"] and "ready-for-agent" in c]
+
+
+def test_acceptance_with_an_unreadable_parent_link_never_grants_ready_for_agent(loop):
+    loop.gh.parent_unreadable = True
+    loop.script = [ACCEPT]
+    assert loop.run() is not True
+    assert "ready-for-agent" not in loop.gh.labels
+    assert not [c for c in loop.gh.calls if c[:2] == ["issue", "edit"] and "ready-for-agent" in c]
+
+
+def test_acceptance_of_a_detached_runner_created_sub_issue_adds_no_ready_for_agent(loop):
+    Path(loop.env["STATE"], f"split-child-{N}").write_text("{}")
+    loop.script = [ACCEPT]
+    assert loop.run() is True
+    assert "ready-for-agent" not in loop.gh.labels
 
 
 def test_a_landed_verdict_retries_the_label_transition_under_the_same_budget(loop, monkeypatch):

@@ -731,7 +731,7 @@ class Spec:
 
     def inherited(self):
         """Whether this issue runs on its parent's authorization, with no owner label event of its own."""
-        return eligibility.inherited_now(self.repo, self.issue, self.env.owner)
+        return eligibility.inherited_now(self.repo, self.issue, self.env.owner, self.state)
 
     def ready_marked(self, labels):
         """Whether LABELS carry the issue's authorization: its own ready-for-agent, or an inherited one."""
@@ -892,7 +892,10 @@ class Spec:
 
             if status == "landed":
                 # An inherited sub-issue stays revocable: the parent's label authorizes it, not one of its own.
-                grant = () if self.inherited() else ("--add-label", "ready-for-agent")
+                inherited = self.inherited()
+                if inherited is None:    # the parent link is unreadable: retry, never grant the owner's label
+                    return None
+                grant = () if inherited else ("--add-label", "ready-for-agent")
                 edited = pr_helpers.gh("issue", "edit", n, "-R", self.repo, "--remove-label", "needs-triage",
                                        *grant, reconcile=reconcile_labels)
                 if edited.returncode != 0 or status == "accepted":

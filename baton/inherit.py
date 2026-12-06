@@ -15,8 +15,17 @@ def _login(user):
 def parent_of(gh_json, repo, child):
     """The number of CHILD's live native parent, or None when it has none or cannot be read."""
     data = gh_json("api", f"repos/{repo}/issues/{child}/parent")
+    return parent_number(data, repo)
+
+
+def parent_number(data, repo):
+    """The number in a `/parent` answer DATA when the parent lives in REPO, else None."""
     number = data.get("number") if isinstance(data, dict) else None
-    return number if type(number) is int else None
+    url = data.get("repository_url") if isinstance(data, dict) else None
+    if type(number) is not int or (url is not None and not (
+            isinstance(url, str) and url.casefold().endswith(f"/{repo.casefold()}"))):
+        return None
+    return number
 
 
 def attached_by(gh_json, repo, child):
@@ -31,6 +40,8 @@ def attached_by(gh_json, repo, child):
                 return None
             if event.get("event") == "parent_issue_added":
                 latest = event
+            elif event.get("event") == "parent_issue_removed":
+                latest = None
     return (_login(latest.get("actor")) or None) if latest else None
 
 
@@ -42,10 +53,19 @@ def recorded(state, repo, parent, child, marker):
         plan = json.loads(split.plan_path(state, parent).read_text())
     except (OSError, ValueError):
         return False
-    created = plan.get("created") if isinstance(plan, dict) else None
+    if not isinstance(plan, dict):
+        return False
+    created = plan.get("created")
     mark_repo, mark_parent, piece = marker
-    return (plan.get("parent") == parent and plan.get("complete") is True and isinstance(created, dict)
-            and mark_repo == repo and mark_parent == parent and created.get(piece) == child)
+    try:
+        parent, child, mark_parent = int(parent), int(child), int(mark_parent)
+        recorded_parent = plan.get("parent")
+        recorded_parent = int(recorded_parent) if type(recorded_parent) in (int, str) else None
+    except ValueError:
+        return False
+    return (recorded_parent == parent and plan.get("complete") is True and isinstance(created, dict)
+            and mark_repo == repo and mark_parent == parent and type(created.get(piece)) is int
+            and created.get(piece) == child)
 
 
 def decide(gh_json, repo, state, parent, child, owner, *, author, body, parent_ready):

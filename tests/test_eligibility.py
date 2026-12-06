@@ -23,6 +23,8 @@ class FakeGH:
         self.calls.append(list(args))
         head = " ".join(args[:2])
         answer = self.answers.get(head)
+        if head not in self.answers and len(args) > 1 and "/sub_issues?" in args[1]:
+            return [[]]    # no sub-issues unless a test says otherwise
         if callable(answer):
             answer = answer(args)
         return answer
@@ -304,6 +306,8 @@ class PassGH:
         self.calls.append(args)
         self.t += self.seconds
         if args[0] == "api" and "labels=needs-verify" in args[1]:
+            return [[]]
+        if args[0] == "api" and "/sub_issues?" in args[1]:
             return [[]]
         if args[0] == "api":
             return labelled_by_owner(1, "acme-owner" if "acme/app" in args[1] else "alice")

@@ -619,11 +619,29 @@ def test_a_merged_partial_slice_of_an_inherited_sub_issue_adds_no_ready_for_agen
     run.gh.set(open_prs=[], body=PARTIAL)
     sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
     sh(run.repo, "git", "fetch", "-q", "origin")
-    monkeypatch.setattr(merge.eligibility, "inherited_now", lambda repo, issue, owner: True)
+    run.gh.set(parents={"297": {"number": 7}})
     assert run.merger().finish_merged_task()
     edits = [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
     assert len(edits) == 1 and "agent-wip" in edits[0] and "--remove-label" in edits[0]
     assert "ready-for-agent" not in edits[0] and "--add-label" not in edits[0]
+
+
+def test_an_unreadable_parent_link_never_grants_ready_for_agent_and_is_retried(run):
+    run.gh.set(open_prs=[], body=PARTIAL, parent_unreadable=True)
+    sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
+    sh(run.repo, "git", "fetch", "-q", "origin")
+    assert not run.merger().finish_merged_task()
+    assert not [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
+
+
+def test_a_detached_runner_created_sub_issue_still_gets_no_ready_for_agent(run):
+    run.gh.set(open_prs=[], body=PARTIAL)
+    sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
+    sh(run.repo, "git", "fetch", "-q", "origin")
+    Path(run.env["STATE"], "split-child-297").write_text("{}")
+    assert run.merger().finish_merged_task()
+    edits = [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
+    assert len(edits) == 1 and "--add-label" not in edits[0]
 
 
 def test_the_chain_flag_belongs_to_the_merged_tasks_repository(run, tmp_path):

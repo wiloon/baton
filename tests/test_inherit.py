@@ -120,10 +120,50 @@ def test_a_listed_issue_without_sub_issues_stays_a_candidate(tmp_path):
     assert ready(gh, tmp_path / "s") == [(7, 4)]
 
 
-def test_an_unreadable_sub_issue_list_admits_no_child_and_leaves_the_listed_issue_as_it_was(tmp_path):
+def test_an_unreadable_sub_issue_list_admits_neither_the_parent_nor_a_child(tmp_path):
     gh = world(tmp_path / "s", children={11: {}})
-    del gh.answers[api("issues/7/sub_issues?per_page=100")]
-    assert ready(gh, tmp_path / "s") == [(7, 4)]
+    gh.answers[api("issues/7/sub_issues?per_page=100")] = lambda args: None
+    assert ready(gh, tmp_path / "s") == []
+
+
+def test_a_parent_whose_only_open_sub_issue_is_in_another_repository_is_not_dispatched(tmp_path):
+    gh = world(tmp_path / "s")
+    gh.answers[api("issues/7/sub_issues?per_page=100")] = [[
+        {"number": 3, "state": "open", "repository_url": "https://api.github.com/repos/acme/other"}]]
+    assert ready(gh, tmp_path / "s") == []
+
+
+def test_a_parent_in_another_repository_authorizes_nothing(tmp_path):
+    gh = world(tmp_path / "s", children={11: {}})
+    gh.answers[api("issues/11/parent")] = {"number": 7, "repository_url": "https://api.github.com/repos/acme/other"}
+    assert ready(gh, tmp_path / "s") == []
+    gh.answers[api("issues/11/parent")] = {"number": 7, "repository_url": "https://api.github.com/repos/Acme/App"}
+    assert ready(gh, tmp_path / "s") == [(11, 4)]
+
+
+def test_a_detached_owner_attachment_no_longer_vouches(tmp_path):
+    gh = world(tmp_path / "s", children={11: {}})
+    gh.answers[api("issues/11/timeline?per_page=100")] = [[
+        {"event": "parent_issue_added", "actor": {"login": "alice"}},
+        {"event": "parent_issue_removed", "actor": {"login": "alice"}}]]
+    assert ready(gh, tmp_path / "s") == []
+
+
+@pytest.mark.parametrize("plan_parent", [7, "7"])
+def test_the_record_accepts_an_int_or_decimal_string_parent_and_a_str_child(tmp_path, plan_parent):
+    state = tmp_path / "s"
+    plan(state)
+    split.save(state, 7, {"parent": plan_parent, "created": {"a": 11}, "complete": True})
+    marker = split.marker_of(child_body())
+    assert inherit.recorded(state, REPO, "7", "11", marker)
+    assert not inherit.recorded(state, REPO, 7, 11, (REPO, 7, "b"))
+
+
+def test_a_plan_record_that_is_not_an_object_vouches_for_nothing(tmp_path):
+    state = tmp_path / "s"
+    state.mkdir()
+    split.plan_path(state, 7).write_text("[1]")
+    assert not inherit.recorded(state, REPO, 7, 11, (REPO, 7, "a"))
 
 
 def test_child_origin_names_the_origin_and_is_empty_without_a_parent(tmp_path):

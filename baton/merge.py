@@ -274,7 +274,10 @@ class Merger:
                 if not remove_worktree(str(self.env.dirs.clone), wt):
                     return False
             # An inherited sub-issue stays revocable: its next slice is admitted by its parent's label again.
-            grant = () if eligibility.inherited_now(self.repo, issue, self.env.owner) else ("--add-label", "ready-for-agent")
+            inherited = eligibility.inherited_now(self.repo, issue, self.env.owner, state_dir)
+            if inherited is None:    # the parent link is unreadable: retry, never grant the owner's label
+                return False
+            grant = () if inherited else ("--add-label", "ready-for-agent")
             if gh("issue", "edit", issue, "--remove-label", "agent-wip", *grant).returncode != 0:
                 return False
             # This slice is done: close its dev grants with their outcome so the next slice
