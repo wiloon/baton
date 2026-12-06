@@ -506,7 +506,7 @@
       "gridPos": {
         "x": 12,
         "y": 1,
-        "w": 8,
+        "w": 4,
         "h": 3
       },
       "datasource": {
@@ -553,6 +553,80 @@
               {
                 "color": "blue",
                 "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 141,
+      "type": "stat",
+      "title": "Host CPU",
+      "description": "CPU busy share across all cores of the baton host (100% minus idle), from node_exporter. The sparkline is the trend over the selected time range.",
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 4,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{job=\"$node_job\",hostname=\"$host\",mode=\"idle\"}[$__rate_interval])))",
+          "legendFormat": "CPU",
+          "editorMode": "code",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 0,
+          "min": 0,
+          "max": 100,
+          "noValue": "UNKNOWN",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "red",
+                "value": 90
               }
             ]
           }
