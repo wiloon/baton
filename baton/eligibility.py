@@ -13,7 +13,7 @@ import re
 import time
 from typing import NamedTuple
 
-from . import checkpoint, handoff, names
+from . import checkpoint, handoff, inherit, names
 
 CALL_LIMIT = 20          # seconds per GitHub call
 PASS_BUDGET = 60         # seconds for one listing pass
@@ -32,6 +32,7 @@ NEVER = -1               # the rank of in-flight work that is never preempted; a
 class Candidate:
     number: int
     priority: int
+    parent: int | None = None    # the parent whose authorization an inherited child runs on
 
 
 class InFlight(NamedTuple):
@@ -160,19 +161,114 @@ def cap_allows(priority, pending, deferred, cap):
     return len(pending) - len(deferred) < cap and len(pending) < cap + 1
 
 
-def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
-    """Ready-for-agent issues the child would accept, ordered by (priority, number)."""
+HOLD_LABELS = ("ready-for-human", "needs-info", "agent-wip", "needs-verify")
+
+
+def open_sub_issues(gh_json, repo, parent):
+    """The numbers of PARENT's open native sub-issues in REPO, or None when they cannot be read. An open
+    sub-issue in another repository is listed as a None entry: it holds the parent but is never walked."""
+    pages = gh_json("api", f"repos/{repo}/issues/{parent}/sub_issues?per_page=100", "--paginate", "--slurp")
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        return None
+    found = []
+    for item in (item for page in pages for item in page):
+        if not isinstance(item, dict) or type(item.get("number")) is not int:
+            return None
+        url = item.get("repository_url")
+        if item.get("state") == "open" and url is not None and not (
+                isinstance(url, str) and url.casefold().endswith(f"/{repo.casefold()}")):
+            found.append(None)   # an open sub-issue elsewhere still makes the parent a parent
+        elif item.get("state") == "open" and (url is None or url.casefold().endswith(f"/{repo.casefold()}")):
+            found.append(item["number"])
+    return found
+
+
+def child_data(gh_json, repo, child):
+    """CHILD's author login, body, labels and blockers as `gh issue view` reads them, or None."""
+    data = gh_json("issue", "view", str(child), "-R", repo, "--json", "number,author,labels,blockedBy,body,state")
+    return data if isinstance(data, dict) and data.get("state") == "OPEN" else None
+
+
+def child_origin(gh_json, repo, state, child, owner, *, cache=None):
+    """How CHILD runs on its parent's authorization right now ("runner", "owner"), or None: it has no
+    readable parent, or inherit.decide waits. Reads fresh."""
+    child = int(child)
+    parent = inherit.parent_of(gh_json, repo, child)
+    data = child_data(gh_json, repo, child) if parent is not None else None
+    if data is None:
+        return None
+    return inherit.decide(gh_json, repo, state, parent, child, owner,
+                          author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
+                          parent_ready=owner_ready(gh_json, repo, parent, owner, cache=cache))
+
+
+def inherited(gh_json, repo, issue, owner):
+    """Whether ISSUE runs on inheritance: it has a native parent and no owner ready-for-agent event of
+    its own. Spec acceptance and slice settlement then leave ready-for-agent off (ADR 0021)."""
+    return inherit.parent_of(gh_json, repo, issue) is not None and not owner_ready(gh_json, repo, issue, owner)
+
+
+def inherited_now(repo, issue, owner, state=None):
+    """Whether ISSUE runs on inheritance, read through the shared GitHub client without a failure log:
+    for the writers that decide whether to add ready-for-agent (spec acceptance, slice settlement).
+    True: leave it off. False: the issue confirmably has no parent (HTTP 404) and is no runner-created
+    sub-issue, or has its own owner label event. None: the parent link cannot be read or is not a
+    same-repo parent, so the caller must retry rather than grant. A runner-created sub-issue (STATE
+    holds its `split-child-N`) never gets ready-for-agent, even when it was detached."""
+    if state is not None and Path(state, f"split-child-{issue}").exists():
+        return True
+    from . import pr as pr_helpers
+    result = pr_helpers.gh("api", f"repos/{repo}/issues/{issue}/parent", quiet=True)
+    if result.returncode != 0:
+        text = f"{result.stdout or ''}{result.stderr or ''}"
+        return False if re.search(r"\b404\b|Not Found", text) else None
+    try:
+        data = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        return None
+    if inherit.parent_number(data, repo) is None:
+        return None
+    return not owner_ready(lambda *args: default_gh_json(*args, quiet=True), repo, issue, owner)
+
+
+def inherited_children(gh_json, repo, state, parent, children, owner, *, log=None):
+    """{child: priority} of CHILDREN that inherit PARENT's authorization and pass the ordinary filters."""
+    found = {}
+    for child in children:
+        data = child_data(gh_json, repo, child)
+        if data is None:
+            continue
+        label_names = [label["name"] for label in data.get("labels") or []]
+        if any(x in label_names for x in HOLD_LABELS):
+            continue
+        if blockers := open_blockers(data):
+            if log:
+                log(f"#{child}: skipped; blocked by {' '.join(f'#{n}' for n in blockers)}")
+            continue
+        origin = inherit.decide(gh_json, repo, state, parent, child, owner,
+                                author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
+                                parent_ready=True)
+        if origin is None:
+            if log:
+                log(f"#{child}: skipped; cannot verify it inherits #{parent}'s authorization")
+            continue
+        found[child] = priority_of(label_names)
+    return found
+
+
+def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, state=None):
+    """Ready-for-agent issues the child would accept, plus the sub-issues that inherit an owner-authorized
+    parent (STATE holds the runner's plan records), ordered by (priority, number). ONLY keeps these
+    numbers of the expanded set; a listed issue outside it is still walked for its sub-issues."""
     listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--label", "ready-for-agent",
                      "--limit", "1000", "--json", "number,author,labels,blockedBy,updatedAt")
     if not isinstance(listed, list):
         return None
-    found = {}
+    found, parents = {}, {}
     for item in listed:
         number = item["number"]
-        if only is not None and str(number) not in only:
-            continue
         label_names = [label["name"] for label in item["labels"]]
-        if any(x in label_names for x in ("ready-for-human", "needs-info", "agent-wip", "needs-verify")):
+        if any(x in label_names for x in HOLD_LABELS):
             continue
         if blockers := open_blockers(item):
             if log:
@@ -183,8 +279,20 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
             if log:
                 log(f"#{number}: skipped; cannot verify ready-for-agent was applied by {owner}")
             continue
+        children = open_sub_issues(gh_json, repo, number)
+        if children is None:    # unreadable: it may be a parent, so neither it nor any child is admitted
+            if log:
+                log(f"#{number}: skipped; its sub-issues cannot be read")
+            continue
+        if children:    # a parent with an open sub-issue is no candidate itself (ADR 0021)
+            local = [child for child in children if child is not None]
+            for child, priority in inherited_children(gh_json, repo, state, number, local, owner, log=log).items():
+                found.setdefault(child, priority)
+                parents.setdefault(child, number)
+            continue
         found[number] = priority_of(label_names)
-    return [Candidate(n, found[n]) for n in sorted(found, key=lambda n: (found[n], n))]
+    return [Candidate(n, found[n], parents.get(n)) for n in sorted(found, key=lambda n: (found[n], n))
+            if only is None or str(n) in only]
 
 
 def every_page(gh_json, repo, query):
@@ -328,7 +436,7 @@ def in_flight_items(gh_json, repo, state: Path, prs):
 
 def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None):
     """Candidates that may start now (no open agent PR, no pending spec, under the cap; P0 uncapped)."""
-    ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log)
+    ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log, state=state)
     if ready is None:
         return None
     prs = list_open_prs(gh_json, repo)

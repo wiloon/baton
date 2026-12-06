@@ -46,9 +46,13 @@ class FakeGH:
         head = "issue view" if graphql else " ".join(args[:2])
         if head in self.fails:
             return subprocess.CompletedProcess(args, 1, "", "boom")
+        if args[0] == "api" and args[1].endswith("/parent") and head not in self.answers:
+            return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")   # no parent
         answer = self.answers.get(head, "[]" if list(args[1:2]) == ["list"] else "")
         if head.startswith(VERIFY_HEAD) and head not in self.answers:
             answer = "[[]]"   # an empty needs-verify queue, as `--paginate --slurp` returns it
+        if args[0] == "api" and "/sub_issues?" in args[1] and head not in self.answers:
+            answer = "[[]]"   # no sub-issues unless a test says otherwise
         if callable(answer):
             issue = next(arg.removeprefix("issue=") for arg in args if arg.startswith("issue=")) if graphql else None
             answer = answer(("issue", "view", issue, "--json", "title,body,comments") if graphql else args)
@@ -630,6 +634,7 @@ def issues(ctx, ready=(), found=(), open_prs=(), pending=0):
     ctx.gh.answers["pr list"] = [{"headRefName": b} for b in open_prs]
     for item in ready:
         label_history(ctx, item["number"], [label_event(1, "owner")])
+        ctx.gh.answers[f"api repos/owner/app/issues/{item['number']}/sub_issues?per_page=100"] = [[]]
 
 
 def label_event(event_id, actor, event="labeled", label="ready-for-agent"):
@@ -1463,9 +1468,10 @@ def test_revision_admission_yields_when_agy_is_free_and_pool_is_blocked(ctx, mon
     assert "DEFERRED" not in ctx.log()
 
 
-@pytest.mark.parametrize("created, skipped", [([], True), ([12, 13], False)], ids=["waiting", "sub-issues-created"])
-def test_a_parent_with_an_accepted_split_plan_waits_until_its_sub_issues_exist(ctx, created, skipped):
-    """Tick.runnable skips the parent without a payload read, a vendor pick or a label change (#481)."""
+@pytest.mark.parametrize("created, skipped", [([], True), ([12, 13], True)], ids=["waiting", "sub-issues-created"])
+def test_a_parent_with_a_split_plan_is_never_developed(ctx, created, skipped):
+    """Tick.runnable skips the parent without a payload read, a vendor pick or a label change (#481),
+    whatever the plan has created (#482)."""
     from baton import split
 
     issues(ctx, ready=[issue(12)])
@@ -2666,6 +2672,7 @@ def test_dev_retry_hands_off_when_the_owner_withdraws_authorization(advised_dev,
 
     def withdraw(*args, **kwargs):
         advised_dev.gh.answers["issue view"]["labels"] = []
+        advised_dev.gh.answers["api repos/owner/app/issues/300/events?per_page=100"] = [[]]
         return call(*args, **kwargs)
 
     monkeypatch.setattr(advisor, "call_deepseek", withdraw)

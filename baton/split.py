@@ -182,15 +182,30 @@ def plan_path(state, issue):
     return state / f"split-plan-{issue}"
 
 
-def waiting(state, issue):
-    """True while a saved plan names no created sub-issue: the parent waits (unreadable counts)."""
-    path = plan_path(state, issue)
-    if not path.exists():
-        return False
+CHILD_MARKER = re.compile(r"<!-- baton-split-child repo=(\S+) parent=(\d+) piece=(\"(?:[^\"\\\n]|\\.)*\") -->")
+
+
+def child_marker(repo, parent, piece):
+    """The body line that ties a runner-created sub-issue to its (repo, parent, piece). The piece id is
+    JSON, with `>` escaped so that no id can close the comment."""
+    return f"<!-- baton-split-child repo={repo} parent={parent} piece={json.dumps(piece).replace('>', chr(92) + 'u003e')} -->"
+
+
+def marker_of(body):
+    """(repo, parent, piece) of the first `baton-split-child` marker in BODY, or None."""
+    found = CHILD_MARKER.search(body or "")
+    if not found:
+        return None
     try:
-        return not json.loads(path.read_text()).get("created")
-    except (OSError, ValueError, AttributeError):
-        return True
+        return found[1], int(found[2]), json.loads(found[3])
+    except ValueError:
+        return None
+
+
+def waiting(state, issue):
+    """True while a split plan exists for the parent, whatever it has created: the parent is never
+    developed (unreadable counts, as does a plan that cannot be read)."""
+    return plan_path(state, issue).exists()
 
 
 def save(state, issue, plan):

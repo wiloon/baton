@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, dispatch, e2e_gate, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
+from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, subissues, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
                      parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      restore, strip_markers, defang_markers)
@@ -701,7 +701,7 @@ class Spec:
             return "paused"
         boundary = set(binding["comment_ids"])
         new_comments = [row for row in data["comments"] if row["id"] not in boundary]
-        if "ready-for-agent" in labels and "needs-triage" not in labels and any(
+        if self.ready_marked(labels) and "needs-triage" not in labels and any(
             (row["author"] or {}).get("login") == binding["author"]
             and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept" for row in new_comments
         ):
@@ -739,6 +739,22 @@ class Spec:
             "comment_ids": [row["id"] for row in inputs["comments"]],
             "next": next_step,
         }
+
+    def inherited(self):
+        """Whether this issue runs on its parent's authorization, with no owner label event of its own."""
+        return eligibility.inherited_now(self.repo, self.issue, self.env.owner, self.state)
+
+    def ready_marked(self, labels):
+        """Whether LABELS carry the issue's authorization: its own ready-for-agent, or an inherited one."""
+        return "ready-for-agent" in labels or self.inherited()
+
+    def accepted_since_binding(self, labels, data, binding):
+        """Whether the issue is ready-marked, past triage, and the owner accepted after BINDING's comments."""
+        return self.ready_marked(labels) and "needs-triage" not in labels and any(
+            (row["author"] or {}).get("login") == binding["author"]
+            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
+            for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
+        )
 
     def check_accept_post(self, binding, *, pending):
         if binding["author"] != self.env.owner:
@@ -779,7 +795,7 @@ class Spec:
                 latest_accept = ""
                 conflict = True
 
-        if latest_accept and "ready-for-agent" in labels and "needs-triage" not in labels:
+        if latest_accept and self.ready_marked(labels) and "needs-triage" not in labels:
             if latest_accept != binding["verdict"]:
                 return "accepted"
             if verdict_matches == [True]:
@@ -869,7 +885,7 @@ class Spec:
                 confirmed = True
 
         def continue_after_post():
-            nonlocal edited
+            nonlocal edited, status
             if pending_kind:
                 if adr_state == "MERGED":
                     return self.publish_accept(binding)
@@ -886,8 +902,14 @@ class Spec:
                 return "changed" if state == "absent" else state
 
             if status == "landed":
+                # An inherited sub-issue stays revocable: the parent's label authorizes it, not one of its own.
+                inherited = self.inherited()
+                if inherited is None:    # the parent link is unreadable: retry, never grant the owner's label
+                    status = "retry"
+                    return None
+                grant = () if inherited else ("--add-label", "ready-for-agent")
                 edited = pr_helpers.gh("issue", "edit", n, "-R", self.repo, "--remove-label", "needs-triage",
-                                       "--add-label", "ready-for-agent", reconcile=reconcile_labels)
+                                       *grant, reconcile=reconcile_labels)
                 if edited.returncode != 0 or status == "accepted":
                     return None
             elif status != "completed":
@@ -1898,6 +1920,8 @@ class Spec:
         notify.notify(f"#{n}: spec split into {len(plan['pieces'])} pieces", self.url)
         advisor.finish_episode(self.env, "issue", n, "accept")
         recovery.clear(self.env, n, n)
+        subissues.materialize(subissues.client(), self.repo, Path(self.state), n, now=subissues.utc_now,
+                              notify=subissues.hand_off(self.env))
         self.finish()
         return "split"
 
@@ -2274,27 +2298,35 @@ class Spec:
             "author_edit": bool(author_edit),
         }
 
-    def check_adr_push(self, binding):
-        """Revalidate the saved ADR push before touching the remote or running its continuation."""
+    def read_saved_state(self, binding):
+        """Re-read the issue for a saved binding: (data, None), or (None, verdict) when it cannot proceed."""
         data, transient = read_issue(self.env, self.issue, once=True)
         if data is None:
-            return "retry" if transient else "failed"
+            return None, "retry" if transient else "failed"
         self.adr_read = data   # the continuation reuses this read instead of making a second one
         if data["state"] == "CLOSED":
-            return "superseded"
+            return None, "superseded"
         labels = {label["name"] for label in data["labels"]}
         if "ready-for-human" in labels:
-            return "paused"
-        if "ready-for-agent" in labels and "needs-triage" not in labels and any(
-            (row["author"] or {}).get("login") == binding["author"]
-            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
-            for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
-        ):
-            return "superseded"
+            return None, "paused"
+        if self.accepted_since_binding(labels, data, binding):
+            return None, "superseded"
+        return data, None
+
+    def read_unchanged_state(self, binding):
+        """Re-read a saved binding: (data, None) when issue body and owner feedback are unchanged, else (None, verdict)."""
+        data, verdict = self.read_saved_state(binding)
+        if verdict:
+            return None, verdict
         if (self.body_key(data["body"]) != binding["issue_body"]
                 or self.owner_feedback_digest(data["comments"]) != binding["feedback"]):
-            return "changed"
-        return "ok"
+            return None, "changed"
+        return data, None
+
+    def check_adr_push(self, binding):
+        """Revalidate the saved ADR push before touching the remote or running its continuation."""
+        _data, verdict = self.read_unchanged_state(binding)
+        return verdict or "ok"
 
     def remove_reply_files(self, round):
         """This repository's reply and body files of one revision round."""
@@ -2338,21 +2370,9 @@ class Spec:
 
     def check_body_edit(self, binding):
         """Revalidate a saved body edit before rewriting or running its continuation."""
-        data, transient = read_issue(self.env, self.issue, once=True)
-        if data is None:
-            return "retry" if transient else "failed"
-        self.adr_read = data
-        if data["state"] == "CLOSED":
-            return "superseded"
-        labels = {label["name"] for label in data["labels"]}
-        if "ready-for-human" in labels:
-            return "paused"
-        if "ready-for-agent" in labels and "needs-triage" not in labels and any(
-            (row["author"] or {}).get("login") == binding["author"]
-            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
-            for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
-        ):
-            return "superseded"
+        data, verdict = self.read_saved_state(binding)
+        if verdict:
+            return verdict
         if self.owner_feedback_digest(data["comments"]) != binding["feedback"]:
             return "changed"
         kind, round = state_from(data["comments"], self.env.owner)
@@ -2514,24 +2534,9 @@ class Spec:
 
     def check_adr_open(self, binding):
         """Revalidate a saved ADR open before creating the PR or running its continuation."""
-        data, transient = read_issue(self.env, self.issue, once=True)
-        if data is None:
-            return "retry" if transient else "failed"
-        self.adr_read = data
-        if data["state"] == "CLOSED":
-            return "superseded"
-        labels = {label["name"] for label in data["labels"]}
-        if "ready-for-human" in labels:
-            return "paused"
-        if "ready-for-agent" in labels and "needs-triage" not in labels and any(
-            (row["author"] or {}).get("login") == binding["author"]
-            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
-            for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
-        ):
-            return "superseded"
-        if (self.body_key(data["body"]) != binding["issue_body"]
-                or self.owner_feedback_digest(data["comments"]) != binding["feedback"]):
-            return "changed"
+        data, verdict = self.read_unchanged_state(binding)
+        if verdict:
+            return verdict
         kind, round = state_from(data["comments"], self.env.owner)
         if kind in ("review", "reply", "reply-human") and round > binding["round"]:
             return "changed"

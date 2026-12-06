@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, conflict_fix, design_findings, digest, fix, hooks as telemetry, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, statefile
+from . import advisor, after_merge, check_verdicts, checkpoint, checks, ci, conflict_fix, design_findings, digest, eligibility, fix, hooks as telemetry, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, statefile
 from .common import Deferred, MAINTENANCE_PREFIX, git
 
 
@@ -273,7 +273,12 @@ class Merger:
                     return False
                 if not remove_worktree(str(self.env.dirs.clone), wt):
                     return False
-            if gh("issue", "edit", issue, "--remove-label", "agent-wip", "--add-label", "ready-for-agent").returncode != 0:
+            # An inherited sub-issue stays revocable: its next slice is admitted by its parent's label again.
+            inherited = eligibility.inherited_now(self.repo, issue, self.env.owner, state_dir)
+            if inherited is None:    # the parent link is unreadable: retry, never grant the owner's label
+                return False
+            grant = () if inherited else ("--add-label", "ready-for-agent")
+            if gh("issue", "edit", issue, "--remove-label", "agent-wip", *grant).returncode != 0:
                 return False
             # This slice is done: close its dev grants with their outcome so the next slice
             # starts clean (the issue episode stays open until the issue is, but its grants do not).

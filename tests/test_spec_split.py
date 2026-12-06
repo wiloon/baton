@@ -335,6 +335,17 @@ def test_a_parent_with_a_saved_plan_does_not_run_the_spec_loop_again(parent):
     assert len(loop.runs) == runs
 
 
+def test_an_accepted_split_hands_its_saved_plan_to_sub_issue_creation(parent, monkeypatch):
+    from baton import subissues
+
+    calls = []
+    monkeypatch.setattr(subissues, "materialize", lambda api, repo, state, issue, **kw: calls.append((repo, issue)))
+    parent.script = [SPLIT(), lambda vendor, output, cwd: ACCEPT]
+    assert parent.run() is False
+    assert calls == [("owner/app", N)]
+    assert parent.path("split-plan").exists()
+
+
 def test_the_verdict_tables_accept_split_for_a_spec_review():
     assert codex_cli.valid("spec_review", "SPEC: split")
     assert not codex_cli.valid("spec", "SPEC: split")

@@ -55,6 +55,7 @@ class FakeGH:
         self.owner, self.calls = owner, []
         self.body, self.comments, self.labels = "Goal\nOld step\n", [], {"needs-triage", "ready-for-human"}
         self.issue_state = "OPEN"
+        self.parent, self.parent_unreadable = None, False
         self.adr_pr, self.fails = "", set()
         self.flaky = {}   # "issue edit --body-file": [(stderr, landed), ...] failures before it works
         self.pr_state = "OPEN"
@@ -115,6 +116,12 @@ class FakeGH:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 422: expected head sha didn't match")
         if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
             return subprocess.CompletedProcess(args, 0, "[[]]", "")
+        if args[0] == "api" and args[1].endswith("/parent"):   # no parent (404) unless a test sets one
+            if self.parent_unreadable:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+            if self.parent is None:
+                return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+            return subprocess.CompletedProcess(args, 0, json.dumps(self.parent), "")
         key = "issue view" if head == "api graphql" else head
         if key in self.fails:
             err = self.update_stderr if head == "pr update-branch" else (
@@ -3721,6 +3728,54 @@ def test_a_lost_accept_response_is_recognized_without_a_second_write(loop, monke
     assert len(writes) == 1 and loop.gh.posted("<!-- baton-verdict: accept") == writes
     assert "ready-for-agent" in loop.gh.labels and "needs-triage" not in loop.gh.labels
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+
+
+def test_acceptance_of_an_inherited_sub_issue_adds_no_ready_for_agent(loop, monkeypatch):
+    loop.gh.parent = {"number": 7}
+    loop.script = [ACCEPT]
+    assert loop.run() is True
+    assert len(loop.gh.posted("<!-- baton-verdict: accept")) == 1
+    assert "needs-triage" not in loop.gh.labels and "ready-for-agent" not in loop.gh.labels
+    assert not [c for c in loop.gh.calls if c[:2] == ["issue", "edit"] and "ready-for-agent" in c]
+
+
+def test_acceptance_with_an_unreadable_parent_link_never_grants_ready_for_agent(loop, monkeypatch):
+    clock = _spec_clock(monkeypatch)
+    loop.gh.parent_unreadable = True
+    loop.script = [ACCEPT]
+    with pytest.raises(Deferred, match="spec_accept_post_failed"):
+        loop.run()
+    assert len(loop.gh.posted("<!-- baton-verdict: accept")) == 1
+    assert "ready-for-agent" not in loop.gh.labels and "ready-for-human" not in loop.gh.labels
+    assert not [c for c in loop.gh.calls if c[:2] == ["issue", "edit"] and "ready-for-agent" in c]
+    saved = handoff.load_retry(session.resolve(loop.env), N, "spec_accept_post_failed")
+    assert saved["confirmed"] is True and saved["attempts"] == 0
+    loop.gh.parent_unreadable = False
+    clock["now"] = 1_060
+    assert loop.run() is True
+    assert "ready-for-agent" in loop.gh.labels and "needs-triage" not in loop.gh.labels
+    assert not list(Path(loop.env["STATE"]).glob("handoff-*-*spec_accept_post_failed.json"))
+
+
+@pytest.mark.parametrize("parent", [
+    {"number": 7, "repository_url": "https://api.github.com/repos/owner/other"},
+    {"number": "7"},
+])
+def test_acceptance_with_a_non_same_repo_parent_answer_defers_without_granting_ready_for_agent(loop, monkeypatch, parent):
+    _spec_clock(monkeypatch)
+    loop.gh.parent = parent
+    loop.script = [ACCEPT]
+    with pytest.raises(Deferred, match="spec_accept_post_failed"):
+        loop.run()
+    assert "ready-for-agent" not in loop.gh.labels and "ready-for-human" not in loop.gh.labels
+    assert not [c for c in loop.gh.calls if c[:2] == ["issue", "edit"] and "ready-for-agent" in c]
+
+
+def test_acceptance_of_a_detached_runner_created_sub_issue_adds_no_ready_for_agent(loop):
+    Path(loop.env["STATE"], f"split-child-{N}").write_text("{}")
+    loop.script = [ACCEPT]
+    assert loop.run() is True
+    assert "ready-for-agent" not in loop.gh.labels
 
 
 def test_a_landed_verdict_retries_the_label_transition_under_the_same_budget(loop, monkeypatch):
