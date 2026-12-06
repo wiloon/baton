@@ -5583,3 +5583,111 @@ def test_revision_retry_offers_agy(loop, monkeypatch):
     offered = recovery.retry_candidates(sess, "reviser", picker["candidates"], mode="contrib",
                                         issue=N, exclusions=["claude"])
     assert "agy" in offered and "claude" not in offered
+
+
+# --- origin/main is fetched before the spec worktree is prepared (#624) --------------------
+
+QUOTA = {"rc": 75, "status": "quota", "outcome": "", "reply": None, "model": "", "defer": "quota exhausted"}
+GIT_USER = ("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid")
+
+
+def advance_origin(loop, tmp_path, name):
+    """Land a commit on the origin's main from a separate clone; the runner clone is not told."""
+    clone = tmp_path / f"other-{name}"
+    sh(tmp_path, "git", "clone", "-q", sh(loop.repo, "git", "remote", "get-url", "origin"), str(clone))
+    (clone / f"{name}.md").write_text(name)
+    sh(clone, "git", "add", "-A")
+    sh(clone, *GIT_USER, "commit", "-q", "-m", name)
+    sh(clone, "git", "push", "-q", "origin", "HEAD:main")
+    return sh(clone, "git", "rev-parse", "HEAD")
+
+
+def seeing(seen, then=None):
+    """A worker that records what the dispatched worktree sees, then runs THEN or defers on quota."""
+    def run(vendor, output, cwd):
+        seen.append({"main": sh(cwd, "git", "rev-parse", "origin/main"), "head": sh(cwd, "git", "rev-parse", "HEAD"),
+                     "partial": (Path(cwd) / "partial.md").read_text() if (Path(cwd) / "partial.md").exists() else None})
+        return then(vendor, output, cwd) if then else QUOTA
+    return run
+
+
+def test_a_new_spec_worktree_sees_a_commit_that_landed_on_main(loop, tmp_path):
+    new = advance_origin(loop, tmp_path, "new")
+    assert sh(loop.repo, "git", "rev-parse", "origin/main") != new
+    seen = []
+    loop.script = [seeing(seen)]
+    with pytest.raises(Deferred):
+        loop.run()
+    assert seen[0]["main"] == new
+
+
+def test_a_reused_spec_worktree_sees_a_commit_that_landed_on_main(loop, tmp_path):
+    seen = []
+    loop.script = [seeing(seen)]
+    with pytest.raises(Deferred):
+        loop.run()
+    loop.path("spec-paused").unlink(missing_ok=True)   # a reused worktree, not a paused one
+    assert Path(loop.env["WT_ROOT"], f"spec-{N}").is_dir()
+    new = advance_origin(loop, tmp_path, "reused")
+    loop.script = [seeing(seen)]
+    with pytest.raises(Deferred):
+        loop.run()
+    assert seen[1]["main"] == new and seen[0]["main"] != new
+
+
+def test_a_paused_spec_worktree_sees_main_and_keeps_its_work(loop, tmp_path):
+    loop.script = [CHANGES, QUOTA]
+    with pytest.raises(Deferred):
+        loop.run()
+    wt = Path(loop.env["WT_ROOT"], f"spec-{N}")
+    assert loop.path("spec-paused").is_file()
+    (wt / "local.md").write_text("local\n")
+    sh(wt, "git", "add", "-A")
+    sh(wt, *GIT_USER, "commit", "-q", "-m", "local")
+    head = sh(wt, "git", "rev-parse", "HEAD")
+    (wt / "partial.md").write_text("half done\n")
+    new = advance_origin(loop, tmp_path, "paused")
+    seen = []
+    loop.script = [seeing(seen, reviser(commit=True)), ACCEPT]
+    assert loop.run() is True
+    assert seen[0] == {"main": new, "head": head, "partial": "half done\n"}
+
+
+def test_an_adr_branch_base_is_checked_out_and_main_is_still_refreshed(loop, tmp_path):
+    adr = sh(loop.repo, "git", "commit-tree", "-p", "origin/main", "-m", "adr", "origin/main^{tree}")
+    sh(loop.repo, "git", "update-ref", f"refs/remotes/origin/docs/spec-issue-{N}", adr)
+    new = advance_origin(loop, tmp_path, "adr")
+    seen = []
+    loop.script = [seeing(seen)]
+    with pytest.raises(Deferred):
+        loop.run()
+    assert seen[0]["head"] == adr and seen[0]["main"] == new
+
+
+def test_an_unreachable_origin_leaves_the_round_on_the_cached_main(loop, tmp_path):
+    seen = []
+    loop.script = [seeing(seen)]
+    with pytest.raises(Deferred):
+        loop.run()
+    loop.path("spec-paused").unlink(missing_ok=True)
+    Path(sh(loop.repo, "git", "remote", "get-url", "origin")).rename(tmp_path / "gone.git")
+    loop.script = [seeing(seen)]
+    with pytest.raises(Deferred):
+        loop.run()
+    assert seen[1]["main"] == seen[0]["main"]
+    assert f"spec #{N}: origin/main fetch failed, using the cached ref" in loop.log()
+
+
+def test_the_origin_main_fetch_is_bounded(loop, monkeypatch):
+    calls = []
+    real = spec.git_retry.run
+
+    def recorder(command, **kwargs):
+        if "fetch" in command:
+            calls.append((command, kwargs))
+        return real(command, **kwargs)
+    monkeypatch.setattr(spec.git_retry, "run", recorder)
+    assert spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N).worktree() is True
+    [(command, kwargs)] = calls
+    assert "+refs/heads/main:refs/remotes/origin/main" in command
+    assert kwargs["timeout"] == 120 and kwargs["kill"] is True and kwargs["network"] is True
