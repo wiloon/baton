@@ -104,6 +104,7 @@ class Tick:
         self.active = {}
         self.recovered_issues = {}
         self.priorities = {}   # issue number -> priority_of, as last listed
+        self.parents = {}      # issue number -> the parent whose authorization a listed sub-issue inherits
         self.tried = set()     # (kind, number) of what this tick already tried
         self.flight = None     # eligibility.in_flight_items(), listed once under a resume bar
         self.fetch_failed = False
@@ -514,6 +515,10 @@ class Tick:
         return None
 
     def start(self, issue, note=""):
+        if str(issue) in self.parents and not self.force_issue and not self.has_saved_runs(issue) \
+                and not self.owner_ready(issue) and not self.child_authorized(issue):
+            self.log(f"#{issue}: not started; it no longer inherits #{self.parents[str(issue)]}'s authorization")
+            return None
         rank = self.priorities.get(str(issue), 4)
         self.log(f"#{issue}: starting ({f'P{rank}' if rank < 4 else 'no priority'}){note}")
         return self.attempt(lambda: dev.run(self, issue))
@@ -1260,6 +1265,8 @@ class Tick:
         if not candidates or str(candidates[0].number) != str(issue):
             return False
         self.priorities[str(issue)] = candidates[0].priority
+        if candidates[0].parent:
+            self.parents[str(issue)] = candidates[0].parent
         prs = self.open_prs()
         if prs is None:
             return False
@@ -1331,10 +1338,15 @@ class Tick:
             print(f"#{self.force_issue} is labelled needs-verify (ADR 0031): it waits for the owner and is never run; "
                   "close it, or open a new issue for what is wrong", file=sys.stderr)
             raise Stop(2)
+        inherits = False
         if "ready-for-agent" not in label_names and "claude-found" not in label_names:
-            print(f"#{self.force_issue} needs the ready-for-agent label", file=sys.stderr)
-            raise Stop(2)
-        if "ready-for-agent" in label_names:
+            inherits = self.child_authorized(self.force_issue)
+            if not inherits:
+                print(f"#{self.force_issue} needs the ready-for-agent label", file=sys.stderr)
+                raise Stop(2)
+        if inherits:
+            pass   # a sub-issue authorized by its owner-authorized parent (ADR 0021)
+        elif "ready-for-agent" in label_names:
             if not self.owner_ready(self.force_issue):
                 print(f"#{self.force_issue}: ready-for-agent must be applied by {self.owner}; cannot verify owner authorization",
                       file=sys.stderr)
@@ -1357,6 +1369,10 @@ class Tick:
                       file=sys.stderr)
                 raise Stop(2)
         return self.force_issue
+
+    def child_authorized(self, issue):
+        """Whether ISSUE is authorized now by its parent's authorization (inherit.py), without a label of its own."""
+        return eligibility.child_origin(self.gh_json, self.gh_repo, self.state, issue, self.owner) is not None
 
     def owner_ready(self, issue):
         """Only the owner's latest ready-for-agent label event authorizes work. Missing or
@@ -1517,11 +1533,13 @@ class Tick:
         Priority labels only order the candidates (ADR 0010). ONLY restricts them to these issue
         numbers. Shared with the serve supervisor (eligibility.ready_candidates)."""
         ready = eligibility.ready_candidates(
-            self.gh_json, self.gh_repo, owner=self.owner, only=only, log=self.log)
+            self.gh_json, self.gh_repo, owner=self.owner, only=only, log=self.log, state=self.state)
         if ready is None:
             return []
         for candidate in ready:
             self.priorities[str(candidate.number)] = candidate.priority
+            if candidate.parent:
+                self.parents[str(candidate.number)] = candidate.parent
         return [candidate.number for candidate in ready]
 
     def p0_issues(self):

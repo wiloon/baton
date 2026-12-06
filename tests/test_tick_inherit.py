@@ -1,0 +1,62 @@
+"""The tick's use of inherited authorization for native sub-issues (#482): assignment, fresh-start
+recheck, manual entry and dev recovery."""
+import pytest
+from test_tick import ctx, env, issue, issues, label_event, label_history  # noqa: F401  (fixtures)
+
+from baton import dev, spec, tick
+
+
+def inherited_world(ctx, monkeypatch, author="owner", attached_by="owner", parent_by="owner"):
+    """Parent 7 (labelled by PARENT_BY) with the open sub-issue 11."""
+    issues(ctx, ready=[issue(7, labels=["ready-for-agent"])])
+    label_history(ctx, 7, [label_event(1, parent_by)])
+    base = "api repos/owner/app/issues"
+    ctx.gh.answers[f"{base}/7/sub_issues?per_page=100"] = [[{"number": 11, "state": "open"}]]
+    ctx.gh.answers[f"{base}/11/parent"] = {"number": 7}
+    ctx.gh.answers[f"{base}/11/timeline?per_page=100"] = [[
+        {"event": "parent_issue_added", "actor": {"login": attached_by}}]]
+    ctx.gh.answers["issue view"] = lambda args: {
+        "number": 11, "author": {"login": author}, "body": "scope", "labels": [], "state": "OPEN",
+        "blockedBy": {"nodes": [], "totalCount": 0}}
+    monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "plan")
+
+
+def test_a_supervisor_assignment_of_an_inherited_child_starts_and_a_foreign_one_does_not(ctx, monkeypatch):
+    inherited_world(ctx, monkeypatch)
+    assert ctx.make().assigned_ready("11")
+    inherited_world(ctx, monkeypatch, author="stranger")
+    assert not ctx.make().assigned_ready("11")
+
+
+def test_a_fresh_start_rechecks_the_parents_label_but_a_resume_does_not(ctx, monkeypatch):
+    inherited_world(ctx, monkeypatch)
+    started = []
+    monkeypatch.setattr(dev, "run", lambda t, n: started.append(n) or 80)
+    t = ctx.make()
+    assert t.candidates() == [11]
+    label_history(ctx, 7, [label_event(1, "owner"), label_event(2, "owner", "unlabeled")])   # the parent lost it
+    assert t.start("11") is None and started == []
+    assert "no longer inherits #7" in ctx.log()
+    monkeypatch.setattr(tick.Tick, "has_saved_runs", lambda self, issue: True)
+    t.start("11")
+    assert started == ["11"]
+
+
+def test_a_forced_run_takes_an_inherited_child_and_refuses_a_foreign_one(ctx, monkeypatch, capsys):
+    inherited_world(ctx, monkeypatch)
+    ctx.gh.answers["pr list"] = ""   # no open PR on its branch
+    assert ctx.make("11").forced_issue() == "11"
+    inherited_world(ctx, monkeypatch, attached_by="stranger")
+    ctx.gh.answers["pr list"] = ""
+    with pytest.raises(tick.Stop):
+        ctx.make("11").forced_issue()
+    assert "needs the ready-for-agent label" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("attached_by, bound", [("owner", True), ("stranger", False)])
+def test_dev_recovery_binds_an_inherited_child_without_its_own_label(ctx, monkeypatch, attached_by, bound):
+    inherited_world(ctx, monkeypatch, attached_by=attached_by)
+    monkeypatch.setattr(dev.spec, "read_issue", lambda env, issue, **kw: ({"labels": []}, False))
+    monkeypatch.setattr(dev, "issue_binding", lambda wt, issue, branch, fresh: "binding")
+    t = ctx.make()
+    assert dev.live_issue_binding(t, t.env, "/wt", "11", "agent/issue-11") == ("binding" if bound else None)

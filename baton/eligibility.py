@@ -13,7 +13,7 @@ import re
 import time
 from typing import NamedTuple
 
-from . import checkpoint, handoff, names
+from . import checkpoint, handoff, inherit, names
 
 CALL_LIMIT = 20          # seconds per GitHub call
 PASS_BUDGET = 60         # seconds for one listing pass
@@ -32,6 +32,7 @@ NEVER = -1               # the rank of in-flight work that is never preempted; a
 class Candidate:
     number: int
     priority: int
+    parent: int | None = None    # the parent whose authorization an inherited child runs on
 
 
 class InFlight(NamedTuple):
@@ -160,19 +161,92 @@ def cap_allows(priority, pending, deferred, cap):
     return len(pending) - len(deferred) < cap and len(pending) < cap + 1
 
 
-def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
-    """Ready-for-agent issues the child would accept, ordered by (priority, number)."""
+HOLD_LABELS = ("ready-for-human", "needs-info", "agent-wip", "needs-verify")
+
+
+def open_sub_issues(gh_json, repo, parent):
+    """The numbers of PARENT's open native sub-issues in REPO, or None when they cannot be read."""
+    pages = gh_json("api", f"repos/{repo}/issues/{parent}/sub_issues?per_page=100", "--paginate", "--slurp")
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        return None
+    found = []
+    for item in (item for page in pages for item in page):
+        if not isinstance(item, dict) or type(item.get("number")) is not int:
+            return None
+        url = item.get("repository_url")
+        if item.get("state") == "open" and (url is None or url.endswith(f"/{repo}")):
+            found.append(item["number"])
+    return found
+
+
+def child_data(gh_json, repo, child):
+    """CHILD's author login, body, labels and blockers as `gh issue view` reads them, or None."""
+    data = gh_json("issue", "view", str(child), "-R", repo, "--json", "number,author,labels,blockedBy,body,state")
+    return data if isinstance(data, dict) and data.get("state") == "OPEN" else None
+
+
+def child_origin(gh_json, repo, state, child, owner, *, cache=None):
+    """How CHILD runs on its parent's authorization right now ("runner", "owner"), or None: it has no
+    readable parent, or inherit.decide waits. Reads fresh."""
+    parent = inherit.parent_of(gh_json, repo, child)
+    data = child_data(gh_json, repo, child) if parent is not None else None
+    if data is None:
+        return None
+    return inherit.decide(gh_json, repo, state, parent, child, owner,
+                          author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
+                          parent_ready=owner_ready(gh_json, repo, parent, owner, cache=cache))
+
+
+def inherited(gh_json, repo, issue, owner):
+    """Whether ISSUE runs on inheritance: it has a native parent and no owner ready-for-agent event of
+    its own. Spec acceptance and slice settlement then leave ready-for-agent off (ADR 0021)."""
+    return inherit.parent_of(gh_json, repo, issue) is not None and not owner_ready(gh_json, repo, issue, owner)
+
+
+def inherited_now(repo, issue, owner):
+    """inherited(), read through the shared GitHub client without a failure log: for the writers that
+    decide whether to add ready-for-agent (spec acceptance, slice settlement)."""
+    return inherited(lambda *args: default_gh_json(*args, quiet=True), repo, issue, owner)
+
+
+def inherited_children(gh_json, repo, state, parent, children, owner, *, log=None):
+    """{child: priority} of CHILDREN that inherit PARENT's authorization and pass the ordinary filters."""
+    found = {}
+    for child in children:
+        data = child_data(gh_json, repo, child)
+        if data is None:
+            continue
+        label_names = [label["name"] for label in data.get("labels") or []]
+        if any(x in label_names for x in HOLD_LABELS):
+            continue
+        if blockers := open_blockers(data):
+            if log:
+                log(f"#{child}: skipped; blocked by {' '.join(f'#{n}' for n in blockers)}")
+            continue
+        origin = inherit.decide(gh_json, repo, state, parent, child, owner,
+                                author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
+                                parent_ready=True)
+        if origin is None:
+            if log:
+                log(f"#{child}: skipped; cannot verify it inherits #{parent}'s authorization")
+            continue
+        found[child] = priority_of(label_names)
+    return found
+
+
+def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, state=None):
+    """Ready-for-agent issues the child would accept, plus the sub-issues that inherit an owner-authorized
+    parent (STATE holds the runner's plan records), ordered by (priority, number). ONLY keeps these
+    numbers of the expanded set; a listed issue outside it is still walked for its sub-issues."""
     listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--label", "ready-for-agent",
                      "--limit", "1000", "--json", "number,author,labels,blockedBy,updatedAt")
     if not isinstance(listed, list):
         return None
-    found = {}
+    found, parents = {}, {}
     for item in listed:
         number = item["number"]
-        if only is not None and str(number) not in only:
-            continue
         label_names = [label["name"] for label in item["labels"]]
-        if any(x in label_names for x in ("ready-for-human", "needs-info", "agent-wip", "needs-verify")):
+        if any(x in label_names for x in HOLD_LABELS):
             continue
         if blockers := open_blockers(item):
             if log:
@@ -183,8 +257,19 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
             if log:
                 log(f"#{number}: skipped; cannot verify ready-for-agent was applied by {owner}")
             continue
+        children = open_sub_issues(gh_json, repo, number)
+        if children is None:    # unreadable: no child is admitted, and the issue stays as it was before sub-issues
+            if log:
+                log(f"#{number}: its sub-issues cannot be read; none is admitted")
+            children = []
+        if children:    # a parent with an open sub-issue is no candidate itself (ADR 0021)
+            for child, priority in inherited_children(gh_json, repo, state, number, children, owner, log=log).items():
+                found.setdefault(child, priority)
+                parents.setdefault(child, number)
+            continue
         found[number] = priority_of(label_names)
-    return [Candidate(n, found[n]) for n in sorted(found, key=lambda n: (found[n], n))]
+    return [Candidate(n, found[n], parents.get(n)) for n in sorted(found, key=lambda n: (found[n], n))
+            if only is None or str(n) in only]
 
 
 def every_page(gh_json, repo, query):

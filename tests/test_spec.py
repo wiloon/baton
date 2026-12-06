@@ -3721,6 +3721,15 @@ def test_a_lost_accept_response_is_recognized_without_a_second_write(loop, monke
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
 
 
+def test_acceptance_of_an_inherited_sub_issue_adds_no_ready_for_agent(loop, monkeypatch):
+    monkeypatch.setattr(spec.eligibility, "inherited_now", lambda repo, issue, owner: True)
+    loop.script = [ACCEPT]
+    assert loop.run() is True
+    assert len(loop.gh.posted("<!-- baton-verdict: accept")) == 1
+    assert "needs-triage" not in loop.gh.labels and "ready-for-agent" not in loop.gh.labels
+    assert not [c for c in loop.gh.calls if c[:2] == ["issue", "edit"] and "ready-for-agent" in c]
+
+
 def test_a_landed_verdict_retries_the_label_transition_under_the_same_budget(loop, monkeypatch):
     clock = _spec_clock(monkeypatch)
     call, edits = spec.pr_helpers.call, []

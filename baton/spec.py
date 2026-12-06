@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, dispatch, e2e_gate, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
+from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
                      parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      restore, strip_markers)
@@ -690,7 +690,7 @@ class Spec:
             return "paused"
         boundary = set(binding["comment_ids"])
         new_comments = [row for row in data["comments"] if row["id"] not in boundary]
-        if "ready-for-agent" in labels and "needs-triage" not in labels and any(
+        if self.ready_marked(labels) and "needs-triage" not in labels and any(
             (row["author"] or {}).get("login") == binding["author"]
             and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept" for row in new_comments
         ):
@@ -728,6 +728,14 @@ class Spec:
             "comment_ids": [row["id"] for row in inputs["comments"]],
             "next": next_step,
         }
+
+    def inherited(self):
+        """Whether this issue runs on its parent's authorization, with no owner label event of its own."""
+        return eligibility.inherited_now(self.repo, self.issue, self.env.owner)
+
+    def ready_marked(self, labels):
+        """Whether LABELS carry the issue's authorization: its own ready-for-agent, or an inherited one."""
+        return "ready-for-agent" in labels or self.inherited()
 
     def check_accept_post(self, binding, *, pending):
         if binding["author"] != self.env.owner:
@@ -768,7 +776,7 @@ class Spec:
                 latest_accept = ""
                 conflict = True
 
-        if latest_accept and "ready-for-agent" in labels and "needs-triage" not in labels:
+        if latest_accept and self.ready_marked(labels) and "needs-triage" not in labels:
             if latest_accept != binding["verdict"]:
                 return "accepted"
             if verdict_matches == [True]:
@@ -875,8 +883,10 @@ class Spec:
                 return "changed" if state == "absent" else state
 
             if status == "landed":
+                # An inherited sub-issue stays revocable: the parent's label authorizes it, not one of its own.
+                grant = () if self.inherited() else ("--add-label", "ready-for-agent")
                 edited = pr_helpers.gh("issue", "edit", n, "-R", self.repo, "--remove-label", "needs-triage",
-                                       "--add-label", "ready-for-agent", reconcile=reconcile_labels)
+                                       *grant, reconcile=reconcile_labels)
                 if edited.returncode != 0 or status == "accepted":
                     return None
             elif status != "completed":
@@ -2261,7 +2271,7 @@ class Spec:
         labels = {label["name"] for label in data["labels"]}
         if "ready-for-human" in labels:
             return "paused"
-        if "ready-for-agent" in labels and "needs-triage" not in labels and any(
+        if self.ready_marked(labels) and "needs-triage" not in labels and any(
             (row["author"] or {}).get("login") == binding["author"]
             and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
             for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
@@ -2323,7 +2333,7 @@ class Spec:
         labels = {label["name"] for label in data["labels"]}
         if "ready-for-human" in labels:
             return "paused"
-        if "ready-for-agent" in labels and "needs-triage" not in labels and any(
+        if self.ready_marked(labels) and "needs-triage" not in labels and any(
             (row["author"] or {}).get("login") == binding["author"]
             and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
             for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
@@ -2499,7 +2509,7 @@ class Spec:
         labels = {label["name"] for label in data["labels"]}
         if "ready-for-human" in labels:
             return "paused"
-        if "ready-for-agent" in labels and "needs-triage" not in labels and any(
+        if self.ready_marked(labels) and "needs-triage" not in labels and any(
             (row["author"] or {}).get("login") == binding["author"]
             and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
             for row in data["comments"] if row["id"] not in set(binding["comment_ids"])

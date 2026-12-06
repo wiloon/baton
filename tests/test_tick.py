@@ -630,6 +630,7 @@ def issues(ctx, ready=(), found=(), open_prs=(), pending=0):
     ctx.gh.answers["pr list"] = [{"headRefName": b} for b in open_prs]
     for item in ready:
         label_history(ctx, item["number"], [label_event(1, "owner")])
+        ctx.gh.answers[f"api repos/owner/app/issues/{item['number']}/sub_issues?per_page=100"] = [[]]
 
 
 def label_event(event_id, actor, event="labeled", label="ready-for-agent"):
@@ -1463,9 +1464,10 @@ def test_revision_admission_yields_when_agy_is_free_and_pool_is_blocked(ctx, mon
     assert "DEFERRED" not in ctx.log()
 
 
-@pytest.mark.parametrize("created, skipped", [([], True), ([12, 13], False)], ids=["waiting", "sub-issues-created"])
-def test_a_parent_with_an_accepted_split_plan_waits_until_its_sub_issues_exist(ctx, created, skipped):
-    """Tick.runnable skips the parent without a payload read, a vendor pick or a label change (#481)."""
+@pytest.mark.parametrize("created, skipped", [([], True), ([12, 13], True)], ids=["waiting", "sub-issues-created"])
+def test_a_parent_with_a_split_plan_is_never_developed(ctx, created, skipped):
+    """Tick.runnable skips the parent without a payload read, a vendor pick or a label change (#481),
+    whatever the plan has created (#482)."""
     from baton import split
 
     issues(ctx, ready=[issue(12)])
@@ -2666,6 +2668,7 @@ def test_dev_retry_hands_off_when_the_owner_withdraws_authorization(advised_dev,
 
     def withdraw(*args, **kwargs):
         advised_dev.gh.answers["issue view"]["labels"] = []
+        advised_dev.gh.answers["api repos/owner/app/issues/300/events?per_page=100"] = [[]]
         return call(*args, **kwargs)
 
     monkeypatch.setattr(advisor, "call_deepseek", withdraw)
