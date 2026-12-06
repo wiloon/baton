@@ -131,6 +131,18 @@ for c in 'export FOO=$(echo bar)' 'export FOO=1' 'export FOO' 'export -n FOO' 'e
 [[ $(guard_decision fix '{"tool_name":"Bash","tool_input":{"command":"gh pr edit 1 --body x"}}') == deny ]] || fail guard-fix-pr-edit
 [[ $(guard_decision fix '{"tool_name":"Bash","tool_input":{"command":"gh pr view 1"}}') == none ]] || fail guard-fix-pr-view
 [[ $(guard_decision fix "$(write_to Write "$SCRATCH/fix-1.md.body")") == none ]] || fail guard-fix-body-artifact
+# #621: the fixer has no GitHub issue or PR write access, with aliases and -R/--repo placement.
+fix_bash() { guard_decision fix "$(jq -nc --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}')"; }
+for c in 'gh issue create --title x' 'gh issue new --title x' 'gh issue edit 1 --body x' 'gh issue comment 1 -b x' \
+  'gh issue close 1' 'gh issue reopen 1' 'gh issue lock 1' 'gh issue unlock 1' 'gh issue pin 1' 'gh issue unpin 1' \
+  'gh issue develop 1' 'gh -R o/r issue create --title x' 'gh --repo o/r issue create --title x' \
+  'gh -R=o/r issue create' 'gh --repo=o/r issue create' 'gh pr new --fill' 'gh pr ready 1' 'gh pr review 1 --approve' \
+  'gh -R o/r pr edit 1 --body x' 'gh --repo o/r pr review 1'; do
+  [[ $(fix_bash "$c") == deny ]] || fail "guard-fix-gh-write [$c]"
+done
+for c in 'gh issue view 1' 'gh pr view 1' 'gh pr diff 1' 'gh pr checks 1' 'gh -R o/r issue view 1' 'gh --repo o/r pr view 1'; do
+  [[ $(fix_bash "$c") == none ]] || fail "guard-fix-gh-read [$c]"
+done
 # #84: the dev/fix settings run each repo's own checks, Python included.
 dev_allows() {
   local rule pattern
