@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0038)
 ---
 
 # Decisions are recorded before the spec loop, which revises the issue
@@ -22,3 +22,7 @@ the reviser.
 
 Spec-loop ADR PRs now carry only small fixes, so a conflicting one keeps ADR 0008's handoff to the
 owner instead of an automatic merge recovery.
+
+ADR 0038 amends the ordering rule: an issue blocked by an open decision issue may get
+`ready-for-agent` before the ADR merges, and the runner starts it once the ADR PR closes the decision
+issue.
