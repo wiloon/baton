@@ -36,7 +36,7 @@ import time
 from . import advisor, agents, checks as check_section, dispatch, e2e_gate, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
                      parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
-                     restore, strip_markers)
+                     restore, strip_markers, defang_markers)
 from .quota import atomic_json
 
 REPLY_CAP = 60000
@@ -349,7 +349,18 @@ def last_model(env, issue, kind, round, vendor=""):
 
 def reply_text(reply):
     """The agent's reply without markers and verdict lines (untrusted text)."""
-    return "\n".join(line for line in strip_markers(reply or "").split("\n") if not VERDICT_LINE.match(line)).rstrip("\n")
+    return "\n".join(line for line in defang_markers(reply or "").split("\n") if not VERDICT_LINE.match(line)).rstrip("\n")
+
+
+def has_points(text):
+    """True when TEXT has a `### Points` block holding at least one runner-format point line."""
+    match = advisor.POINTS_HEADING.search(text)
+    if not match:
+        return False
+    block = text[match.end():]
+    if stop := re.search(r"^###\s", block, re.M):
+        block = block[:stop.start()]
+    return any(advisor.POINT_ITEM.match(line) for line in block.splitlines())
 
 
 def trusted_comment_digest(listed, owner, login_re):
@@ -1749,6 +1760,8 @@ class Spec:
                     limit_why=(f"{reviewer} accepted, but the issue body breaks the runner's rules "
                                f"after {round} spec rounds."))
                 return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
+            if outcome.startswith("SPEC: changes") and not has_points(reply[:REPLY_CAP]):
+                outcome = f"RESULT: failed {reviewer}'s spec review has no points (log {out['log']})"
             if outcome.startswith("SPEC: changes"):
                 recovery.clear(self.env, self.issue, self.issue)
                 self.save_last_marker(marker_vendor, marker_model)
