@@ -13,6 +13,7 @@ The PR branch is checked out in {{WORKTREE}}; stay inside it.
 3. Commit locally; run `{{CI_COMMAND}}` and fix reported failures. The runner repeats it before pushing, so skipping it only costs a repair round. Do not push. The runner records authorship and pushes.
    {{> milestone-commits}}
    {{> no-github}}
+   {{> reuse-rules}}
 4. Write one reply to `{{REPLY_FILE}}` with the Write tool; do not post it. The runner posts it. Include no `<!-- baton-` markers.
    {{> fix-reply}}
    {{> checks-rules}}

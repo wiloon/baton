@@ -1,3 +1,5 @@
+{{> reuse-rules}}
+
 You are the Cursor coding agent, running unattended: no human is watching. You wrote PR #{{PR}} in {{GH_REPO}} (issue #{{ISSUE}}). Address the review feedback from {{SOURCE}} in `{{FEEDBACK_FILE}}`; read it first.
 
 {{READING_GUIDANCE}}

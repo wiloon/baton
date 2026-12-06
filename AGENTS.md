@@ -13,6 +13,9 @@ Issue, PR and check conventions are in [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Shared steps stay shared.** A step that vendors share stays in the shared module that runs it, such as the denial retry in `dispatch._dispatch` (`baton/dispatch.py`). A vendor module (`*_cli.py`) supplies its CLI's formats, the evidence the shared step reads (such as `Run.denial`) and its capability flags (ADR 0007); it does not reimplement the step.
 - **Prompt text** shared by role templates lives in `bin/partials/` and is pulled in with a `{{> name}}` line, never pasted.
 - **Second real caller.** Extract only when a second real caller exists; no abstraction for a hypothetical one. For module design see `mattpocock-skills:codebase-design`.
+- **Two copies in one change become one.** When you write the same guard, comparison or setup block a second time and both copies are the same behaviour that should change together, extract it before committing (a helper, a fixture or a builder) and call it from both places. This is a second real caller, so it does not break the rule above.
+- **Tests share setup through fixtures and builders**, not copied arrange blocks; a parametrized test beats near-identical copies.
+- **The clone check gates the change.** After committing, run `bash bin/dup-check.sh` (part of the CI command; CONTRIBUTING.md). It scans the committed `HEAD`, needs the base ref (`origin/main`) locally and does not fetch, and fails on any new clone of 5 lines and 50 tokens. Remove the clone; don't silence it (no ignore markers, no threshold or scope changes). Where a host configures a verify hook (#638), the runner repeats the checks before pushing.
 
 ## Prior art
 
