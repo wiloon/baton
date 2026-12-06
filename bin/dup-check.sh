@@ -57,9 +57,11 @@ npx --yes "$JSCPD" "${paths[@]}" \
   --fail-on-new-clones \
   --reporters console \
   --no-colors \
-  --no-tips
-status=$?
+  --no-tips | tee "$scan/report.txt"
+status=${PIPESTATUS[0]}
 if [ "$status" -ne 0 ]; then
   echo "Duplicated code: reuse the existing implementation or move shared prompt text into bin/partials/ (AGENTS.md)." >&2
+  # The last lines name each new clone, so a tail of this output shows them (#639).
+  awk '/^Clone found .*\[NEW\]/ { if (!n++) print "New clones:"; keep = 1; next } keep && /^[ \t]/ { print; next } { keep = 0 }' "$scan/report.txt"
 fi
 exit "$status"

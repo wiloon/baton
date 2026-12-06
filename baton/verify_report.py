@@ -26,7 +26,10 @@ _PLAYWRIGHT_END = re.compile(r"^\s*(\d+ (failed|passed|flaky|skipped|did not run
 _JEST_BLOCK = re.compile(r"^\s*● (?!Console\b).+$")
 _JEST_SUITE = re.compile(r"^\s*FAIL\s+\S+")
 _GO_FAIL = re.compile(r"^\s*--- FAIL: .+$")
-_ERROR_LINE = re.compile(r"error[ :\[(]|error TS\d+|\bFAILED\b|✖|Traceback|^E {2,}|SyntaxError|\bpanic:", re.I)
+MAX_MARKERS = 12           # marker lines kept in the fallback report, each with its context
+CONTEXT_BEFORE = 1
+CONTEXT_AFTER = 3          # jscpd lists a clone's two locations right after its `[NEW]` line
+_ERROR_LINE = re.compile(r"error[ :\[(]|error TS\d+|\bFAILED\b|✖|Traceback|^E {2,}|SyntaxError|\bpanic:|\[NEW\]|\bexit(?:ed with| code| status)(?: code| status)? [1-9]", re.I)
 
 
 def log_copy_path(ctx, kind, number):
@@ -88,8 +91,34 @@ def parse(text):
             add(_entry(lines, i, lambda l: bool(_JEST_BLOCK.match(l) or _JEST_SUITE.match(l))))
     if entries:
         return entries
-    errors = [line.strip() for line in lines if _ERROR_LINE.search(line) and not line.lstrip().startswith("[WebServer]")]
-    return ["\n".join(errors[:ENTRY_LINES])] if errors else []
+    return [_markers(lines)] if any(_marker(line) for line in lines) else []
+
+
+def _marker(line):
+    return bool(_ERROR_LINE.search(line)) and not line.lstrip().startswith("[WebServer]")
+
+
+def _markers(lines):
+    """The lines that match a failure marker with a little context, in log order; skipped ranges are marked."""
+    hits = [i for i, line in enumerate(lines) if _marker(line)]
+    if len(hits) > MAX_MARKERS:   # keep the clones jscpd flags first, then the earliest of the rest
+        hits = sorted(sorted(hits, key=lambda i: "[NEW]" not in lines[i])[:MAX_MARKERS])
+    keep = set()
+    for i in hits:
+        keep.update(range(max(0, i - CONTEXT_BEFORE), min(len(lines), i + CONTEXT_AFTER + 1)))
+    out, last = [], -1
+    for i in sorted(keep):
+        if not lines[i].strip() or lines[i].lstrip().startswith("[WebServer]"):
+            continue
+        if i - last > 1:
+            skipped = i - last - 1
+            if skipped:
+                out.append(f"[… {skipped} lines omitted …]")
+        out.append(lines[i].strip())
+        last = i
+    if last < len(lines) - 1 and out:
+        out.append(f"[… {len(lines) - 1 - last} lines omitted …]")
+    return "\n".join(out)
 
 
 def _copy_log(log, dest):
