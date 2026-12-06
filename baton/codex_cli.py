@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, changed, child_env, events, git,
-                     has_result_line, read, restore, resumable, run_cli, strip_markers)
+                     defang_markers, has_result_line, read, restore, resumable, run_cli, strip_markers)
 
 ID = "codex"
 DISPLAY_NAME = "Codex"
@@ -313,7 +313,8 @@ def run(req):
                   "-s", sandbox, "-C", str(cwd), *args, *otel,
                   *resume, "--json", "--output-last-message", str(last), prompt],
                  req.log, req.minutes, env, **({"cwd": cwd} if req.resume else {}))
-    final = strip_markers(read(last)).rstrip("\n") if last.is_file() and last.stat().st_size else ""
+    scrub = defang_markers if req.role == "spec_review" else strip_markers
+    final = scrub(read(last)).rstrip("\n") if last.is_file() and last.stat().st_size else ""
     if rc == 0 and final.strip():
         outcome = final.split("\n")[-1]
         if not valid(req.role, outcome):
