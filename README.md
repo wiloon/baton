@@ -316,7 +316,10 @@ calls an agent CLI. Each tick is a child process for one repository, which honou
   repository waits after its tick exits. After a merged partial slice the next tick starts at once,
   at most `chain_max` times in a row. An assigned child that ran no item exits 81: due at once, and
   that assignment is skipped for one poll so another repository can take the slot.
-- A failing tick doubles its repository's wait each time, up to one hour; success resets it.
+- A failing tick doubles its repository's wait each time, up to 15 minutes; success resets it. The
+  third failure in a row sends one Telegram alert (repository, exit code, retry delay, runner log
+  directory), best effort and off the scheduling loop; when that streak ends (exit 0, 80 or 81) one
+  "no longer failing" notice follows. The streak lives in memory, so a restart resets it.
 - `config.toml` is read again on every loop; while it is invalid nothing starts. Lowering
   `max_parallel` or removing a repository never stops a running tick.
 - Its decisions are in `runner.log` (`serve: ...`) and the journal; `<state>/serve.json` holds its

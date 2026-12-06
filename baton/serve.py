@@ -10,9 +10,11 @@ nothing new starts, no child is signalled, and it exits after them.
 """
 import json
 import os
+import queue
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 from . import eligibility, maintenance, notify, statefile
@@ -20,7 +22,9 @@ from .config import load as load_config
 from .tick import rotation
 
 POLL = 0.5   # how often a wait looks for an exited child or a stop
-MAX_BACKOFF = 3600
+MAX_BACKOFF = 900   # ADR 0034
+ALERT_AFTER = 3   # consecutive failures that send one alert per streak
+NOTIFY_DRAIN = 60   # seconds a shutdown waits for queued notifications
 CHAIN = 80   # a child's exit code after a partial slice merged: start it again at once
 IDLE = 81    # an assigned child that ran no item: due at once, that assignment suppressed
 STATUS = 'serve.json'
@@ -51,10 +55,14 @@ class Supervisor:
     Popen's poll(); CLOCK and SLEEP time the waits; LOAD reads the config, again on every loop; LIST
     lists due repositories under contention (injected in tests)."""
     def __init__(self, config_path, *, spawn=spawn_child, load=load_config, clock=time.monotonic,
-                 sleep=time.sleep, list_repos=None):
+                 sleep=time.sleep, list_repos=None, notifier=None):
         self.config_path, self.spawn, self.load = config_path, spawn, load
         self.clock, self.sleep = clock, sleep
         self.list_repos = list_repos or eligibility.list_due
+        self.notifier = notifier or self.send   # (repository, title, text); runs on the worker thread
+        self.outbox = queue.Queue()   # FIFO: a repository's alert goes before its notice
+        self.worker = None
+        self.alerted = set()   # repositories whose current failure streak got its alert
         self.config = None   # the last valid one
         self.children = {}   # repository -> its running child
         self.eligible = {}   # repository -> the clock time it may start again
@@ -78,8 +86,38 @@ class Supervisor:
             stopping = self.stopping
             delay = self.step()
             if self.stopping and not self.children:
+                self.drain_outbox()
                 return 0
             self.wait(delay, stopping)
+
+    def send(self, name, title, text):
+        notify.send(self.config, name, title, text)
+
+    def notify(self, name, title, text):
+        """Queue a message; the worker thread sends it, so a slow Telegram never delays scheduling."""
+        if self.worker is None:
+            self.worker = threading.Thread(target=self.work, daemon=True)
+            self.worker.start()
+        self.outbox.put((name, title, text))
+
+    def work(self):
+        while True:
+            message = self.outbox.get()
+            try:
+                self.notifier(*message)
+            except Exception as error:   # a full disk or Telegram must not end the worker
+                print(f'serve: notify failed: {type(error).__name__}', flush=True)
+            finally:
+                self.outbox.task_done()
+
+    def drain_outbox(self):
+        """Wait at most NOTIFY_DRAIN seconds until nothing is queued or in flight."""
+        deadline = self.clock() + NOTIFY_DRAIN
+        while self.outbox.unfinished_tasks:
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return
+            self.sleep(min(POLL, remaining))
 
     def wait(self, seconds, stopping):
         """Up to SECONDS; less when a child exits or a stop arrives (STOPPING: as it was before)."""
@@ -119,6 +157,12 @@ class Supervisor:
         poll = self.config.serve.poll_seconds
         wait = poll
         assigned = self.assignment.pop(name, None)
+        messages = []
+        if code is not None and code in (0, CHAIN, IDLE) and name in self.alerted:
+            self.alerted.discard(name)
+            messages.append((name, 'no longer failing',
+                             f'its tick exited {code} after {self.failures.get(name, 0)} consecutive failures; '
+                             'that is the end of the failures, not proof that it did work'))
         if code == CHAIN:
             self.failures.pop(name, None)
             self.chains[name] = self.chains.get(name, 0) + 1
@@ -139,7 +183,14 @@ class Supervisor:
             self.chains.pop(name, None)
             self.failures[name] = self.failures.get(name, 0) + 1
             wait = min(poll * 2 ** (self.failures[name] - 1), MAX_BACKOFF)
+            if self.failures[name] == ALERT_AFTER:
+                self.alerted.add(name)
+                cause = 'its tick could not start' if code is None else f'its tick exited {code}'
+                messages.append((name, 'failing', f'{cause}; {ALERT_AFTER} failures in a row, retrying in '
+                                 f'{wait:g}s; see {self.config.paths.logs}/runner-YYYY-MM-DD.log'))
         self.eligible[name] = self.clock() + wait
+        for message in messages:   # after the state is committed; never sends here
+            self.notify(*message)
 
     def read_config(self):
         """Whether the config on disk is valid; self.config keeps the last one that was."""

@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from baton import advisor, bootstrap, maintenance, migrate, tick
+from baton import advisor, bootstrap, digest, maintenance, migrate, statefile, tick
 from conftest import in_flight, probing
 from test_repos import TWO, load, two  # noqa: F401  (two is a fixture)
 
@@ -205,6 +205,12 @@ def test_a_tick_still_starts_once_the_lock_files_exist(two, capsys):
     assert migrate.pending(c) == ""
     assert bootstrap.main(command) == 0
     assert "Single-repository state" not in capsys.readouterr().err
+
+
+def test_the_digest_slot_is_global_state(two):
+    c = two[0]
+    statefile.replace(c.paths.state / digest.SLOT_FILE, "1796518800\n")
+    assert migrate.pending(c) == ""
 
 
 def test_the_vendor_run_marker_and_probe_lock_are_global_state(two):
