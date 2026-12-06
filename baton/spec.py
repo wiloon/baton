@@ -2285,15 +2285,20 @@ class Spec:
             return None, "superseded"
         return data, None
 
-    def check_adr_push(self, binding):
-        """Revalidate the saved ADR push before touching the remote or running its continuation."""
+    def read_unchanged_state(self, binding):
+        """Re-read a saved binding: (data, None) when issue body and owner feedback are unchanged, else (None, verdict)."""
         data, verdict = self.read_saved_state(binding)
         if verdict:
-            return verdict
+            return None, verdict
         if (self.body_key(data["body"]) != binding["issue_body"]
                 or self.owner_feedback_digest(data["comments"]) != binding["feedback"]):
-            return "changed"
-        return "ok"
+            return None, "changed"
+        return data, None
+
+    def check_adr_push(self, binding):
+        """Revalidate the saved ADR push before touching the remote or running its continuation."""
+        _data, verdict = self.read_unchanged_state(binding)
+        return verdict or "ok"
 
     def remove_reply_files(self, round):
         """This repository's reply and body files of one revision round."""
@@ -2501,12 +2506,9 @@ class Spec:
 
     def check_adr_open(self, binding):
         """Revalidate a saved ADR open before creating the PR or running its continuation."""
-        data, verdict = self.read_saved_state(binding)
+        data, verdict = self.read_unchanged_state(binding)
         if verdict:
             return verdict
-        if (self.body_key(data["body"]) != binding["issue_body"]
-                or self.owner_feedback_digest(data["comments"]) != binding["feedback"]):
-            return "changed"
         kind, round = state_from(data["comments"], self.env.owner)
         if kind in ("review", "reply", "reply-human") and round > binding["round"]:
             return "changed"
