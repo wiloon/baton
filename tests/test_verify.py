@@ -3,6 +3,7 @@
 What the checks are is the repository's: a verify hook on this host or, with none, its CI command.
 A deployment's own hooks are tested where they live."""
 import os
+from conftest import DAILY
 from pathlib import Path
 import shutil
 import subprocess
@@ -71,7 +72,7 @@ def test_a_red_check_fails_with_its_output_and_a_logged_duration(world):
     Path(f"{world.fail}-verify").touch()
     done = world.verify()
     assert done.returncode != 0 and "checks-output" in done.stderr
-    assert "duration=" in (world.calls.parent / "logs/runner.log").read_text()
+    assert "duration=" in (world.calls.parent / "logs" / DAILY).read_text()
 
 
 def test_the_gate_runs_after_green_checks_and_reports_its_last_line(world):

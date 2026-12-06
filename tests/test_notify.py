@@ -1,5 +1,6 @@
 """baton.notify with urlopen replaced: runner.log lines, Telegram messages and the
 manual-check screenshot albums. Ported from the payload half of tests/shots.sh."""
+from conftest import DAILY
 from email.parser import BytesParser
 from email.policy import HTTP
 import re
@@ -76,7 +77,7 @@ def telegram(gh, monkeypatch, tmp_path):
 
 
 def log(tmp_path):
-    path = tmp_path / "logs" / "runner.log"
+    path = tmp_path / "logs" / DAILY
     return [unlabelled(line) for line in path.read_text().splitlines() if line] if path.exists() else []
 
 

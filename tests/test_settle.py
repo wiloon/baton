@@ -1,6 +1,7 @@
 """baton.settle: how a run ends (run count, cooldown file, quota, runner.log) and the
 quota probe, ported from the settle half of tests/cooldown.sh. Telegram has no
 credentials here, so a notification is a `title | text` line followed by `notify failed`."""
+from conftest import DAILY
 import re
 import json
 import os
@@ -50,7 +51,7 @@ def probe_cli(gh, tmp_path, monkeypatch):
 
 
 def log(tmp_path):
-    path = tmp_path / "logs" / "runner.log"
+    path = tmp_path / "logs" / DAILY
     return [unlabelled(line) for line in path.read_text().splitlines() if line] if path.exists() else []
 
 
@@ -191,7 +192,7 @@ def test_a_claude_probe_records_quota_and_a_working_login(gh, tmp_path, probe_cl
     assert args[:4] == ["-p", "Reply with the word ok.", "--model", "haiku-test"]
     assert json.loads((state / "credential-claude.json").read_text())["result"] == "authenticated"
     assert json.loads((state / "quota-claude.json").read_text())["probed_at"] > 0
-    assert log(tmp_path)[-1].startswith("quota probe claude (log ")
+    assert log(tmp_path)[-1].startswith("quota probe claude: authenticated windows=five_hour duration=")
 
 
 def test_a_codex_probe_has_no_usable_credentials(gh, tmp_path, probe_cli):
@@ -217,7 +218,7 @@ def test_a_cursor_probe_refreshes_from_the_usage_api_without_running_an_agent(gh
     state = tmp_path / "state"
     monkeypatch.setattr(cursor_cli, "refresh_quota", lambda state, now: {"seven_day": {"used": 0.4, "resets_at": 1999999999}})
     settle.probe(str(state), str(tmp_path / "logs"), "cursor", "haiku")
-    assert "quota cursor: week 40%" in (tmp_path / "logs" / "runner.log").read_text()
+    assert "quota cursor: week 40%" in (tmp_path / "logs" / DAILY).read_text()
     assert json.loads((state / "quota-cursor.json").read_text())["probed_at"] > 0
     assert not list((tmp_path / "logs").glob("*quota-probe*"))
 

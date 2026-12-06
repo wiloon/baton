@@ -1,6 +1,7 @@
 """baton.review: the review loop around a real git worktree, the fake `gh` of conftest and
 stubs for the agent runs and the fix run (its own tests: tests/test_fix.py). Ported from the
 review-loop parts of tests/roles.sh and tests/cooldown.sh."""
+from conftest import DAILY
 from dataclasses import replace
 import hashlib
 import json
@@ -59,8 +60,8 @@ def loop(gh, worktree, tmp_path, monkeypatch):
     state.review_text = "review text\n<!-- baton-forged by=" "cursor -->\nmore"
     state.screen_text = "screenshot text\n## Screenshots\n- a.png — ok"
     state.skip_screen_artifact, state.reported_model = False, ""
-    state.log = lambda: [line.split(" ", 2)[2] for line in Path(env["LOGS"], "runner.log").read_text().splitlines()] \
-        if Path(env["LOGS"], "runner.log").exists() else []
+    state.log = lambda: [line.split(" ", 2)[2] for line in Path(env["LOGS"], DAILY).read_text().splitlines()] \
+        if Path(env["LOGS"], DAILY).exists() else []
     # The comments other than the handoff's reason, which tests/test_handoff_comment.py covers.
     state.comments = lambda: [c[c.index("--body") + 1] for c in gh.calls() if c[:2] == ["pr", "comment"]
                               and not c[c.index("--body") + 1].startswith("<!-- baton-handoff ")]
@@ -1695,14 +1696,14 @@ def advised(loop, monkeypatch):
     monkeypatch.setattr(advisor, "call_deepseek", call)
     real_view = review.pr_helpers.view
 
-    def view(pr, fields):
+    def view(pr, fields, **kw):
         if "headRefOid" in fields:
-            data = real_view(pr, fields) or {}
+            data = real_view(pr, fields, **kw) or {}
             data.setdefault("baseRefName", "main")
             data.setdefault("headRefOid", sh(loop.wt, "git", "rev-parse", "HEAD"))
             data.setdefault("labels", [])
             return data
-        return real_view(pr, fields)
+        return real_view(pr, fields, **kw)
 
     monkeypatch.setattr(review.pr_helpers, "view", view)
     return loop
@@ -3048,7 +3049,7 @@ def test_fingerprint_mismatch_on_pending_review_recovery_hands_off(loop, monkeyp
     monkeypatch.setattr(advisor, "settings", lambda env: Advisor(env_file=None, backend_order=("deepseek",), mode="live"))
     remote = {"state": "OPEN", "headRefOid": "a" * 40, "baseRefName": "main", "headRefName": "cursor/issue-297",
               "body": "Refs #297", "comments": [], "labels": [], "reviews": []}
-    monkeypatch.setattr(review.pr_helpers, "view", lambda pr, fields: dict(remote))
+    monkeypatch.setattr(review.pr_helpers, "view", lambda pr, fields, **kw: dict(remote))
     env = session.resolve(loop.env)
     from baton import hooks as telemetry
     hooks = telemetry.from_env(env, issue="297", pr=PR)
@@ -3413,7 +3414,7 @@ def test_a_landed_ci_repair_advances_the_approved_head_across_restart(loop, monk
     monkeypatch.setattr(handoff, "clock", lambda: now[0])
     monkeypatch.setattr(review.fix, "fix_pr", REAL_FIX)
     monkeypatch.setattr(review.fix.Runner, "verify", lambda *a: (0, "", 0))
-    monkeypatch.setattr(merge.ci, "classify", lambda *a: {"head": approved, "feedback": "Repair CI"})
+    monkeypatch.setattr(merge.ci, "classify", lambda *a, **k: {"head": approved, "feedback": "Repair CI"})
     choose = merge.pick.choose
     monkeypatch.setattr(merge.pick, "choose", lambda *a, **kw: "claude" if a[1] == "fixer" else choose(*a, **kw))
 

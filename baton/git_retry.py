@@ -14,6 +14,12 @@ import time
 ATTEMPTS = 3
 BACKOFF = (1, 2)
 LOCK_HELD = re.compile(r"Unable to create '[^\n]*\.lock': File exists")
+NETWORK = re.compile(
+    r"Could not resolve host|Failed to connect|Connection timed out|Operation timed out|Connection reset"
+    r"|Connection refused|\bSSL[_ ](?:connect|read|write|error|SYSCALL)|OpenSSL (?:SSL_|error)"
+    r"|\bTLS (?:connection|handshake)|gnutls_\w+|GnuTLS recv error|early EOF"
+    r"|The remote end hung up unexpectedly|The requested URL returned error: 5\d\d", re.IGNORECASE)
+PERMANENT = re.compile(r"The requested URL returned error: 4\d\d")
 _VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 
 
@@ -30,6 +36,16 @@ def lock_held(stderr):
     if isinstance(stderr, bytes):
         stderr = stderr.decode("utf-8", "replace")
     return bool(stderr) and LOCK_HELD.search(stderr) is not None
+
+
+def network_failure(stderr):
+    """True when a `git fetch`'s STDERR (text or bytes) names a transport reason (#453).
+    `unable to access` alone is not enough; a 401/403/404 answer is permanent."""
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    if not stderr or PERMANENT.search(stderr):
+        return False
+    return NETWORK.search(stderr) is not None
 
 
 def _split(command):
@@ -109,13 +125,15 @@ def _log(log, message):
     log(message)
 
 
-def run(command, *, runner=None, deadline=None, timeout=None, kill=False, log=None, **kwargs):
+def run(command, *, runner=None, deadline=None, timeout=None, kill=False, log=None, network=False, **kwargs):
     """COMMAND's last attempt as the caller's own direct call would return it.
 
     RUNNER is subprocess.run by default through baton.session. DEADLINE is an absolute time;
     TIMEOUT is a per-call limit turned into a deadline once, here. With KILL each attempt runs
     under `timeout -s KILL <time left>`, and None means no time was left for the first attempt.
-    A command that is not a fetch or worktree add/remove/prune runs once."""
+    A command that is not a fetch or worktree add/remove/prune runs once. With NETWORK a fetch
+    that fails with a transport error is retried with pr.MERGE_BACKOFF, each pause only while it
+    ends before the deadline (#453)."""
     if runner is None:
         from . import session
         runner = session.run_process
@@ -127,8 +145,14 @@ def run(command, *, runner=None, deadline=None, timeout=None, kill=False, log=No
     capture = kwargs.get("capture_output") or kwargs.get("stderr") == subprocess.PIPE
     own_stderr = kind is not None and not capture and kwargs.get("stderr") is None
     attempts = ATTEMPTS if kind else 1
+    pauses = ()
+    if network and kind == "fetch":
+        from . import pr as pr_helpers
+        pauses = pr_helpers.MERGE_BACKOFF
+    locked, dropped = 0, 0   # lock retries taken, network retries taken
     done = None
-    for attempt in range(1, attempts + 1):
+    first = True
+    while True:
         argv, options = list(command), dict(kwargs)
         if limit is not None:
             left = limit - clock()
@@ -138,9 +162,10 @@ def run(command, *, runner=None, deadline=None, timeout=None, kill=False, log=No
                     return done
                 argv = ["timeout", "-s", "KILL", str(budget), *argv]
             elif timeout is not None:
-                if attempt > 1 and not budget:
+                if not first and not budget:
                     return done
                 options["timeout"] = budget
+        first = False
         if own_stderr:
             options["stderr"] = subprocess.PIPE
         done = runner(argv, **options)
@@ -151,20 +176,33 @@ def run(command, *, runner=None, deadline=None, timeout=None, kill=False, log=No
             elif done.stderr:
                 sys.stderr.write(done.stderr)
             lock = lock_held(done.stderr)
+            net = bool(pauses) and network_failure(done.stderr)
             done.stderr = None
         else:
             lock = kind is not None and lock_held(done.stderr)
-        if done.returncode == 0 or not lock or attempt == attempts:
+            net = bool(pauses) and network_failure(done.stderr)
+        if done.returncode == 0:
             return done
-        delay = BACKOFF[attempt - 1]
-        if limit is not None and clock() + delay >= limit:
-            return done
-        if not _replayable(split, runner, kwargs):
-            return done
-        _log(log, f"git {kind}: lock held, retry {attempt + 1}/{attempts}")
-        if limit is not None and clock() + delay >= limit:
-            return done
-        sleep(delay)
-        if not _replayable(split, runner, kwargs):
-            return done
-    return done
+        if lock and locked + 1 < attempts:
+            delay = BACKOFF[locked]
+            if limit is not None and clock() + delay >= limit:
+                return done
+            if not _replayable(split, runner, kwargs):
+                return done
+            _log(log, f"git {kind}: lock held, retry {locked + 2}/{attempts}")
+            if limit is not None and clock() + delay >= limit:
+                return done
+            sleep(delay)
+            if not _replayable(split, runner, kwargs):
+                return done
+            locked += 1
+            continue
+        if net and dropped < len(pauses):
+            delay = pauses[dropped]
+            if limit is not None and clock() + delay >= limit:
+                return done
+            _log(log, f"git {kind}: network error, retry {dropped + 2}/{len(pauses) + 1}")
+            sleep(delay)
+            dropped += 1
+            continue
+        return done

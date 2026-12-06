@@ -1,6 +1,8 @@
 """baton.spec: the spec review loop around a real git worktree, a fake `gh` held in
 memory and stubs for the agent runs. Ported from tests/spec-round.sh (the round note) and
 the spec_loop of run.sh."""
+from conftest import DAILY
+import gzip
 import json
 import os
 import re
@@ -13,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from baton import dev, handoff, merge, pick, session, spec, tick
+from baton import dev, handoff, merge, pick, runner_log as runner_logs, session, spec, tick
 from baton.config import load
 from baton.common import Deferred, RestoreFailed
 from baton.dispatch import dispatch
@@ -235,7 +237,7 @@ def loop(worktree, tmp_path, monkeypatch):
     monkeypatch.setattr(spec.dispatch, "dispatch", agent)
     state.run = lambda: spec.Spec(env, spec.telemetry.from_env(env, issue=N), N).loop()
     state.path = lambda name: Path(env["STATE"], f"{name}-{N}")
-    state.log = lambda: Path(env["LOGS"], "runner.log").read_text() if Path(env["LOGS"], "runner.log").exists() else ""
+    state.log = lambda: Path(env["LOGS"], DAILY).read_text() if Path(env["LOGS"], DAILY).exists() else ""
     return state
 
 
@@ -1545,6 +1547,66 @@ def test_the_model_of_a_round_comes_from_its_retry_not_from_a_failed_first_run(l
     assert spec.last_model(loop.env, N, "reply", 1, "claude") == "claude-sonnet-5-5"
 
 
+def daily_log(loop, day, lines, packed=False):
+    """Lines of one local day in runner-DAY.log, or gzipped to runner-DAY.log.gz."""
+    text = "".join(f"{line}\n" for line in lines).encode()
+    path = Path(loop.env["LOGS"], f"runner-{day}.log" + (".gz" if packed else ""))
+    path.write_bytes(gzip.compress(text) if packed else text)
+
+
+def test_the_model_comes_from_the_latest_run_across_the_legacy_and_daily_logs(loop):
+    """#599: a start in one day ends in the next, a gzip day is read, and a legacy end later than a
+    daily end wins by its timestamp, not by which file it is in."""
+    pre = "[owner/app]"
+    Path(loop.env["LOGS"], "runner.log").write_text(
+        f"2026-11-25 23:59:00 {pre} start issue-{N}-spec-1 (claude spec_review, fable) in /wt (log /l)\n")
+    daily_log(loop, "2026-11-26", [
+        f"2026-11-26 00:01:00 {pre} end issue-{N}-spec-1 rc=0 claude_model=claude-fable-5-2 SPEC: changes",
+        f"2026-11-26 00:02:00 {pre} start issue-{N}-spec-1-retry1 (codex spec_review, gpt) in /wt (log /l)",
+    ], packed=True)
+    daily_log(loop, "2026-11-27", [
+        f"2026-11-27 08:00:00 {pre} end issue-{N}-spec-1-retry1 rc=0 SPEC: changes model=gpt-6.1-sol",
+    ])
+    assert spec.last_model(loop.env, N, "review", 1) == "gpt-6.1-sol"
+    assert spec.last_model(loop.env, N, "review", 1, "claude") == "claude-fable-5-2"
+    with Path(loop.env["LOGS"], "runner.log").open("a") as log:   # a previous-release writer, after the daily end
+        log.write(f"2026-11-27 09:00:00 {pre} start issue-{N}-spec-1-retry2 (claude spec_review, fable) in /wt (log /l)\n"
+                  f"2026-11-27 09:01:00 {pre} end issue-{N}-spec-1-retry2 rc=0 claude_model=claude-opus-5-5 SPEC: changes\n")
+    assert spec.last_model(loop.env, N, "review", 1) == "claude-opus-5-5"
+
+
+def test_an_unknown_model_in_the_newest_daily_run_does_not_fall_back_to_older_evidence(loop):
+    pre = "[owner/app]"
+    Path(loop.env["LOGS"], "runner.log").write_text(
+        f"2026-11-25 10:00:00 {pre} start issue-{N}-spec-1 (claude spec_review, fable) in /wt (log /l)\n"
+        f"2026-11-25 10:01:00 {pre} end issue-{N}-spec-1 rc=0 claude_model=claude-fable-5-2 SPEC: changes\n")
+    daily_log(loop, "2026-11-26", [
+        f"2026-11-26 10:00:00 {pre} start issue-{N}-spec-1-retry1 (claude spec_review, fable) in /wt (log /l)",
+        f"2026-11-26 10:01:00 {pre} end issue-{N}-spec-1-retry1 rc=0 claude_model=unknown SPEC: changes"], packed=True)
+    assert spec.last_model(loop.env, N, "review", 1, "claude") == "unknown"
+
+
+def test_a_day_with_both_a_plain_and_a_gzip_file_is_read_once_and_a_vanished_plain_file_falls_back(loop):
+    pre = "[owner/app]"
+    lines = [f"2026-11-26 10:00:00 {pre} start issue-{N}-spec-1 (claude spec_review, fable) in /wt (log /l)",
+             f"2026-11-26 10:01:00 {pre} end issue-{N}-spec-1 rc=0 claude_model=claude-fable-5-2 SPEC: changes"]
+    daily_log(loop, "2026-11-26", lines, packed=True)
+    daily_log(loop, "2026-11-26", lines[:1])   # the plain file, mid-compression: only the start line is there
+    assert runner_logs.lines(loop.env["LOGS"]) == lines[:1]
+    Path(loop.env["LOGS"], "runner-2026-11-26.log").unlink()
+    assert spec.last_model(loop.env, N, "review", 1, "claude") == "claude-fable-5-2"
+
+
+def test_the_same_timestamp_keeps_file_order_and_the_legacy_file_comes_first(loop):
+    stamp = "2026-11-26 10:00:00"
+    Path(loop.env["LOGS"], "runner.log").write_text(f"{stamp} [a/b] one\n{stamp} [a/b] two\n")
+    daily_log(loop, "2026-11-26", [f"{stamp} [a/b] three", "continuation without a stamp"])
+    daily_log(loop, "2026-11-25", [f"{stamp} [a/b] older file"], packed=True)
+    assert runner_logs.lines(loop.env["LOGS"]) == [
+        f"{stamp} [a/b] one", f"{stamp} [a/b] two", f"{stamp} [a/b] older file",
+        f"{stamp} [a/b] three", "continuation without a stamp"]
+
+
 def test_another_vendors_run_of_the_round_is_not_this_vendors_model(loop):
     runner_log(loop, [
         f"start issue-{N}-spec-1 (claude spec_review, fable) in /wt (log /l)",
@@ -1600,7 +1662,7 @@ def test_a_revision_after_a_retried_review_runs_on_the_reviewers_other_model(loo
     monkeypatch.setattr(claude_cli, "run_cli", cli)
     assert s.review_round(1, 6, path, s.issue_payload()) == "changes"
     # What the log held on SER8: the first run of the round was agy's, the one that counted a retry.
-    log = Path(env.config.paths.logs, "runner.log")
+    log = Path(env.config.paths.logs, DAILY)
     tag = f"issue-{N}-spec-1"
     assert f" {tag} " in log.read_text()
     log.write_text(

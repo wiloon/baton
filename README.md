@@ -252,7 +252,10 @@ systemctl --user enable --now baton-serve.service baton-tmp-sweep.timer
 loginctl enable-linger "$USER"
 ```
 
-Logs are in `~/.local/state/baton/logs` (`runner.log`, plus one file per agent run). Set
+Logs are in `~/.local/state/baton/logs`: one `runner-YYYY-MM-DD.log` per local day (the old `runner.log`
+stays as it was), plus one file per agent run. Housekeeping gzips older logs and deletes expired ones
+(`[log_retention]` in `config.example.toml`); a log that has moved is at its old path plus `.gz`, and a
+path resolves until its run is `max_age_days` old (90 by default) or the size cap evicts it. Set
 `paused = true` in `config.toml` to stop unattended ticks while keeping manual runs.
 
 Inspect an issue with `uv run python -m baton.audit --repo OWNER/NAME 42`, or inspect global
