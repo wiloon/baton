@@ -58,12 +58,15 @@ def sync_executable_bits(wt):
     An agent without chmod makes a file executable with `git add --chmod=+x`; this brings the disk in line before
     a clean-tree check. Only a plain, singly linked file inside WT is touched; any failure leaves the path as it is.
     """
-    listing = git(wt, "ls-files", "-s", "-z")
-    if not listing:
+    try:
+        listing = subprocess.run(["git", "-C", str(wt), "ls-files", "-s", "-z"], capture_output=True, env=child_env())
+        root = Path(wt).resolve()
+    except OSError:
         return
-    root = Path(wt).resolve()
-    for entry in listing.split("\0"):
-        meta, _, name = entry.partition("\t")
+    if listing.returncode:
+        return
+    for entry in listing.stdout.split(b"\0"):   # bytes: a file name need not be UTF-8
+        meta, _, name = os.fsdecode(entry).partition("\t")
         fields = meta.split()
         if len(fields) != 3 or fields[0] != "100755" or fields[2] != "0":
             continue
