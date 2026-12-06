@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,37 @@ def failure_excerpt(failure):
             return (f"{head}{verify_report.TAIL_MARKER}\n[... first {cut} characters of the tail cut; see the failure file ...]\n"
                     + tail[-room:])
     return f"[... first {len(failure) - FAILURE_PROMPT_CAP} characters cut; see the failure file ...]\n" + failure[-FAILURE_PROMPT_CAP:]
+
+
+def sync_executable_bits(wt):
+    """Set the execute bits on disk for files the index records as 100755 and whose content is the index copy.
+
+    An agent without chmod makes a file executable with `git add --chmod=+x`; this brings the disk in line before
+    a clean-tree check. Only a plain, singly linked file inside WT is touched; any failure leaves the path as it is.
+    """
+    try:
+        listing = subprocess.run(["git", "-C", str(wt), "ls-files", "-s", "-z"], capture_output=True, env=child_env())
+        root = Path(wt).resolve()
+    except OSError:
+        return
+    if listing.returncode:
+        return
+    for entry in listing.stdout.split(b"\0"):   # bytes: a file name need not be UTF-8
+        meta, _, name = os.fsdecode(entry).partition("\t")
+        fields = meta.split()
+        if len(fields) != 3 or fields[0] != "100755" or fields[2] != "0":
+            continue
+        try:
+            path = root / name
+            info = os.lstat(path)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & stat.S_IXUSR
+                    or not path.resolve().is_relative_to(root)):
+                continue
+            if git(root, "--literal-pathspecs", "-c", "core.fileMode=false", "diff", "--quiet", "--", name) is None:
+                continue
+            os.chmod(path, info.st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        except OSError:
+            continue
 
 
 class Runner:
@@ -623,6 +655,7 @@ class Runner:
         def event(result, started):
             self.hooks.task("verify", f"{kind}:{number}:{git(wt, 'rev-parse', 'HEAD')}:{result}",
                             "--ci-result", result, "--duration-ms", int(time.monotonic() - started) * 1000)
+        sync_executable_bits(wt)
         while True:
             if dirty():
                 failure = "Verification refused: uncommitted or untracked files remain."
@@ -675,6 +708,8 @@ class Runner:
                     self.verification_progress(total_rounds + local_repairs - 1, budget - local_repairs + 1, head)
                 raise
             current_head = git(wt, "rev-parse", "HEAD")
+            if current_head != head:   # a run that made no commit leaves the modes as the last CI run left them
+                sync_executable_bits(wt)
             if self.verification_progress and current_head and not dirty():
                 if kind == "pr" and current_head != head:
                     if not self.record(number, vendor, wt, head, "unknown", ""):

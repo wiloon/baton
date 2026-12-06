@@ -254,6 +254,7 @@ class ConflictFix:
         self.fixer = fixer
         if not out["outcome"].startswith("RESULT: fixed"):
             return self.abandon(f"{fixer} did not resolve it: {out['outcome'] or 'no result'}")
+        fix.sync_executable_bits(self.wt)
         if not self.finished():
             return self.abandon(f"{fixer} did not leave a committed merge of {self.base} on a clean tree")
         if what := self.resolution_owner_paths():

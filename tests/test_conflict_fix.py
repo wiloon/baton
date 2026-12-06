@@ -218,6 +218,23 @@ def test_what_the_base_branch_brought_in_is_not_the_fixers_contribution(dirty):
     assert int(rows[0].split()[1]) < 20
 
 
+def test_a_resolution_committing_a_script_executable_but_644_on_disk_is_pushed(dirty):
+    advance_main(dirty.repo, "b.txt", "main\n")
+    script = Path(dirty.wt, "tool.sh")
+
+    def executable_in_the_merge_commit():
+        script.write_text("#!/bin/sh\n")
+        sh(dirty.wt, "git", "add", "--chmod=+x", "tool.sh")
+        sh(dirty.wt, "git", "commit", "-q", "--amend", "--no-edit")
+        script.chmod(0o644)
+    dirty.fixer(hook=executable_in_the_merge_commit)
+    assert dirty.finish() == 0
+    assert not dirty.handoffs
+    pushed = remote_head(dirty.repo)
+    assert sh(dirty.wt, "git", "ls-tree", pushed, "--", "tool.sh").startswith("100755 ")
+    assert script.stat().st_mode & 0o111 == 0o111
+
+
 def test_extra_commits_of_the_fixer_are_folded_into_one_merge_commit(dirty, monkeypatch):
     base = advance_main(dirty.repo, "b.txt", "main\n")
 

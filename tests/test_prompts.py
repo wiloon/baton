@@ -244,6 +244,13 @@ def test_other_vendors_keep_plain_shell_guidance(tmp_path, name, vendor):
     assert "one command per call" in prompt and "{{SHELL_GUIDANCE}}" not in prompt
 
 
+@pytest.mark.parametrize("name", ["fix-prompt.md", "dev-prompt.md"])
+def test_a_claude_render_tells_how_to_make_a_file_executable(tmp_path, name):
+    prompt = render_for(name, "claude", tmp_path)
+    assert "git add --chmod=+x <file>" in prompt
+    assert "Don't `git checkout` the file" in prompt
+
+
 def test_the_verify_fix_prompt_keeps_its_own_instructions():
     prompt = prompts.render(BIN / "verify-fix-prompt.md", [("FAILURE", "x"), ("FAILURE_FILE", "/f")],
                             adapter=agents.ADAPTERS["claude"])
