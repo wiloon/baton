@@ -737,6 +737,14 @@ class Spec:
         """Whether LABELS carry the issue's authorization: its own ready-for-agent, or an inherited one."""
         return "ready-for-agent" in labels or self.inherited()
 
+    def accepted_since_binding(self, labels, data, binding):
+        """Whether the issue is ready-marked, past triage, and the owner accepted after BINDING's comments."""
+        return self.ready_marked(labels) and "needs-triage" not in labels and any(
+            (row["author"] or {}).get("login") == binding["author"]
+            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
+            for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
+        )
+
     def check_accept_post(self, binding, *, pending):
         if binding["author"] != self.env.owner:
             return "changed"
@@ -2271,11 +2279,7 @@ class Spec:
         labels = {label["name"] for label in data["labels"]}
         if "ready-for-human" in labels:
             return "paused"
-        if self.ready_marked(labels) and "needs-triage" not in labels and any(
-            (row["author"] or {}).get("login") == binding["author"]
-            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
-            for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
-        ):
+        if self.accepted_since_binding(labels, data, binding):
             return "superseded"
         if (self.body_key(data["body"]) != binding["issue_body"]
                 or self.owner_feedback_digest(data["comments"]) != binding["feedback"]):
@@ -2333,11 +2337,7 @@ class Spec:
         labels = {label["name"] for label in data["labels"]}
         if "ready-for-human" in labels:
             return "paused"
-        if self.ready_marked(labels) and "needs-triage" not in labels and any(
-            (row["author"] or {}).get("login") == binding["author"]
-            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
-            for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
-        ):
+        if self.accepted_since_binding(labels, data, binding):
             return "superseded"
         if self.owner_feedback_digest(data["comments"]) != binding["feedback"]:
             return "changed"
@@ -2509,11 +2509,7 @@ class Spec:
         labels = {label["name"] for label in data["labels"]}
         if "ready-for-human" in labels:
             return "paused"
-        if self.ready_marked(labels) and "needs-triage" not in labels and any(
-            (row["author"] or {}).get("login") == binding["author"]
-            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
-            for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
-        ):
+        if self.accepted_since_binding(labels, data, binding):
             return "superseded"
         if (self.body_key(data["body"]) != binding["issue_body"]
                 or self.owner_feedback_digest(data["comments"]) != binding["feedback"]):
