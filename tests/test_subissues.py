@@ -1,6 +1,7 @@
 """Creating the native sub-issues of an accepted split plan (#482), on a fake GitHub API."""
 import json
 import re
+import subprocess
 
 import pytest
 
@@ -188,3 +189,94 @@ def test_an_unreadable_parent_or_login_waits_without_writes(tmp_path, failing):
     saved(tmp_path)
     assert not run(api, tmp_path)
     assert api.writes == []
+
+
+@pytest.mark.parametrize("body", [
+    PARENT_BODY.replace("\n", "\r\n"),
+    PARENT_BODY.replace("## E2E gate\n", "##  E2E gate \n"),
+])
+def test_the_e2e_gate_survives_crlf_bodies_and_stray_heading_spaces(body):
+    assert subissues.verification(body)[0] == "e2e/a.spec.ts --repeat-each=3"
+
+
+@pytest.mark.parametrize("body", [
+    PARENT_BODY + "\n## E2E gate\n\nagain\n",
+    PARENT_BODY.replace("--repeat-each=3\n", "--repeat-each=3\nand more\n"),
+])
+def test_a_repeated_or_multi_line_e2e_gate_is_refused(body):
+    with pytest.raises(subissues.Refused):
+        subissues.verification(body)
+
+
+def test_a_string_parent_number_still_adopts_a_lost_create(tmp_path):
+    api = FakeAPI()
+    api.drop_create = 1
+    saved(tmp_path)
+
+    def mat():
+        return subissues.materialize(api, REPO, tmp_path, "7", now=lambda: "t")
+
+    assert not mat()
+    assert mat() and len(api.issues) == 3
+
+
+def test_the_child_record_exists_before_the_plan_names_the_child(tmp_path, monkeypatch):
+    api = FakeAPI()
+    saved(tmp_path)
+    real = subissues.Materializer.record_child
+
+    def stop_after_record(self, piece_id, number):
+        real(self, piece_id, number)
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr(subissues.Materializer, "record_child", stop_after_record)
+    with pytest.raises(RuntimeError):
+        run(api, tmp_path)
+    assert (tmp_path / "split-child-20").exists() and not plan_of(tmp_path)["created"]
+
+
+def test_a_failed_handoff_is_not_recorded_and_is_tried_again(tmp_path):
+    api = FakeAPI(PARENT_BODY + "\n## Checks to verify\n\nagain\n")
+    saved(tmp_path)
+    outcomes = iter([False, True])
+    calls = []
+
+    def notify(parent, why):
+        calls.append(why)
+        return next(outcomes)
+
+    for _ in range(2):
+        subissues.materialize(api, REPO, tmp_path, 7, now=lambda: "t", notify=notify)
+    api.issues[7]["labels"].append({"name": "ready-for-human"})   # what the successful handoff does
+    subissues.materialize(api, REPO, tmp_path, 7, now=lambda: "t", notify=notify)
+    assert len(calls) == 2 and plan_of(tmp_path)["handed_off"] is True
+
+
+def test_a_parent_the_owner_holds_waits_and_a_released_one_completes(tmp_path):
+    api = FakeAPI()
+    saved(tmp_path, handed_off=True, unreadable={"a": 2})
+    api.issues[7]["labels"].append({"name": "ready-for-human"})
+    assert not run(api, tmp_path) and api.writes == []
+    api.issues[7]["labels"].pop()
+    assert run(api, tmp_path)
+    assert "handed_off" not in plan_of(tmp_path)
+
+
+def test_a_closed_parent_creates_nothing(tmp_path):
+    api = FakeAPI()
+    api.issues[7]["state"] = "closed"
+    saved(tmp_path)
+    assert not run(api, tmp_path) and api.writes == []
+
+
+def test_the_production_client_does_not_resend_a_create_that_answered_503(monkeypatch):
+    sent = []
+
+    def fake_call(*args, input=None, limit=None):
+        sent.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+
+    monkeypatch.setattr(subissues.pr_helpers, "call", fake_call)
+    monkeypatch.setattr(subissues.pr_helpers.time, "sleep", lambda s: None)
+    assert subissues.client()(f"repos/{REPO}/issues", "POST", {"title": "t"}) is None
+    assert len(sent) == 1

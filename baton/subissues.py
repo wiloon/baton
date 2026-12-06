@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from . import checks, md, pr as pr_helpers, split, statefile
+from . import checks, pr as pr_helpers, split, statefile
 from .common import strip_author_markers
 
 PLAN_MARKER = "<!-- baton-split-plan"
@@ -36,7 +36,9 @@ def client():
             args += ["--paginate", "--slurp"]
         if payload is not None:
             args += ["--input", "-"]
-        done = pr_helpers.gh(*args, input=json.dumps(payload) if payload is not None else None)
+        # A write is never re-sent blindly: the Materializer's journal and read-back settle a lost answer.
+        more = {"repeat": lambda _result: False} if method != "GET" else {}
+        done = pr_helpers.gh(*args, input=json.dumps(payload) if payload is not None else None, **more)
         if done.returncode != 0:
             return None
         try:
@@ -55,9 +57,10 @@ def hand_off(run_env):
     """The notify callback of the production runner: the parent goes to the owner with the reason."""
     def notify(parent, why):
         from . import handoff
-        pr_helpers.gh("issue", "comment", str(parent), "-R", run_env.repo.gh_repo, "--body",
-                      f"Creating the sub-issues of this split stopped for the owner: {why}")
-        handoff.label_ready(run_env, "issue", parent)
+        said = pr_helpers.gh("issue", "comment", str(parent), "-R", run_env.repo.gh_repo, "--body",
+                             f"Creating the sub-issues of this split stopped for the owner: {why}")
+        labelled = handoff.label_ready(run_env, "issue", parent)
+        return said.returncode == 0 and labelled.returncode == 0
     return notify
 
 
@@ -82,17 +85,36 @@ def incomplete_plans(state):
     return sorted(found)
 
 
-def _has_heading(body, heading):
-    return re.search(rf"(?m)^##[ \t]+{re.escape(heading)}[ \t]*$", body) is not None
+GATE_HEADING = re.compile(r"##[ \t]+E2E gate[ \t]*")
+ANY_HEADING = re.compile(r"#{1,6}[ \t]")
+
+
+def _gate(body):
+    """The parent's one-line `## E2E gate` text, None without the section. Raises Refused when the
+    section is repeated or runs over several lines."""
+    lines = body.split("\n")
+    starts = [i for i, line in enumerate(lines) if GATE_HEADING.fullmatch(line)]
+    if not starts:
+        return None
+    if len(starts) > 1:
+        raise Refused("the parent has several `## E2E gate` sections")
+    text = []
+    for line in lines[starts[0] + 1:]:
+        if ANY_HEADING.match(line):
+            break
+        if line.strip():
+            text.append(line.strip())
+    if len(text) > 1:
+        raise Refused("the parent's `## E2E gate` section has more than one line")
+    return text[0] if text else "none"
 
 
 def verification(body):
     """(gate, checks): the parent's `## E2E gate` line and `## Checks to verify` lines, each None when
     the parent has no such section. Raises Refused when a section is there but cannot be read."""
-    body = strip_author_markers(body or "")
-    gate = checks_text = None
-    if _has_heading(body, "E2E gate"):
-        gate = md.section("E2E gate", body).strip() or "none"
+    body = strip_author_markers(body or "").replace("\r\n", "\n").replace("\r", "\n")
+    checks_text = None
+    gate = _gate(body)
     if any(checks.is_heading(line) for line in body.split("\n")):
         checks_text = checks.read(body)
         if checks_text is None:
@@ -115,9 +137,9 @@ def render_body(repo, parent, piece, gate, checks_text):
 
 class Materializer:
     def __init__(self, api, repo, state, parent, *, now, notify=None):
-        self.api, self.repo, self.state, self.parent = api, repo, Path(state), parent
+        self.api, self.repo, self.state, self.parent = api, repo, Path(state), int(parent)
         self.now, self.notify = now, notify
-        self.plan = _load(self.state, parent)
+        self.plan = _load(self.state, self.parent)
         self.ids = {}
 
     def save(self):
@@ -142,10 +164,10 @@ class Materializer:
     def handoff(self, why):
         if self.plan.get("handed_off"):
             return
+        if self.notify and self.notify(self.parent, why) is False:
+            return   # the owner was not reached: the next tick tries again
         self.plan["handed_off"] = True
         self.save()
-        if self.notify:
-            self.notify(self.parent, why)
 
     def fail(self, piece, why):
         """A read failed for PIECE: wait, and hand off when it failed before too."""
@@ -163,13 +185,18 @@ class Materializer:
             return False
         if plan.get("complete") is True:
             return True
-        if plan.get("handed_off"):
-            return False
         pieces = plan["pieces"]
         parent = self.api(self.path(f"issues/{self.parent}"))
         login = self.api("user")
         if not isinstance(parent, dict) or not isinstance(login, dict) or not login.get("login"):
             return False
+        held = any(isinstance(x, dict) and x.get("name") == "ready-for-human" for x in parent.get("labels") or [])
+        if parent.get("state") == "closed" or held:
+            return False   # the owner has the parent: nothing is created until it is open and released
+        if plan.get("handed_off"):   # the owner released it: start counting afresh
+            plan.pop("handed_off")
+            plan.pop("unreadable", None)
+            self.save()
         try:
             gate, checks_text = verification(parent.get("body"))
         except Refused as error:
@@ -184,6 +211,9 @@ class Materializer:
             return False
         if self.missing(pieces):
             return False
+        for piece_id, number in plan["created"].items():   # a plan saved before the record was written first
+            if not (self.state / f"split-child-{number}").exists():
+                self.record_child(piece_id, number)
         plan["complete"] = True
         self.save()
         return True
@@ -227,11 +257,14 @@ class Materializer:
                 return False   # the next tick reconciles it by marker
             if type(made.get("id")) is int:
                 self.ids[number] = made["id"]
+        self.record_child(piece["id"], number)   # before `created`: a stop in between is redone, not skipped
         self.plan["created"][piece["id"]] = number
         self.save()
-        record = {"repo": self.repo, "parent": self.parent, "piece": piece["id"]}
-        statefile.replace(self.state / f"split-child-{number}", json.dumps(record), mode=0o600)
         return True
+
+    def record_child(self, piece_id, number):
+        record = {"repo": self.repo, "parent": self.parent, "piece": piece_id}
+        statefile.replace(self.state / f"split-child-{number}", json.dumps(record), mode=0o600)
 
     # --- attach, block, comment ---
     def sub_issues(self):

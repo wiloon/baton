@@ -1213,7 +1213,13 @@ class Tick:
             if (stopped := self.stop_if_draining()) is not None:
                 return stopped
             self.housekeep_admission()
-            return self.start(assign) if self.assigned_ready(assign) else None
+            return self.start(assign) if self.assigned_ready(assign) or self.resumable_child(assign) else None
+        for issue in self.saved_child_runs():   # a running sub-issue finishes even when its parent lost the label
+            if (stopped := self.stop_if_draining()) is not None:
+                return stopped
+            done = self.start(issue)
+            if done is not None:
+                return done
         # A deferred issue waits alone (ADR 0002): the tick goes on to the next candidate, through
         # the whole admission check again, since the deferred one may have opened a PR (#323).
         while True:
@@ -1342,14 +1348,15 @@ class Tick:
             raise Stop(2)
         inherits = False
         if "ready-for-agent" not in label_names and "claude-found" not in label_names:
-            inherits = self.child_authorized(self.force_issue)
+            inherits = self.child_authorized(self.force_issue) or (
+                saved and self.resumable_child(self.force_issue))
             if not inherits:
                 print(f"#{self.force_issue} needs the ready-for-agent label", file=sys.stderr)
                 raise Stop(2)
         if inherits:
             pass   # a sub-issue authorized by its owner-authorized parent (ADR 0021)
         elif "ready-for-agent" in label_names:
-            if not self.owner_ready(self.force_issue):
+            if not self.owner_ready(self.force_issue) and not self.child_authorized(self.force_issue):
                 print(f"#{self.force_issue}: ready-for-agent must be applied by {self.owner}; cannot verify owner authorization",
                       file=sys.stderr)
                 raise Stop(2)
@@ -1371,6 +1378,27 @@ class Tick:
                       file=sys.stderr)
                 raise Stop(2)
         return self.force_issue
+
+    def resumable_child(self, issue):
+        """Whether ISSUE is an open, unheld inherited sub-issue with a saved interrupted dev run: it
+        resumes even after its parent lost ready-for-agent (a fresh start would not be admitted)."""
+        issue = str(issue)
+        if not issue.isdigit() or not self.has_saved_runs(issue):
+            return False
+        data = eligibility.child_data(self.gh_json, self.gh_repo, issue)
+        if data is None:
+            return False
+        held = {label["name"] for label in data.get("labels") or []} & (set(eligibility.HOLD_LABELS) - {"agent-wip"})
+        return not held and eligibility.inherited(self.gh_json, self.gh_repo, int(issue), self.owner)
+
+    def saved_child_runs(self):
+        """The inherited sub-issues with a saved interrupted dev run to resume, lowest number first."""
+        found = []
+        for path in sorted(self.state.glob("dev-interrupted-*.json")):
+            issue = path.name[len("dev-interrupted-"):-len(".json")]
+            if issue.isdigit() and self.resumable_child(issue):
+                found.append(issue)
+        return sorted(found, key=int)
 
     def child_authorized(self, issue):
         """Whether ISSUE is authorized now by its parent's authorization (inherit.py), without a label of its own."""

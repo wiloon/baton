@@ -560,7 +560,7 @@ def live_issue_binding(tick, env, wt, issue, branch):
         return None
     labels = {label.get("name") for label in fresh["labels"]}
     if "ready-for-agent" in labels:
-        if not tick.owner_ready(issue):
+        if not tick.owner_ready(issue) and not tick.child_authorized(issue):
             return None
     elif tick.force_issue != str(issue) and not tick.child_authorized(issue):
         return None

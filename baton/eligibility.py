@@ -192,6 +192,7 @@ def child_data(gh_json, repo, child):
 def child_origin(gh_json, repo, state, child, owner, *, cache=None):
     """How CHILD runs on its parent's authorization right now ("runner", "owner"), or None: it has no
     readable parent, or inherit.decide waits. Reads fresh."""
+    child = int(child)
     parent = inherit.parent_of(gh_json, repo, child)
     data = child_data(gh_json, repo, child) if parent is not None else None
     if data is None:
