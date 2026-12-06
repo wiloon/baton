@@ -124,6 +124,16 @@ def test_a_third_copy_of_an_existing_clone_fails(tmp_path):
     _fails_naming(_run(repo), 'third.py')
 
 
+def test_a_failing_run_ends_with_the_new_clones_locations(tmp_path):
+    repo = _clone_pair(tmp_path)
+    _commit(repo, {'baton/third.py': _function('collect')})
+    result = _run(repo)
+    assert result.returncode != 0
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    assert lines[-3:] == ['New clones:', '- first.py [1:1 - 23:19] (23 lines, 192 tokens)', 'third.py [1:1 - 23:19]'], result.stdout
+    assert 'second.py' not in ' '.join(lines[-3:])
+
+
 def test_a_duplicate_only_in_the_working_tree_is_not_scanned(tmp_path):
     repo = _repo(tmp_path, {'baton/first.py': _function('collect')})
     _commit(repo, {'baton/other.py': 'VALUE = 1\n'})
