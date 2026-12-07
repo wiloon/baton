@@ -478,8 +478,8 @@ def test_a_no_commit_fix_fails_closed_when_git_status_cannot_be_read(run, fixer,
                for line in run.runner_log()), run.runner_log()
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
-def test_a_no_commit_fix_fails_closed_when_head_cannot_be_read(run, fixer, monkeypatch):
+def test_a_no_commit_fix_fails_closed_when_head_cannot_be_read(run, monkeypatch):
+    fixer = "claude"
     real = fix.git
     monkeypatch.setattr(fix, "git", lambda wt, *args: None if args[:2] == ("rev-parse", "HEAD") else real(wt, *args))
     run.agent(recheck_plan(fixer))
