@@ -98,7 +98,7 @@ def check_result(tick, dev, outcome, wt, base, body):
         if git(wt, "status", "--porcelain", *paths):
             return f"{dev} left uncommitted or untracked files"
         return ""
-    if outcome.startswith("RESULT: blocked"):
+    if outcome.startswith(("RESULT: blocked", "RESULT: too-large ")):
         return outcome.removeprefix("RESULT: ")
     return outcome
 
@@ -112,12 +112,12 @@ def pr_body(text, issue):
     return pr_contract.prepare(body + "\n", issue).rstrip("\n")
 
 
-def is_partial(text, issue):
-    """Whether the PR description makes this a partial slice; an invalid one stops later, in pr_body."""
-    try:
-        return pr_contract.MARKER.search(pr_body(text, issue)).group(2) == "partial"
-    except ValueError:
-        return False
+def complete_pr_body(text, issue):
+    """pr_body for new dev output, which is complete-only (ADR 0043). ValueError when partial."""
+    body = pr_body(text, issue)
+    if pr_contract.MARKER.search(body).group(2) == "partial":
+        raise ValueError("a dev PR must be complete; answer RESULT: too-large if the issue does not fit one PR")
+    return body
 
 
 def stop(tick, issue, reason, title, text, **recovery_kw):
@@ -545,6 +545,8 @@ def worker_failure(fail, outcome):
         return ""
     if fail.startswith("blocked"):
         return "dev_blocked"
+    if fail.startswith("too-large"):
+        return "dev_too_large"
     return "dev_result_invalid" if outcome.startswith("RESULT: ready") else "dev_run_failed"
 
 
@@ -1013,7 +1015,7 @@ def run(tick, issue):
         if reason:
             return reason, fail
         try:
-            pr_body(check_section.canonicalize(Path(body).read_text()), issue)
+            complete_pr_body(check_section.canonicalize(Path(body).read_text()), issue)
         except ValueError as error:
             return "dev_task_invalid", str(error)
         # The worker step is complete: a later deferral continues with verification, not the worker.
@@ -1034,7 +1036,7 @@ def run(tick, issue):
             if not reason:
                 break
             title = f"#{issue}: {dev_vendor} stopped"
-            if reason == "dev_blocked" or pending:
+            if reason in ("dev_blocked", "dev_too_large") or pending:
                 return stop(tick, issue, reason, title, f"{fail} {url}")
             budget = {"validation_error": fail} if reason == "dev_task_invalid" else {}
             pending = ask(reason, title, f"{fail} {url}", budget=budget)
@@ -1047,7 +1049,6 @@ def run(tick, issue):
         evidence = budget.get("base_note")   # the finished worker's, never this tick's fetch
 
     verifier = fix.Runner(env, hooks)
-    verifier.gate_applies = not is_partial(Path(body).read_text(), issue)
     verifier.compare_base = True   # pre-review verify against main (ADR 0041)
     start = git(wt, "rev-parse", "HEAD")
     try:
@@ -1112,7 +1113,7 @@ def run(tick, issue):
             verifier.confirmed, url, redact=lambda text: advisor.redact(text, values))))   # replay-safe
     lines = Path(body).read_text().split("\n")
     try:
-        text = pr_body(check_section.canonicalize(Path(body).read_text()), issue)
+        text = complete_pr_body(check_section.canonicalize(Path(body).read_text()), issue)
     except ValueError:
         return stop(tick, issue, "dev_task_invalid", f"#{issue}: invalid PR task relation",
                     f"Review the completion field in {body}. {url}")

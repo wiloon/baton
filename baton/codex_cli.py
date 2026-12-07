@@ -214,7 +214,7 @@ def preflight(vendor=None):
 
 def valid(role, outcome):
     return (outcome in VERDICTS.get(role, ())
-            or (role == "dev" and outcome.startswith("RESULT: blocked"))
+            or (role == "dev" and outcome.startswith(("RESULT: blocked", "RESULT: too-large ")))
             # The fix prompt's own failure line: the reason reaches the owner's handoff.
             or (role == "fix" and outcome.startswith("RESULT: failed ")))
 

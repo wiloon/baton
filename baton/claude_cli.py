@@ -298,7 +298,7 @@ def run(req):
         resume_data = resumable(init.get("session_id") or result.get("session_id"),
                                 model or (init.get("model") if not req.fallback else ""))
     denial = None
-    if rc == 0 and outcome.startswith(("RESULT: blocked", "RESULT: failed")):
+    if rc == 0 and outcome.startswith(("RESULT: blocked", "RESULT: too-large", "RESULT: failed")):
         denial = form_denials(text, result) or None
     return Run(rc, outcome or f"RESULT: failed rc={rc} (log {req.log})", final, used,
                f"{outcome or 'no result line'} {used} effort={req.effort or 'default'}", model=model,

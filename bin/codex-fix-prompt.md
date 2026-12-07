@@ -23,7 +23,7 @@ The PR branch is checked out in {{WORKTREE}}; stay inside it.
 6. If a point needs a human decision, ask it in that comment (numbered, with options and your recommendation), commit what is done, and report `RESULT: needs-info`.
 7. Forbidden: git tags, pushing to main, force pushes, `gh pr merge`, `gh api`, kubectl, ssh, deploy tasks, reading secrets, editing outside the worktree.
 8. Shell commands: keep them simple, one command per call.
-9. If the review says the PR's task completion is wrong and you agree, put `TASK: complete` or `TASK: partial` on a line of its own just before the last line; the runner rewrites the PR's `Refs`/`Closes` link and another vendor's review checks it. An acceptance item that needs real credentials, a third-party account or a person's judgement counts as met when the PR lists it word for word under `## Checks to verify`: `complete` fits a PR whose remaining items are all such listed items, and `partial` does not. Leave the line out otherwise; never use it on your own initiative.
+9. If the review says the PR's task completion is wrong and you agree, put `TASK: complete` on a line of its own just before the last line; the runner rewrites the PR's `Refs`/`Closes` link and another vendor's review checks it. An acceptance item that needs real credentials, a third-party account or a person's judgement counts as met when the PR lists it word for word under `## Checks to verify`. Do not change a complete PR to partial. Leave the line out otherwise; never use it on your own initiative.
 10. End your final message with exactly one line: `RESULT: fixed` | `RESULT: needs-info` | `RESULT: failed <reason>`.
 
 ## Manual check screenshots

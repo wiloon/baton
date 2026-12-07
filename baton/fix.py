@@ -103,7 +103,6 @@ class Runner:
         self.repo, self.self_dir = env.repo.gh_repo, Path(str(env.config.paths.self_dir))
         self.max_verify = int(env.config.scheduling.max_verify_fixes or 2)
         self.pr, self.reply, self.gate_result = pr, "", ""
-        self.gate_applies = True   # dev.run clears it for a partial slice
         self.compare_base = False  # dev.run sets it: a red pre-review verify is compared with the pinned base (ADR 0041)
         self.verify_outcome = {"disposition": "failed", "comparison": None}
         self.confirmed = baseline.Comparison(sha="")   # failures confirmed on the pinned base, across red checks
@@ -620,10 +619,7 @@ class Runner:
     # --- verify, with repair runs ---
     def e2e_gate(self, kind, number):
         """The gate hook's arguments the task's issue asks for, "" for none; ValueError when
-        they can't be read or are malformed. A PR's issue is in its task marker. A partial slice
-        doesn't run it: the gate is about the whole issue, so the slice that completes it does."""
-        if not self.gate_applies:
-            return ""
+        they can't be read or are malformed. A PR's issue is in its task marker."""
         def view(what, target):
             done = pr_helpers.gh(what, "view", str(target), "-R", self.repo, "--json", "body", "--jq", ".body")
             if done.returncode != 0:
