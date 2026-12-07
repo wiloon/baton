@@ -3,6 +3,7 @@ a fixture Git repository, the production verify.sh, a verify hook that fails and
 results to $VERIFY_RESULTS, and a gate hook that reports the same way."""
 import json
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -340,3 +341,59 @@ def test_parse_results_redacts_roots_and_keeps_incomplete_evidence_as_invalid():
     full = "m" * 900
     given = 'BATON-TEST {"suite":"s","project":"p","file":"a.ts","title":"t","status":"failed","error":{"type":"E","message":"%s","site":"a.ts:1"}}' % full
     assert verify_report.parse_results(given)[("s", "p", "a.ts", "t")]["error"]["message"] == full
+
+
+def nightly(world, *lines, sha=None, age=60, rc=1, complete=True):
+    """The repository's latest nightly record, built and written as the nightly run does, AGE seconds old."""
+    text = "\n".join([*lines, *(["BATON-CHECKS complete"] if complete else [])])
+    env = session.resolve(os.environ)
+    baseline.write_nightly(env.config.paths.state, env.repo.gh_repo,
+                           baseline.nightly_record(sha or world.base, time.time() - age, rc, text))
+
+
+def test_a_usable_nightly_record_answers_the_comparison_without_a_targeted_run(world):
+    world.red(result_line())
+    nightly(world, result_line(), result_line())
+    runner, (rc, _, rounds) = world.verify()
+    assert (rc, rounds, world.run.agent_calls, world.calls()) == (0, 0, [], [])
+    assert runner.verify_outcome["disposition"] == "continued"
+
+
+def test_a_nightly_pass_pair_repairs_with_the_observed_result(world):
+    world.red(result_line())
+    nightly(world, result_line(status="passed"), result_line(status="passed"))
+    world.run.agent({"commit": True})
+    _, (rc, _, rounds) = world.verify()
+    assert (rc, rounds, world.calls()) == (0, 1, [])
+    assert "passed both base runs" in world.run.prompts[0]
+
+
+@pytest.mark.parametrize("kind", ["missing", "stale", "future", "wrong-sha", "one-observation", "other-project", "skipped",
+                                  "unreadable", "no-completion"])
+def test_a_record_that_cannot_answer_falls_back_to_the_targeted_run_on_the_pinned_commit(world, kind):
+    world.red(result_line())
+    world.gate(*twice(result_line()))
+    both = [result_line(), result_line()]
+    env = session.resolve(os.environ)
+    if kind == "stale":
+        nightly(world, *both, age=baseline.NIGHTLY_MAX_AGE)
+    elif kind == "future":
+        nightly(world, *both, age=-5)
+    elif kind == "wrong-sha":
+        nightly(world, *both, sha="b" * 40)
+    elif kind == "one-observation":
+        nightly(world, result_line())
+    elif kind == "other-project":
+        nightly(world, *[result_line(project="firefox")] * 2)
+    elif kind == "skipped":
+        nightly(world, result_line(), result_line(status="skipped"))
+    elif kind == "no-completion":
+        nightly(world, *both, complete=False)
+    elif kind == "unreadable":
+        path = baseline.nightly_path(env.config.paths.state, env.repo.gh_repo)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json")
+    _, (rc, _, rounds) = world.verify()
+    assert (rc, rounds) == (0, 0)
+    assert [c[1:] for c in world.calls()] == [["e2e/a.spec.ts"]] * 2
+    assert all(c[0].endswith("-baseline") for c in world.calls())

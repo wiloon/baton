@@ -2,11 +2,13 @@
 
 What green means is the hook's exit code; a Playwright hook would judge its counts."""
 import fcntl
+import json
 import subprocess
+import time
 
 import pytest
 
-from baton import git_retry, maintenance, nightly
+from baton import baseline, git_retry, maintenance, nightly
 
 
 @pytest.fixture
@@ -228,3 +230,68 @@ def test_a_worktree_left_by_a_crash_does_not_stop_the_next_night(world):
     subprocess.run(["git", "-C", str(world.repo), "worktree", "add", "-q", "--detach",
                     str(world.wt_root / nightly.WORKTREE), "origin/main"], check=True)
     assert world.run() == 0
+
+
+def line(title, status):
+    data = {"suite": "e2e", "project": "chromium", "file": "e2e/a.spec.ts", "title": title, "status": status}
+    if status == "failed":
+        data["error"] = {"type": "Error", "message": "boom", "site": "e2e/a.spec.ts:3"}
+    return "BATON-TEST " + json.dumps(data)
+
+
+def results_hook(world, lines, rc=0):
+    """A nightly hook that writes LINES to the results file the runner names."""
+    world.hook.write_text('#!/bin/sh\ncat >> "$VERIFY_RESULTS" <<\'OUT\'\n' + "\n".join(lines) + f"\nOUT\nexit {rc}\n")
+    world.hook.chmod(0o755)
+
+
+def head(world):
+    return subprocess.run(["git", "-C", str(world.repo), "rev-parse", "origin/main"], capture_output=True, text=True).stdout.strip()
+
+
+def test_a_night_records_the_structured_result_of_its_actual_head(world):
+    results_hook(world, [line("adds", "passed"), line("adds", "passed"), line("drops", "failed"), "BATON-CHECKS complete"], rc=1)
+    assert world.run() == 1
+    record = baseline.load_nightly(world.state, "acme/app")
+    assert record["sha"] == head(world) and record["rc"] == 1 and record["complete"] is True
+    assert 0 <= time.time() - record["completed_at"] < 60
+    assert record["coverage"] == [["e2e", "chromium"]]
+    assert [o["status"] for o in record["observations"]] == ["passed", "passed", "failed"]
+    assert record["observations"][2]["error"]["site"] == "e2e/a.spec.ts:3"
+    assert "nightly rc=1" in world.runner_log() and world.notices   # log and notification as before
+
+
+def test_a_later_night_replaces_the_record(world):
+    results_hook(world, [line("adds", "passed")])
+    assert world.run() == 0
+    first = baseline.load_nightly(world.state, "acme/app")
+    world.advance_origin()
+    results_hook(world, [line("other", "passed")])
+    assert world.run() == 0
+    second = baseline.load_nightly(world.state, "acme/app")
+    assert second["sha"] != first["sha"] and [o["identity"][3] for o in second["observations"]] == ["other"]
+    assert [p.name for p in baseline.nightly_path(world.state, "acme/app").parent.iterdir() if "nightly-result" in p.name] \
+        == [baseline.nightly_path(world.state, "acme/app").name]
+
+
+def test_a_night_without_evidence_records_that(world):
+    world.script()
+    assert world.run() == 0
+    record = baseline.load_nightly(world.state, "acme/app")
+    assert (record["observations"], record["complete"], record["coverage"]) == ([], False, [])
+
+
+def test_a_night_with_an_invalid_record_is_not_usable(world):
+    results_hook(world, [line("adds", "passed"), line("adds", "passed"), "BATON-TEST {not json", "BATON-CHECKS complete"])
+    assert world.run() == 0
+    record = baseline.load_nightly(world.state, "acme/app")
+    assert record["invalid"] == 1
+    assert baseline.nightly_observations(record, record["sha"], record["completed_at"],
+                                         ("e2e", "chromium", "e2e/a.spec.ts", "adds")) is None
+
+
+def test_a_night_that_could_not_start_records_nothing(world):
+    world.repo = world.root / "nowhere"
+    results_hook(world, [line("adds", "passed")])
+    assert world.run() == 1
+    assert baseline.load_nightly(world.state, "acme/app") is None

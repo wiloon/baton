@@ -8,6 +8,7 @@ repository's lock, because such checks may bind fixed ports, so it excludes only
 ticks; with nightly_exclusive = false it runs alongside them. A held lock wins: the night is skipped
 (75). Anything but green reaches the owner.
 """
+import os
 from pathlib import Path
 import re
 import socket
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from . import git_retry, maintenance
+from . import baseline, git_retry, maintenance
 from .dev import copy_env_files
 
 WORKTREE = "nightly"
@@ -37,6 +38,18 @@ def summary(output):
     """The hook's last nonempty line."""
     lines = [line.strip() for line in ANSI.sub("", output).replace("\r", "").splitlines() if line.strip()]
     return lines[-1] if lines else "no output"
+
+
+def _record(state, gh_repo, wt, rc, results, tools, log):
+    """Replace the repository's latest structured result with this completed run's (ADR 0041). The
+    SHA is the worktree's actual HEAD. A failed write never fails the night."""
+    text = results.read_text(errors="replace") if results.is_file() else ""
+    results.unlink(missing_ok=True)
+    sha = _git(wt, "rev-parse", "HEAD", env=tools).stdout.strip()
+    try:
+        baseline.write_nightly(state, gh_repo, baseline.nightly_record(sha, time.time(), rc, text, wt))
+    except OSError as error:
+        log(f"nightly: could not record the structured result: {error}")
 
 
 def run(*, state, gh_repo, exclusive=True, logs, wt_root, repo, env_files, hook, tools, notify, log):
@@ -63,9 +76,12 @@ def run(*, state, gh_repo, exclusive=True, logs, wt_root, repo, env_files, hook,
             copy_env_files(wt, env_files)
             file = Path(logs, f"{time.strftime('%F-%H%M%S')}-nightly.log")
             started = time.monotonic()
+            results = Path(logs, f"{file.stem}.results")   # the structured evidence the hook may write (ADR 0041)
+            results.unlink(missing_ok=True)
             with file.open("w") as out:
-                rc = subprocess.run([str(hook), str(wt)], stdout=out, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, env=tools).returncode
+                rc = subprocess.run([str(hook), str(wt)], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    env={**(os.environ if tools is None else tools), "VERIFY_RESULTS": str(results)}).returncode
+            _record(state, gh_repo, wt, rc, results, tools, log)
             result = summary(file.read_text(errors="replace"))
             log(f"nightly rc={rc} {result} duration={int(time.monotonic() - started)}s log={file}")
             if rc == 0:
