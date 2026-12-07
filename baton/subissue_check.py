@@ -7,7 +7,7 @@ checkout and answers with the ordinary `spec_review` verdicts (`SPEC: accept` wi
 import json
 from pathlib import Path
 
-from . import dispatch, notify, pr as pr_helpers, prompts, recovery, session, spec, split
+from . import dispatch, git_retry, notify, pr as pr_helpers, prompts, recovery, spec, split
 from .common import Deferred, git
 
 REASON = "spec_review_run_failed"
@@ -95,14 +95,15 @@ def run(tick, env, runner, issue, payload):
 def remove(repo_dir, wt):
     """Drop the temporary checkout; a missing one is not an error."""
     if wt.exists():
-        session.run_process(["git", "-C", repo_dir, "worktree", "remove", "--force", str(wt)])
+        git_retry.run(["git", "-C", repo_dir, "worktree", "remove", "--force", str(wt)], capture_output=True, text=True)
 
 
 def dispatch_check(tick, env, runner, issue, payload, vendor, base, wt, binding, attempt):
     """One run of the check in a temporary detached checkout of BASE, removed afterwards."""
     git_dir = tick.repo_dir
     remove(git_dir, wt)
-    added = session.run_process(["git", "-C", git_dir, "worktree", "add", "-q", "--detach", str(wt), base])
+    added = git_retry.run(["git", "-C", git_dir, "worktree", "add", "-q", "--detach", str(wt), base],
+                            capture_output=True, text=True)
     if added.returncode != 0:
         raise RuntimeError(f"could not check out origin/main for the sub-issue check: {added.stderr}")
     try:

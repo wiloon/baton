@@ -948,7 +948,7 @@ def run(tick, issue):
     if checked and tick.has_alternate("dev", tick.all_vendors(), [*tried, checked.vendor], env=env):
         avoid.append(checked.vendor)
     dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
-                                  **({"ineligible": avoid} if avoid else {})) if tried or not pending else pending[1]
+                                  **({"ineligible": tuple(avoid)} if avoid else {})) if tried or not pending else pending[1]
 
     def ask(reason, title, detail, *, budget=None, local=False, before_labels=None):
         return recovery.request(
