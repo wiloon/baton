@@ -158,28 +158,26 @@ def test_unproven_check_completion_stops_as_main_broken(world):
     assert runner.verify_outcome["disposition"] == "main_broken"
 
 
+def unresolved_repair(world, red, base):
+    """RED lines fail the check, the base runs report BASE: one repair is spent on what stays unresolved."""
+    assert ordinary_repair(world, *red, base=base)[:2] == (0, 1)
+    assert len(world.run.agent_calls) == 1 and "not resolved by the base runs" in world.run.prompts[0]
+
+
 def test_a_different_base_error_is_repaired_as_usual(world):
-    world.red(result_line())
-    world.gate(*twice(result_line(error={**SAME, "message": "timeout"})))
-    world.run.agent({"commit": True})
-    _, (rc, _, rounds) = world.verify()
-    assert (rc, rounds, len(world.run.agent_calls)) == (0, 1, 1)
-    assert "not resolved by the base runs" in world.run.prompts[0]
+    unresolved_repair(world, [result_line()], result_line(error={**SAME, "message": "timeout"}))
 
 
 def test_errors_sharing_a_long_prefix_are_different_errors(world):
     prefix = "x" * (baseline.ERROR_CAP + 50)
-    world.red(result_line(error={**SAME, "message": prefix + " one"}))
-    world.gate(*twice(result_line(error={**SAME, "message": prefix + " two"})))
-    world.run.agent({"commit": True})
-    _, (rc, _, rounds) = world.verify()
-    assert (rc, rounds, len(world.run.agent_calls)) == (0, 1, 1)
+    unresolved_repair(world, [result_line(error={**SAME, "message": prefix + " one"})],
+                      result_line(error={**SAME, "message": prefix + " two"}))
 
 
-def ordinary_repair(world, *lines, complete=True, **kwargs):
-    """Verify with LINES red and a gate hook that would confirm them: (rc, rounds, hook calls)."""
+def ordinary_repair(world, *lines, complete=True, base=None, **kwargs):
+    """Verify with LINES red and a gate hook that would confirm them (or report BASE): (rc, rounds, hook calls)."""
     world.red(*lines, complete=complete, **kwargs)
-    world.gate(*twice(*lines))
+    world.gate(*twice(*(lines if base is None else [base])))
     world.run.agent({"commit": True})
     _, (rc, _, rounds) = world.verify()
     return rc, rounds, world.calls()
@@ -215,12 +213,7 @@ def test_output_without_structured_failures_keeps_the_ordinary_repair(world):
     "BATON-TEST not json",
 ])
 def test_an_invalid_failure_record_blocks_the_continuation(world, bad):
-    world.red(result_line(), bad)
-    world.gate(*twice(result_line()))
-    world.run.agent({"commit": True})
-    runner, (rc, _, rounds) = world.verify()
-    assert (rc, rounds, len(world.run.agent_calls)) == (0, 1, 1)
-    assert "not resolved by the base runs" in world.run.prompts[0]
+    unresolved_repair(world, [result_line(), bad], result_line())
 
 
 def test_a_failed_setup_keeps_the_ordinary_repair(world, monkeypatch):
