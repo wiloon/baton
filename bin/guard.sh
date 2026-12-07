@@ -264,8 +264,10 @@ case "$tool" in
       has "${S}git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push\b" && deny "the runner pushes"
     fi
     if [[ "$ROLE" == fix ]]; then
-      has "${S}gh[[:space:]]+pr[[:space:]]+(create|edit)\b" \
-        && deny "the fixer edits the PR description in the scratch directory; the runner applies it"
+      # An optional -R/--repo flag (space or = form) may sit between gh and the noun.
+      gh_repo='([[:space:]]+(-R|--repo)([[:space:]]+|=)[^[:space:]]+)?'
+      has "${S}gh${gh_repo}[[:space:]]+(pr[[:space:]]+(create|new|edit|ready|review)|issue[[:space:]]+(create|new|edit|comment|close|reopen|lock|unlock|pin|unpin|develop))\b" \
+        && deny "the fixer has no GitHub issue or PR write access; it edits the PR description in the scratch directory and the runner applies it"
     fi
     if [[ "$ROLE" == dev ]]; then
       has "${S}gh[[:space:]]+(pr|issue)[[:space:]]+(create|edit|comment|close|reopen|ready|review|merge)\b" \
