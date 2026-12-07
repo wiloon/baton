@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0041)
 ---
 
 # The verify that gates review runs on the task branch merged with main
@@ -27,3 +27,7 @@ contains `main`. A kept merge commit never reaches `main`, because pull requests
 (ADR 0037).
 
 Related: #634, #622, #471.
+
+ADR 0041 amends the repair rule: a verify whose only failures are tests already failing the same way
+on the pinned base proceeds without repair, with those failures filed as bugs, and stops with
+`main_broken` when only flaky base results remain or the checks cannot be shown complete.
