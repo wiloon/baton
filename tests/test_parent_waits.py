@@ -112,6 +112,10 @@ def test_a_damaged_split_plan_is_reported_whatever_the_sub_issues_say(ctx, monke
     assert t.start("7") is None
     assert started == []
     assert "#7: skipped; its split plan cannot be read" in ctx.log()
+    if children == [(11, "open")]:
+        assert "#7: skipped; has open sub-issues" in ctx.log()
+    if children is None:
+        assert "#7: skipped; its sub-issues cannot be read" in ctx.log()
 
 
 def test_the_loader_tells_a_missing_plan_from_a_damaged_one(tmp_path):
@@ -120,15 +124,18 @@ def test_the_loader_tells_a_missing_plan_from_a_damaged_one(tmp_path):
     assert split.load(tmp_path, 7) is split.DAMAGED
 
 
+def open_child_during_spec(ctx):
+    """A spec_loop stub that succeeds only after a sub-issue of 7 has opened."""
+    def spec_loop(self, n):
+        ctx.gh.answers[SUBS] = [[{"number": 11, "state": "open"}]]
+        return True
+    return spec_loop
+
+
 def test_a_child_opened_while_the_spec_ran_stops_a_resumed_spec_before_dev(ctx, monkeypatch):
     started = parent_world(ctx, monkeypatch, children=())
-    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n: True)
-    t = ctx.make()
-    assert t.resume_spec("7") == 80   # no child yet when the spec began
-    assert started == ["7"]
-    ctx.gh.answers[SUBS] = [[{"number": 11, "state": "open"}]]   # opened during the spec
-    started.clear()
-    assert t.resume_spec("7") == 80
+    monkeypatch.setattr(tick.Tick, "spec_loop", open_child_during_spec(ctx))
+    assert ctx.make().resume_spec("7") == 80
     assert started == []
     assert "#7: skipped; has open sub-issues" in ctx.log()
 
@@ -136,23 +143,28 @@ def test_a_child_opened_while_the_spec_ran_stops_a_resumed_spec_before_dev(ctx, 
 def test_a_child_opened_while_the_spec_ran_stops_dev_run_after_the_spec(ctx, monkeypatch):
     real = dev.run
     parent_world(ctx, monkeypatch, children=())
-    ctx.gh.answers[SUBS] = [[{"number": 11, "state": "open"}]]
     monkeypatch.setattr(dev.restart, "fresh_start", lambda t, n, *a: ("agent/issue-7", "/wt"))
     monkeypatch.setattr(spec.Spec, "issue_payload", lambda self: {"comments": []})
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: None)
     monkeypatch.setattr(spec, "accept_pending", lambda env, n, listed=None: True)
-    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n: True)
+    monkeypatch.setattr(tick.Tick, "spec_loop", open_child_during_spec(ctx))
     t = ctx.make()
     assert real(t, "7") == 80
     assert "#7: skipped; has open sub-issues" in ctx.log()
 
 
 @pytest.mark.parametrize("p0", [False, True])
-def test_the_scheduler_skips_a_waiting_parent_and_still_starts_an_eligible_child(ctx, queue, p0):
-    queue.setup(ready=numbered((7, "P0") if p0 else (7,), (12, "P0") if p0 else (12,)), p0=[7, 12] if p0 else [])
+def test_the_scheduler_skips_a_waiting_parent_and_starts_its_sub_issue(ctx, queue, p0):
+    mark = ("P0",) if p0 else ()
+    queue.setup(ready=numbered((7, *mark)), p0=[7, 11] if p0 else [])
     ctx.gh.answers[SUBS] = [[{"number": 11, "state": "open"}]]
+    ctx.gh.answers["issue view"] = {"number": 11, "state": "OPEN", "author": {"login": "owner"}, "body": "plain",
+                                    "labels": [{"name": n} for n in mark], "blockedBy": {"nodes": [], "totalCount": 0}}
+    ctx.gh.answers[f"{BASE}/11/parent"] = {"number": 7}
+    ctx.gh.answers[f"{BASE}/11/timeline?per_page=100"] = [[{"event": "parent_issue_added", "actor": {"login": "owner"}}]]
     queue.run()
-    assert queue.ran == ["dev 12"]
+    assert queue.ran == ["dev 11"]
+    assert ("#11: starting (P0)" in ctx.log()) == p0   # the P0 pass starts it, not ordinary scheduling
     assert "#7: skipped; has open sub-issues" in ctx.log()
 
 
