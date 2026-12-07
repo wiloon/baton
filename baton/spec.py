@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
+from . import advisor, agents, checks as check_section, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, changed, child_env, format_author_marker, git,
                      last_line, parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      restore, defang_markers, defang_value, strip_markers)
@@ -41,6 +41,9 @@ from .quota import atomic_json
 
 REPLY_CAP = 60000
 TOO_LARGE_MARKER = "<!-- baton-spec-too-large -->"
+REQUEUED_NOTE = ("The owner cut this issue after a too-large review, so this is a fresh review of the full reduced "
+                 "scope, not a follow-up: read AGENTS.md, the ADRs and the code as in round 1, review every part of the "
+                 "issue body as it stands now, and treat the earlier too-large review only as background.")
 AUTHOR_EDIT_MARKER = "<!-- baton-spec-author-edit -->"
 DENIED_NOTE = ("\n\nA previous attempt at this round ended with `RESULT: failed` after this command was denied: "
                "`{command}`. Only that command was refused. Finish the round with the other allowed commands "
@@ -227,26 +230,21 @@ def state_from(listed, owner):
 
 def too_large_in(listed, owner):
     """True when the latest spec comment of OWNER in LISTED is a review that handed the issue over as too large."""
-    found = [body for body in owner_bodies_from(listed, owner) if STATE_RE.match(body)]
-    return bool(found) and found[-1].split("\n")[1:2] == [TOO_LARGE_MARKER]
+    kind, body, _ = _latest_spec_comment(listed, owner)
+    return kind == "review" and body.split("\n")[1:2] == [TOO_LARGE_MARKER]
+
+
+TOO_LARGE_HEADING = re.compile(r"###\s+too large", re.IGNORECASE)
 
 
 def too_large_reply_valid(raw):
     """A well-formed `SPEC: too-large` reply: the verdict is the last non-blank line and the
-    `### Too large` section has text before the next heading or the verdict line."""
+    `### Too large` section holds explanation text that survives the removal of verdict lines."""
     text = strip_markers(raw or "")
     if last_line(text) != TOO_LARGE_VERDICT:
         return False
-    lines = text.strip().split("\n")[:-1]
-    for i, line in enumerate(lines):
-        if line.strip() == "### Too large":
-            for after in lines[i + 1:]:
-                if re.match(r"\s{0,3}#{1,6}\s", after):
-                    return False
-                if after.strip():
-                    return True
-            return False
-    return False
+    lines = design_findings.section(reply_text(text), TOO_LARGE_HEADING)
+    return any(line.strip() for line in lines or ())
 
 
 def role_from(listed, env):
@@ -1340,12 +1338,14 @@ class Spec:
                                          binding.get("reply_cut", False)):
                         owner_handoff.clear_retry(self.env, n, reason)
                         return "stop"
-                owner_handoff.clear_retry(self.env, n, reason)
                 if binding["next"] == "too-large":
+                    # The confirmed review stays saved until the owner has the issue: a stop in between resumes here.
                     self.handoff(f"{binding['reviewer']} judges the issue too large for one reviewable PR: "
                                  "cut its scope and label it again.", "spec_too_large",
                                  remove=("agent-wip", "ready-for-agent"))
+                    owner_handoff.clear_retry(self.env, n, reason)
                     return "stop"
+                owner_handoff.clear_retry(self.env, n, reason)
                 return "changes"
             if binding["next"] == "human":
                 # Leave the confirmed reply discoverable by tick until the answer's revision starts.
@@ -1513,9 +1513,10 @@ class Spec:
         return (marker_vendor, marker_vendor, marker_model, marker_vendor or "unknown",
                 False, marker_vendor, marker_model)
 
-    def keep_owner_body(self, body):
-        """Before the first spec round: spec-owner-body-N keeps the body the owner wrote."""
-        if self.path("spec-owner-body").is_file():
+    def keep_owner_body(self, body, replace=False):
+        """Before the first spec round: spec-owner-body-N keeps the body the owner wrote.
+        REPLACE: the owner has cut a too-large issue, so the cut body is the new baseline."""
+        if self.path("spec-owner-body").is_file() and not replace:
             return
         self.path("spec-owner-body").write_text(body)
 
@@ -1741,7 +1742,8 @@ class Spec:
             tag = f"issue-{n}-spec-{round}" + (f"-retry{attempt}" if attempt else "")
             pairs = dict(VENDOR=reviewer, ISSUE=n, GH_REPO=self.repo, WORKTREE=str(wt),
                          BRANCH=self.branch, ROUND=str(round), MAX_ROUNDS=str(max_rounds), CONTEXT_FILE=str(context),
-                         ROUND_NOTE=self.round_note(round), AUTHOR_NOTE=author_note(prompt_vendor, prompt_model))
+                         ROUND_NOTE=REQUEUED_NOTE if too_large_in(listed, env.owner) else self.round_note(round),
+                         AUTHOR_NOTE=author_note(prompt_vendor, prompt_model))
             # The diff is data, so no later placeholder may be filled inside it.
             pairs["ADR_NOTE"] = adr_note
             out = self.agent(reviewer, "spec_review", self.render(self.self_dir / "spec-review-prompt.md", **pairs),
@@ -3117,6 +3119,7 @@ class Spec:
                 kind, round = state_from(listed, env.owner)
                 if kind == "review" and too_large_in(listed, env.owner):
                     step, round = "review", round + 1   # the owner cut a too-large issue
+                    self.keep_owner_body(issue_payload["body"], replace=True)
                 elif pending_role(kind) == "reviser":
                     step = "revise"   # the reviewer asked for changes, or the owner answered
                 elif kind == "reply":

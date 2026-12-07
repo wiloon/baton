@@ -6,7 +6,7 @@ import pytest
 
 from baton import codex_cli, handoff, session, spec, stub_cli
 from baton.common import Request
-from test_spec import _spec_clock, ACCEPT, CHANGES, N, loop, reviser  # noqa: F401  (the loop fixture)
+from test_spec import _spec_clock, ACCEPT, CHANGES, N, loop, reviser, spec_handoffs, gated  # noqa: F401  (the fixtures)
 
 SECTION = "### Too large\nThe issue touches 5 modules; cut the parser out first.\n\n"
 REPLY = f"**Verdict:** too-large: five modules\n\n{SECTION}SPEC: too-large"
@@ -43,7 +43,7 @@ def test_the_review_prompt_offers_too_large_and_no_split(loop):
 
 
 @pytest.mark.parametrize("script", [[], "last"], ids=["round-1", "last-round"])
-def test_a_too_large_review_posts_one_marked_comment_and_hands_off(loop, script):
+def test_a_too_large_review_posts_one_marked_comment_and_hands_off(loop, spec_handoffs, script):
     seed(loop)
     loop.script = [*(last_round(loop) if script else []), too_large()]
     assert loop.run() is False
@@ -55,12 +55,11 @@ def test_a_too_large_review_posts_one_marked_comment_and_hands_off(loop, script)
     assert len([c for c in reviews(loop) if MARKER in c]) == 1
     assert not loop.gh.posted("<!-- baton-verdict")
     assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REVIEW_POST) is None
-    edit = [c for c in loop.gh.calls if c[:3] == ["issue", "edit", N] and "ready-for-human" in c][-1]
-    assert [edit[i + 1] for i, a in enumerate(edit) if a == "--remove-label"] == ["agent-wip", "ready-for-agent"]
+    spec_handoffs("spec_too_large", removed=("agent-wip", "ready-for-agent"))
 
 
 @pytest.mark.parametrize("script", [[], "last"], ids=["round-1", "last-round"])
-def test_a_saved_too_large_post_that_landed_hands_off_without_a_second_comment(loop, monkeypatch, script):
+def test_a_saved_too_large_post_that_landed_hands_off_without_a_second_comment(loop, spec_handoffs, monkeypatch, script):
     clock = _spec_clock(monkeypatch)
     seed(loop)
     call = spec.pr_helpers.call
@@ -85,6 +84,30 @@ def test_a_saved_too_large_post_that_landed_hands_off_without_a_second_comment(l
     assert len([c for c in reviews(loop) if MARKER in c]) == 1
     assert "ready-for-human" in loop.gh.labels and not LABELS & loop.gh.labels
     assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REVIEW_POST) is None
+    spec_handoffs("spec_too_large", removed=("agent-wip", "ready-for-agent"))
+
+
+def test_a_stop_just_before_the_too_large_handoff_resumes_without_a_second_review(loop, spec_handoffs, monkeypatch):
+    clock = _spec_clock(monkeypatch)
+    seed(loop)
+    loop.script = [too_large()]
+    original = spec.Spec.handoff
+
+    def stop_before_handoff(self, why, reason, **kwargs):
+        raise InterruptedError("runner stopped before the too-large handoff")
+
+    monkeypatch.setattr(spec.Spec, "handoff", stop_before_handoff)
+    with pytest.raises(InterruptedError):
+        loop.run()
+    monkeypatch.setattr(spec.Spec, "handoff", original)
+    assert LABELS <= loop.gh.labels and len(reviews(loop)) == 1
+    clock["now"] += handoff.DELAYS[0]
+    runs = len(loop.runs)
+    assert loop.run() is False
+    assert len(loop.runs) == runs and len([c for c in reviews(loop) if MARKER in c]) == 1
+    assert "ready-for-human" in loop.gh.labels and not LABELS & loop.gh.labels
+    assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REVIEW_POST) is None
+    spec_handoffs("spec_too_large", removed=("agent-wip", "ready-for-agent"))
 
 
 # --- the real adapters ---------------------------------------------------------------------
@@ -123,6 +146,7 @@ MALFORMED = {
     "empty-section": "### Too large\n\nSPEC: too-large",
     "section-then-heading": "### Too large\n### Points\n1. x\n\nSPEC: too-large",
     "missing-section": "**Verdict:** too-large\n\nSPEC: too-large",
+    "verdict-lines-only": "### Too large\nSPEC: too-large\nSPEC: too-large",
     "verdict-not-last": f"{SECTION}SPEC: too-large\n\nOne more thing.",
 }
 
@@ -130,7 +154,6 @@ MALFORMED = {
 @pytest.mark.parametrize("kind", ["stub", "codex"])
 @pytest.mark.parametrize("reply", WELL_FORMED, ids=["plain", "trailing-spaces", "blank-last-line", "trailing-tab"])
 def test_a_well_formed_reply_hands_off_through_the_real_adapter(loop, monkeypatch, tmp_path, kind, reply):
-    (tmp_path / "logs").mkdir(exist_ok=True)
     seed(loop)
     fake_cli(loop, monkeypatch, tmp_path, kind, [reply])
     assert loop.run() is False
@@ -140,21 +163,21 @@ def test_a_well_formed_reply_hands_off_through_the_real_adapter(loop, monkeypatc
 
 @pytest.mark.parametrize("kind", ["stub", "codex"])
 @pytest.mark.parametrize("reply", MALFORMED.values(), ids=MALFORMED.keys())
-def test_a_malformed_reply_is_a_failed_review_run(loop, monkeypatch, tmp_path, kind, reply):
-    (tmp_path / "logs").mkdir(exist_ok=True)
+def test_a_malformed_reply_is_a_failed_review_run(loop, spec_handoffs, monkeypatch, tmp_path, kind, reply):
     seed(loop)
     fake_cli(loop, monkeypatch, tmp_path, kind, [reply] * 3)
     assert loop.run() is False
     assert not reviews(loop) and not loop.gh.posted("<!-- baton-verdict")
     assert "ready-for-human" in loop.gh.labels and "agent-wip" not in loop.gh.labels
+    spec_handoffs("spec_review_run_failed")
 
 
 @pytest.mark.parametrize("kind", ["stub", "codex"])
-def test_spec_split_is_a_failed_review_run(loop, monkeypatch, tmp_path, kind):
-    (tmp_path / "logs").mkdir(exist_ok=True)
+def test_spec_split_is_a_failed_review_run(loop, spec_handoffs, monkeypatch, tmp_path, kind):
     fake_cli(loop, monkeypatch, tmp_path, kind, ["too big\nSPEC: split"] * 3)
     assert loop.run() is False
     assert not reviews(loop) and "ready-for-human" in loop.gh.labels
+    spec_handoffs("spec_review_run_failed")
 
 
 def test_spec_split_is_an_unknown_verdict_and_too_large_a_known_one():
@@ -163,10 +186,11 @@ def test_spec_split_is_an_unknown_verdict_and_too_large_a_known_one():
     assert not codex_cli.valid("spec", "SPEC: too-large")
 
 
-def test_spec_split_from_a_script_is_a_failed_run(loop):
+def test_spec_split_from_a_script_is_a_failed_run(loop, spec_handoffs):
     loop.script = [{**too_large(), "outcome": "SPEC: split", "reply": "x\nSPEC: split"}] * 3
     assert loop.run() is False
     assert not reviews(loop) and "ready-for-human" in loop.gh.labels
+    spec_handoffs("spec_review_run_failed")
 
 
 # --- the requeue -----------------------------------------------------------------------------
@@ -183,8 +207,22 @@ def test_a_requeued_too_large_issue_gets_a_fresh_review_at_the_next_round(loop):
     assert loop.run() is True
     assert [r["role"] for r in loop.runs] == ["spec_review", "spec_review"]
     assert "spec review round 2 " in loop.runs[1]["prompt"]
+    assert "a fresh review of the full reduced scope, not a follow-up" in " ".join(loop.runs[1]["prompt"].split())
     context, = Path(loop.env["CTX"]).glob(f"issue-{N}-spec-2-review-*.md")
     assert "A smaller scope" in context.read_text()
+
+
+def test_an_owner_cut_may_drop_a_check_the_cut_feature_owned(gated):
+    seed(gated)
+    gated.script = [too_large()]
+    assert gated.run() is False
+    gated.gh.body = "Goal\n\n## E2E gate\ne2e/pick.spec.ts --repeat-each=5\n\n## Manual checks\n- Open the options page\n"
+    gated.gh.labels.discard("ready-for-human")
+    gated.gh.labels.add("ready-for-agent")
+    gated.script = [ACCEPT]
+    assert gated.run() is True
+    assert [r["role"] for r in gated.runs] == ["spec_review", "spec_review"]
+    assert not [c for c in reviews(gated) if "accept refused" in c]
 
 
 def test_a_too_large_marker_quoted_in_a_reply_does_not_make_a_review_a_too_large_one(loop):
