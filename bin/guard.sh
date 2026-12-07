@@ -194,6 +194,13 @@ case "$tool" in
     S='(^|[;&|(`]|\$\()[[:space:]]*(sudo[[:space:]]+|env[[:space:]]+)?'
     has() { printf '%s\n' "$c" | grep -qE -- "$1"; }
 
+    # The verify launcher (#638) runs as exactly its pinned path, bare: no other path ending in it, no
+    # arguments, assignments or redirections, no unexpanded variable form, and none at all when the run has
+    # no launcher.
+    if has 'agent-verify\.sh|BATON_AGENT_VERIFY'; then
+      [[ -n "${BATON_AGENT_VERIFY:-}" && "$c" == "$BATON_AGENT_VERIFY" ]] \
+        || deny "agent-verify.sh runs only as the exact path in BATON_AGENT_VERIFY, with no arguments"
+    fi
     has '\.config/baton|telegram\.env|\.config/gh|\.ssh/|TELEGRAM_' && deny "secrets are off limits"
     has 'by=(cursor|codex|agy)' && deny "vendor markers are reserved for the runner"
     has "${S}(env|printenv)([[:space:];&|)\`]|$)" && ! has "${S}env[[:space:]]+[A-Z_]+=" && deny "no dumping the environment"
@@ -257,8 +264,10 @@ case "$tool" in
       has "${S}git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push\b" && deny "the runner pushes"
     fi
     if [[ "$ROLE" == fix ]]; then
-      has "${S}gh[[:space:]]+pr[[:space:]]+(create|edit)\b" \
-        && deny "the fixer edits the PR description in the scratch directory; the runner applies it"
+      # An optional -R/--repo flag (space or = form) may sit between gh and the noun.
+      gh_repo='([[:space:]]+(-R|--repo)([[:space:]]+|=)[^[:space:]]+)?'
+      has "${S}gh${gh_repo}[[:space:]]+(pr[[:space:]]+(create|new|edit|ready|review)|issue[[:space:]]+(create|new|edit|comment|close|reopen|lock|unlock|pin|unpin|develop))\b" \
+        && deny "the fixer has no GitHub issue or PR write access; it edits the PR description in the scratch directory and the runner applies it"
     fi
     if [[ "$ROLE" == dev ]]; then
       has "${S}gh[[:space:]]+(pr|issue)[[:space:]]+(create|edit|comment|close|reopen|ready|review|merge)\b" \

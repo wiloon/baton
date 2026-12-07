@@ -45,7 +45,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, subissues, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -104,6 +104,7 @@ class Tick:
         self.active = {}
         self.recovered_issues = {}
         self.priorities = {}   # issue number -> priority_of, as last listed
+        self.parents = {}      # issue number -> the parent whose authorization a listed sub-issue inherits
         self.tried = set()     # (kind, number) of what this tick already tried
         self.flight = None     # eligibility.in_flight_items(), listed once under a resume bar
         self.fetch_failed = False
@@ -513,7 +514,20 @@ class Tick:
                 return stopped
         return None
 
+    def parent_waits(self, issue):
+        """Read and log the reasons ISSUE waits for its sub-issues or split plan, or return [] when
+        it may go on. The one guard before any vendor is launched (ADR 0021)."""
+        reasons = eligibility.waiting_reasons(self.gh_json, self.gh_repo, self.state, issue)
+        eligibility.log_wait_reasons(issue, reasons, self.log)
+        return reasons
+
     def start(self, issue, note=""):
+        if self.parent_waits(issue):
+            return None
+        if str(issue) in self.parents and not self.force_issue and not self.has_saved_runs(issue) \
+                and not self.owner_ready(issue) and not self.child_authorized(issue):
+            self.log(f"#{issue}: not started; it no longer inherits #{self.parents[str(issue)]}'s authorization")
+            return None
         rank = self.priorities.get(str(issue), 4)
         self.log(f"#{issue}: starting ({f'P{rank}' if rank < 4 else 'no priority'}){note}")
         return self.attempt(lambda: dev.run(self, issue))
@@ -1177,6 +1191,8 @@ class Tick:
 
     def resume_spec(self, issue):
         if self.spec_loop(issue):
+            if self.parent_waits(issue):   # a child may have opened while the spec ran
+                return 80
             return dev.run(self, issue)   # an accept after a resumed post goes straight to dev
         return 80
 
@@ -1190,6 +1206,8 @@ class Tick:
         if (stopped := self.stop_if_draining()) is not None:
             return stopped
         pending = self.pending_specs()
+        subissues.resume(subissues.client(), self.gh_repo, self.state, now=subissues.utc_now,
+                         notify=subissues.hand_off(self.env))
         done = self.resume_specs()
         if done is not None:
             return done
@@ -1206,7 +1224,13 @@ class Tick:
             if (stopped := self.stop_if_draining()) is not None:
                 return stopped
             self.housekeep_admission()
-            return self.start(assign) if self.assigned_ready(assign) else None
+            return self.start(assign) if self.assigned_ready(assign) or self.resumable_child(assign) else None
+        for issue in self.saved_child_runs():   # a running sub-issue finishes even when its parent lost the label
+            if (stopped := self.stop_if_draining()) is not None:
+                return stopped
+            done = self.start(issue)
+            if done is not None:
+                return done
         # A deferred issue waits alone (ADR 0002): the tick goes on to the next candidate, through
         # the whole admission check again, since the deferred one may have opened a PR (#323).
         while True:
@@ -1260,6 +1284,8 @@ class Tick:
         if not candidates or str(candidates[0].number) != str(issue):
             return False
         self.priorities[str(issue)] = candidates[0].priority
+        if candidates[0].parent:
+            self.parents[str(issue)] = candidates[0].parent
         prs = self.open_prs()
         if prs is None:
             return False
@@ -1309,6 +1335,8 @@ class Tick:
                 if not isinstance(labels, list) or any(not isinstance(label, dict)
                                                       or label.get("name") == "ready-for-human" for label in labels):
                     continue
+            if self.parent_waits(issue):
+                continue   # its pending step stays on disk until the sub-issues are done
             self.tried.add(("issue", issue))
             if reason in ("spec_pending_adr_read_failed", *owner_handoff.SPEC_WRITE_POSTS,
                           owner_handoff.SPEC_ADR_PUSH, owner_handoff.SPEC_ADR_MERGE):
@@ -1331,11 +1359,20 @@ class Tick:
             print(f"#{self.force_issue} is labelled needs-verify (ADR 0031): it waits for the owner and is never run; "
                   "close it, or open a new issue for what is wrong", file=sys.stderr)
             raise Stop(2)
-        if "ready-for-agent" not in label_names and "claude-found" not in label_names:
-            print(f"#{self.force_issue} needs the ready-for-agent label", file=sys.stderr)
+        if reasons := self.parent_waits(self.force_issue):
+            eligibility.log_wait_reasons(self.force_issue, reasons, lambda line: print(line, file=sys.stderr))
             raise Stop(2)
-        if "ready-for-agent" in label_names:
-            if not self.owner_ready(self.force_issue):
+        inherits = False
+        if "ready-for-agent" not in label_names and "claude-found" not in label_names:
+            inherits = self.child_authorized(self.force_issue) or (
+                saved and self.resumable_child(self.force_issue))
+            if not inherits:
+                print(f"#{self.force_issue} needs the ready-for-agent label", file=sys.stderr)
+                raise Stop(2)
+        if inherits:
+            pass   # a sub-issue authorized by its owner-authorized parent (ADR 0021)
+        elif "ready-for-agent" in label_names:
+            if not self.owner_ready(self.force_issue) and not self.child_authorized(self.force_issue):
                 print(f"#{self.force_issue}: ready-for-agent must be applied by {self.owner}; cannot verify owner authorization",
                       file=sys.stderr)
                 raise Stop(2)
@@ -1357,6 +1394,31 @@ class Tick:
                       file=sys.stderr)
                 raise Stop(2)
         return self.force_issue
+
+    def resumable_child(self, issue):
+        """Whether ISSUE is an open, unheld inherited sub-issue with a saved interrupted dev run: it
+        resumes even after its parent lost ready-for-agent (a fresh start would not be admitted)."""
+        issue = str(issue)
+        if not issue.isdigit() or not self.has_saved_runs(issue):
+            return False
+        data = eligibility.child_data(self.gh_json, self.gh_repo, issue)
+        if data is None:
+            return False
+        held = {label["name"] for label in data.get("labels") or []} & (set(eligibility.HOLD_LABELS) - {"agent-wip"})
+        return not held and eligibility.inherited(self.gh_json, self.gh_repo, int(issue), self.owner)
+
+    def saved_child_runs(self):
+        """The inherited sub-issues with a saved interrupted dev run to resume, lowest number first."""
+        found = []
+        for path in sorted(self.state.glob("dev-interrupted-*.json")):
+            issue = path.name[len("dev-interrupted-"):-len(".json")]
+            if issue.isdigit() and self.resumable_child(issue):
+                found.append(issue)
+        return sorted(found, key=int)
+
+    def child_authorized(self, issue):
+        """Whether ISSUE is authorized now by its parent's authorization (inherit.py), without a label of its own."""
+        return eligibility.child_origin(self.gh_json, self.gh_repo, self.state, issue, self.owner) is not None
 
     def owner_ready(self, issue):
         """Only the owner's latest ready-for-agent label event authorizes work. Missing or
@@ -1517,11 +1579,13 @@ class Tick:
         Priority labels only order the candidates (ADR 0010). ONLY restricts them to these issue
         numbers. Shared with the serve supervisor (eligibility.ready_candidates)."""
         ready = eligibility.ready_candidates(
-            self.gh_json, self.gh_repo, owner=self.owner, only=only, log=self.log)
+            self.gh_json, self.gh_repo, owner=self.owner, only=only, log=self.log, state=self.state)
         if ready is None:
             return []
         for candidate in ready:
             self.priorities[str(candidate.number)] = candidate.priority
+            if candidate.parent:
+                self.parents[str(candidate.number)] = candidate.parent
         return [candidate.number for candidate in ready]
 
     def p0_issues(self):

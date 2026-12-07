@@ -78,6 +78,7 @@ class Request:
     resume: Resume | None = None
     otel: bool = False      # a telemetry run is open: Codex exports to the loopback collector
     env: dict = field(default_factory=dict)   # extra environment for this CLI child only
+    verify_request: str = ""  # Claude dev/fix: the verify request file bin/agent-verify.sh reads (#638)
 
     @property
     def readonly(self):
@@ -180,6 +181,17 @@ def defang_markers(text):
     prefix gets a zero-width space after `baton`, so no runner parser takes it for a trusted marker."""
     return "\n".join(line.replace(MARKER_PREFIX, "<!-- baton​-")
                      for line in text.split("\n") if not line.lstrip().startswith(MARKER_PREFIX))
+
+
+def defang_value(value):
+    """VALUE (a decoded JSON structure) with the marker prefix defanged in every string, keys included."""
+    if isinstance(value, str):
+        return value.replace(MARKER_PREFIX, "<!-- baton​-")
+    if isinstance(value, list):
+        return [defang_value(v) for v in value]
+    if isinstance(value, dict):
+        return {defang_value(k): defang_value(v) for k, v in value.items()}
+    return value
 
 
 def outcome_line(text, kinds):

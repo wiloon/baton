@@ -35,7 +35,8 @@ GLOBAL_STATE = re.compile(r"lock|housekeeping\.lock|scan\.lock|maintenance(?:\.l
                           r"(?:[a-z]+-)?cooldown-until|(?:[a-z]+-)?runs-\d{4}-\d\d-\d\d|"
                           r"(?:quota|credential)-[a-z]+\.json")
 # Shared logs at the top of logs/ in either format (#599): the daily runner logs and the quota probes' output.
-SHARED_LOG = re.compile(r"runner-\d{4}-\d\d-\d\d\.log(?:\.gz)?|\d{4}-\d\d-\d\d-\d{6}-quota-probe-[\w-]+\.(?:log|jsonl)(?:\.gz)?")
+SHARED_LOG = re.compile(r"runner-\d{4}-\d\d-\d\d\.log(?:\.gz)?|\d{4}-\d\d-\d\d-\d{6}-quota-probe-[\w-]+\.(?:log|jsonl)(?:\.gz)?"
+                       r"|\d{4}-\d\d-\d\d-\d{6}-retrospective-[\w-]+\.log(?:\.gz)?")
 LABELLED =re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[[^\]\s]+/[^\]\s]+\] ")
 
 

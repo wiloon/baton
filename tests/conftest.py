@@ -208,6 +208,16 @@ elif args[:1] == ["api"] and "--slurp" in args and "/pulls?" in args[1]:
                  for p in pr.get("open_prs", [])]
     matched = [p for p in pulls if (p.get("head") or {}).get("ref") == branch]
     print(json.dumps([matched[i:i + 100] for i in range(0, len(matched), 100)] or [[]]))
+elif args[:1] == ["api"] and args[1].endswith("/parent"):
+    # pr["parents"] {issue: parent answer}: an issue it omits has no parent (HTTP 404); "parent_unreadable" fails it
+    answer = pr.get("parents", {}).get(args[1].split("/")[-2])
+    if pr.get("parent_unreadable"):
+        print("gh: HTTP 503 unavailable", file=sys.stderr)
+        sys.exit(1)
+    if answer is None:
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(answer))
 elif args[:1] == ["api"]:
     print(json.dumps(pr.get("inline", [])))
 elif args[:2] == ["issue", "list"]:

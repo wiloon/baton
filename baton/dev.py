@@ -494,9 +494,10 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
     shots = str(tick.ctx / f"issue-{issue}-shots")
     prompt = prompts.render(tick.self_dir / "dev-prompt.md", [
         ("BASE_FACTS", base_note.writer_facts(evidence)), ("VENDOR", dev_vendor), ("ISSUE", issue), ("GH_REPO", tick.gh_repo), ("WORKTREE", str(wt)), ("BRANCH", branch),
-        ("PR_BODY_FILE", body), ("RESUME_NOTE", resume_note), ("CONTEXT_FILE", str(ctx)), ("SHOTS_DIR", shots)], env=env,
+        ("PR_BODY_FILE", body), ("RESUME_NOTE", resume_note), ("CONTEXT_FILE", str(ctx)), ("SHOTS_DIR", shots),
+        ("BASE", base)], env=env,
                             adapter=agents.ADAPTERS.get(dev_vendor))
-    run_env = env.with_runtime(shots_dir=shots, pr_body_file=body)
+    run_env = env.with_runtime(shots_dir=shots, pr_body_file=body, verify_base=base)
     settings = str(tick.self_dir / "settings.json")
     tag = f"issue-{issue}-dev"
     first_tag = f"{tag}-redo" if redo else tag
@@ -561,9 +562,9 @@ def live_issue_binding(tick, env, wt, issue, branch):
         return None
     labels = {label.get("name") for label in fresh["labels"]}
     if "ready-for-agent" in labels:
-        if not tick.owner_ready(issue):
+        if not tick.owner_ready(issue) and not tick.child_authorized(issue):
             return None
-    elif tick.force_issue != str(issue):
+    elif tick.force_issue != str(issue) and not tick.child_authorized(issue):
         return None
     return issue_binding(wt, issue, branch, fresh)
 
@@ -896,6 +897,8 @@ def run(tick, issue):
     if not plan:
         tick.recovered_issues[str(issue)] = payload
         if not tick.spec_loop(issue):
+            return 80
+        if tick.parent_waits(issue):   # a child may have opened while the spec ran
             return 80
         fetched = git_retry.run(["git", "-C", tick.repo_dir, "fetch", "-q", "--prune", "origin"], log=tick.log)
         fetch = "failed" if fetched.returncode else "fetched"

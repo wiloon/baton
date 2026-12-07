@@ -35,10 +35,16 @@ def run(config):
                 allowed.clear()
                 read = quota.reading(state, vendor, now, settings.quota_stale_minutes)
                 resting = vendor_policy.quota_cooldown(state, vendor, config.models.busy_minutes, now)
-                if resting is None and vendor_policy.cooldown(state, vendor, now):
-                    return False   # auth-expired or a busy rest: a probe would not end it
+                until = vendor_policy.cooldown_until(state, vendor, now)
+                auth = resting is None and until is not None and quota.credential_expired(state, vendor)
+                if resting is None and until is not None and not auth:
+                    return False   # a busy rest: a probe would not end it
                 cooled = now - read.probed_at < settings.quota_cooldown_probe_minutes * 60
-                if by_api:
+                if auth:
+                    # Only a working login ends it; the last attempt's age decides.
+                    if now - read.probed_at < settings.quota_auth_probe_minutes * 60:
+                        return False
+                elif by_api:
                     # Timer-driven: their run output carries no quota, so the last attempt's age decides.
                     interval = settings.quota_api_probe_minutes if resting is None else settings.quota_cooldown_probe_minutes
                     if now - read.probed_at < interval * 60:
@@ -57,6 +63,8 @@ def run(config):
                 quota.atomic_json(path, dict(failures=failures + 1, next_attempt=now + delay))
                 if resting is not None:
                     allowed['cooldown'] = resting
+                elif auth:
+                    allowed['auth_cooldown'] = until
                 return True
 
             try:
@@ -78,6 +86,10 @@ def run(config):
                 if attempted and 'cooldown' in allowed and vendor_policy.end_quota_cooldown(
                         state, settings, vendor, allowed['cooldown'], began, now):
                     notify.log(f"quota: {vendor} cooldown ended early by probe (was until epoch {allowed['cooldown']})")
+                if attempted and 'auth_cooldown' in allowed and vendor_policy.end_auth_cooldown(
+                        state, vendor, allowed['auth_cooldown'], began, now):
+                    notify.log(f"credential: {vendor} logged in again, auth cooldown ended early "
+                               f"(was until epoch {allowed['auth_cooldown']})")
                 results.append(dict(vendor=vendor, state='fresh' if fresh else
                                     'probe_incomplete' if attempted else 'deferred'))
             except (OSError, ValueError, TypeError, KeyError):

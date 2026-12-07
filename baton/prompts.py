@@ -11,7 +11,9 @@ file first, its lines indented like the marker. A writer or reviewer run passes 
 configuration: a same-named template in `repo.prompt_dir` replaces the shipped one (the spec
 revisers share one shipped template but keep their own names; see render_reviser),
 {{REPO_NOTES}} takes `repo.prompt_notes` for this template (its line goes when there are none),
-then {{OWNER}}, {{GH_REPO}}, {{CI_COMMAND}} and {{E2E_HOOK}}. The caller's keys follow, one after another in
+then {{OWNER}}, {{GH_REPO}}, {{CI_COMMAND}}, {{VERIFY_COMMAND}} and {{E2E_HOOK}}. {{CI_COMMAND}} is the repository's raw command;
+{{VERIFY_COMMAND}} is the command the agent runs to reach it: the launcher's absolute path for an adapter with
+the VERIFY_LAUNCHER capability (#638), else the raw command. The caller's keys follow, one after another in
 the order given, as the bash render did. Configuration is trusted and goes first, so text the
 caller passes in (an issue, a review) is never expanded as a placeholder of the repository's.
 """
@@ -97,10 +99,13 @@ def render(template, pairs, env=None, shipped_name=None, adapter=None):
     notes = dict(repo.prompt_notes).get(name_of(template), "").strip()
     text = text.replace("{{REPO_NOTES}}", notes) if notes else NOTES_LINE.sub("", text)
     base = given.get("BASE", "origin/main")
+    ci_command = repo.ci_command.replace("{base}", base)
+    launcher = getattr(adapter, "VERIFY_LAUNCHER", False)
     for key, value in (("OWNER", repo.owner), ("GH_REPO", given.get("GH_REPO", repo.gh_repo)),
                        ("READING_GUIDANCE", READING_GUIDANCE.strip()),
                        ("CHECKS_HEADING", checks.HEADING),
-                       ("CI_COMMAND", repo.ci_command.replace("{base}", base)),
+                       ("CI_COMMAND", ci_command),
+                       ("VERIFY_COMMAND", str(adapter.verify_launcher()) if launcher else ci_command),
                        ("E2E_HOOK", str(repo.e2e_hook or ""))):
         text = text.replace("{{" + key + "}}", value)
     for key, value in pairs:

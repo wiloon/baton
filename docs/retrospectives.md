@@ -208,6 +208,9 @@ busy rest left (`max(30, models.busy_minutes)` minutes) on a vendor that is not 
 is probed once its last attempt is `[quota].quota_cooldown_probe_minutes` old (default 30; for
 Cursor and agy in place of the API interval, for Claude/Codex on top of the stale-reading gate), and a
 probe that refreshes every required window under its limit removes the cooldown file.
+An auth-expired vendor in a live cooldown is probed the same way every `[quota].quota_auth_probe_minutes`
+(default 30); only a working login check (not a usage result) records `authenticated` and ends that
+cooldown early.
 API probes query the vendor's quota API without a model call; Claude/Codex probes make a small model request.
 Failed or incomplete probes back off from `quota_probe_retry_minutes` (default 5) up to
 `quota_probe_max_retry_minutes` (default 60). A probe attempt does not refresh quota observations.

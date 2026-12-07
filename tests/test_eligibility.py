@@ -23,6 +23,8 @@ class FakeGH:
         self.calls.append(list(args))
         head = " ".join(args[:2])
         answer = self.answers.get(head)
+        if head not in self.answers and len(args) > 1 and "/sub_issues?" in args[1]:
+            return [[]]    # no sub-issues unless a test says otherwise
         if callable(answer):
             answer = answer(args)
         return answer
@@ -305,6 +307,8 @@ class PassGH:
         self.t += self.seconds
         if args[0] == "api" and "labels=needs-verify" in args[1]:
             return [[]]
+        if args[0] == "api" and "/sub_issues?" in args[1]:
+            return [[]]
         if args[0] == "api":
             return labelled_by_owner(1, "acme-owner" if "acme/app" in args[1] else "alice")
         if args[:2] == ("issue", "list") and "ready-for-agent" in args:
@@ -322,10 +326,10 @@ def test_list_due_lists_every_repository_without_a_write(tmp_path):
 
 
 def test_list_due_fails_the_repositories_not_listed_within_the_pass_budget(tmp_path):
-    gh = PassGH(seconds=15)   # four calls per repository: 60 s for the first one
+    gh = PassGH(seconds=12)   # five calls per repository: 60 s for the first one
     found = eligibility.list_due(two_repos(tmp_path), REPOS, gh_json=gh, clock=lambda: gh.t)
     assert not found["acme/app"].failed and found["acme/shop"].failed
-    assert len(gh.calls) == 4
+    assert len(gh.calls) == 5
 
 
 def test_list_due_stops_between_calls(tmp_path):

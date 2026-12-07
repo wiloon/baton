@@ -619,6 +619,45 @@ def test_a_merged_partial_pr_releases_its_task_once(run):
     assert Path(run.env["STATE"], "last-slice-297").read_text() == f"{PR}\n"
 
 
+def test_a_merged_partial_slice_of_an_inherited_sub_issue_adds_no_ready_for_agent(run, monkeypatch):
+    run.gh.set(open_prs=[], body=PARTIAL)
+    sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
+    sh(run.repo, "git", "fetch", "-q", "origin")
+    run.gh.set(parents={"297": {"number": 7}})
+    assert run.merger().finish_merged_task()
+    edits = [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
+    assert len(edits) == 1 and "agent-wip" in edits[0] and "--remove-label" in edits[0]
+    assert "ready-for-agent" not in edits[0] and "--add-label" not in edits[0]
+
+
+@pytest.mark.parametrize("parent_state", [
+    {"parent_unreadable": True},
+    {"parents": {"297": {"number": 7, "repository_url": "https://api.github.com/repos/owner/other"}}},
+    {"parents": {"297": {"number": "7"}}},
+])
+def test_an_unreadable_parent_link_never_grants_ready_for_agent_and_is_retried(run, parent_state):
+    run.gh.set(open_prs=[], body=PARTIAL, **parent_state)
+    sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
+    sh(run.repo, "git", "fetch", "-q", "origin")
+    assert not run.merger().finish_merged_task()
+    assert not [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
+
+
+def finish_with_one_removal_only_edit(run):
+    assert run.merger().finish_merged_task()
+    edits = [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
+    assert len(edits) == 1 and "--add-label" not in edits[0]
+    return edits
+
+
+def test_a_detached_runner_created_sub_issue_still_gets_no_ready_for_agent(run):
+    run.gh.set(open_prs=[], body=PARTIAL)
+    sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
+    sh(run.repo, "git", "fetch", "-q", "origin")
+    Path(run.env["STATE"], "split-child-297").write_text("{}")
+    finish_with_one_removal_only_edit(run)
+
+
 def test_the_chain_flag_belongs_to_the_merged_tasks_repository(run, tmp_path):
     run.gh.set(open_prs=[], body=PARTIAL)
     sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
@@ -785,10 +824,8 @@ def test_a_fork_pr_never_touches_a_same_named_branch_of_origin(run):
 
 def test_a_closed_issue_loses_its_agent_labels(run):
     run.gh.set(issues={"297": {"state": "CLOSED"}})
-    assert run.merger().finish_merged_task()
-    edits = [c for c in run.gh.calls() if c[:2] == ["issue", "edit"]]
-    assert len(edits) == 1 and "--add-label" not in edits[0]
-    removed = [edits[0][i + 1] for i, arg in enumerate(edits[0]) if arg == "--remove-label"]
+    edits = finish_with_one_removal_only_edit(run)
+    removed =[edits[0][i + 1] for i, arg in enumerate(edits[0]) if arg == "--remove-label"]
     assert removed == ["agent-wip", "ready-for-agent"]
 
 

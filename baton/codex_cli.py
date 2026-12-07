@@ -249,7 +249,10 @@ def model(text):
     return "model=unknown"
 
 
-def copy_stripped(src, dest):
+def copy_stripped(src, dest, defang=False):
+    if defang:
+        Path(dest).write_text(defang_markers(read(src)))
+        return
     Path(dest).write_text("".join(line for line in read(src).splitlines(keepends=True)
                                   if "<!-- baton-" not in line))
 
@@ -340,7 +343,7 @@ def run(req):
                 src = artifacts / f"{base}{suffix}"
                 if src.is_file():
                     try:
-                        copy_stripped(src, f"{output}{suffix}")
+                        copy_stripped(src, f"{output}{suffix}", defang=req.role == "spec")
                     except OSError:
                         outcome = "RESULT: failed copying Codex artifact"
     text = read(req.log)

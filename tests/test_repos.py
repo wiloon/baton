@@ -196,6 +196,8 @@ class ByRepo:
         repo = args[args.index("-R") + 1] if "-R" in args else ""
         if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
             return subprocess.CompletedProcess(args, 0, "[[]]", "")
+        if args[0] == "api" and "/sub_issues?" in args[1]:   # no sub-issues
+            return subprocess.CompletedProcess(args, 0, "[[]]", "")
         if args[:2] == ("api", "graphql"):
             fields = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "-f")
             repo = f"{fields['owner']}/{fields['repo']}"
@@ -238,6 +240,7 @@ def test_a_milestone_has_no_effect_on_a_repositorys_tick_candidates(tmp_path, mo
     for number in (3, 4, 5):
         answers[("", f"api repos/acme/shop/issues/{number}/events?per_page=100", "")] = [[
             {"id": 1, "event": "labeled", "actor": {"login": "alice"}, "label": {"name": "ready-for-agent"}}]]
+        answers[("", f"api repos/acme/shop/issues/{number}/sub_issues?per_page=100", "")] = [[]]
     monkeypatch.setattr(tick.pr_helpers, "gh", ByRepo(answers))
     shop = tick.Tick(session.create(c, {"HOME": str(tmp_path / "home")}, "acme/shop"), ())
     with tick.session_bound(shop.env):
@@ -363,7 +366,8 @@ def test_the_move_leaves_the_legacy_runner_log_daily_logs_and_probe_logs_at_the_
     shared = {"runner-2026-11-04.log": b"2026-11-04 10:00:00 start issue-5\n",
               "runner-2026-11-03.log.gz": gzip.compress(b"2026-11-03 10:00:00 start issue-5\n"),
               "2026-11-04-100000-quota-probe-claude.jsonl": b"{}\n",
-              "2026-11-04-100100-quota-probe-codex.jsonl.gz": gzip.compress(b"{}\n")}
+              "2026-11-04-100100-quota-probe-codex.jsonl.gz": gzip.compress(b"{}\n"),
+              "2026-11-04-100200-retrospective-cursor.log": b"stderr\n"}
     for name, data in shared.items():
         (c.paths.logs / name).write_bytes(data)
     legacy_text = (c.paths.logs / "runner.log").read_text()

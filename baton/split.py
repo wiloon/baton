@@ -6,6 +6,7 @@ import json
 import re
 
 from . import statefile
+from .common import defang_markers, defang_value
 
 FENCE = re.compile(r"^```baton-split[ \t]*\n(.*?)\n```[ \t]*$", re.S | re.M)
 PROPOSAL = "<!-- baton-split proposal -->"
@@ -87,14 +88,15 @@ def check(text, body=None):
     if problems:
         return None, problems
     ids = [p["id"] for p in pieces]
-    if len(set(ids)) != len(ids):
+    if len({defang_value(i) for i in ids}) != len(ids):   # the saved plan is defanged: ids must stay distinct
         problems.append("Piece ids must be unique.")
     if body is not None:
-        parent = acceptance_lines(body)
+        parent = [defang_markers(line) for line in acceptance_lines(body)]
         seen = {}
         for p in pieces:
             for line in p["acceptance"]:
-                seen[line.strip()] = seen.get(line.strip(), 0) + 1
+                key = defang_markers(line.strip())
+                seen[key] = seen.get(key, 0) + 1
         lost = [line for line in parent if seen.get(line, 0) == 0]
         twice = [line for line in parent if seen.get(line, 0) > 1]
         invented = [line for line in seen if line not in parent]
@@ -182,15 +184,59 @@ def plan_path(state, issue):
     return state / f"split-plan-{issue}"
 
 
-def waiting(state, issue):
-    """True while a saved plan names no created sub-issue: the parent waits (unreadable counts)."""
+CHILD_MARKER = re.compile(r"<!-- baton-split-child repo=(\S+) parent=(\d+) piece=(\"(?:[^\"\\\n]|\\.)*\") -->")
+
+
+def child_marker(repo, parent, piece):
+    """The body line that ties a runner-created sub-issue to its (repo, parent, piece). The piece id is
+    JSON, with `>` escaped so that no id can close the comment."""
+    return f"<!-- baton-split-child repo={repo} parent={parent} piece={json.dumps(piece).replace('>', chr(92) + 'u003e')} -->"
+
+
+def marker_of(body):
+    """(repo, parent, piece) of the first `baton-split-child` marker in BODY, or None."""
+    found = CHILD_MARKER.search(body or "")
+    if not found:
+        return None
+    try:
+        return found[1], int(found[2]), json.loads(found[3])
+    except ValueError:
+        return None
+
+
+DAMAGED = "damaged"
+
+
+def load(state, issue):
+    """The saved plan dict of ISSUE, None when there is no file, DAMAGED when it is present but not a
+    readable plan. The one reader eligibility and materialization share."""
     path = plan_path(state, issue)
     if not path.exists():
-        return False
+        return None
     try:
-        return not json.loads(path.read_text()).get("created")
-    except (OSError, ValueError, AttributeError):
-        return True
+        plan = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return DAMAGED
+    if not isinstance(plan, dict) or not isinstance(plan.get("pieces"), list):
+        return DAMAGED
+    return plan
+
+
+def plan_status(state, issue):
+    """The saved plan of ISSUE: "none" (no file), "complete", "incomplete" or "damaged" (present but
+    not a readable plan). A missing file is no evidence of anything (ADR 0021)."""
+    plan = load(state, issue)
+    if plan is None:
+        return "none"
+    if plan is DAMAGED:
+        return "damaged"
+    return "complete" if plan.get("complete") is True else "incomplete"
+
+
+def waiting(state, issue):
+    """True while a split plan exists for the parent, whatever it has created: the parent is never
+    developed (unreadable counts, as does a plan that cannot be read)."""
+    return plan_path(state, issue).exists()
 
 
 def save(state, issue, plan):

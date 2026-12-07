@@ -13,7 +13,7 @@ Conflicting files:
 2. Keep both intents: what the PR set out to do, and what the base branch changed since. You must not change behaviour beyond what either side already did. No refactoring, cleanup or new features.
 3. Resolve every conflict. Change other files only where the merge would otherwise be broken (a renamed symbol, a moved file).
 4. Finish the merge: `git add` what you resolved, then `git commit --no-edit`, which makes one merge commit. Leave the worktree clean, with no untracked files. Never rebase, reset, amend or abort the merge, and never switch branch.
-5. The runner runs `{{CI_COMMAND}}` after you; run it first and fix what the merge broke.
+5. The runner runs `{{CI_COMMAND}}` after you; run `{{VERIFY_COMMAND}}` first and fix what the merge broke.
 6. Access:
    {{> no-github}}
    Never run deploy tasks, kubectl or ssh. The runner pushes.
