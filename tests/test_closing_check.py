@@ -1,13 +1,15 @@
 """The closing check run (#483, ADR 0021): reads, vendor role and tier, detached worktree, verdicts."""
 import json
+import re
 import subprocess
 
 import pytest
 from test_tick import ctx, env  # noqa: F401  (fixtures)
 
-from baton import closing_check, tick
+from baton import closing_check, pr, tick
 from baton.common import Deferred
 
+REAL_GH = pr.gh   # the retry wrapper itself, before a fixture replaces it
 SUBS = [{"number": 11, "state": "closed", "state_reason": "completed", "title": "First", "repository_url": None},
         {"number": 12, "state": "closed", "state_reason": "not_planned", "title": "Second", "repository_url": None}]
 PARENT = {"title": "Parent", "body": "Do both", "comments": [
@@ -35,6 +37,7 @@ class Router:
         self.comments = []        # the REST comments of the parent; a value that is a CompletedProcess is returned as is
         self.events = [[{"id": 5, "event": "closed", "created_at": "2026-01-01T00:00:00Z"}]]
         self.post_ok, self.post_lands, self.close_ok, self.remove_ok, self.state = True, True, True, True, None
+        self.post_stderr = "boom"
         self.graphql = {(11, None): page([pr_node(101, "PR one first page")], True, "c1"),
                         (11, "c1"): page([pr_node(102, "PR one second page")]),
                         (12, None): page([])}
@@ -59,11 +62,11 @@ class Router:
             if self.post_lands:
                 self.comments.append({"user": {"login": "baton-bot"}, "created_at": "2026-01-02T00:00:00Z",
                                       "body": args[args.index("--body") + 1]})
-            return self.done(args, "" if self.post_ok else failure(args))
+            return self.done(args, "" if self.post_ok else subprocess.CompletedProcess(args, 1, "", self.post_stderr))
         if "PATCH" in args:
-            if self.close_ok is True:
+            if self.close_ok in (True, "lost"):
                 self.state = {"state": "closed", "state_reason": next(x for x in args if x.startswith("state_reason=")).split("=")[1]}
-            return self.done(args, failure(args) if self.close_ok is False else "{}")
+            return self.done(args, failure(args) if self.close_ok in (False, "lost") else "{}")
         if args[0] == "api" and args[1].endswith("/issues/7"):
             return self.done(args, self.state or {"state": "open", "state_reason": None})
         if args[:2] == ("issue", "edit"):
@@ -221,7 +224,7 @@ def closes(check):
 
 
 def verdict(check, outcome, reply="All delivered."):
-    check.out.update(outcome=outcome, reply=reply)
+    check.out.update(outcome=outcome, reply=f"{reply}\n{outcome}")   # the reply ends with its verdict line
 
 
 @pytest.mark.parametrize("outcome, reason", [("SPEC: close completed", "completed"), ("SPEC: close not_planned", "not_planned")])
@@ -301,6 +304,10 @@ def test_a_failed_label_removal_after_the_close_changes_nothing(check):
     verdict(check, "SPEC: close completed")
     check.gh.remove_ok = False
     assert check.run() == 80 and len(closes(check)) == 1 and check.handoffs == []
+    [edit] = calls(check, "issue", "edit")   # attempted once, after the confirmed close
+    assert edit[-4:] == ["--remove-label", "ready-for-agent", "--remove-label", "agent-wip"]
+    assert check.gh.calls.index(edit) > check.gh.calls.index(closes(check)[0])
+    assert check.gh.state["state"] == "closed"
 
 
 def test_a_verdict_that_disagrees_with_the_marker_hands_off_without_closing(check):
@@ -346,3 +353,69 @@ def test_without_a_completed_sub_issue_close_not_planned_is_accepted(check):
     check.gh.subs = [SUBS[1]]
     verdict(check, "SPEC: close not_planned")
     assert check.run() == 80 and check.handoffs == [] and "state_reason=not_planned" in closes(check)[0]
+
+
+def test_a_transient_post_failure_through_the_real_retry_wrapper_sends_one_summary(check, monkeypatch):
+    verdict(check, "SPEC: close completed")
+    check.gh.post_ok, check.gh.post_stderr = False, "HTTP 502 Bad Gateway"   # it landed, the response was lost
+    monkeypatch.setattr(pr, "gh", REAL_GH)
+    monkeypatch.setattr(pr, "call", lambda *args, **kw: check.gh(*args))
+    monkeypatch.setattr(pr, "sleep", lambda seconds: None)
+    assert check.run() == 80
+    assert len(calls(check, "issue", "comment")) == 1 and len(marker_comments(check)) == 1 and len(closes(check)) == 1
+
+
+CLOSED = {"id": 5, "event": "closed", "created_at": "2026-01-01T00:00:00Z"}
+OLD_SUMMARY = {"user": {"login": "baton-bot"}, "created_at": "2025-12-01T00:00:00Z", "body": MARKER.format("completed")}
+NEW_SUMMARY = {**OLD_SUMMARY, "created_at": "2026-01-02T00:00:00Z"}
+
+
+@pytest.mark.parametrize("what, events, comments", [
+    ("a latest closed event without created_at", [[{"id": 5, "event": "closed"}]], [OLD_SUMMARY]),
+    ("a latest closed event with a null created_at", [[{"id": 5, "event": "closed", "created_at": None}]], [OLD_SUMMARY]),
+    ("a closed event without an id", [[{"event": "closed", "created_at": "2026-01-01T00:00:00Z"}]], [OLD_SUMMARY]),
+    ("a comment without created_at", [[CLOSED]], [{k: v for k, v in NEW_SUMMARY.items() if k != "created_at"}]),
+    ("a comment with a non-object user", [[CLOSED]], [{**NEW_SUMMARY, "user": 3}]),
+    ("a comment with a non-string login", [[CLOSED]], [{**NEW_SUMMARY, "user": {"login": 3}}]),
+    ("a comment with a non-string body", [[CLOSED]], [{**NEW_SUMMARY, "body": 3}]),
+])
+def test_a_summary_lookup_that_cannot_establish_authorship_or_order_defers(check, what, events, comments):
+    verdict(check, "SPEC: close completed")
+    check.gh.events, check.gh.comments = events, list(comments)
+    with pytest.raises(Deferred):
+        check.run()
+    assert check.gh.writes() == [] and check.handoffs == []
+
+
+@pytest.mark.parametrize("reply", [
+    "I would answer SPEC: close completed once the follow-up lands.",
+    "SPEC: close completed\nbut wait, one more thing",
+    "SPEC: close completed extra",
+])
+def test_a_close_verdict_that_does_not_end_the_reply_hands_off_without_writes(check, reply):
+    check.out.update(outcome="SPEC: close completed", reply=reply)
+    assert check.run() == 80
+    [(got, kw)] = check.handoffs
+    assert got == "closing_check_handoff" and "valid verdict" in kw["text"]
+    assert check.gh.writes() == []
+
+
+def test_a_close_that_landed_with_a_failed_response_still_removes_ready_for_agent(check):
+    verdict(check, "SPEC: close completed")
+    check.gh.close_ok = "lost"
+    assert check.run() == 80 and check.handoffs == []
+    assert calls(check, "issue", "edit")[0][-4:] == ["--remove-label", "ready-for-agent", "--remove-label", "agent-wip"]
+
+
+def test_pipes_in_titles_cannot_split_the_summary_table(check):
+    verdict(check, "SPEC: close completed")
+    check.gh.subs = [{**SUBS[0], "title": "A | B \\| C"}, SUBS[1]]
+    check.gh.graphql[(11, None)] = page([pr_node(101, "p|q")])
+    check.gh.graphql[(11, "c1")] = page([])
+    assert check.run() == 80
+    [posted] = check.gh.comments
+    rows = [line for line in posted["body"].split("\n") if line.startswith("| owner/app#")]
+    assert len(rows) == 2
+    for row in rows:
+        assert len(re.split(r"(?<!\\)\|", row)) == 6   # an empty edge, four cells, an empty edge
+    assert "p\\|q" in rows[0] and "https://github.com/owner/app/pull/101" in rows[0]

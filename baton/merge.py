@@ -306,7 +306,7 @@ class Merger:
             notify.log(f"PR #{pr}: partial slice merged; #{issue} ready for its next slice")
         elif state.stdout.strip() == "CLOSED":
             # Closed is the done state; a leftover ready-for-agent would only mislead.
-            if gh("issue", "edit", issue, "--remove-label", "agent-wip", "--remove-label", "ready-for-agent").returncode != 0:
+            if not pr_helpers.remove_labels(self.repo, issue, "agent-wip", "ready-for-agent"):
                 return False
         else:
             return True   # A closing keyword may still be awaiting GitHub's state transition.
