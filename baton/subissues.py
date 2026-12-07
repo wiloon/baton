@@ -65,11 +65,8 @@ def hand_off(run_env):
 
 
 def _load(state, parent):
-    try:
-        plan = json.loads(split.plan_path(state, parent).read_text())
-    except (OSError, ValueError):
-        return None
-    return plan if isinstance(plan, dict) and isinstance(plan.get("pieces"), list) else None
+    plan = split.load(state, parent)
+    return None if plan is split.DAMAGED else plan
 
 
 def incomplete_plans(state):

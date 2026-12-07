@@ -897,6 +897,8 @@ def run(tick, issue):
         tick.recovered_issues[str(issue)] = payload
         if not tick.spec_loop(issue):
             return 80
+        if tick.parent_waits(issue):   # a child may have opened while the spec ran
+            return 80
         fetched = git_retry.run(["git", "-C", tick.repo_dir, "fetch", "-q", "--prune", "origin"], log=tick.log)
         fetch = "failed" if fetched.returncode else "fetched"
         payload = runner.issue_payload()

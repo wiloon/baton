@@ -2,7 +2,9 @@
 an issue, on the fake GitHub client."""
 import pytest
 from test_inherit import REPO, api, plan, world
-from test_tick import ctx, env, issue, issues, label_event, label_history  # noqa: F401  (fixtures)
+from test_tick import (  # noqa: F401  (fixtures)
+    ctx, env, issue, issues, label_event, label_history, numbered, queue,
+)
 
 from baton import dev, eligibility, handoff, spec, split, tick
 
@@ -87,6 +89,71 @@ def test_a_present_incomplete_or_damaged_split_plan_makes_the_parent_wait(ctx, m
     assert t.start("7") is None
     assert started == []
     assert line in ctx.log()
+
+
+def test_a_sub_issue_with_an_unknown_state_is_an_unreadable_response(ctx, monkeypatch):
+    started = parent_world(ctx, monkeypatch)
+    ctx.gh.answers[SUBS] = [[{"number": 11}]]
+    assert ctx.make().start("7") is None
+    assert started == []
+    assert "#7: skipped; its sub-issues cannot be read" in ctx.log()
+    ctx.gh.answers[SUBS] = [[{"number": 11, "state": "weird"}]]
+    assert ctx.make().start("7") is None
+    assert started == []
+
+
+@pytest.mark.parametrize("children", [[(11, "open")], [(11, "closed")], None])
+def test_a_damaged_split_plan_is_reported_whatever_the_sub_issues_say(ctx, monkeypatch, children):
+    started = parent_world(ctx, monkeypatch, children=children or ())
+    if children is None:
+        ctx.gh.answers[SUBS] = lambda args: None
+    t = ctx.make()
+    split.plan_path(t.state, 7).write_text("{not json")
+    assert t.start("7") is None
+    assert started == []
+    assert "#7: skipped; its split plan cannot be read" in ctx.log()
+
+
+def test_the_loader_tells_a_missing_plan_from_a_damaged_one(tmp_path):
+    assert split.load(tmp_path, 7) is None
+    split.plan_path(tmp_path, 7).write_text("{")
+    assert split.load(tmp_path, 7) is split.DAMAGED
+
+
+def test_a_child_opened_while_the_spec_ran_stops_a_resumed_spec_before_dev(ctx, monkeypatch):
+    started = parent_world(ctx, monkeypatch, children=())
+    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n: True)
+    t = ctx.make()
+    assert t.resume_spec("7") == 80   # no child yet when the spec began
+    assert started == ["7"]
+    ctx.gh.answers[SUBS] = [[{"number": 11, "state": "open"}]]   # opened during the spec
+    started.clear()
+    assert t.resume_spec("7") == 80
+    assert started == []
+    assert "#7: skipped; has open sub-issues" in ctx.log()
+
+
+def test_a_child_opened_while_the_spec_ran_stops_dev_run_after_the_spec(ctx, monkeypatch):
+    real = dev.run
+    parent_world(ctx, monkeypatch, children=())
+    ctx.gh.answers[SUBS] = [[{"number": 11, "state": "open"}]]
+    monkeypatch.setattr(dev.restart, "fresh_start", lambda t, n, *a: ("agent/issue-7", "/wt"))
+    monkeypatch.setattr(spec.Spec, "issue_payload", lambda self: {"comments": []})
+    monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: None)
+    monkeypatch.setattr(spec, "accept_pending", lambda env, n, listed=None: True)
+    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n: True)
+    t = ctx.make()
+    assert real(t, "7") == 80
+    assert "#7: skipped; has open sub-issues" in ctx.log()
+
+
+@pytest.mark.parametrize("p0", [False, True])
+def test_the_scheduler_skips_a_waiting_parent_and_still_starts_an_eligible_child(ctx, queue, p0):
+    queue.setup(ready=numbered((7, "P0") if p0 else (7,), (12, "P0") if p0 else (12,)), p0=[7, 12] if p0 else [])
+    ctx.gh.answers[SUBS] = [[{"number": 11, "state": "open"}]]
+    queue.run()
+    assert queue.ran == ["dev 12"]
+    assert "#7: skipped; has open sub-issues" in ctx.log()
 
 
 def test_split_plan_states(tmp_path):

@@ -172,7 +172,8 @@ def open_sub_issues(gh_json, repo, parent):
         return None
     found = []
     for item in (item for page in pages for item in page):
-        if not isinstance(item, dict) or type(item.get("number")) is not int:
+        if not isinstance(item, dict) or type(item.get("number")) is not int \
+                or item.get("state") not in ("open", "closed"):
             return None
         url = item.get("repository_url")
         if item.get("state") == "open" and url is not None and not (
@@ -187,16 +188,15 @@ def wait_reason(children, state, issue):
     """Why ISSUE waits instead of starting, from its open sub-issues CHILDREN (open_sub_issues) and its
     saved split plan in STATE, or None when nothing holds it (ADR 0021). The log line is
     `#N: skipped; <reason>`."""
+    status = split.plan_status(state, issue) if state is not None else "none"
+    if status == "damaged":   # reported on every tick, whatever the sub-issues say
+        return "its split plan cannot be read"
     if children is None:    # unreadable: it may be a parent, so neither it nor any child is admitted
         return "its sub-issues cannot be read"
     if children:
         return "has open sub-issues"
-    if state is not None:
-        status = split.plan_status(state, issue)
-        if status == "damaged":
-            return "its split plan cannot be read"
-        if status == "incomplete":
-            return "its split plan is not complete"
+    if status == "incomplete":
+        return "its split plan is not complete"
     return None
 
 

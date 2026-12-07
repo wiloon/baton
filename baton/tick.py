@@ -1192,6 +1192,8 @@ class Tick:
 
     def resume_spec(self, issue):
         if self.spec_loop(issue):
+            if self.parent_waits(issue):   # a child may have opened while the spec ran
+                return 80
             return dev.run(self, issue)   # an accept after a resumed post goes straight to dev
         return 80
 
