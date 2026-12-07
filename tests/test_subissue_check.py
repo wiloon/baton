@@ -10,7 +10,7 @@ from test_tick import (  # noqa: F401  (fixtures)
 )
 from conftest import sh
 
-from baton import claude_cli, common, dev, git_retry, pick, recovery, spec, subissue_check, tick
+from baton import claude_cli, common, dev, git_retry, recovery, spec, subissue_check, tick
 
 PLAN = {"pieces": [{"id": "a", "title": "First", "scope": "s", "acceptance": ["- [ ] one"], "touches": ["x.py"],
                     "depends_on": []},
@@ -33,9 +33,11 @@ def child(devrun, monkeypatch):
     def pick_vendor(self, role, mode, cands, **kwargs):
         devrun.picks.append((role, kwargs.get("ineligible", ())))
         if role == "dev" and devrun.production_pick:
+            for vendor in devrun.cooling:
+                Path(self.env.config.paths.state, f"{vendor}-cooldown-until").write_text("1999999999\n")
             return PRODUCTION_PICK(self, role, mode, cands, **kwargs)
         return "claude" if role == "spec_reviewer" else "codex"
-    devrun.production_pick = False
+    devrun.production_pick, devrun.cooling = False, ()
     monkeypatch.setattr(tick.Tick, "pick_vendor", pick_vendor)
     fake_dev, real = dev.dispatch.dispatch, devrun.real_dispatch
     monkeypatch.setattr(dev.dispatch, "dispatch", lambda vendor, role, *a, **k: (
@@ -107,19 +109,12 @@ def test_the_check_dispatches_the_followup_spec_review_route_and_dev_avoids_its_
 
 def test_dev_uses_the_checks_vendor_when_no_other_dev_vendor_can_run_now(child, monkeypatch):
     """The production picker: the only other dev vendor is on cooldown, so excluding the check's vendor defers."""
-    child.production_pick = True
-    seen = []
-
-    def choose(env, role, current, mode, candidates, *, ineligible=(), **kwargs):
-        seen.append(tuple(ineligible))
-        if "claude" in ineligible:
-            raise common.Deferred("pool", "codex is cooling down")
-        return "claude"
-    monkeypatch.setattr(pick, "choose", choose)
+    child.production_pick, child.cooling = True, ("codex", "cursor")
     child.replies = ["SPEC: accept"]
     child.script = [implements()]
     child.go()
-    assert seen == [("claude",), ()] and child.runs[0]["vendor"] == "claude"
+    assert child.picks == [("spec_reviewer", ()), ("dev", ("claude",)), ("dev", ())]
+    assert child.runs[0]["vendor"] == "claude"
 
 
 def test_the_check_reads_the_merged_siblings_change_in_a_temporary_checkout(child):
