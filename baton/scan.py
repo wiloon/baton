@@ -27,7 +27,7 @@ def refresh_worktree(repo_dir, wt):
     if wt.is_dir():
         return (session.run_process(["git", "-C", str(wt), "checkout", "-q", "--detach", "origin/main"]).returncode == 0
                 and session.run_process(["git", "-C", str(wt), "reset", "-q", "--hard", "origin/main"]).returncode == 0)
-    return git_retry.run(["git", "-C", repo_dir, "worktree", "add", "-q", "--detach", str(wt), "origin/main"]).returncode == 0
+    return git_retry.worktree_add_detached(repo_dir, wt, "origin/main").returncode == 0
 
 
 @session.scoped

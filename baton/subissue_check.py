@@ -7,8 +7,8 @@ checkout and answers with the ordinary `spec_review` verdicts (`SPEC: accept` wi
 import json
 from pathlib import Path
 
-from . import dispatch, git_retry, notify, pr as pr_helpers, prompts, recovery, spec, split
-from .common import Deferred, git
+from . import git_retry, notify, pr as pr_helpers, prompts, recovery, spec, split
+from .common import RestoreFailed, git
 
 REASON = "spec_review_run_failed"
 HANDOFF = "subissue_check_handoff"
@@ -56,11 +56,19 @@ def run(tick, env, runner, issue, payload):
     """Check the sub-issue; raise Deferred on a temporary block. The Outcome says whether dev goes on."""
     base = git(tick.repo_dir, "rev-parse", "origin/main") or ""
 
+    def inputs(body):
+        return {"issue": str(issue), "issue_body": recovery.feedback_digest(body), "base": base}
+
     def binding():
+        """The issue as it reads now."""
         fresh, _ = spec.read_issue(env, issue, recovery=True)
-        if fresh is None or not base:
-            return None
-        return {"issue": str(issue), "issue_body": recovery.feedback_digest(fresh["body"]), "base": base}
+        return None if fresh is None or not base else inputs(fresh["body"])
+
+    # What the reviewer is given: a grant is fingerprinted on this body, never on a fresh read of the issue.
+    reviewed = inputs(payload["body"]) if base else None
+
+    def current():
+        return reviewed is not None and binding() == reviewed
 
     def hand_off(text, reason=REASON, **kw):
         return runner.handoff(text, reason, **kw)
@@ -74,19 +82,30 @@ def run(tick, env, runner, issue, payload):
     attempt = int(bool(pending))
     wt = Path(tick.wt_root) / f"subcheck-{issue}"
     while True:
+        if attempt and not current():   # a retry would read the old body of an issue the owner has since edited
+            recovery.clear(env, issue, issue)
+            hand_off(f"The sub-issue changed while {vendor}'s stale-facts check was being retried.")
+            return Outcome(STOP)
         out = dispatch_check(tick, env, runner, issue, payload, vendor, base, wt, binding, attempt)
         outcome = out["outcome"]
+        # Only a successful run whose last line is exactly the verdict counts (not prose after an earlier one).
+        verdict = spec.terminal_verdict(out["reply"], ("accept", "changes")) if out["rc"] == 0 else ""
+        if verdict and not current():
+            recovery.clear(env, issue, issue)
+            hand_off(f"The sub-issue changed while {vendor}'s stale-facts check was running; its verdict is stale.")
+            return Outcome(STOP)
         reply = spec.reply_text(out["reply"])
-        if outcome.startswith("SPEC: accept"):
+        if verdict == "accept":
             return accept(runner, env, issue, vendor, reply)
-        if outcome.startswith("SPEC: changes"):
+        if verdict == "changes":
             return changes(runner, env, issue, vendor, reply)
         why = (f"{vendor}'s stale-facts check of the sub-issue did not end in an accept or changes verdict "
                f"({outcome or 'no verdict'}; log {out.get('log', '')}).")
-        # A split, a reject or no verdict is a failed run of this check; the same grant path as a failed review.
+        # A split, a reject or no verdict is a failed run of this check; the same grant path as a failed review,
+        # and the failed vendor is excluded from the retry, as in the accepted plan.
         result = recovery.request(
             env, issue, issue, REASON, ROLE, vendor, why,
-            binding(), binding, lambda text=why, **kw: hand_off(text, **kw), **picker)
+            reviewed, binding, lambda text=why, **kw: hand_off(text, **kw), exclusions=(vendor,), **picker)
         if result is None:
             return Outcome(STOP)
         vendor, attempt = result[1], attempt + 1
@@ -95,17 +114,19 @@ def run(tick, env, runner, issue, payload):
 def remove(repo_dir, wt):
     """Drop the temporary checkout; a missing one is not an error."""
     if wt.exists():
-        git_retry.run(["git", "-C", repo_dir, "worktree", "remove", "--force", str(wt)], capture_output=True, text=True)
+        removed = git_retry.worktree_remove(repo_dir, wt, capture_output=True, text=True)
+        if removed.returncode != 0:
+            notify.log(f"could not remove the sub-issue check's checkout {wt}: {removed.stderr.strip()}")
 
 
 def dispatch_check(tick, env, runner, issue, payload, vendor, base, wt, binding, attempt):
     """One run of the check in a temporary detached checkout of BASE, removed afterwards."""
     git_dir = tick.repo_dir
     remove(git_dir, wt)
-    added = git_retry.run(["git", "-C", git_dir, "worktree", "add", "-q", "--detach", str(wt), base],
-                            capture_output=True, text=True)
+    added = git_retry.worktree_add_detached(git_dir, wt, base, capture_output=True, text=True)
     if added.returncode != 0:
         raise RuntimeError(f"could not check out origin/main for the sub-issue check: {added.stderr}")
+    keep = False
     try:
         context = context_file(tick, issue, payload, runner)
         prompt = prompts.render(
@@ -114,15 +135,14 @@ def dispatch_check(tick, env, runner, issue, payload, vendor, base, wt, binding,
              ("BASE_SHA", base), ("CONTEXT_FILE", str(context))], env=env)
         tag = f"issue-{issue}-subcheck" + (f"-retry{attempt}" if attempt else "")
         run_env = env.with_runtime(spec_followup=True)
-        with recovery.dispatching(env, issue, issue, binding, role=ROLE):
-            out = dispatch.dispatch(vendor, "spec_review", prompt, tag, str(wt),
-                                    str(Path(str(env.config.paths.self_dir)) / "review-settings.json"), "",
-                                    run_env, runner.hooks)
-            if out["rc"] == 75:
-                raise Deferred(vendor, out["defer"])
-        return out
+        return spec.run_step(env, issue, binding, ROLE, vendor, "spec_review", prompt, tag, wt,
+                             Path(str(env.config.paths.self_dir)) / "review-settings.json", "", run_env, runner.hooks)
+    except RestoreFailed:
+        keep = True   # the checkout is the owner's now: no further git operation on it (dispatch.dispatch)
+        raise
     finally:
-        remove(git_dir, wt)
+        if not keep:
+            remove(git_dir, wt)
 
 
 def accept(runner, env, issue, vendor, note):

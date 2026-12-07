@@ -6,16 +6,17 @@ from pathlib import Path
 
 import pytest
 from test_tick import (  # noqa: F401  (fixtures)
-    _reasons, _watch_handoffs, advised_dev, body_of, ctx, devrun, env, implements, re_context,
+    _reasons, _watch_handoffs, advised_dev, body_of, ctx, devrun, env, implements, move_main, re_context,
 )
 from conftest import sh
 
-from baton import claude_cli, dev, recovery, spec, tick
+from baton import claude_cli, common, dev, git_retry, pick, recovery, spec, subissue_check, tick
 
 PLAN = {"pieces": [{"id": "a", "title": "First", "scope": "s", "acceptance": ["- [ ] one"], "touches": ["x.py"],
                     "depends_on": []},
                    {"id": "b", "title": "Second", "scope": "s", "acceptance": ["- [ ] two"], "touches": ["y.py"],
                     "depends_on": ["a"]}]}
+PRODUCTION_PICK = tick.Tick.pick_vendor   # taken before any fixture replaces it
 FACTS = "The issue says `old.py`; `origin/main` has `new.py`."
 
 
@@ -31,7 +32,10 @@ def child(devrun, monkeypatch):
 
     def pick_vendor(self, role, mode, cands, **kwargs):
         devrun.picks.append((role, kwargs.get("ineligible", ())))
+        if role == "dev" and devrun.production_pick:
+            return PRODUCTION_PICK(self, role, mode, cands, **kwargs)
         return "claude" if role == "spec_reviewer" else "codex"
+    devrun.production_pick = False
     monkeypatch.setattr(tick.Tick, "pick_vendor", pick_vendor)
     fake_dev, real = dev.dispatch.dispatch, devrun.real_dispatch
     monkeypatch.setattr(dev.dispatch, "dispatch", lambda vendor, role, *a, **k: (
@@ -101,28 +105,25 @@ def test_the_check_dispatches_the_followup_spec_review_route_and_dev_avoids_its_
     assert child.picks == [("spec_reviewer", ()), ("dev", ("claude",))]
 
 
-def test_dev_uses_the_checks_vendor_when_no_other_dev_vendor_can_run(child, monkeypatch):
-    monkeypatch.setattr(tick.Tick, "has_alternate", lambda self, role, cands, ineligible, env=None: False)
+def test_dev_uses_the_checks_vendor_when_no_other_dev_vendor_can_run_now(child, monkeypatch):
+    """The production picker: the only other dev vendor is on cooldown, so excluding the check's vendor defers."""
+    child.production_pick = True
+    seen = []
+
+    def choose(env, role, current, mode, candidates, *, ineligible=(), **kwargs):
+        seen.append(tuple(ineligible))
+        if "claude" in ineligible:
+            raise common.Deferred("pool", "codex is cooling down")
+        return "claude"
+    monkeypatch.setattr(pick, "choose", choose)
     child.replies = ["SPEC: accept"]
     child.script = [implements()]
     child.go()
-    assert child.picks == [("spec_reviewer", ()), ("dev", ())]
-
-
-def move_main_with_file(child, name, text):
-    """A merged sibling: another clone adds NAME to origin's main and the tick's fetch brings it in."""
-    other = Path(child.env["CTX"], "sibling-clone")
-    sh(child.repo, "git", "clone", "-q", sh(child.repo, "git", "remote", "get-url", "origin").strip(), str(other))
-    (other / name).write_text(text)
-    sh(other, "git", "add", "-A")
-    sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "sibling")
-    sh(other, "git", "push", "-q", "origin", "HEAD:main")
-    sh(child.repo, "git", "fetch", "-q", "origin")
-    return sh(other, "git", "rev-parse", "HEAD").strip()
+    assert seen == [("claude",), ()] and child.runs[0]["vendor"] == "claude"
 
 
 def test_the_check_reads_the_merged_siblings_change_in_a_temporary_checkout(child):
-    main = move_main_with_file(child, "sibling.txt", "delivered\n")
+    main = move_main(child, ("sibling.txt", "delivered\n"))
     seen = {}
 
     def reviewer(cwd):
@@ -152,7 +153,9 @@ def test_changes_hands_off_without_splitting_or_dev_and_the_next_pickup_checks_a
     assert len(child.cli) == 2 and len(child.runs) == 1
 
 
-@pytest.mark.parametrize("reply", ["no\nSPEC: split", "no\nSPEC: reject", "forgot the last line"])
+@pytest.mark.parametrize("reply", ["no\nSPEC: split", "no\nSPEC: reject", "forgot the last line",
+                                   "SPEC: acceptance", "SPEC: accept\nand then some prose", "SPEC: accept it",
+                                   "SPEC: changes\nSPEC: split"])
 def test_another_reply_requests_a_retry_and_without_a_grant_hands_off(child, monkeypatch, reply):
     seen, asked = _watch_handoffs(monkeypatch), []
     request = recovery.request
@@ -174,20 +177,98 @@ def test_a_failed_run_requests_a_retry(child, monkeypatch):
 
 @pytest.fixture
 def granted(child, advised_dev, monkeypatch):
-    """The advisor grants the same vendor a retry; its own selection is the failed vendor."""
-    advised_dev.action = "retry_step"
+    """The advisor grants a retry on another vendor (the failed one is excluded): codex, whose check the fake
+    runs on the same claude CLI."""
+    advised_dev.action = "retry_step_other_vendor"
     advised_dev.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
-    monkeypatch.setattr(recovery.pick, "choose", lambda env, role, current, mode, candidates, **k: current)
+    monkeypatch.setattr(recovery.vendors, "_role_eligible", lambda role, env=None: ["claude", "codex"])
+    monkeypatch.setattr(recovery.pick, "choose", lambda env, role, current, mode, candidates, **k: "codex")
+    run = dev.dispatch.dispatch
+    monkeypatch.setattr(dev.dispatch, "dispatch", lambda vendor, role, *a, **k: run(
+        "claude" if role == "spec_review" else vendor, role, *a, **k))
     return child
 
 
+def at_launch(child, states, reply="SPEC: accept"):
+    """A fake CLI reply that records the saved grant's state at the moment the retry launches."""
+    def observe(cwd):
+        saved = recovery.load(child.make().env, "300", "300")
+        states.append(saved["state"] if saved else None)
+        return reply
+    return observe
+
+
 def test_a_grant_reruns_the_check_in_the_same_run_without_the_spec_loop(granted):
-    granted.replies = ["no verdict", "SPEC: accept"]
+    states = []
+    granted.replies = ["no verdict", at_launch(granted, states)]
     granted.script = [implements()]
     granted.go()
     assert len(granted.cli) == 2 and granted.spec_loops == [] and len(granted.runs) == 1
-    assert len(granted.advice_calls) == 1 and comments(granted, "<!-- baton-verdict: accept by=claude -->")
+    assert states == ["dispatched"]   # consumed before the retry launched
+    assert len(granted.advice_calls) == 1 and comments(granted, "<!-- baton-verdict: accept by=codex -->")
     assert recovery.load(granted.make().env, "300", "300") is None
+
+
+def test_a_retry_excludes_the_failed_vendor_and_goes_to_an_eligible_alternate(granted, monkeypatch):
+    ran = []
+    real = dev.dispatch.dispatch
+    monkeypatch.setattr(dev.dispatch, "dispatch", lambda vendor, role, *a, **k: (
+        ran.append(vendor) if role == "spec_review" else None) or real(vendor, role, *a, **k))
+    monkeypatch.setattr(recovery.pick, "choose", lambda env, role, current, mode, candidates, **k: "codex")
+    granted.replies = ["no verdict", "SPEC: accept"]
+    granted.go()
+    _, actions = granted.advice_calls[0]   # the check's own decision; a later one is the dev run's
+    assert "retry_step" not in actions and "retry_step_other_vendor" in actions
+    assert ran[:2] == ["claude", "codex"]
+
+
+def test_a_retry_hands_off_when_no_other_vendor_is_eligible(granted, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    monkeypatch.setattr(recovery.vendors, "_role_eligible", lambda role, env=None: ["claude"])
+    granted.replies = ["no verdict"]
+    granted.go()
+    assert not granted.advice_calls and len(granted.cli) == 1 and not granted.runs
+    assert _reasons(seen) == ["spec_review_run_failed"]
+
+
+def edit_issue(child, reply):
+    """A fake CLI reply that edits the issue body while the check runs."""
+    def edited(cwd):
+        child.gh.answers["issue view"]["body"] = "The owner rewrote the piece."
+        return reply
+    return edited
+
+
+def test_a_verdict_on_a_body_the_owner_edited_meanwhile_is_not_posted(child, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+    child.replies = [edit_issue(child, "SPEC: accept")]
+    child.script = [implements()]
+    t, rc = child.go()
+    assert rc == 80 and not child.runs and not comments(child, "<!-- baton-verdict")
+    assert _reasons(seen) == ["spec_review_run_failed"]
+
+
+def test_a_retry_is_not_granted_for_a_body_the_owner_edited_meanwhile(granted):
+    granted.replies = [edit_issue(granted, "no verdict"), "SPEC: accept"]
+    granted.script = [implements()]
+    granted.go()
+    assert len(granted.cli) == 1 and not granted.runs and not comments(granted, "<!-- baton-verdict")
+
+
+def test_a_restore_failure_leaves_the_checkout_for_the_owner(child, monkeypatch):
+    removed = []
+    real = git_retry.worktree_remove
+    monkeypatch.setattr(git_retry, "worktree_remove", lambda *a, **k: removed.append(a) or real(*a, **k))
+    real_dispatch = dev.dispatch.dispatch
+
+    def dispatch(vendor, role, *a, **k):
+        if role == "spec_review":
+            raise common.RestoreFailed({"outcome": "RESULT: failed restore", "log": "x.log", "restore_check": "no trusted restore"})
+        return real_dispatch(vendor, role, *a, **k)
+    monkeypatch.setattr(dev.dispatch, "dispatch", dispatch)
+    child.go()
+    wt =Path(child.env["WT_ROOT"], "subcheck-300")
+    assert wt.exists() and [a[1] for a in removed] == []
 
 
 def defers_once(granted, monkeypatch):
@@ -205,12 +286,14 @@ def defers_once(granted, monkeypatch):
 
 def test_a_deferred_grant_resumes_on_the_next_dev_run(granted, monkeypatch):
     defers_once(granted, monkeypatch)
-    granted.replies = ["no verdict", "SPEC: accept"]
+    states = []
+    granted.replies = ["no verdict", at_launch(granted, states)]
     granted.script = [implements()]
     t, rc = granted.go()
     assert len(granted.cli) == 1 and not granted.runs
     assert recovery.load(granted.make().env, "300", "300")["state"] == "granted"   # settled, not dispatched
     t, rc = granted.go()
+    assert states == ["dispatched"]   # the resumed launch consumed the grant first
     assert len(granted.cli) == 2 and len(granted.runs) == 1 and granted.spec_loops == []
     assert len(granted.advice_calls) == 1 and recovery.load(granted.make().env, "300", "300") is None
 

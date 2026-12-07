@@ -16,7 +16,7 @@ import time
 
 from . import advisor, after_merge, agents, base_note, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
 from . import intake, recovery_step, subissue_check
-from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, RestoreFailed, Resume, child_env, git, push, strip_markers
+from .common import Deferred, Exhausted, MAINTENANCE_PREFIX, PROFILE_MARKER, RestoreFailed, Resume, child_env, git, push, strip_markers
 
 REPLY_CAP = 60000
 INTERRUPTED_RESUME_NOTE = ("Continue the interrupted turn under the instructions already given. Finish the task, "
@@ -944,11 +944,20 @@ def run(tick, issue):
     if pending and pending[0]["remaining_budget"].get("base_sha"):
         base = pending[0]["remaining_budget"]["base_sha"]   # a verification retry checks the same base
     tried = interruptions.vendors()
-    avoid = list(tried)   # the check's vendor stays out of the pick when another dev vendor can run
-    if checked and tick.has_alternate("dev", tick.all_vendors(), [*tried, checked.vendor], env=env):
-        avoid.append(checked.vendor)
-    dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
-                                  **({"ineligible": tuple(avoid)} if avoid else {})) if tried or not pending else pending[1]
+
+    def pick_dev(ineligible):
+        return tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
+                                **({"ineligible": tuple(ineligible)} if ineligible else {}))
+
+    if pending and not tried:
+        dev_vendor = pending[1]
+    elif checked and checked.vendor not in tried:
+        try:   # the check's vendor stays out of the pick while another dev vendor can run now
+            dev_vendor = pick_dev([*tried, checked.vendor])
+        except (Deferred, Exhausted):
+            dev_vendor = pick_dev(tried)
+    else:
+        dev_vendor = pick_dev(tried)
 
     def ask(reason, title, detail, *, budget=None, local=False, before_labels=None):
         return recovery.request(
