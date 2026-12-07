@@ -186,8 +186,7 @@ def open_sub_issues(gh_json, repo, parent):
 
 def wait_reasons(children, state, issue):
     """Why ISSUE waits instead of starting, from its open sub-issues CHILDREN (open_sub_issues) and its
-    saved split plan in STATE: every reason that holds it, [] when nothing does (ADR 0021). Each is
-    logged as `#N: skipped; <reason>`."""
+    saved split plan in STATE: every reason that holds it, [] when nothing does (ADR 0021)."""
     status = split.plan_status(state, issue) if state is not None else "none"
     reasons = []
     if status == "damaged":   # reported on every tick, whatever the sub-issues say
@@ -204,6 +203,12 @@ def wait_reasons(children, state, issue):
 def waiting_reasons(gh_json, repo, state, issue):
     """wait_reasons() for ISSUE, reading its sub-issues now: the guard before any vendor is launched."""
     return wait_reasons(open_sub_issues(gh_json, repo, issue), state, issue)
+
+
+def log_wait_reasons(issue, reasons, log):
+    if log:
+        for reason in reasons:
+            log(f"#{issue}: skipped; {reason}")
 
 
 def child_data(gh_json, repo, child):
@@ -269,8 +274,7 @@ def inherited_children(gh_json, repo, state, parent, children, owner, *, log=Non
                 log(f"#{child}: skipped; blocked by {' '.join(f'#{n}' for n in blockers)}")
             continue
         if reasons := waiting_reasons(gh_json, repo, state, child):   # a sub-parent waits for its own children
-            for reason in reasons if log else ():
-                log(f"#{child}: skipped; {reason}")
+            log_wait_reasons(child, reasons, log)
             continue
         origin = inherit.decide(gh_json, repo, state, parent, child, owner,
                                 author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
@@ -308,8 +312,7 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, s
             continue
         children = open_sub_issues(gh_json, repo, number)
         reasons = wait_reasons(children, state, number)
-        for reason in reasons if log else ():
-            log(f"#{number}: skipped; {reason}")
+        log_wait_reasons(number, reasons, log)
         if children:    # a parent with an open sub-issue is no candidate itself; its sub-issues may be
             local = [child for child in children if child is not None]
             for child, priority in inherited_children(gh_json, repo, state, number, local, owner, log=log).items():

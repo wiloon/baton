@@ -515,11 +515,10 @@ class Tick:
         return None
 
     def parent_waits(self, issue):
-        """The reasons ISSUE waits for its sub-issues or its split plan instead of starting (logged as
-        `#N: skipped; ...`), or [] when it may go on. The one guard before any vendor is launched (ADR 0021)."""
+        """Read and log the reasons ISSUE waits for its sub-issues or split plan, or return [] when
+        it may go on. The one guard before any vendor is launched (ADR 0021)."""
         reasons = eligibility.waiting_reasons(self.gh_json, self.gh_repo, self.state, issue)
-        for reason in reasons:
-            self.log(f"#{issue}: skipped; {reason}")
+        eligibility.log_wait_reasons(issue, reasons, self.log)
         return reasons
 
     def start(self, issue, note=""):
@@ -1361,8 +1360,7 @@ class Tick:
                   "close it, or open a new issue for what is wrong", file=sys.stderr)
             raise Stop(2)
         if reasons := self.parent_waits(self.force_issue):
-            for reason in reasons:
-                print(f"#{self.force_issue}: skipped; {reason}", file=sys.stderr)
+            eligibility.log_wait_reasons(self.force_issue, reasons, lambda line: print(line, file=sys.stderr))
             raise Stop(2)
         inherits = False
         if "ready-for-agent" not in label_names and "claude-found" not in label_names:
