@@ -61,7 +61,7 @@ def history(loop, tmp_path, *, how="merge", survives=False):
     commit(MAIN_TEXT, "other issue")
     sh(owner, "git", "push", "-q", "origin", "main")
     sh(owner, "git", "checkout", "-q", BRANCH)
-    if how == "merge":
+    if how in ("merge", "squash"):
         conflicting("merge", "main")
         sh(owner, "git", "commit", "-q", "--no-edit")
     else:
@@ -70,7 +70,11 @@ def history(loop, tmp_path, *, how="merge", survives=False):
     merged = sh(owner, "git", "rev-parse", "HEAD")
     sh(owner, "git", "push", "-q", "-f", "origin", BRANCH, f"{merged}:refs/pull/77/head")
     sh(owner, "git", "checkout", "-q", "main")
-    sh(owner, "git", "merge", "-q", "--no-ff", "-m", "merge PR 77", BRANCH)
+    if how == "squash":   # one parent: the previous main (ADR 0037)
+        sh(owner, "git", "merge", "-q", "--squash", BRANCH)
+        sh(owner, "git", "commit", "-q", "-m", "PR 77 (#77)")
+    else:
+        sh(owner, "git", "merge", "-q", "--no-ff", "-m", "merge PR 77", BRANCH)
     commit_m = sh(owner, "git", "rev-parse", "HEAD")
     sh(owner, "git", "push", "-q", "origin", "main")
     if not survives:
@@ -123,7 +127,7 @@ def pending_kept(loop):
     return loop.gh.posted(PENDING) and spec.accept_pending(loop.env, N) is not None
 
 
-@pytest.mark.parametrize("how", ["merge", "rebase"])
+@pytest.mark.parametrize("how", ["merge", "rebase", "squash"])
 def test_enx_1235_an_adr_pr_the_owner_merged_at_a_new_head_is_reviewed_again(loop, moved, monkeypatch, how):
     made = moved(how=how)
     handoffs = record_handoffs(monkeypatch)

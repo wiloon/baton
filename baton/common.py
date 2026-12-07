@@ -313,6 +313,12 @@ def git(cwd, *args):
     return r.stdout.rstrip("\n") if r.returncode == 0 else None
 
 
+def fetch_pull_head(cwd, number, sha):
+    """Fetch refs/pull/NUMBER/head into CWD's object store; True only when it is SHA, the head the PR
+    reported (the PR branch may be gone, and the pull ref may have moved)."""
+    return git(cwd, "fetch", "-q", "origin", f"refs/pull/{number}/head") is not None and git(cwd, "rev-parse", "FETCH_HEAD") == sha
+
+
 # Transport and GitHub edge failures are worth a later attempt; everything else is permanent (#151).
 PUSH_TRANSIENT = re.compile(
     r"TLS handshake timeout|connection reset|connection refused|i/o timeout|unexpected EOF"

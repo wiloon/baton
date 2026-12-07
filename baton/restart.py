@@ -12,7 +12,7 @@ import re
 import subprocess
 
 from . import names, statefile
-from .common import child_env, git
+from .common import child_env, fetch_pull_head, git
 
 SHA = re.compile(r"[0-9a-f]{40}")
 # The author of backup commits: the runner host may have no git identity configured.
@@ -43,8 +43,7 @@ def closed_heads(tick, issue):
         number, sha = item["number"], (item.get("head") or {}).get("sha")
         if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise Failed(f"closed PR #{number} has no head SHA")
-        if (git(tick.repo_dir, "fetch", "-q", "origin", f"refs/pull/{number}/head") is None
-                or git(tick.repo_dir, "rev-parse", "FETCH_HEAD") != sha):
+        if not fetch_pull_head(tick.repo_dir, number, sha):
             raise Failed(f"could not fetch the head of closed PR #{number}")
         heads[sha] = number
     return heads

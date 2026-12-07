@@ -362,6 +362,22 @@ def sh(cwd, *cmd):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def push_other_commit(origin_url, clone, ref, parent=None):
+    """Clone ORIGIN_URL to CLONE, commit a file named after the clone (on PARENT when given) and
+    force-push it to REF, as another clone would; returns the commit SHA."""
+    sh(clone.parent, "git", "clone", "-q", origin_url, str(clone))
+    for key, value in (("user.name", "t"), ("user.email", "t@example.invalid")):
+        sh(clone, "git", "config", key, value)
+    if parent:
+        sh(clone, "git", "checkout", "-q", "--detach", parent)
+    (clone / f"{clone.name}.txt").write_text(clone.name)
+    sh(clone, "git", "add", "-A")
+    sh(clone, "git", "commit", "-q", "-m", clone.name)
+    sha = sh(clone, "git", "rev-parse", "HEAD")
+    sh(clone, "git", "push", "-q", "-f", "origin", f"{sha}:{ref}")
+    return sha
+
+
 @pytest.fixture
 def failed_restore(monkeypatch):
     """Fail dispatch's control verification after the agent runs and record subsequent Git calls."""

@@ -59,7 +59,7 @@ def test_network_failure_names_a_transport_reason(stderr, expected):
     ({"state": "OPEN", "headRefOid": "a" * 40}, 2, True)])
 def test_a_lost_merge_response_counts_only_at_the_pinned_head(scripted, seen, merges_sent, ok):
     fake = scripted((1, "", "TLS handshake timeout"), (0, json.dumps(seen), ""), (0, "", ""))
-    result = pr.gh("pr", "merge", "5", "-R", "o/r", "--merge", "--match-head-commit", "a" * 40)
+    result = pr.gh("pr", "merge", "5", "-R", "o/r", "--squash", "--match-head-commit", "a" * 40)
     sent = [c for c in fake.calls if c[:2] == ("pr", "merge")]
     assert (result.returncode == 0) is ok and len(sent) == merges_sent
 
