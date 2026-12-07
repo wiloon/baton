@@ -24,7 +24,7 @@ import sys
 import tempfile
 import time
 
-from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors, verify_report
+from . import agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors, verify_report
 from .common import Deferred, Exhausted, RestoreFailed, child_env, git, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
@@ -632,12 +632,76 @@ class Runner:
             issue = marker.group(1)
         return e2e_gate.parse(view("issue", issue), self.env.repo)
 
-    def verify(self, wt, base, vendor, kind, number, *, repairs=None, repairs_before=0):
+    def record_gate(self, wt, kind, number, line):
+        """Remember the E2E gate's passing LINE and, for a PR, post it."""
+        self.gate_result = line
+        if line and kind != "issue":
+            self.comment(number, f"<!-- baton-e2e-gate -->\n{line}, on {git(wt, 'rev-parse', '--short', 'HEAD')}. "
+                         "The runner ran this.", f"PR #{number}: posting the E2E gate result failed")
+
+    def run_skipped_gate(self, wt, gate):
+        """(ok, text): verify.sh skips the gate after a red check; this runs it through the same hook.
+        TEXT is the passing line, or the gate's failure."""
+        repo = self.env.repo
+        if repo.gate_hook is None:
+            return False, "verify: the issue asks for an E2E gate but the repository has no gate hook"
+        try:
+            done = session.run_process([str(repo.gate_hook), str(wt), *gate.split()], text=True, capture_output=True,
+                                       env=child_env(), stdin=subprocess.DEVNULL)
+        except OSError as error:
+            return False, f"E2E gate could not start: {error}"
+        output = verify_report.redact(done.stdout + done.stderr) if done.returncode else ""
+        if done.returncode:
+            return False, f"E2E gate failed (exit {done.returncode}): {output[-1500:]}"
+        last = [line.strip() for line in verify_report._ANSI.sub("", done.stdout).replace("\r", "").splitlines() if line.strip()]
+        return True, f"E2E gate passed: {gate} ({last[-1] if last else 'no result in its output'})"
+
+    def compare_with_base(self, wt, base, failure, gate, kind, number, dirty):
+        """Compare the failing tests of this verify with the pinned base before any repair (ADR 0041).
+        {disposition: continued | main_broken | failed, evidence: text for the repair prompt,
+        failure: the failure to use instead, or ""}. Sets verify_outcome."""
+        verdict = {"disposition": "failed", "evidence": "", "failure": ""}
+        log = verify_report._LOG_PATH.search(failure)
+        try:
+            from .dev import copy_env_files
+            text = Path(log.group(1)).read_text(errors="replace") if log else ""
+            comparison = baseline.compare(
+                wt, self.verified_base, text, repo=self.env.repo,
+                setup=lambda path: (copy_env_files(path, self.env.repo.env_files), True)[1])
+        except Exception as error:   # a comparison is a help; the ordinary failure path stays
+            notify.log(f"{kind} #{number}: the base comparison failed: {error}")
+            return verdict
+        if comparison is None:
+            return verdict
+        verdict["evidence"] = baseline.evidence(comparison)
+        self.verify_outcome = {"disposition": "failed", "comparison": comparison}
+        notify.log(f"{kind} #{number}: " + verdict["evidence"].replace("\n", " "))
+        if comparison.to_repair:
+            if comparison.of(baseline.PREEXISTING, baseline.FLAKY):
+                verdict["evidence"] += ("\nRepair only the failures that are not listed above as failing or flaky on the base; "
+                                        "those are reported separately.")
+            return verdict
+        if comparison.of(baseline.FLAKY) or not comparison.complete:
+            self.verify_outcome["disposition"] = verdict["disposition"] = "main_broken"
+            return verdict
+        if gate:
+            ok, line = self.run_skipped_gate(wt, gate)
+            if not ok or dirty():
+                verdict["failure"] = line if not ok else "The E2E gate left uncommitted or untracked files."
+                return verdict
+            self.record_gate(wt, kind, number, line)
+        self.verify_outcome["disposition"] = verdict["disposition"] = "continued"
+        return verdict
+
+    def verify(self, wt, base, vendor, kind, number, *, repairs=None, repairs_before=0, compare_base=False):
         """(rc, failure, rounds): rc 0 passed, 1 failed or refused, 75 deferred (Deferred).
 
         REPAIRS caps how many verification-fix runs may follow a red check. REPAIRS_BEFORE
-        counts repairs already consumed earlier in the episode (#125 point 12).
+        counts repairs already consumed earlier in the episode (#125 point 12). COMPARE_BASE:
+        before the first repair, compare the failing tests with the pinned base (ADR 0041); the
+        outcome is `self.verify_outcome`.
         """
+        self.verify_outcome = {"disposition": "failed", "comparison": None}
         self.verified_base = git(wt, "rev-parse", base) or base   # a retry verifies the same commit
         try:
             gate = self.e2e_gate(kind, number)
@@ -678,17 +742,33 @@ class Runner:
                     failure_file.unlink(missing_ok=True)
                     verify_report.clear(self.ctx, kind, number)
                     event("pass", started)
-                    self.gate_result = next((line for line in done.stdout.splitlines() if line.startswith("E2E gate passed:")), "")
-                    if self.gate_result and kind != "issue":
-                        self.comment(number, f"<!-- baton-e2e-gate -->\n{self.gate_result}, on {git(wt, 'rev-parse', '--short', 'HEAD')}. "
-                                     "The runner ran this.", f"PR #{number}: posting the E2E gate result failed")
+                    self.verify_outcome = {"disposition": "passed", "comparison": None}
+                    self.record_gate(wt, kind, number, next((line for line in done.stdout.splitlines() if line.startswith("E2E gate passed:")), ""))
                     return 0, failure, total_rounds + local_repairs
                 failure = "CI checks passed but left uncommitted or untracked files."
             elif "full log: " in failure:
+                base_evidence = ""
+                if compare_base and tag_round == 0:   # the first red check of the attempt, before any repair
+                    verdict = self.compare_with_base(wt, base, failure, gate, kind, number, dirty)
+                    base_evidence = verdict["evidence"]
+                    if verdict["failure"]:
+                        failure = verdict["failure"]
+                    if verdict["disposition"] == "continued":
+                        failure_file.unlink(missing_ok=True)
+                        verify_report.clear(self.ctx, kind, number)
+                        event("failure", started)
+                        return 0, failure, total_rounds + local_repairs
                 try:
                     failure = verify_report.augment(failure, self.ctx, kind, number)
                 except Exception as error:   # the report is a help; the failure still goes on
                     notify.log(f"{kind} #{number}: the failure report failed: {error}")
+                if base_evidence:
+                    failure = f"{base_evidence}\n\n{failure}"
+                if self.verify_outcome["disposition"] == "main_broken":
+                    failure_file.write_text(failure + "\n")
+                    notify.log(f"{kind} #{number}: verify stopped, main is broken (no repair spent)")
+                    event("failure", started)
+                    return 1, failure, total_rounds + local_repairs
             failure_file.write_text(failure + "\n")
             notify.log(f"{kind} #{number}: verify failed (repair {local_repairs} of {budget} in this call)")
             event("failure", started)

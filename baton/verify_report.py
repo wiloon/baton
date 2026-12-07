@@ -7,6 +7,7 @@ and leaves a searchable copy of the log (and the small `error-context.md` files)
 directory, where every fixer can already read and search.
 """
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -30,6 +31,58 @@ MAX_MARKERS = 12           # marker lines kept in the fallback report, each with
 CONTEXT_BEFORE = 1
 CONTEXT_AFTER = 3          # jscpd lists a clone's two locations right after its `[NEW]` line
 _ERROR_LINE = re.compile(r"error[ :\[(]|error TS\d+|\bFAILED\b|✖|Traceback|^E {2,}|SyntaxError|\bpanic:|\[NEW\]|\bexit(?:ed with| code| status)(?: code| status)? [1-9]", re.I)
+
+
+# Structured test evidence (#662). A host hook that can prove individual test executions prints one
+# `BATON-TEST {json}` line per test: suite, project, file (repository-relative), title, status
+# (passed, failed or skipped) and, for a failure, error {type, message, site}. The verify hook also
+# prints `BATON-CHECKS complete` once every ordinary check ran to its end and its only failures
+# are the BATON-TEST failed lines. The bounded text report below stays what fix prompts show;
+# absence from a failure list, a skipped test, an exit code or that report never establishes a result.
+TEST_LINE = re.compile(r"^BATON-TEST (\{.*\})\s*$", re.M)
+CHECKS_COMPLETE = re.compile(r"^BATON-CHECKS complete\s*$", re.M)
+STATUSES = ("passed", "failed", "skipped")
+ERROR_CAP = 400
+
+
+def checks_complete(text):
+    """True when the hook output says every ordinary check ran."""
+    return bool(CHECKS_COMPLETE.search(_ANSI.sub("", text)))
+
+
+def redact(text, *roots):
+    """TEXT without terminal formatting, absolute worktree prefixes and runs of whitespace."""
+    text = _ANSI.sub("", str(text))
+    for root in roots:
+        text = text.replace(str(root).rstrip("/") + "/", "")
+    return " ".join(text.split())
+
+
+def parse_results(text, *roots):
+    """The tests the output reports, the last report of an identity winning: {identity: result}.
+    An identity is (suite, project, file, title); a line missing one of them, or a failure missing
+    its error type, message or site, is not evidence and is left out."""
+    found = {}
+    for raw in TEST_LINE.findall(_ANSI.sub("", text)):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        identity = tuple(redact(data.get(key, ""), *roots) for key in ("suite", "project", "file", "title"))
+        status = data.get("status")
+        if not all(identity) or status not in STATUSES or identity[2].startswith(("/", "-")):
+            continue
+        error = None
+        if status == "failed":
+            given = data.get("error") if isinstance(data.get("error"), dict) else {}
+            parts = [redact(given.get(key, ""), *roots) for key in ("type", "message", "site")]
+            if not all(parts):
+                continue
+            error = {"type": parts[0], "message": parts[1][:ERROR_CAP], "site": parts[2]}
+        found[identity] = {"identity": identity, "status": status, "error": error}
+    return found
 
 
 def log_copy_path(ctx, kind, number):

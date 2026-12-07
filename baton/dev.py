@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import time
 
-from . import advisor, after_merge, agents, base_note, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
+from . import advisor, after_merge, agents, base_note, baseline, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
 from . import intake, recovery_step
 from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, RestoreFailed, Resume, child_env, git, push, strip_markers
 
@@ -1052,7 +1052,7 @@ def run(tick, issue):
                 repairs=budget["verify_repairs"], repairs_before=budget["repairs_used"])
         else:
             with recovery.dispatching(env, issue, issue, binding, role="dev"):
-                rc, failure, rounds = verifier.verify(str(wt), base, dev_vendor, "issue", issue)
+                rc, failure, rounds = verifier.verify(str(wt), base, dev_vendor, "issue", issue, compare_base=True)
     except Deferred:
         note_attempt(dev_vendor, "unknown", start)
         raise
@@ -1091,6 +1091,9 @@ def run(tick, issue):
                     note_attempt(dev_vendor, "unknown", end)
         if rc:
             return stop(tick, issue, reason, title, url, before_labels=lambda: explain(rounds))
+    if verifier.verify_outcome["disposition"] == "continued":   # ADR 0041: only base failures were red
+        Path(body).write_text(md.add_items("Follow-ups", Path(body).read_text(),
+                                           baseline.follow_ups(verifier.verify_outcome["comparison"], url)))
     lines = Path(body).read_text().split("\n")
     try:
         text = pr_body(check_section.canonicalize(Path(body).read_text()), issue)
