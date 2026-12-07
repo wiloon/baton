@@ -13,7 +13,7 @@ import pytest
 
 from baton import advisor, ci, digest, merge, notify, pick, pr as pr_helpers
 from baton.config import Advisor
-from conftest import sh, watch_retirement
+from conftest import push_other_commit, sh, watch_retirement
 from test_notify import PNG, Telegram
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
@@ -705,18 +705,7 @@ def origin_ref(run, ref):
 def other_commit(run, ref, parent=None, name="other"):
     """A commit that exists only on origin, pushed to REF by another clone; returns its SHA."""
     root = run.wt.parent.parent
-    clone = root / name
-    sh(root, "git", "clone", "-q", str(root / "origin.git"), str(clone))
-    for key, value in (("user.name", "t"), ("user.email", "t@example.invalid")):
-        sh(clone, "git", "config", key, value)
-    if parent:
-        sh(clone, "git", "checkout", "-q", "--detach", parent)
-    (clone / f"{name}.txt").write_text(name)
-    sh(clone, "git", "add", "-A")
-    sh(clone, "git", "commit", "-q", "-m", name)
-    sha = sh(clone, "git", "rev-parse", "HEAD")
-    sh(clone, "git", "push", "-q", "-f", "origin", f"{sha}:{ref}")
-    return sha
+    return push_other_commit(str(root / "origin.git"), root / name, ref, parent)
 
 
 def queued(run):

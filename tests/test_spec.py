@@ -20,7 +20,7 @@ from baton.config import load
 from baton.common import Deferred, RestoreFailed
 from baton.dispatch import dispatch
 from baton.session import resolve as resolve_session
-from conftest import issue_snapshot_pages, sh
+from conftest import issue_snapshot_pages, push_other_commit, sh
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 REAL_CI_GREEN = merge.Merger.ci_green
@@ -5595,13 +5595,8 @@ GIT_USER = ("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid")
 
 def advance_origin(loop, tmp_path, name):
     """Land a commit on the origin's main from a separate clone; the runner clone is not told."""
-    clone = tmp_path / f"other-{name}"
-    sh(tmp_path, "git", "clone", "-q", sh(loop.repo, "git", "remote", "get-url", "origin"), str(clone))
-    (clone / f"{name}.md").write_text(name)
-    sh(clone, "git", "add", "-A")
-    sh(clone, *GIT_USER, "commit", "-q", "-m", name)
-    sh(clone, "git", "push", "-q", "origin", "HEAD:main")
-    return sh(clone, "git", "rev-parse", "HEAD")
+    origin = sh(loop.repo, "git", "remote", "get-url", "origin")
+    return push_other_commit(origin, tmp_path / f"other-{name}", "main")
 
 
 def seeing(seen, then=None):
