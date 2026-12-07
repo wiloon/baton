@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0021)
+status: superseded by ADR 0043 (splitting); its inheritance rules continue as amended by ADR 0021 and ADR 0035
 ---
 
 # Spec review splits a large issue into native sub-issues that inherit its authorization
