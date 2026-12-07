@@ -60,7 +60,7 @@ def world(run):
         (root / f"red-{n}.res").write_text(text)
         (root / f"red-{n}.out").write_text(text if log is None else log)
 
-    def gate(*outputs, fail_call=None):
+    def gate(*outputs, fail_call=None, task_command=":"):
         """The Nth call reports OUTPUTS[N] (the last one when there are more calls): to the results
         file for a base run, to stdout for the gate run by verify.sh, which needs VERIFY_ARTIFACTS."""
         for n, text in enumerate(outputs):
@@ -68,7 +68,7 @@ def world(run):
         w.gate_hook.write_text(
             f'#!/bin/sh\nmkdir -p "{root}/calls"\nn=$(ls "{root}/calls" | wc -l)\necho "$@" > "{root}/calls/$n"\n'
             f'f="{w.outputs}/$n"\n[ -f "$f" ] || f="{w.outputs}/{len(outputs) - 1}"\n'
-            'if [ -n "$VERIFY_ARTIFACTS" ]; then [ -d "$VERIFY_ARTIFACTS" ] || exit 7; cat "$f"; '
+            f'if [ -n "$VERIFY_ARTIFACTS" ]; then [ -d "$VERIFY_ARTIFACTS" ] || exit 7; {task_command}; cat "$f"; '
             'else cat "$f" > "$VERIFY_RESULTS"; fi\n'
             f'[ "$n" = "{fail_call}" ] && exit 1\nexit 0\n')
         w.gate_hook.chmod(0o755)
@@ -271,10 +271,10 @@ def test_a_red_check_that_leaves_files_behind_does_not_continue(world):
     assert rounds == 1 and len(world.run.agent_calls) == 1   # a repair was spent, not a continuation
 
 
-def gated(world, gate_output, rc=0):
+def gated(world, gate_output, **kwargs):
     """The issue asks for a gate after the red check; the hook's calls after the two base runs are the gate."""
     world.red(result_line())
-    world.gate(*twice(result_line()), gate_output)
+    world.gate(*twice(result_line()), gate_output, **kwargs)
     world.run.fake_gh.set(issues={"419": {"body": "Goal\n\n## E2E gate\ne2e/a.spec.ts --repeat-each=15\n"}},
                           body=world.run.body().replace("completion=partial", "completion=complete"))
 
@@ -286,6 +286,16 @@ def test_the_skipped_gate_runs_through_verify_sh_on_the_task_head_before_continu
     last = world.calls()[-1]
     assert last == [str(world.wt), "e2e/a.spec.ts", "--repeat-each=15"]   # the hook demands VERIFY_ARTIFACTS
     assert runner.gate_result == "E2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed)"
+
+
+def test_the_skipped_gate_cannot_restore_a_tree_changed_by_ordinary_checks(world):
+    (world.run.root / "junk").touch()
+    gated(world, "15 passed", task_command='rm "$1/junk.txt"')
+    _, (rc, failure, rounds) = world.verify(repairs=0)
+    assert (rc, rounds) == (1, 0)
+    assert "left uncommitted or untracked files, or moved HEAD" in failure
+    assert len(world.calls()) == 2
+    assert (world.wt / "junk.txt").exists()
 
 
 def test_a_red_gate_blocks_the_continuation(world):

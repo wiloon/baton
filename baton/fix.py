@@ -26,7 +26,7 @@ import tempfile
 import time
 
 from . import agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors, verify_report
-from .common import Deferred, Exhausted, RestoreFailed, child_env, git, outcome_line, push, strip_markers
+from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
@@ -657,7 +657,7 @@ class Runner:
                           VERIFY_RESULTS=str(results) if repo.verify_hook and results is not None else "",
                           VERIFY_SKIP_CHECKS="1" if gate_only else ""))
 
-    def compare_with_base(self, wt, base, results_text, gate, kind, number, dirty, *, checked, tag):
+    def compare_with_base(self, wt, base, results_text, gate, kind, number, *, checked, tag):
         """Compare the failing tests of this verify (RESULTS_TEXT, the hook's results channel) with
         the pinned base (ADR 0041). CHECKED is the commit the red checks ran on.
         {disposition: continued | main_broken | failed, evidence: text for the repair prompt,
@@ -691,17 +691,18 @@ class Runner:
         if comparison.of(baseline.FLAKY) or not comparison.complete:
             self.verify_outcome["disposition"] = verdict["disposition"] = "main_broken"
             return verdict
-        line = ""
+        if changed(wt, checked):
+            verdict["failure"] = "The checks left uncommitted or untracked files, or moved HEAD."
+            return verdict
         if gate:   # verify.sh skips the gate after a red check: run it alone, through the same script
             done = self.run_script(wt, base, f"{tag}-gate", gate, gate_only=True)
             if done.returncode:
                 verdict["failure"] = (done.stdout + done.stderr).rstrip("\n")
                 return verdict
+            if changed(wt, checked):
+                verdict["failure"] = "The E2E gate left uncommitted or untracked files, or moved HEAD."
+                return verdict
             line = next((text for text in done.stdout.splitlines() if text.startswith("E2E gate passed:")), "")
-        if dirty() or git(wt, "rev-parse", "HEAD") != checked:
-            verdict["failure"] = "The checks or the E2E gate left uncommitted or untracked files, or moved HEAD."
-            return verdict
-        if gate:
             self.record_gate(wt, kind, number, line)
         self.verify_outcome["disposition"] = verdict["disposition"] = "continued"
         return verdict
@@ -764,7 +765,7 @@ class Runner:
             elif "full log: " in failure:
                 base_evidence = ""
                 if self.compare_base and self.env.repo.verify_hook:
-                    verdict = self.compare_with_base(wt, base, results_text, gate, kind, number, dirty,
+                    verdict = self.compare_with_base(wt, base, results_text, gate, kind, number,
                                                      checked=checked, tag=tag)
                     base_evidence = verdict["evidence"]
                     if verdict["failure"]:
