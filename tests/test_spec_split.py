@@ -182,6 +182,25 @@ def test_split_check_compares_acceptance_lines_through_defanging(parent_raw):
     assert problems == [] and len(pieces) == 2
 
 
+def test_split_check_refuses_ids_that_collide_once_defanged():
+    raw, defanged = "<!-- baton-x -->", "<!-- baton​-x -->"
+    pieces = [{**PIECES[0], "id": raw}, {**PIECES[1], "id": defanged, "depends_on": []}]
+    text = split.render_block(pieces)
+    assert split.check(text)[1] == ["Piece ids must be unique."]
+    assert split.check(text.replace(*ESCAPED))[1] == ["Piece ids must be unique."]
+
+
+def test_split_check_refuses_ids_that_collide_once_defanged_on_accept(parent):
+    loop = parent
+    raw, defanged = "<!-- baton-x -->", "<!-- baton​-x -->"
+    pieces = [piece(raw, ["- [ ] one"], ["x.py"]), piece(defanged, ["- [ ] two"], ["y.py"])]
+    loop.script = [SPLIT(), CHANGES, reviser("x\n" + escaped_block(pieces)), ACCEPT]
+    loop.run()
+    assert not loop.path("split-plan").exists()
+    refused, = [c for c in comments(loop, "review") if "refused by the runner" in c]
+    assert "Piece ids must be unique." in refused
+
+
 def test_split_review_changes_until_the_ceiling_hand_off(parent, monkeypatch):
     loop = parent
     events = []

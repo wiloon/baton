@@ -6,7 +6,7 @@ import json
 import re
 
 from . import statefile
-from .common import defang_markers
+from .common import defang_markers, defang_value
 
 FENCE = re.compile(r"^```baton-split[ \t]*\n(.*?)\n```[ \t]*$", re.S | re.M)
 PROPOSAL = "<!-- baton-split proposal -->"
@@ -88,7 +88,7 @@ def check(text, body=None):
     if problems:
         return None, problems
     ids = [p["id"] for p in pieces]
-    if len(set(ids)) != len(ids):
+    if len({defang_value(i) for i in ids}) != len(ids):   # the saved plan is defanged: ids must stay distinct
         problems.append("Piece ids must be unique.")
     if body is not None:
         parent = [defang_markers(line) for line in acceptance_lines(body)]
