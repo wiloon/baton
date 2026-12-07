@@ -60,6 +60,25 @@ def test_an_owner_label_newer_than_the_close_authorizes_the_closing_check_again(
     assert ran == ["7"]
 
 
+def test_a_relabel_newer_than_the_close_is_seen_through_the_shared_serve_cache(ctx, ran):
+    t = ctx.make()
+    cache = {}
+
+    def listing(updated_at):
+        ctx.gh.answers["issue list"] = [{**issue(7, labels=["ready-for-agent"]), "updatedAt": updated_at}]
+
+    def closing():
+        return [c.closing for c in eligibility.ready_candidates(
+            t.gh_json, "owner/app", owner="owner", state=t.state, cache=cache, log=lambda line: None)]
+
+    label_history(ctx, 7, [label_event(1, "owner"), closed_event(2)])
+    listing("2026-01-01T00:00:00Z")
+    assert closing() == []   # reopened with the old label: not authorized, and the answer is cached
+    label_history(ctx, 7, [label_event(1, "owner"), closed_event(2), label_event(3, "owner")])
+    listing("2026-01-02T00:00:00Z")
+    assert closing() == [True]
+
+
 def test_a_sub_issue_opened_after_the_queue_read_sends_the_parent_back_to_waiting(ctx, ran):
     t = ctx.make()
     assert [c.closing for c in eligibility.ready_candidates(

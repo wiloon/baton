@@ -302,6 +302,19 @@ def test_finished_worktrees_are_cleaned_up(ctx):
     assert "cleaned up worktree for MERGED PR #10" in log
 
 
+def test_cleanup_removes_a_leftover_closing_check_worktree_and_keeps_an_open_issue_worktree(ctx, monkeypatch):
+    root = Path(ctx.env["WT_ROOT"])
+    for name in ("closing-7", "agent-8"):
+        (root / name).mkdir(parents=True)
+    ctx.gh.answers["issue view"] = "OPEN\n"
+    git = []
+    monkeypatch.setattr(tick.closing_check.git_retry, "run",
+                        lambda cmd, **kw: git.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    ctx.make().cleanup()
+    assert [c[-1] for c in git if c[3:5] == ["worktree", "remove"]] == [str(root / "closing-7")]
+    assert all("--force" in c for c in git)
+
+
 # --- pending reviews ------------------------------------------------------------------------------------
 def test_a_pending_review_resumes_from_its_checkpoint(ctx):
     checkpoint(ctx, ISSUE="42")

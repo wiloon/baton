@@ -61,9 +61,7 @@ def parent_context(env, issue):
         return None
     if not well_formed(data):
         return None
-    login_re = env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
-    return review.issue_context_from(issue, data, env.owner, login_re,
-                                     int(env.config.scheduling.review_context_max_chars or 20000))
+    return review.issue_context(env, issue, data)
 
 
 def closing_prs(repo, number):

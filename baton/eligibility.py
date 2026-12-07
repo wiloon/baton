@@ -219,7 +219,7 @@ class Admission(NamedTuple):
     open: list       # its open sub-issues, None when unreadable
 
 
-def closing_authorized(gh_json, repo, issue, owner, labels=None, *, cache=None):
+def closing_authorized(gh_json, repo, issue, owner, labels=None, *, cache=None, updated_at=None):
     """Whether the parent ISSUE itself may get its closing check: no hold label, and the owner's
     ready-for-agent newer than its latest close. LABELS are its label names when the caller has them.
     Neither claude-found, an assigned run nor inheritance authorizes it (ADR 0021)."""
@@ -228,16 +228,17 @@ def closing_authorized(gh_json, repo, issue, owner, labels=None, *, cache=None):
         labels = [label.get("name") for label in data.get("labels") or []
                   if isinstance(label, dict)] if isinstance(data, dict) else None
     return (labels is not None and not any(x in labels for x in HOLD_LABELS)
-            and owner_ready(gh_json, repo, issue, owner, cache=cache, after_close=True))
+            and owner_ready(gh_json, repo, issue, owner, cache=cache, updated_at=updated_at,
+                            after_close=True))
 
 
-def admission(gh_json, repo, state, issue, owner, *, labels=None, cache=None):
+def admission(gh_json, repo, state, issue, owner, *, labels=None, cache=None, updated_at=None):
     """Whether ISSUE may start, reading its sub-issues now: the guard before any vendor is launched."""
     read = read_sub_issues(gh_json, repo, issue)
     reasons = wait_reasons(None if read is None else read.open, state, issue)
     closing = False
     if not reasons and read and read.closed:   # a parent, every sub-issue closed
-        closing = closing_authorized(gh_json, repo, issue, owner, labels, cache=cache)
+        closing = closing_authorized(gh_json, repo, issue, owner, labels, cache=cache, updated_at=updated_at)
         if not closing:
             reasons.append("its closing check is not authorized")
     return Admission(reasons, closing, None if read is None else read.open)
@@ -349,7 +350,8 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, s
             if log:
                 log(f"#{number}: skipped; cannot verify ready-for-agent was applied by {owner}")
             continue
-        admitted = admission(gh_json, repo, state, number, owner, labels=label_names, cache=cache)
+        admitted = admission(gh_json, repo, state, number, owner, labels=label_names, cache=cache,
+                             updated_at=item.get("updatedAt"))
         children, reasons = admitted.open, admitted.reasons
         log_wait_reasons(number, reasons, log)
         if children:    # a parent with an open sub-issue is no candidate itself; its sub-issues may be
