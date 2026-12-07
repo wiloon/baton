@@ -31,7 +31,7 @@ def remove_worktree(repo_dir, wt):
     """Drop the worktree and its local branch. The remote branch is deleted by GitHub on
     merge (delete_branch_on_merge)."""
     branch = git(wt, "branch", "--show-current") or ""
-    if git_retry.worktree_remove(repo_dir, wt).returncode != 0 or not branch:
+    if git_retry.run(["git", "-C", repo_dir, "worktree", "remove", "--force", str(wt)]).returncode != 0 or not branch:
         return False
     return session.run_process(["git", "-C", repo_dir, "branch", "-D", branch], stdout=subprocess.DEVNULL).returncode == 0
 

@@ -1,8 +1,6 @@
 ## Splitting
 
-Answer `SPEC: split` only when you would otherwise accept the spec and the issue is too large for one reviewable PR.
-{{> reviewable-size}}
-An issue that can't be cut as below is not split: say why in the review (it may still be hard or high-risk, which is another matter). A different vendor reviews the split before anything is created.
+Answer `SPEC: split` only when you would otherwise accept the spec and the issue is too large for one reviewable PR. Don't count lines; judge whether it is one reviewable change. An issue that can't be cut as below is not split: say why in the review (it may still be hard or high-risk, which is another matter). A different vendor reviews the split before anything is created.
 
 Put the plan in your final message as a fenced block tagged `baton-split` holding JSON: a list of 2 to 5 pieces, each an object with these keys:
 

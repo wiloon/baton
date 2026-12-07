@@ -151,7 +151,6 @@ REASONS = {
     "owner_review_paths": Reason(4, "direct"),
     "manual_checks": Reason(4, "direct"),
     "spec_rejected": Reason(4, "direct"),
-    "subissue_check_handoff": Reason(4, "direct"),
     "spec_adr_closed": Reason(4, "direct"),
     "spec_adr_head_moved": Reason(4, "direct"),
     "fix_needs_info": Reason(4, "direct"),

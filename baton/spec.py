@@ -36,7 +36,7 @@ import time
 from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, subissues, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
                      parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
-                     restore, defang_markers, defang_value, strip_markers)
+                     restore, defang_markers, defang_value)
 from .quota import atomic_json
 
 REPLY_CAP = 60000
@@ -352,23 +352,6 @@ def reply_text(reply):
     return "\n".join(line for line in defang_markers(reply or "").split("\n") if not VERDICT_LINE.match(line)).rstrip("\n")
 
 
-def terminal_verdict(reply, kinds):
-    """The verdict word when the reply's last non-empty line is exactly `SPEC: <kind>` for one of KINDS, else ""."""
-    lines = [line.strip() for line in strip_markers(reply or "").split("\n") if line.strip()]
-    found = re.fullmatch(rf"SPEC: ({'|'.join(kinds)})", lines[-1]) if lines else None
-    return found.group(1) if found else ""
-
-
-def run_step(env, issue, binding, saved_role, vendor, role, prompt, tag, wt, settings, output, run_env, hooks, **extra):
-    """Dispatch one spec-side agent step: a saved grant is consumed before it runs and a short block settles it
-    (recovery.dispatching); exit code 75 raises Deferred."""
-    with recovery.dispatching(env, issue, issue, binding, role=saved_role):
-        out = dispatch.dispatch(vendor, role, prompt, tag, str(wt), str(settings), output, run_env, hooks, **extra)
-        if out["rc"] == 75:
-            raise Deferred(vendor, out["defer"])
-    return out
-
-
 def has_points(text):
     """True when TEXT has a `### Points` block holding at least one runner-format point line."""
     match = advisor.POINTS_HEADING.search(text)
@@ -501,13 +484,19 @@ class Spec:
 
     def agent(self, vendor, role, prompt, tag, settings, output="", followup=False, round_s="",
               *, continues_step=False, attempt_spent=False):
-        extra = {"continues_step": True} if continues_step else {}
-        if attempt_spent:
-            extra["attempt_spent"] = True
-        return run_step(self.env, self.issue, lambda: self.retry_binding(round_s),
-                        {"spec_review": "spec_reviewer", "spec": "reviser"}.get(role), vendor, role, prompt, tag,
-                        self.wt, self.self_dir / settings, output, self.env.with_runtime(spec_followup=followup),
-                        self.hooks, **extra)
+        env = self.env.with_runtime(spec_followup=followup)
+        saved_role = {"spec_review": "spec_reviewer", "spec": "reviser"}.get(role)
+        # A saved grant is consumed before the step runs; a short block settles it (recovery.dispatching).
+        with recovery.dispatching(self.env, self.issue, self.issue, lambda: self.retry_binding(round_s),
+                                  role=saved_role):
+            extra = {"continues_step": True} if continues_step else {}
+            if attempt_spent:
+                extra["attempt_spent"] = True
+            out = dispatch.dispatch(vendor, role, prompt, tag, str(self.wt), str(self.self_dir / settings), output,
+                                    env, self.hooks, **extra)
+            if out["rc"] == 75:
+                raise Deferred(vendor, out["defer"])
+        return out
 
     def settle_answer_intent(self):
         """The revision worker ran to completion: recovery now owns the continuation, so drop the saved one."""
@@ -1743,7 +1732,7 @@ class Spec:
             else:
                 template = "spec-review-prompt.md"
                 pairs.update(SPLIT_VERDICT="" if child else SPLIT_VERDICT,
-                             SPLIT_SECTION="" if child else self.render(self.self_dir / "spec-split-section.md") + "\n")
+                             SPLIT_SECTION="" if child else (self.self_dir / "spec-split-section.md").read_text())
             # The diff and the proposal are data, so no later placeholder may be filled inside them.
             pairs["ADR_NOTE"] = adr_note
             if splitting:
