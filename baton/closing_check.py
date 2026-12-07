@@ -5,18 +5,20 @@ A read-only `spec_reviewer` run on the `spec_review` route at the light tier, in
 and closing PRs, and ends with one verdict. Every read must succeed before a vendor is launched: the
 check never runs on partial evidence (a failed read defers, 75).
 
-This stage ends every verdict with the owner: `SPEC: handoff`, a close verdict (closing the parent and
-the follow-up sub-issue come in later slices) and a reply without a valid verdict go through
-`handoff.perform()` with `closing_check_handoff`."""
+A close verdict posts one `baton-closing-summary` comment, then closes the parent with the marker's
+reason. `SPEC: handoff`, `SPEC: sub-issue` (the pipeline never splits, ADR 0043) and a reply without a
+valid verdict go through `handoff.perform()` with `closing_check_handoff`."""
 import json
-from pathlib import Path
+import re
 
 from . import dispatch, eligibility, git_retry, handoff as owner_handoff, notify, pr as pr_helpers, prompts, review
-from .common import Deferred, defang_markers
+from .common import Deferred, defang_markers, defang_value
 
 GITHUB = "github"    # the "vendor" of a deferral caused by an unreadable read
 WORKTREE = "closing-{issue}"
-CLOSE_VERDICTS = ("SPEC: close completed", "SPEC: close not_planned")
+REASONS = {"SPEC: close completed": "completed", "SPEC: close not_planned": "not_planned"}
+MARKER = "<!-- baton-closing-summary parent={issue} reason={reason} -->"
+MARKER_RE = re.compile(r"<!-- baton-closing-summary parent=(\d+) reason=(completed|not_planned) -->")
 CLOSING_PRS = """
 query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -110,10 +112,20 @@ def evidence(gh_json, repo, issue):
     return rows
 
 
+def pr_items(prs):
+    """The closing PRs as `repo#N "title" url` items."""
+    return [f'{pr["repo"]}#{pr["number"]} "{pr["title"]}" {pr["url"]}' for pr in prs]
+
+
+def cell(text):
+    """TEXT as one Markdown table cell: markers defanged, backslashes and pipes escaped, one line."""
+    return " ".join(defang_value(str(text)).replace("\\", "\\\\").replace("|", "\\|").split())
+
+
 def render_evidence(rows):
     lines = []
     for row in rows:
-        closed_by = "; ".join(f'{pr["repo"]}#{pr["number"]} "{pr["title"]}" {pr["url"]}' for pr in row["prs"]) or "none"
+        closed_by = "; ".join(pr_items(row["prs"])) or "none"
         lines.append(f'- {row["repo"]}#{row["number"]} "{row["title"]}": state_reason={row["state_reason"]}; '
                      f"closing PRs: {closed_by}")
     return "\n".join(lines)
@@ -130,6 +142,88 @@ def handoff(tick, issue, why):
         tick.env, "closing_check_handoff", kind="issue", number=issue, remove=("agent-wip",),
         title=f"#{issue}: closing check needs you", text=f"{why} {url}", hooks=tick.hooks(issue),
         item=issue, episode=issue)
+
+
+def counting_reasons(repo, issue):
+    """The close reasons of the `baton-closing-summary` markers that count for ISSUE: in a comment by the
+    runner's own login (compared case-insensitively) created after the parent's latest `closed` event.
+    None when the login, the events or the comments cannot be read completely, or when a field that
+    settles authorship or order (a `closed` event's id and time, a comment's author, time and body) is
+    missing or malformed."""
+    result = pr_helpers.gh("api", "user")
+    try:
+        login = json.loads(result.stdout)["login"] if result.returncode == 0 else None
+    except (KeyError, TypeError, ValueError):
+        login = None
+    events = review.read_rows(repo, "issues", issue, "events")
+    comments = review.read_rows(repo, "issues", issue, "comments")
+    if not isinstance(login, str) or not login or events is None or comments is None:
+        return None
+    if any(e.get("event") == "closed" and (type(e.get("id")) is not int or not isinstance(e.get("created_at"), str))
+           for e in events):
+        return None
+    closed_at = (eligibility.latest_closed(events) or {}).get("created_at", "")
+    reasons = set()
+    for comment in comments:
+        user, created, body = comment.get("user"), comment.get("created_at"), comment.get("body")
+        if not isinstance(user, dict) or not isinstance(user.get("login"), str) \
+                or not isinstance(created, str) or not isinstance(body, str):
+            return None
+        if user["login"].casefold() != login.casefold() or created <= closed_at:
+            continue
+        reasons.update(reason for number, reason in MARKER_RE.findall(body) if number == str(issue))
+    return reasons
+
+
+def summary_comment(issue, reason, reply, rows):
+    """The comment the runner posts: the agent's summary and the sub-issue table, both defanged, then the
+    runner's own marker."""
+    table = ["| Sub-issue | Title | state_reason | Closing PRs |", "| --- | --- | --- | --- |"]
+    for row in rows:
+        prs = cell("; ".join(pr_items(row["prs"]))) if row["prs"] else "none"
+        table.append(f'| {cell(row["repo"])}#{row["number"]} | {cell(row["title"])} | {cell(row["state_reason"])} | {prs} |')
+    return f"{defang_markers(reply)}\n\n" + "\n".join(table) + "\n\n" + MARKER.format(issue=issue, reason=reason)
+
+
+def confirmed_closed(tick, issue, reason):
+    data = tick.gh_json("api", f"repos/{tick.gh_repo}/issues/{issue}")
+    return isinstance(data, dict) and data.get("state") == "closed" and data.get("state_reason") == reason
+
+
+def close(tick, issue, outcome, reply, rows):
+    """Act on a close verdict: the summary once, then the close, then the labels. Returns the owner's
+    handoff text when the verdict cannot be acted on, else None; Deferred when a read is incomplete."""
+    reason = REASONS[outcome]
+    if reason == "completed" and not any(row["state_reason"] == "completed" for row in rows):
+        return "No sub-issue was closed as `completed`, so the parent cannot be closed as completed."
+    reasons = counting_reasons(tick.gh_repo, issue)
+    if reasons is None:
+        raise Deferred(GITHUB, f"#{issue}: its closing summary and close events cannot be read")
+    if not reasons:
+        # Sent once: the shared wrapper's resend, after its own lookup misses a landed comment, would post a
+        # second summary, so a lost response is settled by the paginated read-back below.
+        pr_helpers.gh("issue", "comment", issue, "-R", tick.gh_repo, "--body", summary_comment(issue, reason, reply, rows),
+                      repeat=lambda result: False)
+        reasons = counting_reasons(tick.gh_repo, issue)
+        if not reasons:
+            raise Deferred(GITHUB, f"#{issue}: the closing summary is not visible yet")
+    if reasons != {reason}:
+        return (f"The closing check answered `{outcome}`, but the closing summary already posted names "
+                f"{', '.join(sorted(reasons))}: close it by hand if you agree.\n\n{reply}")
+    pr_helpers.gh("api", "-X", "PATCH", f"repos/{tick.gh_repo}/issues/{issue}", "-f", "state=closed",
+                  "-f", f"state_reason={reason}")   # a lost response is settled by reading the issue back
+    if confirmed_closed(tick, issue, reason):
+        pr_helpers.remove_labels(tick.gh_repo, issue, "ready-for-agent", "agent-wip")
+    else:
+        notify.log(f"#{issue}: the close was not confirmed; the next tick retries it")
+        pr_helpers.remove_labels(tick.gh_repo, issue, "agent-wip")
+    return None
+
+
+def ends_with(reply, outcome):
+    """Whether the last non-blank line of REPLY is exactly the verdict OUTCOME."""
+    lines = [line.strip() for line in reply.split("\n") if line.strip()]
+    return bool(lines) and lines[-1] == outcome
 
 
 def run(tick, issue):
@@ -166,12 +260,15 @@ def run(tick, issue):
             title=f"#{issue}: closing check failed", text=f"{vendor}'s closing check failed: {outcome}",
             hooks=tick.hooks(issue), item=issue, episode=issue)
         return 80
-    if outcome == "SPEC: handoff":
-        why = f"The closing check could not decide.\n\n{reply}"
-    elif outcome in CLOSE_VERDICTS:
+    if outcome in REASONS and not ends_with(reply, outcome):
+        outcome = f"{outcome} (not the end of the reply)"   # an adapter may find a verdict inside prose
+    if outcome in REASONS:
         notify.log(f"#{issue}: closing check verdict: {outcome}")
-        why = (f"The closing check answered `{outcome}`, but baton does not close a parent yet: close it by "
-               f"hand if you agree.\n\n{reply}")
+        why = close(tick, issue, outcome, reply, rows)
+        if why is None:
+            return 80
+    elif outcome == "SPEC: handoff":
+        why = f"The closing check could not decide.\n\n{reply}"
     else:
         why = f"The closing check ended without a valid verdict (`{outcome}`).\n\n{reply}"
     handoff(tick, issue, why)

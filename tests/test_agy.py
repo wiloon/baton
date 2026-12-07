@@ -405,6 +405,16 @@ def test_unproven_runs_fail_and_leave_no_commit(agy_runner, name, kwargs, why):
     assert not (agy_runner.worktree / "committed.txt").exists()
 
 
+def test_a_successful_run_without_a_verdict_is_flagged_no_verdict_but_an_empty_one_is_a_failure(agy_runner):
+    agy_runner.plan(stream=stream("I looked at it.", model=REVIEW_MODEL))
+    out = agy_runner.run("spec_review")
+    assert out["no_verdict"] is True and out["outcome"].startswith("RESULT: failed")
+    agy_runner.plan(stream=stream("ok\nSPEC: accept", model=REVIEW_MODEL))
+    assert agy_runner.run("spec_review")["no_verdict"] is False
+    agy_runner.plan(stream=stream("", model=REVIEW_MODEL))
+    assert agy_runner.run("spec_review")["no_verdict"] is False   # a real failure keeps its handling
+
+
 def test_read_only_run_that_changes_files_is_reset(agy_runner):
     start = agy_runner.head()
     agy_runner.plan(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL), dirty=True)

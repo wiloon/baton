@@ -90,8 +90,6 @@ def owner_ready(gh_json, repo, issue, owner, *, cache=None, updated_at=None, aft
                 if not isinstance(event, dict):
                     valid = False
                     break
-                if event.get("event") == "closed" and type(event.get("id")) is int:
-                    closed = max(closed, event["id"])
                 if event.get("event") not in ("labeled", "unlabeled") or (event.get("label") or {}).get("name") != "ready-for-agent":
                     continue
                 if type(event.get("id")) is not int:
@@ -101,12 +99,20 @@ def owner_ready(gh_json, repo, issue, owner, *, cache=None, updated_at=None, aft
                     latest = event
             if not valid:
                 break
+            closed = max(closed, (latest_closed(page) or {}).get("id", 0))
         if valid:
             ready = bool(latest and latest["event"] == "labeled" and (not after_close or latest["id"] > closed)
                          and ((latest.get("actor") or {}).get("login") or "").casefold() == owner.casefold())
             if cache is not None:
                 cache[key] = ready
     return ready
+
+
+def latest_closed(events):
+    """The `closed` event of EVENTS (event objects) with the highest id, or None: the one both the
+    authorization after a close and the closing summary's cutoff go by."""
+    return max((e for e in events if e.get("event") == "closed" and type(e.get("id")) is int),
+               key=lambda e: e["id"], default=None)
 
 
 def pending_specs(state: Path):

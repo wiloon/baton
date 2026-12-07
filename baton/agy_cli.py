@@ -490,6 +490,7 @@ def run(req):
     denial = None
     discard = False
     why = failure(req, result, model) if rc == 0 else ""
+    no_verdict = rc == 0 and not why and not outcome   # the CLI finished and proved its model, but ended with no verdict
     if why:
         outcome = f"RESULT: failed {why}"
         if result.get("status") == "SUCCESS" and result.get("denied_actions"):
@@ -508,4 +509,4 @@ def run(req):
     if req.recover_interrupt and not req.resume and no_result and valid_model(model):
         resume_data = resumable(init_event(text).get("conversation_id") or result.get("conversation_id"), model)
     return Run(rc, outcome, reply, used, f"{outcome} {used} model={verified or req.model}", model=verified,
-               denial=denial, no_result_line=no_result, resume=resume_data, discard=discard)
+               denial=denial, no_result_line=no_result, resume=resume_data, discard=discard, no_verdict=no_verdict)

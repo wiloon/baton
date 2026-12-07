@@ -264,6 +264,12 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, q
     return result
 
 
+def remove_labels(repo, issue, *labels):
+    """Remove LABELS from REPO's ISSUE; whether it succeeded (the caller decides what a failure means)."""
+    args = [arg for label in labels for arg in ("--remove-label", label)]
+    return gh("issue", "edit", str(issue), "-R", repo, *args).returncode == 0
+
+
 def deadline_budget(until, limit=None):
     """Round down to milliseconds. A zero budget must never reach GNU timeout."""
     left = until - time.time()
