@@ -494,9 +494,10 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
     shots = str(tick.ctx / f"issue-{issue}-shots")
     prompt = prompts.render(tick.self_dir / "dev-prompt.md", [
         ("BASE_FACTS", base_note.writer_facts(evidence)), ("VENDOR", dev_vendor), ("ISSUE", issue), ("GH_REPO", tick.gh_repo), ("WORKTREE", str(wt)), ("BRANCH", branch),
-        ("PR_BODY_FILE", body), ("RESUME_NOTE", resume_note), ("CONTEXT_FILE", str(ctx)), ("SHOTS_DIR", shots)], env=env,
+        ("PR_BODY_FILE", body), ("RESUME_NOTE", resume_note), ("CONTEXT_FILE", str(ctx)), ("SHOTS_DIR", shots),
+        ("BASE", base)], env=env,
                             adapter=agents.ADAPTERS.get(dev_vendor))
-    run_env = env.with_runtime(shots_dir=shots, pr_body_file=body)
+    run_env = env.with_runtime(shots_dir=shots, pr_body_file=body, verify_base=base)
     settings = str(tick.self_dir / "settings.json")
     tag = f"issue-{issue}-dev"
     first_tag = f"{tag}-redo" if redo else tag

@@ -78,6 +78,7 @@ class Request:
     resume: Resume | None = None
     otel: bool = False      # a telemetry run is open: Codex exports to the loopback collector
     env: dict = field(default_factory=dict)   # extra environment for this CLI child only
+    verify_request: str = ""  # Claude dev/fix: the verify request file bin/agent-verify.sh reads (#638)
 
     @property
     def readonly(self):

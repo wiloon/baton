@@ -589,11 +589,14 @@ class Runner:
     def render(self, template, adapter=None, **pairs):
         return prompts.render(self.self_dir / template, list(pairs.items()), env=self.env, adapter=adapter)
 
-    def agent(self, vendor, role, prompt, tag, wt, output="", env=None, *, continues_step=False, recover=None):
-        """One agent run; Deferred when the vendor cannot run now. RECOVER: the PR number; an interrupted run is resumed
+    def agent(self, vendor, role, prompt, tag, wt, output="", env=None, *, continues_step=False, recover=None, verify_base=""):
+        """One agent run; Deferred when the vendor cannot run now. VERIFY_BASE: the base the caller will pass `verify` for this run (a Claude run's verify request carries it, #638).
+        RECOVER: the PR number; an interrupted run is resumed
         once, otherwise discarded and handed off (fix_interrupt.run raises Handoff, dispatch_fixer ends it)."""
         extra = {"continues_step": True} if continues_step else {}
         env = env or self.env
+        if verify_base:
+            env = env.with_runtime(verify_base=verify_base)
         if role == "fix" and vendor == self.round_reviewer:
             tier = tiers.step(env, "fix", env.runtime.issue, env.runtime.pr)
             model = vendors.reviewer_fix_model(vendor, self.reviewed_model, tier, env.runtime.fix_followup, env.config)
@@ -702,7 +705,7 @@ class Runner:
                 self.verification_progress(total_rounds + local_repairs, budget - local_repairs, head)
             try:
                 out = self.agent(vendor, "fix", prompt, f"{kind}-{number}-verify-fix-{total_rounds + local_repairs}",
-                                 wt, str(reply_file), self.env.with_runtime(fix_followup=False), continues_step=True)
+                                 wt, str(reply_file), self.env.with_runtime(fix_followup=False), continues_step=True, verify_base=base)
             except Deferred:
                 if self.verification_progress and not dirty() and git(wt, "rev-parse", "HEAD") == head:
                     self.verification_progress(total_rounds + local_repairs - 1, budget - local_repairs + 1, head)
@@ -1372,8 +1375,9 @@ class Runner:
                                                    REPLY_FILE=str(fix_file),
                                                    FIX_SCOPE=fix_scope(fixer, owner_triggered), FEEDBACK=feedback,
                                                    PR_DESCRIPTION_FILE=str(description), SHOTS_NOTE=shots_note,
-                                                   SHOTS_DIR=shots_dir),
-                         f"pr-{pr}-fix{f'-{self.round}' if self.round else ''}", wt, str(fix_file), env, recover=pr)
+                                                   SHOTS_DIR=shots_dir, adapter=adapter),
+                         f"pr-{pr}-fix{f'-{self.round}' if self.round else ''}", wt, str(fix_file), env, recover=pr,
+                         verify_base="origin/main")
         outcome, model = out["outcome"], out["model"] or "unknown"
         # Suppress failed replies from adapters with denied GitHub access. Partial commits still reach the owner.
         if not (adapter.GITHUB_ACCESS == "denied" and outcome.startswith("RESULT: failed")):
@@ -1650,8 +1654,9 @@ class Runner:
                 adapter.FIX_TEMPLATE, BASE_FACTS=base_facts, PR=str(pr), ISSUE=self.env.runtime.issue or "unknown", GH_REPO=self.repo,
                 WORKTREE=str(wt), BRANCH=branch, SOURCE=source, FEEDBACK_FILE=str(feedback_file),
                 FIX_SCOPE=fix_scope(fixer, owner_triggered),
-                SHOTS_DIR=str(shots), PR_BODY_FILE=str(request)), f"pr-{pr}-{fixer}-fix", wt,
-                env=self.env.with_runtime(shots_dir=str(shots), pr_body_file=str(request)), recover=pr)
+                SHOTS_DIR=str(shots), PR_BODY_FILE=str(request), adapter=adapter), f"pr-{pr}-{fixer}-fix", wt,
+                env=self.env.with_runtime(shots_dir=str(shots), pr_body_file=str(request)), recover=pr,
+                verify_base="origin/main")
             outcome, reply_raw = out["outcome"], out["reply"] or ""
             model = out["model"] or "unknown"
             self.reply = reply_raw

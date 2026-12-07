@@ -64,6 +64,9 @@ SPEC_TEMPLATE = "spec-prompt.md"
 # The shared shell-denial instructions (bin/partials/shell-denials.md) are Claude's: the shared
 # prompts resolve their shell guidance slot to that partial for an adapter that opts in (#463).
 SHELL_PARTIAL = True
+# Capability flag (ADR 0007): dev and fix runs reach the repository's checks through bin/agent-verify.sh
+# and the verify request dispatch writes (#638); the allowlist cannot name a compound ci_command.
+VERIFY_LAUNCHER = True
 SPEC_TEXT = {key: value for key, value in TOOL_SPEC_TEXT.items() if key != "SPEC_SHELL_RULES"}
 SPEC_UNMARKED_REVIEWER = True
 PROBE_PROMPT = "Reply with the word ok."
@@ -213,6 +216,20 @@ def code_root():
     return Path(__file__).resolve().parents[1]
 
 
+def verify_launcher():
+    """The launcher's absolute path in the running release: what a run's prompt prints and BATON_AGENT_VERIFY holds."""
+    return code_root() / "bin" / "agent-verify.sh"
+
+
+def verify_unset_names(extra_env):
+    """The variables this adapter's child environment adds over the verify environment: the launcher unsets
+    them before it runs the checks, so no agent-only credential reaches a CI command or verify hook.
+    EXTRA_ENV is the run's request environment (credentials, telemetry)."""
+    return sorted({"BATON_AGENT", "BATON_AGENT_ROLE", "BATON_AGENT_WORKTREE", "BATON_AGENT_SCRATCH",
+                   "BATON_AGENT_REPO", "BATON_AGENT_LOGS", "BATON_AGENT_VERIFY", "BATON_AGENT_VERIFY_REQUEST",
+                   "BATON_GUARD", OAUTH_KEY, "CLAUDE_CODE_SUBAGENT_MODEL", *extra_env})
+
+
 def launch_problem(settings):
     """(settings path, why the run cannot start): the physical settings file and the guard of the
     running code. The guard is the code's own, never an inherited or configured one (#516)."""
@@ -240,6 +257,11 @@ def run(req):
                     BATON_AGENT_SCRATCH=req.scratch,
                     BATON_AGENT_REPO=req.repo, BATON_AGENT_LOGS=str(req.log.parent), **req.env)
     env["BATON_GUARD"] = str(code_root() / "bin" / "guard.sh")   # overrides anything inherited
+    for name in ("BATON_AGENT_VERIFY", "BATON_AGENT_VERIFY_REQUEST"):
+        env.pop(name, None)   # inherited values never stand in for this run's
+    if req.verify_request:
+        env["BATON_AGENT_VERIFY"] = str(verify_launcher())
+        env["BATON_AGENT_VERIFY_REQUEST"] = req.verify_request
     if req.subagent_model:
         env["CLAUDE_CODE_SUBAGENT_MODEL"] = req.subagent_model
     fallback = ["--fallback-model", req.fallback] if req.fallback else []

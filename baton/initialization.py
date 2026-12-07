@@ -37,6 +37,7 @@ class Runtime:
     fix_followup: bool = False
     fix_model: str = ""          # a reviewer's model for fixing its own findings, over its route's
     fix_avoid_model: str = ""    # set with it: the review's model, which no capacity fallback may take
+    verify_base: str = ""       # the base the caller passes Fix.verify for this run: a dev or fix run's verify request carries it (#638)
     tiers: dict = field(default_factory=dict)   # route -> the tier this step read (baton.tiers)
 
 
