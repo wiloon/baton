@@ -145,40 +145,33 @@ def test_a_different_base_error_is_repaired_as_usual(world):
     assert "not resolved by the base runs" in world.run.prompts[0]
 
 
-@pytest.mark.parametrize("file", ["e2e/--evil.spec.ts", "e2e/staging-a.spec.ts", "../a.spec.ts", "e2e/missing.spec.ts"])
-def test_a_refused_or_untracked_target_never_reaches_the_hook(world, file):
-    world.red(result_line(file=file))
-    world.gate(*twice(result_line(file=file)))
+def ordinary_repair(world, *lines, complete=True):
+    """Verify with LINES red and a gate hook that would confirm them: (rc, rounds, hook calls)."""
+    world.red(*lines, complete=complete)
+    world.gate(*twice(*lines))
     world.run.agent({"commit": True})
     _, (rc, _, rounds) = world.verify()
-    assert (rc, rounds, world.calls()) == (0, 1, [])
+    return rc, rounds, world.calls()
+
+
+@pytest.mark.parametrize("file", ["e2e/--evil.spec.ts", "e2e/staging-a.spec.ts", "../a.spec.ts", "e2e/missing.spec.ts"])
+def test_a_refused_or_untracked_target_never_reaches_the_hook(world, file):
+    assert ordinary_repair(world, result_line(file=file)) == (0, 1, [])
 
 
 def test_a_changed_test_file_is_repaired_as_usual(world):
     (world.wt / "e2e" / "a.spec.ts").write_text("changed\n")
     sh(world.wt, "git", "commit", "-q", "-am", "edit the spec")
-    world.red(result_line())
-    world.gate(*twice(result_line()))
-    world.run.agent({"commit": True})
-    _, (rc, _, rounds) = world.verify()
-    assert (rc, rounds, world.calls()) == (0, 1, [])
+    assert ordinary_repair(world, result_line()) == (0, 1, [])
 
 
 def test_output_without_structured_failures_keeps_the_ordinary_repair(world):
-    world.red("Error: it broke", complete=False)
-    world.gate("")
-    world.run.agent({"commit": True})
-    _, (rc, _, rounds) = world.verify()
-    assert (rc, rounds, world.calls()) == (0, 1, [])
+    assert ordinary_repair(world, "Error: it broke", complete=False) == (0, 1, [])
 
 
 def test_a_failed_setup_keeps_the_ordinary_repair(world, monkeypatch):
-    world.red(result_line())
-    world.gate(*twice(result_line()))
-    world.run.agent({"commit": True})
     monkeypatch.setattr(baseline, "_missing_env_files", lambda wt: ["web/.env"])
-    _, (rc, _, rounds) = world.verify()
-    assert (rc, rounds, world.calls()) == (0, 1, [])
+    assert ordinary_repair(world, result_line()) == (0, 1, [])
 
 
 def test_the_comparison_is_off_unless_the_caller_asks(world):
