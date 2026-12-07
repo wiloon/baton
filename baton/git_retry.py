@@ -206,3 +206,13 @@ def run(command, *, runner=None, deadline=None, timeout=None, kill=False, log=No
             dropped += 1
             continue
         return done
+
+
+def worktree_add_detached(repo, wt, ref, **kwargs):
+    """A detached checkout of REF at WT, through `run` (a tick's lock file may be held)."""
+    return run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(wt), ref], **kwargs)
+
+
+def worktree_remove(repo, wt, **kwargs):
+    """Force-remove the worktree at WT, through `run`."""
+    return run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], **kwargs)
