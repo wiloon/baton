@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0035)
+status: accepted (amended by ADR 0035 and ADR 0043)
 ---
 
 # A parent issue waits for its sub-issues, then gets a closing check
