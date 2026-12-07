@@ -112,6 +112,7 @@ def test_the_prompt_holds_the_trusted_context_and_every_page_of_closing_prs(chec
     assert "PR one first page" in prompt and "PR one second page" in prompt   # a two-page result, whole
     assert "state_reason=completed" in prompt and "state_reason=not_planned" in prompt
     assert "Only a `state_reason` of `completed` counts" in prompt and "SPEC: close not_planned" in prompt
+    assert "RESULT:" not in prompt   # the only terminal lines offered are the SPEC verdicts
 
 
 def test_an_empty_parent_body_is_read_normally(check):

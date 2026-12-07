@@ -279,7 +279,11 @@ claude = { model = "claude_fast", effort = "low" }
 # tier, <role>_light and <role>_heavy replace a vendor's whole base entry for a step of that tier.
 # Omitted vendors inherit the base. Follow-up runs ignore the tier. Same-vendor eligibility is
 # judged from the tier's model (a code review of the vendor's own work may swap in another of its
-# models), and agy review models must differ from its write models in every tier. Nothing sets a non-standard tier yet. Examples:
+# models), and agy review models must differ from its write models in every tier. The closing check of a parent whose sub-issues are all closed runs as spec_review at the light tier. Examples:
+# [models.routes.spec_review_light]
+# claude = { model = "claude_fast", effort = "low" }
+# codex = { model = "codex_fast", effort = "low" }
+#
 # [models.routes.dev_light]
 # claude = { model = "claude_fast", effort = "low" }
 #

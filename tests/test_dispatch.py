@@ -533,3 +533,18 @@ def test_an_expired_maintenance_flag_does_not_defer_dispatch(runner):
     runner.plan(stream=claude_stream("fine\nREVIEW: pass"))
     out = runner.run()
     assert (out["rc"], out["status"]) == (0, "success")
+
+
+# --- the closing check's verdict, as the Codex adapter and dispatch report it (#483) -------
+
+@pytest.mark.parametrize("last, no_verdict", [
+    ("Because.\nSPEC: close completed\n", False),
+    ("Because.\nRESULT: failed no idea\n", True),   # not a spec_review verdict
+])
+def test_a_codex_spec_review_flags_a_terminal_line_that_is_no_verdict(runner, monkeypatch, last, no_verdict):
+    monkeypatch.setattr(dispatch.agents, "preflight", lambda *_: "")
+    runner.plan(stream=CODEX_STREAM, last=last)
+    out = runner.run("codex", "spec_review")
+    assert out["no_verdict"] is no_verdict
+    assert (out["outcome"] == "SPEC: close completed") is (not no_verdict)
+    assert out["rc"] == (1 if no_verdict else 0)
