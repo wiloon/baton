@@ -313,6 +313,7 @@ def test_cleanup_removes_a_leftover_closing_check_worktree_and_keeps_an_open_iss
     ctx.make().cleanup()
     assert [c[-1] for c in git if c[3:5] == ["worktree", "remove"]] == [str(root / "closing-7")]
     assert all("--force" in c for c in git)
+    assert ctx.gh.ran("remove-worktree") == []   # the open issue's worktree is not removed by the issue path either
 
 
 # --- pending reviews ------------------------------------------------------------------------------------
