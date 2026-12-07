@@ -13,7 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, changed, child_env, events, git,
-                     defang_markers, has_result_line, read, restore, resumable, run_cli, strip_markers)
+                     TOO_LARGE_VERDICT, defang_markers, has_result_line, last_line, read, restore, resumable,
+                     run_cli, strip_markers)
 
 ID = "codex"
 DISPLAY_NAME = "Codex"
@@ -190,7 +191,7 @@ VERDICTS = {
     "screenshot_review": ("REVIEW: pass", "REVIEW: changes"),
     "spec": ("SPEC: revised", "SPEC: human"),
     "fix": ("RESULT: fixed", "RESULT: needs-info"),
-    "spec_review": ("SPEC: accept", "SPEC: changes", "SPEC: reject", "SPEC: split",
+    "spec_review": ("SPEC: accept", "SPEC: changes", "SPEC: reject", TOO_LARGE_VERDICT,
                     "SPEC: close completed", "SPEC: close not_planned", "SPEC: handoff"),
     "dev": ("RESULT: ready",),
 }
@@ -321,6 +322,8 @@ def run(req):
     final = scrub(read(last)).rstrip("\n") if last.is_file() and last.stat().st_size else ""
     if rc == 0 and final.strip():
         outcome = final.split("\n")[-1]
+        if req.role == "spec_review" and last_line(final) == TOO_LARGE_VERDICT:
+            outcome = TOO_LARGE_VERDICT   # the same whitespace rule as Spec.review_round
         if not valid(req.role, outcome):
             outcome = "RESULT: failed invalid Codex terminal verdict"
     else:

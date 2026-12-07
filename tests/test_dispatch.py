@@ -264,7 +264,7 @@ def test_a_task_event_keeps_the_pipeline_for_the_next_one(runner):
 
 
 @pytest.mark.parametrize("outcome, verdict", [("REVIEW: pass", "pass"), ("REVIEW: changes x", "changes"),
-                                              ("SPEC: reject", "reject"), ("SPEC: split", "split")])
+                                              ("SPEC: reject", "reject")])
 def test_a_verdict_carries_only_codes_and_a_count(runner, outcome, verdict):
     telemetry = make_hooks(runner, pr=168)
     kind = "spec_review" if outcome.startswith("SPEC") else "review"

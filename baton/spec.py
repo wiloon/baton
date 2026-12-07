@@ -33,15 +33,14 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, subissues, tiers, vendors
-from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
-                     parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
-                     restore, defang_markers, defang_value)
+from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
+from .common import (Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, changed, child_env, format_author_marker, git,
+                     last_line, parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
+                     restore, defang_markers, defang_value, strip_markers)
 from .quota import atomic_json
 
 REPLY_CAP = 60000
-SPLIT_VERDICT = ("   - `SPEC: split`: only when you would otherwise accept and the issue is too large for one "
-                 "reviewable PR; see \"Splitting\" below.\n")
+TOO_LARGE_MARKER = "<!-- baton-spec-too-large -->"
 AUTHOR_EDIT_MARKER = "<!-- baton-spec-author-edit -->"
 DENIED_NOTE = ("\n\nA previous attempt at this round ended with `RESULT: failed` after this command was denied: "
                "`{command}`. Only that command was refused. Finish the round with the other allowed commands "
@@ -226,14 +225,38 @@ def state_from(listed, owner):
     return last["k"] + ("-human" if last["h"] else ""), int(last["r"])
 
 
+def too_large_in(listed, owner):
+    """True when the latest spec comment of OWNER in LISTED is a review that handed the issue over as too large."""
+    found = [body for body in owner_bodies_from(listed, owner) if STATE_RE.match(body)]
+    return bool(found) and found[-1].split("\n")[1:2] == [TOO_LARGE_MARKER]
+
+
+def too_large_reply_valid(raw):
+    """A well-formed `SPEC: too-large` reply: the verdict is the last non-blank line and the
+    `### Too large` section has text before the next heading or the verdict line."""
+    text = strip_markers(raw or "")
+    if last_line(text) != TOO_LARGE_VERDICT:
+        return False
+    lines = text.strip().split("\n")[:-1]
+    for i, line in enumerate(lines):
+        if line.strip() == "### Too large":
+            for after in lines[i + 1:]:
+                if re.match(r"\s{0,3}#{1,6}\s", after):
+                    return False
+                if after.strip():
+                    return True
+            return False
+    return False
+
+
 def role_from(listed, env):
     """Vendor-pool role for ISSUE given an already-fetched comment list."""
     env = session.resolve(env)
     login_re = env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
     if pending_accept_in(listed, env.owner, login_re) or plan_from(listed, env.owner, login_re):
         return "dev"
-    if split.stage(owner_bodies_from(listed, env.owner))["next_review"]:
-        return "spec_reviewer"   # a proposed or refused split: the next step is a review, not a revision
+    if too_large_in(listed, env.owner):
+        return "spec_reviewer"   # the owner cut the scope: the next step is a fresh review, not a revision
     return pending_role(state_from(listed, env.owner)[0])
 
 
@@ -570,7 +593,7 @@ class Spec:
     # --- small steps ---
     def handoff(self, why, reason="spec_review_run_failed", *, snapshot="", revalidate=None, observed_actions=None,
                 transient=False, continuation=None, resume=False, grant_round="", before_labels=None,
-                fields=None):
+                fields=None, remove=("agent-wip",)):
         """The owner takes over, or a category-1 read defers (#125, #151)."""
         if reason == owner_handoff.SPEC_ADR_MERGE:
             why += (" To continue, resolve and merge the ADR PR, then remove ready-for-human: that is enough, "
@@ -585,7 +608,7 @@ class Spec:
                 notify.log(f"#{self.issue}: handoff label swap failed{pr_helpers.why(swapped)}")
 
         return owner_handoff.perform(
-            self.env, reason, kind="issue", number=self.issue, remove=("agent-wip",),
+            self.env, reason, kind="issue", number=self.issue, remove=remove,
             title=f"#{self.issue}: spec needs you",
             text=lambda: f"{message[0]} {self.url}",
             hooks=self.hooks, item=self.issue, episode=self.issue,
@@ -1301,7 +1324,7 @@ class Spec:
                 saved = owner_handoff.load_retry(self.env, n, reason)
                 owner_handoff.restore_retry(self.env, n, reason, n, {**saved, "confirmed": True})
             if reason == owner_handoff.SPEC_REVIEW_POST:
-                if binding["round"] >= self.ceiling(binding["max_rounds"]) and binding["next"] != "split-record":
+                if binding["round"] >= self.ceiling(binding["max_rounds"]) and binding["next"] != "too-large":
                     if context is not None:
                         path = Path(context)
                     else:
@@ -1317,12 +1340,13 @@ class Spec:
                                          binding.get("reply_cut", False)):
                         owner_handoff.clear_retry(self.env, n, reason)
                         return "stop"
-                if binding["next"] == "split-record":
-                    self.save_split_plan(binding["split"])
-                    owner_handoff.clear_retry(self.env, n, reason)
-                    return self.finish_split(binding["split"])
                 owner_handoff.clear_retry(self.env, n, reason)
-                return "review" if binding["next"] in ("split-review", "ordinary-review") else "changes"
+                if binding["next"] == "too-large":
+                    self.handoff(f"{binding['reviewer']} judges the issue too large for one reviewable PR: "
+                                 "cut its scope and label it again.", "spec_too_large",
+                                 remove=("agent-wip", "ready-for-agent"))
+                    return "stop"
+                return "changes"
             if binding["next"] == "human":
                 # Leave the confirmed reply discoverable by tick until the answer's revision starts.
                 outcome = self.answer_or_handoff(binding)
@@ -1690,14 +1714,6 @@ class Spec:
         head = git(wt, "rev-parse", "HEAD") or ""
         last_vendor = last_by(listed, env.owner, "reply")
         other_model = last_model(env, n, "reply", round - 1, last_vendor)
-        proposed = split.stage(owner_bodies_from(listed, env.owner))
-        splitting = proposed["live"]
-        if splitting:
-            # The proposer stands where the last reviser stands: the split review runs on another
-            # vendor, or on a provably distinct model of the same one (ADR 0002, ADR 0004).
-            last_vendor = proposed["proposer"]
-            other_model = last_model(env, n, "review", proposed["round"], last_vendor)
-        child = self.path("split-child").exists()
         (avoid_author, prompt_vendor, prompt_model, telemetry_author,
          stale, marker_vendor, marker_model) = self.review_author_state(round, inputs)
         alternating = vendors.alternating_spec_vendor()
@@ -1726,18 +1742,9 @@ class Spec:
             pairs = dict(VENDOR=reviewer, ISSUE=n, GH_REPO=self.repo, WORKTREE=str(wt),
                          BRANCH=self.branch, ROUND=str(round), MAX_ROUNDS=str(max_rounds), CONTEXT_FILE=str(context),
                          ROUND_NOTE=self.round_note(round), AUTHOR_NOTE=author_note(prompt_vendor, prompt_model))
-            if splitting:
-                template = "spec-split-review-prompt.md"
-                pairs.update(PROPOSER=proposed["proposer"])
-            else:
-                template = "spec-review-prompt.md"
-                pairs.update(SPLIT_VERDICT="" if child else SPLIT_VERDICT,
-                             SPLIT_SECTION="" if child else (self.self_dir / "spec-split-section.md").read_text())
-            # The diff and the proposal are data, so no later placeholder may be filled inside them.
+            # The diff is data, so no later placeholder may be filled inside it.
             pairs["ADR_NOTE"] = adr_note
-            if splitting:
-                pairs["PROPOSAL"] = proposed["text"][:REPLY_CAP]
-            out = self.agent(reviewer, "spec_review", self.render(self.self_dir / template, **pairs),
+            out = self.agent(reviewer, "spec_review", self.render(self.self_dir / "spec-review-prompt.md", **pairs),
                              tag, "review-settings.json", followup=review_followup(reviewer), round_s=str(round))
             outcome, model = out["outcome"], out["model"] or ""
             if self.unverified(reviewer, last_vendor, model, other_model):
@@ -1752,18 +1759,19 @@ class Spec:
             reply = reply_text(out["reply"])
             self.hooks.verdict("spec_review", reviewer, head, round, outcome, out["reply"] or "",
                                author_agent=telemetry_author)
-            if (outcome.startswith("SPEC: split") and not splitting) or (
-                    splitting and outcome.startswith("SPEC: accept")):
-                # A split proposal, or a split review's accept (the plan stands).
+            if outcome.startswith(TOO_LARGE_VERDICT) and not too_large_reply_valid(out["reply"]):
+                outcome = f"RESULT: failed {reviewer}'s too-large review is malformed (log {out['log']})"
+            if outcome.startswith(TOO_LARGE_VERDICT):
                 recovery.clear(self.env, self.issue, self.issue)
                 self.save_last_marker(marker_vendor, marker_model)
-                head_line = f"<!-- baton-spec-review round={round} by={reviewer} -->\n"
-                if splitting:
-                    return self.split_accept(proposed, reviewer, model, round, mode_note, reply, inputs, max_rounds,
-                                             context, head_line, other_model)
-                return self.split_propose(reviewer, round, mode_note, reply, out["reply"] or "", inputs,
-                                          max_rounds, context, head_line, child)
-            if outcome.startswith("SPEC: accept") and not splitting:
+                body = (f"<!-- baton-spec-review round={round} by={reviewer} -->\n{TOO_LARGE_MARKER}\n"
+                        f"## Spec review ({reviewer}), round {round}: too large\n\n{mode_note}{reply[:REPLY_CAP]}")
+                binding = self.comment_post_binding(
+                    body, round, reviewer, inputs, next_step="too-large", reply=reply[:REPLY_CAP],
+                    reply_cut=len(reply) > REPLY_CAP, max_rounds=max_rounds,
+                    limit_why=f"{reviewer} judges the issue too large after {round} spec rounds.")
+                return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
+            if outcome.startswith("SPEC: accept"):
                 # The worker step is done; the verdict and comment posts keep their own durable retry (#151).
                 recovery.clear(self.env, self.issue, self.issue)
                 self.save_last_marker(marker_vendor, marker_model)
@@ -1786,23 +1794,11 @@ class Spec:
                 recovery.clear(self.env, self.issue, self.issue)
                 self.save_last_marker(marker_vendor, marker_model)
                 body = (f"<!-- baton-spec-review round={round} by={reviewer} -->\n"
-                        + (f"{split.REVIEW_PREFIX}changes -->\n## Split review ({reviewer}), round {round}\n\n"
-                           if splitting else f"## Spec review ({reviewer}), round {round}\n\n")
-                        + f"{mode_note}{reply[:REPLY_CAP]}")
+                        f"## Spec review ({reviewer}), round {round}\n\n{mode_note}{reply[:REPLY_CAP]}")
                 binding = self.comment_post_binding(
                     body, round, reviewer, inputs, next_step="revise", reply=reply[:REPLY_CAP],
                     max_rounds=max_rounds, reply_cut=len(reply) > REPLY_CAP,
                     limit_why=f"{reviewer} still has points after {round} spec rounds.")
-                return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
-            if outcome.startswith("SPEC: reject") and splitting:
-                # A refused split is dropped; the next round is an ordinary spec review, no handoff.
-                recovery.clear(self.env, self.issue, self.issue)
-                self.save_last_marker(marker_vendor, marker_model)
-                body = (f"<!-- baton-spec-review round={round} by={reviewer} -->\n{split.REVIEW_PREFIX}refused -->\n"
-                        f"## Split review ({reviewer}), round {round}: split refused\n\n{mode_note}{reply[:REPLY_CAP]}")
-                binding = self.comment_post_binding(
-                    body, round, reviewer, inputs, next_step="ordinary-review", reply=reply[:REPLY_CAP],
-                    reply_cut=len(reply) > REPLY_CAP, max_rounds=max_rounds, limit_why=f"{reviewer} refused the split after {round} spec rounds.")
                 return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
             if outcome.startswith("SPEC: reject"):
                 self.save_last_marker(marker_vendor, marker_model)
@@ -1825,103 +1821,6 @@ class Spec:
                 return "stop"
             _, reviewer = retry
             attempt += 1
-
-    def split_propose(self, reviewer, round, mode_note, reply, raw, inputs, max_rounds, context, head_line, child):
-        """A `SPEC: split` answer: post the checked proposal for a split review, or the problems."""
-        pieces, problems = (None, [split.CHILD_REFUSED]) if child else split.check(raw, inputs["body"])
-        shown = split.FENCE.sub("", reply)[:REPLY_CAP].rstrip()
-        if problems:
-            points = defang_markers("\n".join(f"{i}. [decidable] {p}" for i, p in enumerate(problems, 1)))
-            body = (f"{head_line}## Spec review ({reviewer}), round {round}: split refused by the runner\n\n"
-                    f"{reviewer} answered `SPEC: split`, but the plan breaks the runner's rules:\n\n{points}\n\n"
-                    f"{mode_note}{shown}")
-            binding = self.comment_post_binding(
-                body, round, reviewer, inputs, next_step="revise", reply=points, max_rounds=max_rounds,
-                limit_why=f"{reviewer}'s split plan breaks the runner's rules after {round} spec rounds.")
-            return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
-        body = (f"{head_line}{split.PROPOSAL}\n## Spec review ({reviewer}), round {round}: split proposal\n\n"
-                f"{mode_note}{shown}\n\n{defang_markers(split.render_block(pieces))}")
-        binding = self.comment_post_binding(
-            body, round, reviewer, inputs, next_step="split-review", reply=reply[:REPLY_CAP], reply_cut=len(reply) > REPLY_CAP,
-            max_rounds=max_rounds,
-            limit_why=f"{reviewer} proposed a split that no other vendor has accepted after {round} spec rounds.")
-        return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
-
-    def split_accept(self, proposed, reviewer, model, round, mode_note, reply, inputs, max_rounds, context,
-                     head_line, proposer_model):
-        """The split review accepted: merge any ADR PR, then post the accepted plan."""
-        pieces, problems = split.check(proposed["text"], inputs["body"])
-        if problems:
-            points = defang_markers("\n".join(f"{i}. [decidable] {p}" for i, p in enumerate(problems, 1)))
-            body = (f"{head_line}{split.REVIEW_PREFIX}changes -->\n## Split review ({reviewer}), round {round}: "
-                    f"accept refused by the runner\n\n{reviewer} accepted, but the plan breaks the runner's "
-                    f"rules:\n\n{points}\n\n{mode_note}{reply[:REPLY_CAP]}")
-            binding = self.comment_post_binding(
-                body, round, reviewer, inputs, next_step="revise", reply=points, max_rounds=max_rounds,
-                limit_why=f"The split plan breaks the runner's rules after {round} spec rounds.")
-            return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
-        if self.pr and not self.merge_adr_for_split(reviewer):
-            return "stop"
-        plan = split.make_plan(self.issue, defang_value(pieces), (proposed["proposer"], proposer_model), (reviewer, model))
-        marked = plan["pieces"]
-        listing = "\n".join(
-            f"- `{p['id']}` {p['title']}" + (f" (after {', '.join(p['depends_on'])})" if p["depends_on"] else "")
-            + (" (parallel-safe)" if p["parallel_safe"] else "") for p in marked)
-        models = json.dumps([proposer_model, model])
-        body = (f"{head_line}{split.ACCEPTED}\n{split.MODELS_PREFIX}{models} -->\n"
-                f"## Split review ({reviewer}), round {round}: "
-                f"accept\n\nThe split was proposed by {proposed['proposer']} and accepted by {reviewer}. The plan is "
-                f"recorded; the parent waits for its sub-issues.\n\n{listing}\n\n{mode_note}"
-                f"{split.FENCE.sub('', reply)[:REPLY_CAP].rstrip()}\n\n{split.render_block(marked)}")
-        binding = self.comment_post_binding(
-            body, round, reviewer, inputs, next_step="split-record", reply=reply[:REPLY_CAP], max_rounds=max_rounds,
-            limit_why="The accepted split could not be recorded.")
-        binding["split"] = plan
-        if self.pr:
-            # The ADR PR is merged: it is no longer in the open-PR discovery the post reconciles against.
-            binding["pr"] = ""
-            binding["adr_head"] = ""
-        return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
-
-    def merge_adr_for_split(self, reviewer):
-        """Merge the spec's ADR PR as an accept does; False after a handoff."""
-        pr, merger = self.pr, merge.Merger(self.env, self.hooks, self.pr, self.issue)
-
-        def stop(why, reason):
-            self.handoff(why, reason)
-            merger.clear_update()
-            return False
-
-        if not merger.ci_green(30):
-            return stop(f"{reviewer} accepted the split, but CI on the ADR PR #{pr} is not green.",
-                        "spec_adr_ci_before_merge_not_green")
-        result = merger.merge_with_updates(30, pinned=self.adr_head)
-        if not result.get("ok"):
-            return stop(f"{reviewer} accepted the split, but merging the ADR PR #{pr} failed."
-                        f"{result.get('detail') or ''}", "spec_adr_merge_failed")
-        revision, _ = self.read_pr_revision(pr)
-        if not revision or revision["state"] != "MERGED":
-            return stop(f"{reviewer} accepted the split, but the merge of ADR PR #{pr} is unconfirmed.",
-                        "spec_adr_merge_unconfirmed")
-        notify.notify(f"#{self.issue}: ADR PR #{pr} merged", f"https://github.com/{self.repo}/pull/{pr}")
-        return True
-
-    def save_split_plan(self, plan):
-        if not split.plan_path(Path(self.state), self.issue).exists():
-            split.save(Path(self.state), self.issue, plan)
-
-    def finish_split(self, plan):
-        """The accepted split's comment landed: release the parent without developing it."""
-        n = self.issue
-        merge.remove_worktree(self.repo_dir, self.wt)
-        self.gh("issue", "edit", n, "--remove-label", "agent-wip")
-        notify.notify(f"#{n}: spec split into {len(plan['pieces'])} pieces", self.url)
-        advisor.finish_episode(self.env, "issue", n, "accept")
-        recovery.clear(self.env, n, n)
-        subissues.materialize(subissues.client(), self.repo, Path(self.state), n, now=subissues.utc_now,
-                              notify=subissues.hand_off(self.env))
-        self.finish()
-        return "split"
 
     def accept_verdict(self, reviewer, round, mode_note, reply):
         return (f"<!-- baton-verdict: accept by={reviewer} -->\n"
@@ -3192,8 +3091,6 @@ class Spec:
                 answer_intent = self.answer_intent
             if outcome in ("changes", "answered"):
                 step, round = "revise", binding["round"]
-            elif outcome == "review":
-                step, round = "review", binding["round"] + 1
             elif outcome == "revised":
                 step, round = "review", binding["round"] + 1
             else:
@@ -3211,12 +3108,6 @@ class Spec:
                 if issue_payload is None or issue_payload["state"] == "CLOSED":
                     return False
                 listed = issue_payload["comments"]
-                split_stage = split.stage(owner_bodies_from(listed, env.owner))
-                if not split.plan_path(Path(self.state), n).exists():
-                    if plan := split.accepted_plan(n, split_stage["accepted"]):
-                        self.save_split_plan(plan)
-                        self.finish_split(plan)
-                        return False
                 pending = accept_pending(env, n, listed=listed)
                 if pending:
                     self.gh("issue", "edit", n, "--remove-label", "ready-for-human", "--add-label", "agent-wip")
@@ -3224,8 +3115,8 @@ class Spec:
                                "issue_body": issue_payload["body"], "adr_head": pending["head"]}
                     return self.resume_pending_accept(binding, issue_payload)
                 kind, round = state_from(listed, env.owner)
-                if kind == "review" and split_stage["next_review"]:
-                    step, round = "review", round + 1   # a proposed or refused split
+                if kind == "review" and too_large_in(listed, env.owner):
+                    step, round = "review", round + 1   # the owner cut a too-large issue
                 elif pending_role(kind) == "reviser":
                     step = "revise"   # the reviewer asked for changes, or the owner answered
                 elif kind == "reply":
@@ -3282,8 +3173,6 @@ class Spec:
                 self.moved = None
                 if result == "changes":
                     step = "revise"
-                elif result == "review":   # a proposed or refused split: the next round is a review
-                    round += 1
                 else:
                     return result == "accept"
             else:

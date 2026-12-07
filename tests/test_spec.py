@@ -160,9 +160,11 @@ class FakeGH:
                 if flag in args:
                     label = args[args.index(flag) + 1]
                     self.labels.add(label) if add else self.labels.discard(label)
-            for i, a in enumerate(args):   # a second --add-label, as in gh
+            for i, a in enumerate(args):   # a repeated flag, as in gh
                 if a == "--add-label" and i + 1 < len(args):
                     self.labels.add(args[i + 1])
+                if a == "--remove-label" and i + 1 < len(args):
+                    self.labels.discard(args[i + 1])
         elif head == "issue comment":
             body = args[args.index("--body") + 1]
             if self.fail_body_substr and self.fail_body_substr in body:

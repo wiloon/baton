@@ -152,6 +152,7 @@ REASONS = {
     "owner_review_paths": Reason(4, "direct"),
     "manual_checks": Reason(4, "direct"),
     "spec_rejected": Reason(4, "direct"),
+    "spec_too_large": Reason(4, "direct"),
     "spec_adr_closed": Reason(4, "direct"),
     "spec_adr_head_moved": Reason(4, "direct"),
     "fix_needs_info": Reason(4, "direct"),
@@ -238,9 +239,8 @@ def _spec_comment_post_valid(item, binding, *, reason):
     if reason == SPEC_REVIEW_POST:
         if not body.startswith(f"<!-- baton-spec-review round={round} by={reviewer} -->\n"):
             return False
-        # revise: points for the reviser; split-review / ordinary-review: the next review round, of a
-        # proposed or a refused split; split-record: the accepted split plan (ADR 0020).
-        if binding.get("next") not in ("revise", "split-review", "ordinary-review", "split-record"):
+        # revise: points for the reviser; too-large: the owner takes the issue over (ADR 0043).
+        if binding.get("next") not in ("revise", "too-large"):
             return False
     else:
         if not re.match(rf"<!-- baton-spec-reply round={round}( human)? by={re.escape(reviewer)} -->\n", body):

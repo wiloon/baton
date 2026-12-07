@@ -204,6 +204,14 @@ def outcome_line(text, kinds):
     return found
 
 
+TOO_LARGE_VERDICT = "SPEC: too-large"
+
+
+def last_line(text):
+    """The last non-blank line of TEXT, stripped; empty when there is none."""
+    return next((line.strip() for line in reversed((text or "").split("\n")) if line.strip()), "")
+
+
 RESULT_LINE = re.compile(r"\s*(?:RESULT|SPEC): ")
 CANNOT_START = "baton: cannot start"
 
