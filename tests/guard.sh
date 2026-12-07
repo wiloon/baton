@@ -85,9 +85,9 @@ done
 [[ $(guard_decision dev '{"tool_name":"Bash","tool_input":{"command":"gh pr create --fill"}}') == deny ]] || fail guard-dev-pr
 [[ $(guard_decision dev '{"tool_name":"Bash","tool_input":{"command":"git commit -m x"}}') == none ]] || fail guard-dev-commit
 [[ $(guard_decision spec_review '{"tool_name":"Bash","tool_input":{"command":"git commit -m x"}}') == deny ]] || fail guard-spec-review-commit
-git_c_commit=$(jq -nc --arg cmd "git -C $WT commit -m x" '{tool_name:"Bash",tool_input:{command:$cmd}}')
-git_c_add=$(jq -nc --arg cmd "git -C $WT add file" '{tool_name:"Bash",tool_input:{command:$cmd}}')
-git_c_push=$(jq -nc --arg cmd "git -C $WT push" '{tool_name:"Bash",tool_input:{command:$cmd}}')
+git_c_commit=$(bash_json "git -C $WT commit -m x")
+git_c_add=$(bash_json "git -C $WT add file")
+git_c_push=$(bash_json "git -C $WT push")
 [[ $(guard_decision spec "$git_c_commit") == none ]] || fail guard-spec-git-c-commit
 [[ $(guard_decision spec "$git_c_add") == none ]] || fail guard-spec-git-c-add
 [[ $(guard_decision spec "$git_c_push") == deny ]] || fail guard-spec-git-c-push
@@ -111,7 +111,7 @@ done
 # #571: only the printing forms of export are denied, on every line, heredoc bodies included.
 bash_reason() {   # COMMAND -> "none" or "deny: <reason>"
   local out
-  out=$(jq -nc --arg cmd "$1" '{tool_name:"Bash",tool_input:{command:$cmd}}' \
+  out=$(bash_json "$1" \
     | BATON_AGENT=1 BATON_AGENT_ROLE=dev BATON_AGENT_WORKTREE="$WT" BATON_AGENT_LOGS="$STATE" \
       BATON_AGENT_SCRATCH="$SCRATCH" bash "$BIN/guard.sh" | jq -r '.hookSpecificOutput | "\(.permissionDecision // "none"): \(.permissionDecisionReason // "")"')
   out=${out%: }
