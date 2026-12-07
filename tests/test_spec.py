@@ -116,6 +116,8 @@ class FakeGH:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 422: expected head sha didn't match")
         if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
             return subprocess.CompletedProcess(args, 0, "[[]]", "")
+        if args[0] == "api" and "/sub_issues?" in args[1]:   # no sub-issues
+            return subprocess.CompletedProcess(args, 0, "[[]]", "")
         if args[0] == "api" and args[1].endswith("/parent"):   # no parent (404) unless a test sets one
             if self.parent_unreadable:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")

@@ -204,6 +204,35 @@ def marker_of(body):
         return None
 
 
+DAMAGED = "damaged"
+
+
+def load(state, issue):
+    """The saved plan dict of ISSUE, None when there is no file, DAMAGED when it is present but not a
+    readable plan. The one reader eligibility and materialization share."""
+    path = plan_path(state, issue)
+    if not path.exists():
+        return None
+    try:
+        plan = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return DAMAGED
+    if not isinstance(plan, dict) or not isinstance(plan.get("pieces"), list):
+        return DAMAGED
+    return plan
+
+
+def plan_status(state, issue):
+    """The saved plan of ISSUE: "none" (no file), "complete", "incomplete" or "damaged" (present but
+    not a readable plan). A missing file is no evidence of anything (ADR 0021)."""
+    plan = load(state, issue)
+    if plan is None:
+        return "none"
+    if plan is DAMAGED:
+        return "damaged"
+    return "complete" if plan.get("complete") is True else "incomplete"
+
+
 def waiting(state, issue):
     """True while a split plan exists for the parent, whatever it has created: the parent is never
     developed (unreadable counts, as does a plan that cannot be read)."""

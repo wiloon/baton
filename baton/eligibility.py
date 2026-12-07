@@ -13,7 +13,7 @@ import re
 import time
 from typing import NamedTuple
 
-from . import checkpoint, handoff, inherit, names
+from . import checkpoint, handoff, inherit, names, split
 
 CALL_LIMIT = 20          # seconds per GitHub call
 PASS_BUDGET = 60         # seconds for one listing pass
@@ -172,7 +172,8 @@ def open_sub_issues(gh_json, repo, parent):
         return None
     found = []
     for item in (item for page in pages for item in page):
-        if not isinstance(item, dict) or type(item.get("number")) is not int:
+        if not isinstance(item, dict) or type(item.get("number")) is not int \
+                or item.get("state") not in ("open", "closed"):
             return None
         url = item.get("repository_url")
         if item.get("state") == "open" and url is not None and not (
@@ -181,6 +182,33 @@ def open_sub_issues(gh_json, repo, parent):
         elif item.get("state") == "open" and (url is None or url.casefold().endswith(f"/{repo.casefold()}")):
             found.append(item["number"])
     return found
+
+
+def wait_reasons(children, state, issue):
+    """Why ISSUE waits instead of starting, from its open sub-issues CHILDREN (open_sub_issues) and its
+    saved split plan in STATE: every reason that holds it, [] when nothing does (ADR 0021)."""
+    status = split.plan_status(state, issue) if state is not None else "none"
+    reasons = []
+    if status == "damaged":   # reported on every tick, whatever the sub-issues say
+        reasons.append("its split plan cannot be read")
+    if children is None:    # unreadable: it may be a parent, so neither it nor any child is admitted
+        reasons.append("its sub-issues cannot be read")
+    elif children:
+        reasons.append("has open sub-issues")
+    elif status == "incomplete":
+        reasons.append("its split plan is not complete")
+    return reasons
+
+
+def waiting_reasons(gh_json, repo, state, issue):
+    """wait_reasons() for ISSUE, reading its sub-issues now: the guard before any vendor is launched."""
+    return wait_reasons(open_sub_issues(gh_json, repo, issue), state, issue)
+
+
+def log_wait_reasons(issue, reasons, log):
+    if log:
+        for reason in reasons:
+            log(f"#{issue}: skipped; {reason}")
 
 
 def child_data(gh_json, repo, child):
@@ -245,6 +273,9 @@ def inherited_children(gh_json, repo, state, parent, children, owner, *, log=Non
             if log:
                 log(f"#{child}: skipped; blocked by {' '.join(f'#{n}' for n in blockers)}")
             continue
+        if reasons := waiting_reasons(gh_json, repo, state, child):   # a sub-parent waits for its own children
+            log_wait_reasons(child, reasons, log)
+            continue
         origin = inherit.decide(gh_json, repo, state, parent, child, owner,
                                 author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
                                 parent_ready=True)
@@ -280,15 +311,14 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, s
                 log(f"#{number}: skipped; cannot verify ready-for-agent was applied by {owner}")
             continue
         children = open_sub_issues(gh_json, repo, number)
-        if children is None:    # unreadable: it may be a parent, so neither it nor any child is admitted
-            if log:
-                log(f"#{number}: skipped; its sub-issues cannot be read")
-            continue
-        if children:    # a parent with an open sub-issue is no candidate itself (ADR 0021)
+        reasons = wait_reasons(children, state, number)
+        log_wait_reasons(number, reasons, log)
+        if children:    # a parent with an open sub-issue is no candidate itself; its sub-issues may be
             local = [child for child in children if child is not None]
             for child, priority in inherited_children(gh_json, repo, state, number, local, owner, log=log).items():
                 found.setdefault(child, priority)
                 parents.setdefault(child, number)
+        if reasons:
             continue
         found[number] = priority_of(label_names)
     return [Candidate(n, found[n], parents.get(n)) for n in sorted(found, key=lambda n: (found[n], n))
