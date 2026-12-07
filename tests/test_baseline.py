@@ -154,9 +154,10 @@ def test_a_pass_and_a_failure_on_the_base_is_flaky_and_stops_without_a_repair(wo
 def test_unproven_check_completion_stops_as_main_broken(world):
     world.red(result_line(), complete=False)
     world.gate(*twice(result_line()))
-    runner, (rc, _, rounds) = world.verify()
+    runner, (rc, failure, rounds) = world.verify()
     assert (rc, rounds, world.run.agent_calls) == (1, 0, [])
     assert runner.verify_outcome["disposition"] == "main_broken"
+    assert "did not prove that every ordinary check ran" in failure   # the owner sees why it stopped
 
 
 def unresolved_repair(world, red, base):

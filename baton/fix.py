@@ -689,6 +689,9 @@ class Runner:
                                         "those are reported separately.")
             return verdict
         if comparison.of(baseline.FLAKY) or not comparison.complete:
+            if not comparison.complete:
+                verdict["evidence"] += ("\nThe verify hook did not prove that every ordinary check ran, "
+                                        "so the matching failures do not qualify for continuation.")
             self.verify_outcome["disposition"] = verdict["disposition"] = "main_broken"
             return verdict
         if changed(wt, checked):
