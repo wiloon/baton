@@ -217,6 +217,7 @@ class QuotaSettings:
     same_vendor_wait_max_minutes: int = 360
     quota_api_probe_minutes: int = 10
     quota_cooldown_probe_minutes: int = 30
+    quota_auth_probe_minutes: int = 30
 
 
 @dataclass(frozen=True)
@@ -232,6 +233,7 @@ class Quota:
     five_hour_maxes: tuple[tuple[str, float | None], ...] = ()
     quota_api_probe_minutes: int = 10
     quota_cooldown_probe_minutes: int = 30
+    quota_auth_probe_minutes: int = 30
 
     def cap_of(self, vendor):
         caps = dict(self.caps)
@@ -801,7 +803,8 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
     sections["quota"] = Quota(q.quota_five_hour_max, q.quota_stale_minutes, caps, pool, extra,
                               q.quota_probe_retry_minutes, q.quota_probe_max_retry_minutes,
                               q.same_vendor_wait_max_minutes, five_hour_maxes,
-                              q.quota_api_probe_minutes, q.quota_cooldown_probe_minutes)
+                              q.quota_api_probe_minutes, q.quota_cooldown_probe_minutes,
+                              q.quota_auth_probe_minutes)
     if not isinstance(data['repos'], list) or not data['repos']:
         raise ConfigError("repos: expected at least one [[repos]] entry")
     repos = tuple(_section("repos", Repo, entry, source.parent, home) for entry in data['repos'])

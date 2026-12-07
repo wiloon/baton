@@ -97,6 +97,19 @@ def end_quota_cooldown(state, settings, vendor, seen, began, now):
     return True
 
 
+def end_auth_cooldown(state, vendor, seen, began, now):
+    """Remove VENDOR's cooldown when a login check at or after BEGAN found it logged in. SEEN is the
+    epoch the probe was allowed under; a cooldown rewritten since stays. True when it ended. Usage
+    windows play no part: only the login ends an auth cooldown."""
+    if not quota.credential_verified_since(state, vendor, began):
+        return False
+    with statefile.locked(state):
+        if cooldown_until(state, vendor, now) != seen:
+            return False
+        cooldown_path(state, vendor).unlink(missing_ok=True)
+    return True
+
+
 def cooldown_horizon(state, settings, vendor, until, now):
     """A cooldown file holds only its end, so its horizon is how far away that end is, except
     after an auth failure: the vendor stays out until someone logs it in again."""

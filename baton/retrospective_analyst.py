@@ -16,7 +16,7 @@ import subprocess
 import time
 
 from .initialization import child_environment
-from . import agents, claude_cli
+from . import agents, claude_cli, notify
 from .credentials import CredentialError
 from .analyst_models import approved_model
 from .retrospective_evidence import encoded
@@ -161,11 +161,27 @@ def bounded_process(command, prompt, workspace, env, seconds, max_bytes):
         rc = process.returncode
         if status == 'success' and rc in (124, 137):
             status = 'timeout'
-        diagnostics = {}
+        diagnostics = {'stderr': bytes(buffers[process.stderr])}
         if status == 'success' and rc:
             # Reuse workload error classification; never persist vendor diagnostics.
             diagnostics['error_text'] = bytes(buffers[process.stderr]).decode(errors='replace')
         return status, bytes(buffers[process.stdout]), rc, diagnostics
+
+
+def keep_raw_output(config, vendor, state, raw, stderr):
+    """Write a failed run's stdout and stderr to the shared logs; the path, or None when both are
+    empty or the write fails. Vendor output stays out of the attempt record itself."""
+    if not (raw or stderr):
+        return None
+    path = Path(config.paths.logs) / f"{time.strftime('%F-%H%M%S')}-retrospective-{vendor}.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'== stdout ==\n' + raw + b'\n== stderr ==\n' + stderr + b'\n')
+    except OSError as error:
+        notify.log(f"retrospective {vendor}: keeping the raw output failed: {error}", config=config)
+        return None
+    notify.log(f"retrospective {vendor}: {state}, raw output kept in {path}", config=config)
+    return str(path)
 
 
 def command_for(config, analyst, workspace, env):
@@ -234,6 +250,9 @@ def analyze(config, analyst, prompt, workspace, facts):
         result['quota_windows'] = adapter.analyst_quota(lines, str(workspace))
     except (ValueError, TypeError, KeyError, OverflowError):
         result['quota_windows'] = {}
+    if status != 'success' or rc:
+        if raw_log := keep_raw_output(config, analyst.vendor, status, raw, diagnostics.get('stderr', b'')):
+            result['raw_log'] = raw_log
     if diagnostics.get('cooldown_until'):
         result['cooldown_until'] = diagnostics['cooldown_until']
     if status != 'success':

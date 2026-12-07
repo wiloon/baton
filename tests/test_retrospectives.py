@@ -3,6 +3,7 @@ from dataclasses import replace
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -12,8 +13,10 @@ import uuid
 import pytest
 
 from baton import capacity, config, retrospectives as retro
+from baton import retrospective_analyst
+from baton.credentials import CredentialError
 from baton.retrospective_evidence import Ledger, digest, markdown, subject
-from conftest import in_flight
+from conftest import DAILY, in_flight
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -108,7 +111,7 @@ def host(tmp_path, monkeypatch):
     c = config.load(ROOT/'config.example.toml')
     vendors = tuple(v for v in c.vendors if v.id == 'claude')
     caps = tuple((v.id, v.cap) for v in vendors)
-    c = replace(c, vendors=vendors, paths=replace(c.paths, state=state),
+    c = replace(c, vendors=vendors, paths=replace(c.paths, state=state, logs=tmp_path/'logs'),
                 environment=replace(c.environment, path_prefix=()),
                 retrospectives=replace(c.retrospectives, enabled=True),
                 quota=replace(c.quota, vendor_pool=('claude',), vendor_extra=(), caps=caps))
@@ -119,6 +122,7 @@ def host(tmp_path, monkeypatch):
         'seven_day':dict(used=0.1, observed_at=now, resets_at=now+10000)})))
     class Host:
         config, root, output, bin = c, state/'retrospectives', state/'retrospectives/reports', cli
+        logs = tmp_path/'logs'
         def run(self, **kwargs):
             return retro.run(self.config, state, self.root, self.output, **kwargs)
         def calls(self):
@@ -1052,3 +1056,39 @@ def test_cursor_analyst_sandbox_is_pinned(host, monkeypatch, tmp_path):
     attempt = host.report(pipe)['analysis_attempts'][0]
     assert attempt['budget_enforcement'] == 'deadline_and_call_caps' and attempt['cli_version'] == '2.1.100'
     assert attempt['effort'] == 'high' and attempt['actual_model'] == 'grok-4.7'
+
+
+def kept_logs(host):
+    return sorted(host.logs.glob('*-retrospective-claude.log'))
+
+
+def test_a_failed_run_keeps_its_raw_output_and_names_it(host):
+    pipe = seed(host.state)
+    host.plan(stderr='authentication failed', rc=1)
+    assert host.run()[0]['reason'] == 'auth'
+    [kept] = kept_logs(host)
+    assert re.fullmatch(r'\d{4}-\d\d-\d\d-\d{6}-retrospective-claude\.log', kept.name)
+    assert 'authentication failed' in kept.read_text()
+    assert host.report(pipe)['analysis_attempts'][0]['raw_log'] == str(kept)
+    assert f'retrospective claude: auth, raw output kept in {kept}' in (host.logs / DAILY).read_text()
+
+
+def test_a_timed_out_run_keeps_its_output_too(host):
+    host.config = replace(host.config, retrospectives=replace(host.config.retrospectives, timeout_seconds=1))
+    seed(host.state)
+    host.plan(sleep=2, stderr='still working')
+    assert host.run()[0]['reason'] == 'timeout'
+    [kept] = kept_logs(host)
+    assert 'still working' in kept.read_text()
+
+
+def test_a_successful_run_and_a_credential_error_keep_nothing(host, monkeypatch):
+    seed(host.state)
+    host.plan(stderr='noise')
+    assert host.run()[0]['state'] == 'success'
+    assert kept_logs(host) == []
+    seed(host.state, issue=2)
+    monkeypatch.setattr(retrospective_analyst, 'environment',
+                        lambda *a, **k: (_ for _ in ()).throw(CredentialError('no login')))
+    assert host.run()[-1]['reason'] == 'credential_error'
+    assert kept_logs(host) == []
