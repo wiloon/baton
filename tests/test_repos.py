@@ -366,7 +366,8 @@ def test_the_move_leaves_the_legacy_runner_log_daily_logs_and_probe_logs_at_the_
     shared = {"runner-2026-11-04.log": b"2026-11-04 10:00:00 start issue-5\n",
               "runner-2026-11-03.log.gz": gzip.compress(b"2026-11-03 10:00:00 start issue-5\n"),
               "2026-11-04-100000-quota-probe-claude.jsonl": b"{}\n",
-              "2026-11-04-100100-quota-probe-codex.jsonl.gz": gzip.compress(b"{}\n")}
+              "2026-11-04-100100-quota-probe-codex.jsonl.gz": gzip.compress(b"{}\n"),
+              "2026-11-04-100200-retrospective-cursor.log": b"stderr\n"}
     for name, data in shared.items():
         (c.paths.logs / name).write_bytes(data)
     legacy_text = (c.paths.logs / "runner.log").read_text()
