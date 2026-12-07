@@ -2278,21 +2278,38 @@ def test_a_confirmed_base_failure_is_redacted_before_it_reaches_the_pr(devrun, m
     assert "bad token [redacted]" in body and secret not in body
 
 
-def test_main_broken_stops_dev_without_a_retry_grant(advised_dev, monkeypatch):
+def test_main_broken_observes_the_comparison_before_handoff_without_a_retry_grant(advised_dev, monkeypatch):
+    from baton import advisor, baseline
+
     advised_dev.action = "retry_step"
     advised_dev.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
-    calls = []
+    identity = ("e2e", "chromium", "e2e/a.spec.ts", "adds a card")
+    comparison = baseline.Comparison(sha="f" * 40, outcomes={identity: (baseline.FLAKY, None)})
+    calls, seen = [], _watch_handoffs(monkeypatch)
+    advise = advisor.call_deepseek
+
+    def advise_before_handoff(*args, **kwargs):
+        assert not _reasons(seen)
+        return advise(*args, **kwargs)
 
     def verify(self, *args, **kwargs):
         calls.append(kwargs)
-        self.verify_outcome = {"disposition": "main_broken", "comparison": None}
-        return 1, "main fails the same checks", 0
+        self.verify_outcome = {"disposition": "main_broken", "comparison": comparison}
+        return 1, baseline.evidence(comparison), 0
+
+    monkeypatch.setattr(advisor, "call_deepseek", advise_before_handoff)
     monkeypatch.setattr(fix.Runner, "verify", verify)
     advised_dev.script = [implements()]
-    seen = _watch_handoffs(monkeypatch)
     t, rc = advised_dev.go()
-    assert rc == 80 and _reasons(seen) == ["dev_main_broken"]
-    assert len(calls) == 1 and advised_dev.advice_calls == [] and not advised_dev.gh.ran("pr", "create")
+    (snapshot, actions), = advised_dev.advice_calls
+    assert tuple(actions) == ("handoff",)
+    assert comparison.sha in snapshot and "passed once and failed once on the base" in snapshot
+    assert rc == 80 and _reasons(seen) == ["main_broken"]
+    assert len(calls) == 1 and not advised_dev.gh.ran("pr", "create")
+    decision, = [record for record in advisor.read_records(t.env)
+                 if record["kind"] == "decision" and record["point"] == "main_broken"]
+    assert (decision["mode"], decision["executed"]) == ("observe", "handoff")
+    assert not advisor.granted(t.env, "main_broken", 300)
 
 
 def test_a_partial_dev_slice_skips_the_gate_and_a_complete_one_runs_it(devrun, monkeypatch):

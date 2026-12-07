@@ -1074,10 +1074,14 @@ def run(tick, issue):
                 f"{max_repairs} fix rounds. Nothing was pushed.\n\n{failure[:REPLY_CAP]}")
             if posted.returncode != 0:
                 tick.log(f"#{issue}: could not post the verification failure note{pr_helpers.why(posted)}")
+
+        def stop_for_broken_main():
+            return stop(tick, issue, "main_broken", f"#{issue}: main fails the same checks", failure,
+                        snapshot=f"Decision point: main_broken. Repository {repo}, issue #{issue}.\n{failure}",
+                        observed_actions=(advisor.HANDOFF,), before_labels=lambda: explain(rounds))
+
         if verifier.verify_outcome["disposition"] == "main_broken":   # no retry or repair grant can fix main
-            ask("dev_main_broken", f"#{issue}: main fails the same checks", failure, local=True,
-                before_labels=lambda: explain(rounds))
-            return 80
+            return stop_for_broken_main()
         if not verification:
             remaining = max(0, max_repairs - rounds)
             retry = ask(reason, title, recovery.verify_status(repairs_used=rounds, max_repairs=max_repairs,
@@ -1100,9 +1104,7 @@ def run(tick, issue):
                     note_attempt(dev_vendor, "unknown", end)
         if rc:
             if verifier.verify_outcome["disposition"] == "main_broken":
-                ask("dev_main_broken", f"#{issue}: main fails the same checks", failure, local=True,
-                    before_labels=lambda: explain(rounds))
-                return 80
+                return stop_for_broken_main()
             return stop(tick, issue, reason, title, url, before_labels=lambda: explain(rounds))
     if verifier.confirmed.outcomes:   # ADR 0041: failures confirmed on main, whether or not a repair followed
         values = advisor.redaction_values(env)
