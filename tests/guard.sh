@@ -143,6 +143,28 @@ done
 for c in 'gh issue view 1' 'gh pr view 1' 'gh pr diff 1' 'gh pr checks 1' 'gh -R o/r issue view 1' 'gh --repo o/r pr view 1'; do
   [[ $(fix_bash "$c") == none ]] || fail "guard-fix-gh-read [$c]"
 done
+# #665: every gh rule, for every role, matches an optional -R/--repo flag before the noun and the `new` alias.
+gh_want() {   # WANT COMMAND ROLE...
+  local want=$1 cmd=$2 role
+  shift 2
+  for role in "$@"; do
+    [[ $(guard_decision "$role" "$(jq -nc --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c}}')") == "$want" ]] \
+      || fail "guard-gh-$want $role [$cmd]"
+  done
+}
+ALL_ROLES=(dev fix review screenshot_review spec_review spec scan)
+for c in 'gh -R o/r pr merge 1' 'gh --repo=o/r pr merge 1' 'gh -R o/r release delete v1' 'gh --repo o/r secret set X' \
+  'gh --repo o/r issue delete 1' 'gh -R o/r pr close 1'; do gh_want deny "$c" "${ALL_ROLES[@]}"; done
+for c in 'gh issue new --title x' 'gh pr new --fill' 'gh -R o/r issue new --title x' 'gh --repo=o/r pr new --fill' \
+  'gh -R o/r issue create --title x' 'gh --repo o/r issue comment 1 -b x' 'gh -R=o/r pr edit 1 --body x'; do
+  gh_want deny "$c" dev review screenshot_review spec_review spec scan
+done
+gh_want deny 'gh -R o/r pr comment 1 -b x' review screenshot_review fix dev
+for c in 'gh issue view 1' 'gh issue list' 'gh pr view 1' 'gh pr diff 1' 'gh pr checks 1' 'gh pr list'; do
+  for prefix in '' '-R o/r ' '--repo=o/r '; do gh_want none "gh $prefix${c#gh }" "${ALL_ROLES[@]}"; done
+done
+for c in 'gh -R o/r; pr edit 1 --body x' 'gh -R o/r && pr merge 1' 'gh --repo o/r | pr merge 1'; do gh_want none "$c" fix dev spec; done
+gh_want deny 'echo hi; gh -R o/r pr edit 1 --body x' fix dev spec
 # #84: the dev/fix settings run each repo's own checks, Python included.
 dev_allows() {
   local rule pattern

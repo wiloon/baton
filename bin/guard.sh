@@ -252,39 +252,40 @@ case "$tool" in
     has "(--git-dir|--work-tree)" && deny "no --git-dir/--work-tree"
     has "${S}cd[[:space:]]+\"?$REPO/?\"?([[:space:];&|]|$)" && deny "stay out of the base clone"
 
-    has "${S}gh[[:space:]]+(release|workflow|api|secret|variable|repo|auth|ruleset|cache|codespace|gpg-key|ssh-key)\b" && deny "gh subcommand not allowed for the agent"
-    has "${S}gh[[:space:]]+(label[[:space:]]+delete|issue[[:space:]]+(delete|transfer)|pr[[:space:]]+(close|reopen))\b" && deny "destructive gh action"
-    has "${S}gh[[:space:]]+pr[[:space:]]+merge\b" && deny "agents never merge; the runner does"
+    # An optional -R/--repo flag (space or = form) may sit between gh and the noun. Its value stops at
+    # whitespace and at the separators S treats as a command start, so flag, noun and verb stay one invocation.
+    gh_repo='([[:space:]]+(-R|--repo)([[:space:]]+|=)[^[:space:];&|(`]+)?'
+    has "${S}gh${gh_repo}[[:space:]]+(release|workflow|api|secret|variable|repo|auth|ruleset|cache|codespace|gpg-key|ssh-key)\b" && deny "gh subcommand not allowed for the agent"
+    has "${S}gh${gh_repo}[[:space:]]+(label[[:space:]]+delete|issue[[:space:]]+(delete|transfer)|pr[[:space:]]+(close|reopen))\b" && deny "destructive gh action"
+    has "${S}gh${gh_repo}[[:space:]]+pr[[:space:]]+merge\b" && deny "agents never merge; the runner does"
     if [[ "$ROLE" == review || "$ROLE" == screenshot_review || "$ROLE" == spec_review || "$ROLE" == scan ]]; then
       has "${S}git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(commit|push|add|rm|mv|reset|restore|checkout|switch|rebase|merge|cherry-pick|stash|branch[[:space:]]+-[mMdD]|apply|am)\b" \
         && deny "the $ROLE role is read-only"
     fi
     if [[ "$ROLE" == review || "$ROLE" == screenshot_review || "$ROLE" == fix || "$ROLE" == dev ]]; then
-      has "${S}gh[[:space:]]+pr[[:space:]]+comment\b" && deny "the runner posts review/fix artifacts"
+      has "${S}gh${gh_repo}[[:space:]]+pr[[:space:]]+comment\b" && deny "the runner posts review/fix artifacts"
       has "${S}git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push\b" && deny "the runner pushes"
     fi
     if [[ "$ROLE" == fix ]]; then
-      # An optional -R/--repo flag (space or = form) may sit between gh and the noun.
-      gh_repo='([[:space:]]+(-R|--repo)([[:space:]]+|=)[^[:space:]]+)?'
       has "${S}gh${gh_repo}[[:space:]]+(pr[[:space:]]+(create|new|edit|ready|review)|issue[[:space:]]+(create|new|edit|comment|close|reopen|lock|unlock|pin|unpin|develop))\b" \
         && deny "the fixer has no GitHub issue or PR write access; it edits the PR description in the scratch directory and the runner applies it"
     fi
     if [[ "$ROLE" == dev ]]; then
-      has "${S}gh[[:space:]]+(pr|issue)[[:space:]]+(create|edit|comment|close|reopen|ready|review|merge)\b" \
+      has "${S}gh${gh_repo}[[:space:]]+(pr|issue)[[:space:]]+(create|new|edit|comment|close|reopen|ready|review|merge)\b" \
         && deny "the implementer has no GitHub write access; the runner opens the PR"
     fi
     if [[ "$ROLE" == review || "$ROLE" == screenshot_review || "$ROLE" == spec_review ]]; then
-      has "${S}gh[[:space:]]+(pr[[:space:]]+(create|edit|close|reopen|ready|review|merge)|issue[[:space:]]+(create|edit|comment|close|reopen))\b" \
+      has "${S}gh${gh_repo}[[:space:]]+(pr[[:space:]]+(create|new|edit|close|reopen|ready|review|merge)|issue[[:space:]]+(create|new|edit|comment|close|reopen))\b" \
         && deny "the reviewer has no GitHub write access"
     fi
     if [[ "$ROLE" == spec ]]; then
-      has "${S}gh[[:space:]]+(pr|issue)[[:space:]]+(create|edit|comment|close|reopen|ready|review|merge|lock|unlock|pin|unpin|develop)\b" \
+      has "${S}gh${gh_repo}[[:space:]]+(pr|issue)[[:space:]]+(create|new|edit|comment|close|reopen|ready|review|merge|lock|unlock|pin|unpin|develop)\b" \
         && deny "the spec author has no GitHub write access; write the body and reply in the scratch directory"
       has "${S}git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(push|rebase|reset|cherry-pick|merge)\b" && deny "the spec author only commits; the runner pushes"
       has 'principles\.md' && has '(>|sed[[:space:]]+-i|tee|mv|cp|rm)' && deny "docs/agents/principles.md changes need the owner's approval"
     fi
     if [[ "$ROLE" == scan ]]; then
-      has "${S}gh[[:space:]]+(pr|issue)[[:space:]]+(create|edit|comment|close|reopen|ready|review|merge|lock|unlock|pin|unpin|develop)\b" \
+      has "${S}gh${gh_repo}[[:space:]]+(pr|issue)[[:space:]]+(create|new|edit|comment|close|reopen|ready|review|merge|lock|unlock|pin|unpin|develop)\b" \
         && deny "the scanner has no GitHub write access; write the issue in the scratch directory"
     fi
 
