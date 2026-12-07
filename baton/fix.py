@@ -644,9 +644,9 @@ class Runner:
             self.comment(number, f"<!-- baton-e2e-gate -->\n{line}, on {git(wt, 'rev-parse', '--short', 'HEAD')}. "
                          "The runner ran this.", f"PR #{number}: posting the E2E gate result failed")
 
-    def run_script(self, wt, base, tag, gate, results, *, gate_only=False):
+    def run_script(self, wt, base, tag, gate, results=None, *, gate_only=False):
         """One production verify.sh run (the hooks, VERIFY_ARTIFACTS and the report lines);
-        GATE_ONLY skips the ordinary checks and runs the E2E gate alone. The hooks write their
+        GATE_ONLY skips the ordinary checks and runs the E2E gate alone. The verify hook writes its
         structured evidence to the RESULTS file the runner made."""
         repo = self.env.repo
         return session.run_process(
@@ -654,7 +654,8 @@ class Runner:
             env=child_env(VERIFY_TAG=tag, LOGS=str(self.env.dirs.logs), RUNNER_LOGS=str(self.env.config.paths.logs),
                           RUNNER_LOG_LABEL=notify.label(self.env), E2E_GATE=gate, CI_COMMAND=repo.ci_command.replace("{base}", base),
                           VERIFY_HOOK=str(repo.verify_hook or ""), GATE_HOOK=str(repo.gate_hook or ""),
-                          VERIFY_RESULTS=str(results), VERIFY_SKIP_CHECKS="1" if gate_only else ""))
+                          VERIFY_RESULTS=str(results) if repo.verify_hook and results is not None else "",
+                          VERIFY_SKIP_CHECKS="1" if gate_only else ""))
 
     def compare_with_base(self, wt, base, results_text, gate, kind, number, dirty, *, checked, tag):
         """Compare the failing tests of this verify (RESULTS_TEXT, the hook's results channel) with
@@ -692,11 +693,7 @@ class Runner:
             return verdict
         line = ""
         if gate:   # verify.sh skips the gate after a red check: run it alone, through the same script
-            results = Path(tempfile.mkdtemp(prefix="baton-results-")) / "results"
-            try:
-                done = self.run_script(wt, base, f"{tag}-gate", gate, results, gate_only=True)
-            finally:
-                shutil.rmtree(results.parent, ignore_errors=True)
+            done = self.run_script(wt, base, f"{tag}-gate", gate, gate_only=True)
             if done.returncode:
                 verdict["failure"] = (done.stdout + done.stderr).rstrip("\n")
                 return verdict
@@ -751,7 +748,7 @@ class Runner:
             results = Path(tempfile.mkdtemp(prefix="baton-results-")) / "results"   # the hook's evidence, not the log
             try:
                 done = self.run_script(wt, base, tag, gate, results)
-                results_text = results.read_text(errors="replace") if results.is_file() else ""
+                results_text = results.read_text(errors="replace") if self.env.repo.verify_hook and results.is_file() else ""
             finally:
                 shutil.rmtree(results.parent, ignore_errors=True)
             failure = (done.stdout + done.stderr).rstrip("\n") if done.returncode else done.stdout.rstrip("\n")
@@ -766,7 +763,7 @@ class Runner:
                 failure = "CI checks passed but left uncommitted or untracked files."
             elif "full log: " in failure:
                 base_evidence = ""
-                if self.compare_base:   # every red check: fresh task evidence, base runs reused for the same SHA
+                if self.compare_base and self.env.repo.verify_hook:
                     verdict = self.compare_with_base(wt, base, results_text, gate, kind, number, dirty,
                                                      checked=checked, tag=tag)
                     base_evidence = verdict["evidence"]

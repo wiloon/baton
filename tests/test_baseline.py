@@ -3,6 +3,7 @@ a fixture Git repository, the production verify.sh, a verify hook that fails and
 results to $VERIFY_RESULTS, and a gate hook that reports the same way."""
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -76,8 +77,8 @@ def world(run):
         folder = root / "calls"
         return [(folder / name).read_text().split() for name in sorted(os.listdir(folder))] if folder.is_dir() else []
 
-    def verify(**kwargs):
-        env = session.resolve(os.environ)
+    def verify(env=None, **kwargs):
+        env = env or session.resolve(os.environ)
         hooks = telemetry.from_env(env, issue="419", pr=PR, round="")
         runner = fix.Runner(env, hooks=hooks, pr=PR, round="")
         runner.compare_base = True
@@ -202,6 +203,15 @@ def test_a_changed_test_file_is_repaired_as_usual(world):
 
 def test_output_without_structured_failures_keeps_the_ordinary_repair(world):
     assert ordinary_repair(world, "Error: it broke", complete=False) == (0, 1, [])
+
+
+def test_direct_ci_failure_has_no_results_channel(world):
+    env = session.resolve(os.environ)
+    command = 'if [ "${VERIFY_RESULTS+x}" = x ]; then echo "results channel exposed"; fi; echo "CI failed"; exit 1'
+    env = replace(env, repo=replace(env.repo, verify_hook=None, ci_command=command))
+    _, (rc, failure, rounds) = world.verify(env, repairs=0)
+    assert (rc, rounds, world.calls()) == (1, 0, [])
+    assert "CI failed" in failure and "results channel exposed" not in failure
 
 
 @pytest.mark.parametrize("bad", [

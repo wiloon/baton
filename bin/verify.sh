@@ -10,7 +10,7 @@
 # Both hooks get VERIFY_ARTIFACTS, an empty directory beside this attempt's log, for test output
 # worth keeping (Playwright's traces and screenshots): a later run in the same worktree would erase
 # it there. It is removed when the attempt passes or the hooks leave it empty.
-# VERIFY_RESULTS (set by the runner, passed through) names the file where a hook writes structured
+# VERIFY_RESULTS (set by the runner) names the file where the verify hook writes structured
 # test evidence (`BATON-TEST` and `BATON-CHECKS` lines); the log is never read as evidence. A hook
 # keeps it out of the environment of the branch's own checks. VERIFY_SKIP_CHECKS=1 skips the checks
 # and runs only the E2E gate through the code below, for the runner after a red check it compared with main.
@@ -40,7 +40,7 @@ checks() {
   elif [[ -n "${VERIFY_HOOK:-}" ]]; then
     "$VERIFY_HOOK" "$wt" "$base"
   elif [[ -n "${CI_COMMAND:-}" ]]; then
-    (cd "$wt" && bash -c "$CI_COMMAND")
+    (unset VERIFY_RESULTS; cd "$wt" && bash -c "$CI_COMMAND")
   else
     echo 'verify: neither VERIFY_HOOK nor CI_COMMAND is set'
     return 2
@@ -60,7 +60,7 @@ if (( rc == 0 && ${#gate[@]} )); then
     rc=2
   else
     gate_log=$(mktemp)
-    if "$GATE_HOOK" "$wt" "${gate[@]}" > "$gate_log" 2>&1; then
+    if (unset VERIFY_RESULTS; "$GATE_HOOK" "$wt" "${gate[@]}") > "$gate_log" 2>&1; then
       result=$(tr -d '\r' < "$gate_log" | sed $'s/\033\\[[0-9;]*[A-Za-z]//g' | grep -v '^[[:space:]]*$' | tail -n 1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
       gate_line="E2E gate passed: ${gate[*]} (${result:-no result in its output})"
     else
