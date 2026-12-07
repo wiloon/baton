@@ -39,8 +39,9 @@ class Comparison:
         return self.of(PASSED, UNRESOLVED)
 
 
-def nightly_path(state, gh_repo):
-    return Path(state) / "repos" / gh_repo / "nightly-result.json"
+def nightly_path(repo_state):
+    """The latest nightly record, in the repository's state directory (RepoDirs.state)."""
+    return Path(repo_state) / "nightly-result.json"
 
 
 def nightly_record(sha, completed_at, rc, results_text, *roots):
@@ -58,20 +59,28 @@ def nightly_record(sha, completed_at, rc, results_text, *roots):
             "observations": [{**r, "identity": list(r["identity"])} for r in observed]}
 
 
-def write_nightly(state, gh_repo, record):
+def write_nightly(repo_state, record):
     """Atomically replace the repository's latest nightly record."""
-    path = nightly_path(state, gh_repo)
+    path = nightly_path(repo_state)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_json(path, record)
 
 
-def load_nightly(state, gh_repo):
+def load_nightly(repo_state):
     """The latest nightly record, or None when missing or unreadable."""
     try:
-        record = json.loads(nightly_path(state, gh_repo).read_text())
+        record = json.loads(nightly_path(repo_state).read_text())
     except (OSError, ValueError):
         return None
     return record if isinstance(record, dict) else None
+
+
+def _observation(o):
+    """O when it is a well-formed observation (a failed one carries its error object), else ValueError."""
+    if o["status"] == "failed" and not (isinstance(o["error"], dict) and all(isinstance(o["error"].get(k), str)
+                                                                             for k in ("type", "message", "site"))):
+        raise ValueError("a failed observation without its error")
+    return o
 
 
 def nightly_observations(record, sha, now, identity):
@@ -79,14 +88,15 @@ def nightly_observations(record, sha, now, identity):
     record must be younger than a day (and not from the future), name exactly SHA, be complete
     with no invalid record, and cover the test's suite and project."""
     try:
-        age = now - record["completed_at"]
-        if not (0 <= age < NIGHTLY_MAX_AGE) or record["sha"] != sha or not record["complete"] or record["invalid"]:
+        done = record["completed_at"]
+        age = now - done if isinstance(done, (int, float)) and not isinstance(done, bool) else -1
+        if record["complete"] is not True or record["invalid"] != 0 or record["sha"] != sha:
             return None
-        if list(identity[:2]) not in record["coverage"]:
+        if not (0 <= age < NIGHTLY_MAX_AGE) or list(identity[:2]) not in record["coverage"]:
             return None
-        seen = [o for o in record["observations"] if tuple(o["identity"]) == tuple(identity)
+        seen = [_observation(o) for o in record["observations"] if tuple(o["identity"]) == tuple(identity)
                 and o["status"] in ("passed", "failed")]
-    except (KeyError, TypeError):
+    except (KeyError, TypeError, ValueError):
         return None
     return seen[:RUNS] if len(seen) >= RUNS else None
 

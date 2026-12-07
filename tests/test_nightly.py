@@ -2,13 +2,13 @@
 
 What green means is the hook's exit code; a Playwright hook would judge its counts."""
 import fcntl
-import json
 import subprocess
 import time
 
 import pytest
 
 from baton import baseline, git_retry, maintenance, nightly
+from structured import result_line
 
 
 @pytest.fixture
@@ -32,6 +32,7 @@ def world(tmp_path):
 
     class World:
         state, logs, wt_root = tmp_path / "state", tmp_path / "logs", tmp_path / "wts"
+        repo_state = tmp_path / "state" / "repos" / "acme" / "app"
         repo, env_files, seen, notices, root = clone, secrets, tmp_path / "seen", [], tmp_path
         hook = hooks / "nightly"
         exclusive = True
@@ -45,7 +46,7 @@ def world(tmp_path):
         def run(self):
             for directory in (self.state, self.logs, self.wt_root):
                 directory.mkdir(exist_ok=True)
-            return nightly.run(state=self.state, gh_repo="acme/app", exclusive=self.exclusive, logs=self.logs,
+            return nightly.run(state=self.state, gh_repo="acme/app", repo_state=self.repo_state, exclusive=self.exclusive, logs=self.logs,
                                wt_root=self.wt_root, repo=self.repo, env_files=self.env_files, hook=self.hook, tools=None,
                                notify=lambda title, text="": self.notices.append((title, text)),
                                log=lambda message: (self.logs / "runner.log").open("a").write(message + "\n"))
@@ -233,10 +234,7 @@ def test_a_worktree_left_by_a_crash_does_not_stop_the_next_night(world):
 
 
 def line(title, status):
-    data = {"suite": "e2e", "project": "chromium", "file": "e2e/a.spec.ts", "title": title, "status": status}
-    if status == "failed":
-        data["error"] = {"type": "Error", "message": "boom", "site": "e2e/a.spec.ts:3"}
-    return "BATON-TEST " + json.dumps(data)
+    return result_line(title=title, status=status)
 
 
 def results_hook(world, lines, rc=0):
@@ -252,39 +250,39 @@ def head(world):
 def test_a_night_records_the_structured_result_of_its_actual_head(world):
     results_hook(world, [line("adds", "passed"), line("adds", "passed"), line("drops", "failed"), "BATON-CHECKS complete"], rc=1)
     assert world.run() == 1
-    record = baseline.load_nightly(world.state, "acme/app")
+    record = baseline.load_nightly(world.repo_state)
     assert record["sha"] == head(world) and record["rc"] == 1 and record["complete"] is True
     assert 0 <= time.time() - record["completed_at"] < 60
     assert record["coverage"] == [["e2e", "chromium"]]
     assert [o["status"] for o in record["observations"]] == ["passed", "passed", "failed"]
-    assert record["observations"][2]["error"]["site"] == "e2e/a.spec.ts:3"
+    assert record["observations"][2]["error"]["site"] == "e2e/a.spec.ts:10"
     assert "nightly rc=1" in world.runner_log() and world.notices   # log and notification as before
 
 
 def test_a_later_night_replaces_the_record(world):
     results_hook(world, [line("adds", "passed")])
     assert world.run() == 0
-    first = baseline.load_nightly(world.state, "acme/app")
+    first = baseline.load_nightly(world.repo_state)
     world.advance_origin()
     results_hook(world, [line("other", "passed")])
     assert world.run() == 0
-    second = baseline.load_nightly(world.state, "acme/app")
+    second = baseline.load_nightly(world.repo_state)
     assert second["sha"] != first["sha"] and [o["identity"][3] for o in second["observations"]] == ["other"]
-    assert [p.name for p in baseline.nightly_path(world.state, "acme/app").parent.iterdir() if "nightly-result" in p.name] \
-        == [baseline.nightly_path(world.state, "acme/app").name]
+    assert [p.name for p in baseline.nightly_path(world.repo_state).parent.iterdir() if "nightly-result" in p.name] \
+        == [baseline.nightly_path(world.repo_state).name]
 
 
 def test_a_night_without_evidence_records_that(world):
     world.script()
     assert world.run() == 0
-    record = baseline.load_nightly(world.state, "acme/app")
+    record = baseline.load_nightly(world.repo_state)
     assert (record["observations"], record["complete"], record["coverage"]) == ([], False, [])
 
 
 def test_a_night_with_an_invalid_record_is_not_usable(world):
     results_hook(world, [line("adds", "passed"), line("adds", "passed"), "BATON-TEST {not json", "BATON-CHECKS complete"])
     assert world.run() == 0
-    record = baseline.load_nightly(world.state, "acme/app")
+    record = baseline.load_nightly(world.repo_state)
     assert record["invalid"] == 1
     assert baseline.nightly_observations(record, record["sha"], record["completed_at"],
                                          ("e2e", "chromium", "e2e/a.spec.ts", "adds")) is None
@@ -294,4 +292,26 @@ def test_a_night_that_could_not_start_records_nothing(world):
     world.repo = world.root / "nowhere"
     results_hook(world, [line("adds", "passed")])
     assert world.run() == 1
-    assert baseline.load_nightly(world.state, "acme/app") is None
+    assert baseline.load_nightly(world.repo_state) is None
+
+
+def test_a_hook_that_moves_head_leaves_no_usable_evidence(world):
+    world.hook.write_text('#!/bin/sh\ncat >> "$VERIFY_RESULTS" <<\'OUT\'\n' + "\n".join(
+        [line("adds", "passed"), line("adds", "passed"), "BATON-CHECKS complete"]) +
+        '\nOUT\ngit -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved\nexit 1\n')
+    world.hook.chmod(0o755)
+    assert world.run() == 1
+    record = baseline.load_nightly(world.repo_state)
+    assert (record["observations"], record["complete"], record["coverage"]) == ([], False, [])
+    assert baseline.nightly_observations(record, record["sha"], record["completed_at"],
+                                         ("e2e", "chromium", "e2e/a.spec.ts", "adds")) is None
+    assert "HEAD moved" in world.runner_log()
+
+
+def test_an_evidence_failure_still_reaches_the_nightly_report(world):
+    world.hook.write_text('#!/bin/sh\nmkdir "$VERIFY_RESULTS"\ntouch "$VERIFY_RESULTS/x"\necho "  1 failed"\nexit 1\n')
+    world.hook.chmod(0o755)
+    assert world.run() == 1
+    assert "could not record the structured result" in world.runner_log() and "nightly rc=1" in world.runner_log()
+    title, text = world.notices[0]
+    assert title == "nightly is not green" and "1 failed" in text

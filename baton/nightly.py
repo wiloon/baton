@@ -40,19 +40,31 @@ def summary(output):
     return lines[-1] if lines else "no output"
 
 
-def _record(state, gh_repo, wt, rc, results, tools, log):
-    """Replace the repository's latest structured result with this completed run's (ADR 0041). The
-    SHA is the worktree's actual HEAD. A failed write never fails the night."""
-    text = results.read_text(errors="replace") if results.is_file() else ""
-    results.unlink(missing_ok=True)
-    sha = _git(wt, "rev-parse", "HEAD", env=tools).stdout.strip()
+def _head(wt, tools):
+    """The worktree's HEAD, or None when Git cannot say."""
+    done = _git(wt, "rev-parse", "HEAD", env=tools)
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def _record(repo_state, wt, before, rc, results, tools, log):
+    """Replace the repository's latest structured result with this completed run's (ADR 0041). BEFORE
+    is the HEAD captured before the hook ran: when the hook moved HEAD, or HEAD is unknown, the
+    results prove nothing about one commit and are recorded as no evidence. Nothing here fails the night."""
     try:
-        baseline.write_nightly(state, gh_repo, baseline.nightly_record(sha, time.time(), rc, text, wt))
-    except OSError as error:
+        try:
+            text = results.read_text(errors="replace") if results.is_file() else ""
+        finally:
+            results.unlink(missing_ok=True)
+        after = _head(wt, tools)
+        if before is None or after != before:
+            log(f"nightly: HEAD moved during the hook ({before} -> {after}); recording no evidence")
+            text = ""
+        baseline.write_nightly(repo_state, baseline.nightly_record(before or "", time.time(), rc, text, wt))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         log(f"nightly: could not record the structured result: {error}")
 
 
-def run(*, state, gh_repo, exclusive=True, logs, wt_root, repo, env_files, hook, tools, notify, log):
+def run(*, state, gh_repo, repo_state, exclusive=True, logs, wt_root, repo, env_files, hook, tools, notify, log):
     if hook is None:
         log("nightly: no nightly hook configured; nothing to run")
         return 0
@@ -78,10 +90,11 @@ def run(*, state, gh_repo, exclusive=True, logs, wt_root, repo, env_files, hook,
             started = time.monotonic()
             results = Path(logs, f"{file.stem}.results")   # the structured evidence the hook may write (ADR 0041)
             results.unlink(missing_ok=True)
+            before = _head(wt, tools)
             with file.open("w") as out:
                 rc = subprocess.run([str(hook), str(wt)], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                     env={**(os.environ if tools is None else tools), "VERIFY_RESULTS": str(results)}).returncode
-            _record(state, gh_repo, wt, rc, results, tools, log)
+            _record(repo_state, wt, before, rc, results, tools, log)
             result = summary(file.read_text(errors="replace"))
             log(f"nightly rc={rc} {result} duration={int(time.monotonic() - started)}s log={file}")
             if rc == 0:
@@ -109,7 +122,7 @@ def main(argv=None):
         env = session.create(config, repo=repo)
         token = session.bind(env)
         try:
-            results.append(run(state=config.paths.state, gh_repo=repo.gh_repo, exclusive=repo.nightly_exclusive,
+            results.append(run(state=config.paths.state, gh_repo=repo.gh_repo, repo_state=env.dirs.state, exclusive=repo.nightly_exclusive,
                                logs=env.dirs.logs, wt_root=env.dirs.worktrees, repo=env.dirs.clone,
                                env_files=repo.env_files, hook=repo.nightly_hook, tools=env.tools,
                                notify=notify.notify, log=notify.log))

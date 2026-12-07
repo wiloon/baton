@@ -9,17 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from baton import advisor, baseline, dev, fix, hooks as telemetry, md, session, verify_report
+from baton import advisor, baseline, dev, fix, hooks as telemetry, md, nightly as nightly_run, session, verify_report
+from structured import SAME, result_line
 from test_fix import BIN, PR, env_ctx, fix_worktree, run, sh   # noqa: F401  (fixtures)
-
-SAME = {"type": "Error", "message": "expected 1 got 2", "site": "e2e/a.spec.ts:10"}
-
-
-def result_line(file="e2e/a.spec.ts", title="adds a card", status="failed", error=SAME, project="chromium"):
-    data = {"suite": "e2e", "project": project, "file": file, "title": title, "status": status}
-    if status == "failed":
-        data["error"] = error
-    return "BATON-TEST " + json.dumps(data)
 
 
 @pytest.fixture
@@ -67,7 +59,8 @@ def world(run):
         for n, text in enumerate(outputs):
             (w.outputs / str(n)).write_text(text)
         w.gate_hook.write_text(
-            f'#!/bin/sh\nmkdir -p "{root}/calls"\nn=$(ls "{root}/calls" | wc -l)\necho "$@" > "{root}/calls/$n"\n'
+            f'#!/bin/sh\nmkdir -p "{root}/calls" "{root}/heads"\nn=$(ls "{root}/calls" | wc -l)\necho "$@" > "{root}/calls/$n"\n'
+            f'git -C "$1" rev-parse HEAD > "{root}/heads/$n"\n'
             f'f="{w.outputs}/$n"\n[ -f "$f" ] || f="{w.outputs}/{len(outputs) - 1}"\n'
             f'if [ -n "$VERIFY_ARTIFACTS" ]; then [ -d "$VERIFY_ARTIFACTS" ] || exit 7; {task_command}; cat "$f"; '
             'else cat "$f" > "$VERIFY_RESULTS"; fi\n'
@@ -78,6 +71,11 @@ def world(run):
         folder = root / "calls"
         return [(folder / name).read_text().split() for name in sorted(os.listdir(folder))] if folder.is_dir() else []
 
+    def heads():
+        """The detached HEAD each gate call saw in its worktree."""
+        folder = root / "heads"
+        return [(folder / name).read_text().strip() for name in sorted(os.listdir(folder))] if folder.is_dir() else []
+
     def verify(env=None, **kwargs):
         env = env or session.resolve(os.environ)
         hooks = telemetry.from_env(env, issue="419", pr=PR, round="")
@@ -86,7 +84,7 @@ def world(run):
         out = runner.verify(str(wt), base, "claude", "pr", PR, **kwargs)
         return runner, out
 
-    w.red, w.gate, w.calls, w.verify = red, gate, calls, verify
+    w.red, w.gate, w.calls, w.heads, w.verify = red, gate, calls, heads, verify
     return w
 
 
@@ -347,7 +345,7 @@ def nightly(world, *lines, sha=None, age=60, rc=1, complete=True):
     """The repository's latest nightly record, built and written as the nightly run does, AGE seconds old."""
     text = "\n".join([*lines, *(["BATON-CHECKS complete"] if complete else [])])
     env = session.resolve(os.environ)
-    baseline.write_nightly(env.config.paths.state, env.repo.gh_repo,
+    baseline.write_nightly(env.dirs.state,
                            baseline.nightly_record(sha or world.base, time.time() - age, rc, text))
 
 
@@ -389,11 +387,45 @@ def test_a_record_that_cannot_answer_falls_back_to_the_targeted_run_on_the_pinne
         nightly(world, result_line(), result_line(status="skipped"))
     elif kind == "no-completion":
         nightly(world, *both, complete=False)
+    elif kind in ("string-completion", "failed-without-error"):
+        nightly(world, *both)
+        path = baseline.nightly_path(env.dirs.state)
+        record = json.loads(path.read_text())
+        if kind == "string-completion":
+            record["complete"] = "false"
+        else:
+            del record["observations"][0]["error"]
+        path.write_text(json.dumps(record))
     elif kind == "unreadable":
-        path = baseline.nightly_path(env.config.paths.state, env.repo.gh_repo)
+        path = baseline.nightly_path(env.dirs.state)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{not json")
     _, (rc, _, rounds) = world.verify()
     assert (rc, rounds) == (0, 0)
     assert [c[1:] for c in world.calls()] == [["e2e/a.spec.ts"]] * 2
     assert all(c[0].endswith("-baseline") for c in world.calls())
+    assert world.heads() == [world.base] * 2   # both targeted runs ran on the pinned commit
+
+
+def test_a_record_a_real_night_wrote_answers_the_comparison_for_the_pinned_commit(world):
+    """nightly.run on an origin whose main is the pinned commit, its hook writing two passed-or-failed
+    lines per test, then Runner.verify consuming the record that night left."""
+    root, env = world.run.root, session.resolve(os.environ)
+    origin, clone = root / "night-origin.git", root / "night-clone"
+    sh(root, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+    sh(world.wt, "git", "push", "-q", str(origin), f"{world.base}:refs/heads/main")
+    sh(root, "git", "clone", "-q", str(origin), str(clone))
+    hook = root / "night-hook"
+    hook.write_text("#!/bin/sh\ncat >> \"$VERIFY_RESULTS\" <<'OUT'\n" + "\n".join(
+        [result_line(), result_line(), "BATON-CHECKS complete"]) + "\nOUT\nexit 1\n")
+    hook.chmod(0o755)
+    for folder in ("logs", "wts", "secrets"):
+        (root / folder).mkdir(exist_ok=True)
+    assert nightly_run.run(state=root / "state", gh_repo=env.repo.gh_repo, repo_state=env.dirs.state, logs=root / "logs",
+                           wt_root=root / "wts", repo=clone, env_files=root / "secrets", hook=hook, tools=None,
+                           notify=lambda *a: None, log=lambda message: None) == 1
+    assert baseline.load_nightly(env.dirs.state)["sha"] == world.base
+    world.red(result_line())
+    runner, (rc, _, rounds) = world.verify()
+    assert (rc, rounds, world.run.agent_calls, world.calls()) == (0, 0, [], [])
+    assert runner.verify_outcome["disposition"] == "continued"

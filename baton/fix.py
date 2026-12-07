@@ -666,7 +666,7 @@ class Runner:
         redact = lambda text: advisor.redact(text, values)
         try:
             from .dev import copy_env_files
-            record = baseline.load_nightly(self.env.config.paths.state, self.repo)
+            record = baseline.load_nightly(self.env.dirs.state)
             comparison = baseline.compare(
                 wt, self.verified_base, results_text, repo=self.env.repo, seen=self.base_seen,
                 nightly=lambda identity: baseline.nightly_observations(record, self.verified_base, time.time(), identity),
