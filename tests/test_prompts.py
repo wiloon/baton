@@ -411,13 +411,11 @@ def by_role(*suffixes):
     return {name for name in TEMPLATES if name.endswith(suffixes) and name not in NOT_WRITER_OR_REVIEW}
 
 
-def includes(name, partial, text=None):
+def includes(name, partial):
     """Whether the template NAME pulls in PARTIAL, on a line of its own or through another partial."""
-    text = (BIN / name).read_text() if text is None else text
-    if re.search(rf"(?m)^[ \t]*\{{\{{> {partial}\}}\}}$", text):
-        return True
-    return any(includes(name, partial, (BIN / "partials" / f"{inner}.md").read_text())
-               for inner in re.findall(r"(?m)^[ \t]*\{\{> ([A-Za-z0-9_-]+)\}\}$", text))
+    used = set()
+    prompts.expand_partials((BIN / name).read_text(), (BIN / "partials",), SimpleNamespace(prompt_dir=None), used)
+    return partial in used
 
 
 def test_every_writer_and_review_template_includes_the_base_note():
@@ -453,11 +451,19 @@ def test_only_writers_are_instructed_to_run_ci_when_main_is_unavailable(tmp_path
 
 
 @pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_reviews_still_require_an_open_legacy_partial_pr_that_delivers_everything_to_close_its_issue(tmp_path, name):
+    out = prompts.render(BIN / name, [], env=other_repo(tmp_path))
+    assert "whose acceptance items main plus this PR now all deliver must become `complete`" in out
+    assert "does not keep a legacy partial PR `partial`" in out
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
 def test_review_instructions_except_the_fetch_from_their_must_fix_rules(tmp_path, name):
     facts = ("BASE_FACTS", "Base facts: the writer's base is unknown. The writer had no `origin/main` available. "
              "No `origin/main` is available now.")
     shipped = prompts.render(BIN / name, [facts], env=other_repo(tmp_path))
-    must_fix, = [line for line in shipped.splitlines() if "**Must fix**" in line and "without the quoted command" in line]
+    must_fix = re.search(r"\*\*Must fix\*\*: .*?(?=- \*\*Nit\*\*)", shipped, re.S)[0]
+    assert must_fix.count("without the quoted command") == 1
     assert f"without the quoted command and its exact error is Must fix {ACCESS_EXCEPTION}" in must_fix
     assert re.search(r"a rule in AGENTS\.md( or a principle)? broken " + re.escape(ACCESS_EXCEPTION), must_fix)
     assert EXACT_ERROR_OVERRIDE in shipped and facts[1] in shipped

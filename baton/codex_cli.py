@@ -359,7 +359,8 @@ def run(req):
             resume_data = replace(data, artifacts=str(artifacts))
     if artifacts and not resume_data:
         shutil.rmtree(artifacts, ignore_errors=True)
-    if not req.readonly and git(cwd, "status", "--porcelain"):
+    if (not req.readonly and git(cwd, "status", "--porcelain")
+            and not (req.role == "dev" and outcome.startswith("RESULT: too-large "))):   # the blocker's own stop stays terminal
         outcome = f"RESULT: failed Codex left uncommitted changes in {cwd}"
     if not failed():
         need = {"fix": "", "spec": ".comment", "review": "", "screenshot_review": ""}.get(req.role)

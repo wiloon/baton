@@ -494,6 +494,13 @@ def test_codex_dev_too_large_needs_no_pr_description(env, tmp_path):
     assert (r.status, r.outcome) == ("success", "RESULT: too-large needs a deploy first")
 
 
+def test_codex_dev_too_large_with_uncommitted_edits_stays_too_large(env, tmp_path):
+    out = tmp_path / "baton-dev-9.pr.md"
+    env.plan(stream=CODEX_STREAM, last="Found the blocker mid-way.\nRESULT: too-large needs a deploy first", dirty=True)
+    r = env.run("codex", "dev", prompt=f"implement; PR description: {out}", output=str(out))
+    assert (r.status, r.outcome) == ("success", "RESULT: too-large needs a deploy first")
+
+
 def test_codex_login_required(env, monkeypatch):
     monkeypatch.setenv("FAKE_LOGIN_RC", "1")
     env.plan(stream=CODEX_STREAM, last="REVIEW: pass")

@@ -72,9 +72,10 @@ def setup_worktree(tick, wt, branch, issue):
 def context_file(tick, issue, branch, plan, data):
     """The issue, the agreed plan and the slices already merged, for the prompt."""
     path = tick.ctx / f"issue-{issue}-dev-{time.strftime('%Y%m%d-%H%M%S')}.md"
-    merged = tick.gh("pr", "list", "-R", tick.gh_repo, "--state", "merged", "--head", branch, "--json", "number,title,body")
+    history = pr_helpers.issue_history(tick.gh_repo, issue) or []   # both agent branches: a settled worktree may have been cursor/issue-N's
+    merged = [{key: item.get(key) for key in ("number", "title", "body")} for item in history if item.get("merged_at")]
     path.write_text(f"<issue>\n# {data.get('title', '')}\n\n{data.get('body', '')}\n</issue>\n\n<plan>\n{plan}\n</plan>\n"
-                    f"<completed-slices>\n{merged or ''}</completed-slices>\n")
+                    f"<completed-slices>\n{json.dumps(merged) if merged else ''}\n</completed-slices>\n")
     return path
 
 
