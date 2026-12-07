@@ -1732,7 +1732,7 @@ class Spec:
             else:
                 template = "spec-review-prompt.md"
                 pairs.update(SPLIT_VERDICT="" if child else SPLIT_VERDICT,
-                             SPLIT_SECTION="" if child else (self.self_dir / "spec-split-section.md").read_text())
+                             SPLIT_SECTION="" if child else self.render(self.self_dir / "spec-split-section.md") + "\n")
             # The diff and the proposal are data, so no later placeholder may be filled inside them.
             pairs["ADR_NOTE"] = adr_note
             if splitting:

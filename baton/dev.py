@@ -15,7 +15,7 @@ import subprocess
 import time
 
 from . import advisor, after_merge, agents, base_note, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
-from . import intake, recovery_step
+from . import intake, recovery_step, subissue_check
 from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, RestoreFailed, Resume, child_env, git, push, strip_markers
 
 REPLY_CAP = 60000
@@ -894,7 +894,13 @@ def run(tick, issue):
     # The intake profile (#238, observation only): before the spec loop, and again once accepted.
     if not accepted(plan) and not spec.accept_pending(env, issue, listed=payload["comments"]):
         intake.run(env, issue, payload, "pickup")
-    if not plan:
+    checked = None   # a runner-created sub-issue gets the stale-facts check, not the spec loop (ADR 0020)
+    if not plan and subissue_check.is_child(runner):
+        checked = subissue_check.run(tick, env, runner, issue, payload)
+        if checked.kind != subissue_check.PROCEED:
+            return 80
+        plan = checked.plan
+    elif not plan:
         tick.recovered_issues[str(issue)] = payload
         if not tick.spec_loop(issue):
             return 80
@@ -938,8 +944,11 @@ def run(tick, issue):
     if pending and pending[0]["remaining_budget"].get("base_sha"):
         base = pending[0]["remaining_budget"]["base_sha"]   # a verification retry checks the same base
     tried = interruptions.vendors()
+    avoid = list(tried)   # the check's vendor stays out of the pick when another dev vendor can run
+    if checked and tick.has_alternate("dev", tick.all_vendors(), [*tried, checked.vendor], env=env):
+        avoid.append(checked.vendor)
     dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
-                                  **({"ineligible": tried} if tried else {})) if tried or not pending else pending[1]
+                                  **({"ineligible": avoid} if avoid else {})) if tried or not pending else pending[1]
 
     def ask(reason, title, detail, *, budget=None, local=False, before_labels=None):
         return recovery.request(
