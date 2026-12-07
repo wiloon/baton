@@ -24,6 +24,7 @@ from pathlib import Path
 from . import agents, checks, session
 
 PARTIAL_LINE = re.compile(r"^([ \t]*)\{\{>[ \t]*([A-Za-z0-9_-]+)[ \t]*\}\}[ \t]*$", re.M)
+PARTIAL_DEPTH = 3
 SPEC_REVISER_TEMPLATE = "spec-prompt.md"
 SHELL_SLOT = re.compile(r"^([ \t]*)\{\{SHELL_GUIDANCE\}\}[ \t]*$", re.M)
 SPEC_SHELL_LINE = re.compile(r"^([ \t]*\d+\.[ \t]+)\{\{SPEC_SHELL_RULES\}\}[ \t]*$", re.M)
@@ -39,18 +40,24 @@ def name_of(template):
     return Path(template).name.removesuffix(".md").removesuffix("-prompt")
 
 
-def expand_partials(text, shipped, repo):
+def expand_partials(text, shipped, repo, used=None):
     """TEXT with each `{{> name}}` line replaced by the partial `name.md`: the repository's
-    `prompt_dir/partials/` first, then the shipped SHIPPED directories. Partials do not include
-    partials, and an unknown one is an error."""
-    def partial(match):
+    `prompt_dir/partials/` first, then the shipped SHIPPED directories. A partial may include
+    others (a line of its own, indented with its marker) down to PARTIAL_DEPTH levels, and an
+    unknown or too deeply nested one is an error. A set passed as USED collects the names expanded."""
+    def partial(match, depth):
         indent, name = match[1], match[2]
+        if used is not None:
+            used.add(name)
+        if depth >= PARTIAL_DEPTH:
+            raise ValueError(f"prompt partial {name!r} is nested too deep")
         for directory in ((repo.prompt_dir / "partials",) if repo.prompt_dir is not None else ()) + shipped:
             if (directory / f"{name}.md").is_file():
                 found = (directory / f"{name}.md").read_text().rstrip("\n")
+                found = PARTIAL_LINE.sub(lambda inner: partial(inner, depth + 1), found)
                 return "\n".join(indent + line if line else line for line in found.split("\n"))
         raise ValueError(f"unknown prompt partial {name!r}")
-    return PARTIAL_LINE.sub(partial, text)
+    return PARTIAL_LINE.sub(lambda match: partial(match, 0), text)
 
 
 def shell_guidance(text, adapter):
@@ -93,9 +100,11 @@ def render(template, pairs, env=None, shipped_name=None, adapter=None):
         source = repo.prompt_dir / template.name
     given = dict(pairs)
     text = shell_guidance(source.read_text().rstrip("\n"), adapter)
-    if "BASE_FACTS" in given and not any(match[2] == "base-note" for match in PARTIAL_LINE.finditer(text)):
-        text += "\n\n{{> base-note}}"   # an override without the line still gets the rule and the facts
-    text = expand_partials(text, shipped, repo)
+    used = set()
+    text = expand_partials(text, shipped, repo, used)
+    if "BASE_FACTS" in given and "base-note" not in used:
+        # an override without the line still gets the rule and the facts
+        text += "\n\n" + expand_partials("{{> base-note}}", shipped, repo)
     notes = dict(repo.prompt_notes).get(name_of(template), "").strip()
     text = text.replace("{{REPO_NOTES}}", notes) if notes else NOTES_LINE.sub("", text)
     base = given.get("BASE", "origin/main")

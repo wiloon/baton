@@ -293,7 +293,7 @@ def test_a_minimal_config_runs_a_tick_end_to_end(bound, monkeypatch, tmp_path):
         Path(cwd, "new.txt").write_text("new\n")
         sh(cwd, "git", "add", "-A")
         sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "work")
-        Path(output).write_text("Add the thing\n\nRefs #12\n")
+        Path(output).write_text("Add the thing\n\nCloses #12\n")
         return {"rc": 0, "status": "success", "outcome": "RESULT: ready", "reply": "RESULT: ready", "model": "m", "defer": ""}
     monkeypatch.setattr(dev.dispatch, "dispatch", agent)
 

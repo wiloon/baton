@@ -59,9 +59,11 @@ def test_spec_revisers_treat_an_advisor_adoption_as_the_advisor_not_the_owner(ve
     assert "owner comments, including one that lands after the adoption, still win over it" in prompt
 
 
-def test_dev_prompt_asks_for_as_many_acceptance_items_as_one_pr_holds():
+def test_dev_prompt_delivers_the_whole_issue_or_answers_too_large():
     prompt = text("dev-prompt.md")
-    assert "as many of the remaining acceptance items as one reviewable PR holds" in prompt
+    assert "Deliver every remaining acceptance item in this one PR" in prompt
+    assert "`RESULT: too-large <one-line reason>`" in prompt
+    assert "partial slice" not in prompt and "## Acceptance advanced" not in prompt
     assert "Implement the next safely deployable slice" not in prompt
 
 
@@ -76,7 +78,7 @@ def test_every_dev_review_and_fix_prompt_carries_the_human_only_rule():
         assert HUMAN_ONLY in prompt and "`## Checks to verify`" in prompt, name
         if "review" in name:
             assert "is not \"an acceptance criterion of the issue not met\"" in prompt, name
-            assert "`partial` for it is the wrong task relation" in prompt, name
+            assert "a new dev PR is complete-only" in prompt, name
 
 
 def test_dev_prompt_keeps_closing_keywords_to_its_own_issue():
@@ -91,7 +93,7 @@ def test_fix_prompts_route_description_fixes_through_the_runner():
         assert "adopt a description review point" in prompt, name
         assert "make that description inaccurate" in prompt, name
         assert "keeping the task relation" in prompt, name
-        assert "`TASK: complete` or `TASK: partial`" in prompt, name
+        assert "`TASK: complete`" in prompt and "Do not change a complete PR to partial" in prompt, name
         assert "allowed only for issue #{{ISSUE}}" in prompt, name
         assert "Mention any other issue by its number without a keyword" in prompt, name
 
@@ -410,7 +412,10 @@ def by_role(*suffixes):
 
 
 def includes(name, partial):
-    return re.search(rf"(?m)^[ \t]*\{{\{{> {partial}\}}\}}$", (BIN / name).read_text())
+    """Whether the template NAME pulls in PARTIAL, on a line of its own or through another partial."""
+    used = set()
+    prompts.expand_partials((BIN / name).read_text(), (BIN / "partials",), SimpleNamespace(prompt_dir=None), used)
+    return partial in used
 
 
 def test_every_writer_and_review_template_includes_the_base_note():
@@ -446,11 +451,19 @@ def test_only_writers_are_instructed_to_run_ci_when_main_is_unavailable(tmp_path
 
 
 @pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_reviews_still_require_an_open_legacy_partial_pr_that_delivers_everything_to_close_its_issue(tmp_path, name):
+    out = prompts.render(BIN / name, [], env=other_repo(tmp_path))
+    assert "whose acceptance items main plus this PR now all deliver must become `complete`" in out
+    assert "does not keep a legacy partial PR `partial`" in out
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
 def test_review_instructions_except_the_fetch_from_their_must_fix_rules(tmp_path, name):
     facts = ("BASE_FACTS", "Base facts: the writer's base is unknown. The writer had no `origin/main` available. "
              "No `origin/main` is available now.")
     shipped = prompts.render(BIN / name, [facts], env=other_repo(tmp_path))
-    must_fix, = [line for line in shipped.splitlines() if "**Must fix**" in line and "without the quoted command" in line]
+    must_fix = re.search(r"\*\*Must fix\*\*: .*?(?=- \*\*Nit\*\*)", shipped, re.S)[0]
+    assert must_fix.count("without the quoted command") == 1
     assert f"without the quoted command and its exact error is Must fix {ACCESS_EXCEPTION}" in must_fix
     assert re.search(r"a rule in AGENTS\.md( or a principle)? broken " + re.escape(ACCESS_EXCEPTION), must_fix)
     assert EXACT_ERROR_OVERRIDE in shipped and facts[1] in shipped
@@ -485,6 +498,28 @@ def test_an_unknown_partial_is_an_error(tmp_path):
     (custom / "scan-prompt.md").write_text("Scan.\n{{> nope}}\n")
     with pytest.raises(ValueError, match="unknown prompt partial"):
         prompts.render(BIN / "scan-prompt.md", [], env=other_repo(tmp_path, prompt_dir=str(custom)))
+
+
+def test_a_partial_can_include_another_partial_with_the_marker_indent(tmp_path):
+    shipped = tmp_path / "partials"
+    shipped.mkdir()
+    (shipped / "outer.md").write_text("one\n{{> inner}}\n")
+    (shipped / "inner.md").write_text("two\n")
+    out = prompts.expand_partials("a\n  {{> outer}}\nb\n", (shipped,), SimpleNamespace(prompt_dir=None))
+    assert out == "a\n  one\n  two\nb\n"
+
+
+def test_a_base_note_included_by_a_partial_is_not_added_again(tmp_path):
+    out = prompts.render(BIN / "agy-review-prompt.md", [("BASE_FACTS", "THE-FACTS")], env=other_repo(tmp_path))
+    assert out.count("THE-FACTS") == 1
+
+
+def test_partials_that_include_each_other_are_an_error(tmp_path):
+    shipped = tmp_path / "partials"
+    shipped.mkdir()
+    (shipped / "loop.md").write_text("{{> loop}}\n")
+    with pytest.raises(ValueError, match="too deep"):
+        prompts.expand_partials("{{> loop}}\n", (shipped,), SimpleNamespace(prompt_dir=None))
 
 
 # --- #426: one spec reviser template; each adapter declares its own words ------------------

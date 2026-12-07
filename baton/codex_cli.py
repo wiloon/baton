@@ -214,7 +214,7 @@ def preflight(vendor=None):
 
 def valid(role, outcome):
     return (outcome in VERDICTS.get(role, ())
-            or (role == "dev" and outcome.startswith("RESULT: blocked"))
+            or (role == "dev" and outcome.startswith(("RESULT: blocked", "RESULT: too-large ")))
             # The fix prompt's own failure line: the reason reaches the owner's handoff.
             or (role == "fix" and outcome.startswith("RESULT: failed ")))
 
@@ -359,7 +359,8 @@ def run(req):
             resume_data = replace(data, artifacts=str(artifacts))
     if artifacts and not resume_data:
         shutil.rmtree(artifacts, ignore_errors=True)
-    if not req.readonly and git(cwd, "status", "--porcelain"):
+    if (not req.readonly and git(cwd, "status", "--porcelain")
+            and not (req.role == "dev" and outcome.startswith("RESULT: too-large "))):   # the blocker's own stop stays terminal
         outcome = f"RESULT: failed Codex left uncommitted changes in {cwd}"
     if not failed():
         need = {"fix": "", "spec": ".comment", "review": "", "screenshot_review": ""}.get(req.role)

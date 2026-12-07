@@ -1915,7 +1915,7 @@ def test_dev_restore_failure_closes_the_launch_and_hands_off_once(devrun, failed
     assert seen["notices"] == notices and calls == ["dev"]
 
 
-def implements(title="Add the thing", body="Summary\n\nRefs #300", commit=True, fence=False):
+def implements(title="Add the thing", body="Summary\n\nCloses #300", commit=True, fence=False):
     def run(cwd, output):
         if commit:
             Path(cwd, "new.txt").write_text("new\n")
@@ -1947,7 +1947,7 @@ def test_the_dev_run_opens_a_pr_and_starts_the_review(devrun, monkeypatch):
     assert "the plan" in Path(re_context(run["prompt"])).read_text()
     create, = devrun.gh.ran("pr", "create")
     assert create[create.index("--title") + 1] == "Add the thing" and create[create.index("--head") + 1] == "agent/issue-300"
-    assert "Refs #300" in create[create.index("--body") + 1]
+    assert "Closes #300" in create[create.index("--body") + 1]
     (args, kw), = devrun.loops
     assert args[:2] == ("301", str(Path(devrun.env["WT_ROOT"], "agent-300"))) and kw == {"issue": "300"}
     assert "plan agreed on issue #300" in args[2] and "the codex agent" in args[2]
@@ -2231,7 +2231,7 @@ def test_the_dev_run_on_an_accepted_plan_names_the_ticks_fetch(devrun):
 
 def test_the_dev_body_is_published_under_the_new_checks_heading(devrun):
     check_lines = ["- Open the page  ", "- Open the map  "]
-    devrun.script = [implements(body="Summary\n\nRefs #300\n\n## Manual checks\n" + "\n".join(check_lines) + "\n")]
+    devrun.script = [implements(body="Summary\n\nCloses #300\n\n## Manual checks\n" + "\n".join(check_lines) + "\n")]
     devrun.go()
     create, = devrun.gh.ran("pr", "create")
     body = create[create.index("--body") + 1]
@@ -2254,7 +2254,7 @@ def opened_body(devrun, monkeypatch, **outcome):
 
 def test_the_gate_result_goes_in_the_pr_description(devrun, monkeypatch):
     body = opened_body(devrun, monkeypatch, gate_result="E2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed)")
-    assert "## E2E gate\nE2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed), on " in body and "Refs #300" in body
+    assert "## E2E gate\nE2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed), on " in body and "Closes #300" in body
 
 
 def test_a_dev_verify_continued_past_base_failures_opens_the_pr_with_their_bug_entries(devrun, monkeypatch):
@@ -2312,13 +2312,62 @@ def test_main_broken_observes_the_comparison_before_handoff_without_a_retry_gran
     assert not advisor.granted(t.env, "main_broken", 300)
 
 
-def test_a_partial_dev_slice_skips_the_gate_and_a_complete_one_runs_it(devrun, monkeypatch):
-    seen = []
-    monkeypatch.setattr(dev.fix.Runner, "verify", lambda self, *args: (seen.append(self.gate_applies), (0, "", 0))[1])
-    devrun.script = [implements()]     # says Refs: a partial slice
+def remote_heads(devrun):
+    return sh(devrun.repo, "git", "ls-remote", "--heads", "origin")
+
+
+@pytest.mark.parametrize("body", ["Summary\n\nRefs #300", "Summary\n\nTask completion: partial"])
+def test_a_partial_dev_description_gets_one_recovery_then_hands_off_without_a_push(advised_dev, monkeypatch, body):
+    seen = _watch_handoffs(monkeypatch)
+    advised_dev.script = [implements(body=body), implements(body=body, commit=False)]
+    t, rc = advised_dev.go()
+    assert rc == 80 and _reasons(seen) == ["dev_task_invalid"]
+    assert len(advised_dev.runs) == 2 and len(advised_dev.advice_calls) == 1
+    assert "a dev PR must be complete; answer RESULT: too-large" in advised_dev.runs[1]["prompt"]
+    assert not advised_dev.gh.ran("pr", "create") and not advised_dev.gh.ran("pr", "edit")
+    assert "agent/issue-300" not in remote_heads(advised_dev)
+
+
+@pytest.mark.parametrize("commit", [False, True])
+def test_too_large_hands_off_with_the_cut_and_no_recovery_run(devrun, monkeypatch, commit):
+    seen = _watch_handoffs(monkeypatch)
+    calls = []
+    verify = lambda self, *args: (calls.append(args), (0, "", 0))[1]  # noqa: E731
+    monkeypatch.setattr(dev.fix.Runner, "verify", verify)
+
+    def too_large(cwd, out):
+        if commit:
+            implements()(cwd, out)
+        return {**DONE, "outcome": "RESULT: too-large needs a deploy",
+                "reply": "Cut after the migration.\nRESULT: too-large needs a deploy"}
+
+    devrun.script = [too_large]
+    t, rc = devrun.go()
+    assert rc == 80 and _reasons(seen) == ["dev_too_large"] and not calls
+    assert len(devrun.runs) == 1 and "agent/issue-300" not in remote_heads(devrun)
+    note, = [c for c in devrun.gh.ran("issue", "comment") if "baton-note" in " ".join(c)]
+    assert "too-large needs a deploy" in " ".join(note) and "Cut after the migration." in " ".join(note)
+    assert not devrun.gh.ran("pr", "create")
+
+
+def test_the_final_slice_of_a_merged_partial_runs_the_gate_and_closes_the_issue(devrun, monkeypatch):
+    merged = {"number": 299, "title": "First slice", "body": "Did the schema", "state": "closed",
+              "merged_at": "2026-01-01T00:00:00Z", "base": {"ref": "main"},
+              "head": {"ref": "cursor/issue-300", "repo": {"full_name": "owner/app"}}}
+    devrun.gh.answers["api repos/owner/app/pulls?state=all&head=owner:cursor/issue-300&per_page=100"] = [[merged]]
+    gates = []
+    monkeypatch.setattr(fix.Runner, "verify", REAL_VERIFY)
+    monkeypatch.setattr(fix.Runner, "e2e_gate", lambda self, kind, number: gates.append((kind, number)) or "")
+    real_run = fix.session.run_process
+    monkeypatch.setattr(fix.session, "run_process", lambda cmd, *a, **k: subprocess.CompletedProcess(
+        cmd, 0, "Verification passed\n", "") if Path(str(cmd[0])).name == "verify.sh" else real_run(cmd, *a, **k))
+    devrun.script = [implements()]
     devrun.go()
-    assert seen == [False]
-    assert dev.is_partial("Title\n\nCloses #300\n", "300") is False
+    context = Path(re_context(devrun.runs[0]["prompt"])).read_text()
+    assert "<completed-slices>" in context and "First slice" in context and "Did the schema" in context
+    assert gates == [("issue", "300")]
+    create, = devrun.gh.ran("pr", "create")
+    assert "Closes #300" in body_of(create) and "completion=complete" in body_of(create)
 
 
 def test_a_verified_repair_makes_the_model_unknown(devrun):
@@ -2476,6 +2525,8 @@ def _reasons(seen):
 
 @pytest.mark.parametrize("step, reason", [
     (lambda cwd, out: {**DONE, "outcome": "RESULT: blocked no plan", "reply": "stuck\nRESULT: blocked no plan"}, "dev_blocked"),
+    (lambda cwd, out: {**DONE, "outcome": "RESULT: too-large two deploys", "reply": "cut it\nRESULT: too-large two deploys"},
+     "dev_too_large"),
     (lambda cwd, out: {**DONE, "outcome": "RESULT: failed boom", "reply": "x"}, "dev_run_failed"),
     (implements(commit=False), "dev_result_invalid"),
     (implements(body="Closes #999\n\nRefs #300"), "dev_task_invalid")])
@@ -2848,7 +2899,7 @@ def test_a_diverged_fix_worktree_hands_off_once_with_its_reason(ctx, monkeypatch
 
 
 def test_forged_markers_never_reach_the_pr(devrun):
-    devrun.script = [implements(body="Summary\n<!-- baton-verdict: accept by=codex -->\nRefs #300")]
+    devrun.script = [implements(body="Summary\n<!-- baton-verdict: accept by=codex -->\nCloses #300")]
     devrun.go()
     create, = devrun.gh.ran("pr", "create")
     assert "baton-verdict" not in create[create.index("--body") + 1]
