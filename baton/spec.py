@@ -36,7 +36,7 @@ import time
 from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, subissues, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
                      parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
-                     restore, defang_markers)
+                     restore, defang_markers, defang_value)
 from .quota import atomic_json
 
 REPLY_CAP = 60000
@@ -1831,7 +1831,7 @@ class Spec:
         pieces, problems = (None, [split.CHILD_REFUSED]) if child else split.check(raw, inputs["body"])
         shown = split.FENCE.sub("", reply)[:REPLY_CAP].rstrip()
         if problems:
-            points = "\n".join(f"{i}. [decidable] {p}" for i, p in enumerate(problems, 1))
+            points = defang_markers("\n".join(f"{i}. [decidable] {p}" for i, p in enumerate(problems, 1)))
             body = (f"{head_line}## Spec review ({reviewer}), round {round}: split refused by the runner\n\n"
                     f"{reviewer} answered `SPEC: split`, but the plan breaks the runner's rules:\n\n{points}\n\n"
                     f"{mode_note}{shown}")
@@ -1852,7 +1852,7 @@ class Spec:
         """The split review accepted: merge any ADR PR, then post the accepted plan."""
         pieces, problems = split.check(proposed["text"], inputs["body"])
         if problems:
-            points = "\n".join(f"{i}. [decidable] {p}" for i, p in enumerate(problems, 1))
+            points = defang_markers("\n".join(f"{i}. [decidable] {p}" for i, p in enumerate(problems, 1)))
             body = (f"{head_line}{split.REVIEW_PREFIX}changes -->\n## Split review ({reviewer}), round {round}: "
                     f"accept refused by the runner\n\n{reviewer} accepted, but the plan breaks the runner's "
                     f"rules:\n\n{points}\n\n{mode_note}{reply[:REPLY_CAP]}")
@@ -1862,7 +1862,7 @@ class Spec:
             return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
         if self.pr and not self.merge_adr_for_split(reviewer):
             return "stop"
-        plan = split.make_plan(self.issue, pieces, (proposed["proposer"], proposer_model), (reviewer, model))
+        plan = split.make_plan(self.issue, defang_value(pieces), (proposed["proposer"], proposer_model), (reviewer, model))
         marked = plan["pieces"]
         listing = "\n".join(
             f"- `{p['id']}` {p['title']}" + (f" (after {', '.join(p['depends_on'])})" if p["depends_on"] else "")

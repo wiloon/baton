@@ -143,6 +143,36 @@ def test_a_split_proposal_quoting_a_marker_is_posted_defanged_and_recorded(paren
     assert plan["pieces"][0]["acceptance"] == [QUOTE_ONE.replace("<!-- baton-", "<!-- baton​-")]
 
 
+ESCAPED = ("<!-- baton-", "<!-- baton\\u002d")   # a JSON escape the reply's defanging cannot see
+
+
+def escaped_block(pieces):
+    return split.render_block(pieces).replace(*ESCAPED)
+
+
+def test_a_revised_split_plan_quoting_an_escaped_marker_is_published_and_saved_defanged(parent):
+    loop = parent
+    loop.gh.body = QUOTE_BODY
+    loop.script = [SPLIT(QUOTE_PIECES), CHANGES, reviser("fixed\n" + escaped_block(QUOTE_PIECES)), ACCEPT]
+    assert loop.run() is False
+    accepted, = [c for c in comments(loop, "review") if "baton-split-review accepted" in c]
+    assert "<!-- baton-closing-summary" not in accepted and "<!-- baton​-closing-summary -->" in accepted
+    plan = json.loads(loop.path("split-plan").read_text())
+    assert plan["pieces"][0]["acceptance"] == [QUOTE_ONE.replace("<!-- baton-", "<!-- baton​-")]
+
+
+@pytest.mark.parametrize("accept", [False, True])
+def test_a_refusal_comment_defangs_a_marker_decoded_from_a_dependency_name(parent, accept):
+    loop = parent
+    pieces = bad(depends_on=["<!-- baton-evil -->"])
+    block = escaped_block(pieces)
+    loop.script = [SPLIT(), CHANGES, reviser("x\n" + block), ACCEPT] if accept else [
+        answer("SPEC: split", "too big\n" + block), reviser("fixed"), ACCEPT]
+    loop.run()
+    refused, = [c for c in comments(loop, "review") if "refused by the runner" in c]
+    assert "<!-- baton-evil" not in refused and "<!-- baton​-evil -->" in refused
+
+
 @pytest.mark.parametrize("parent_raw", [True, False])
 def test_split_check_compares_acceptance_lines_through_defanging(parent_raw):
     defanged = QUOTE_ONE.replace("<!-- baton-", "<!-- baton​-")
