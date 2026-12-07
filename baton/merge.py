@@ -264,16 +264,19 @@ class Merger:
             if any((item.get("state") or "").lower() == "open" and item["number"] != int(pr) for item in history):
                 return True   # An open PR on the issue's agent branches still owns the task.
             if names.issue_of(head_branch):
-                wt = names.worktree_for(str(self.env.dirs.worktrees), head_branch)
-            else:
-                _, wt = names.for_issue(str(self.env.dirs.worktrees), issue)
+                checkouts = [names.worktree_for(str(self.env.dirs.worktrees), head_branch)]
+            else:   # review ran in the issue's worktree or in pr-<number>; the next tick removes the latter
+                _, issue_wt = names.for_issue(str(self.env.dirs.worktrees), issue)
+                checkouts = [issue_wt, Path(self.env.dirs.worktrees, f"pr-{pr}")]
             merged_heads = {}   # "Merged" is read from the PR, never from ancestry: a squash leaves no ancestor (ADR 0037)
             if data.get("state") == "MERGED" and data.get("headRefOid"):
                 merged_heads[int(pr)] = data["headRefOid"]
             for item in history:
                 if item.get("merged_at") and (item.get("head") or {}).get("sha"):
                     merged_heads.setdefault(item["number"], item["head"]["sha"])
-            if wt.is_dir():
+            for wt in checkouts:
+                if not wt.is_dir():
+                    continue
                 status = git(wt, "status", "--porcelain")
                 if status is None or status:   # unreadable is not clean
                     notify.log(f"PR #{pr}: retained unmerged or dirty worktree {wt}")
@@ -313,11 +316,10 @@ class Merger:
     def partial_slice(self):
         """Is this PR a slice of a larger task? Also True when the PR cannot be read: leave the worktree
         for finish_merged_task's retry rather than force-remove it."""
-        data = pr_helpers.view(self.pr, "headRefName,body")
-        if data is None:
-            return True
         try:
-            return pr_contract.relation(data)[1] == "partial"
+            return pr_helpers.relation(self.pr)["completion"] == "partial"
+        except pr_helpers.Unreadable:
+            return True
         except ValueError:
             return False
 
@@ -876,12 +878,15 @@ class Merger:
         notify.notify(f"PR #{pr} merged", url)
         # A partial PR keeps its issue open: its worktree goes through finish_merged_task below, which
         # keeps one with unmerged commits or changes. Only a finished task's worktree is force-removed.
-        if not self.partial_slice() and remove_worktree(str(self.env.dirs.clone), wt):
+        partial = self.partial_slice()
+        if not partial and remove_worktree(str(self.env.dirs.clone), wt):
             notify.log(f"cleaned up worktree {wt}")
         self.record_queue(plan, left, body)
         digest.spool(self.env, pr, time.time())   # the daily digest sends them after ctx is emptied (ADR 0031)
         session.run_process(["rm", "-rf", str(Path(self.ctx, f"pr-{pr}-shots"))])
-        if self.issue:
+        # A partial slice holds agent-wip until finish_merged_task settles it: an inherited sub-issue
+        # is admitted by its parent once the label is gone, before its branch and worktree are cleaned.
+        if self.issue and not partial:
             pr_helpers.gh("issue", "edit", self.issue, "-R", self.repo, "--remove-label", "agent-wip", backoff=pr_helpers.MERGE_BACKOFF)
         git_retry.run(["git", "-C", str(self.env.dirs.clone), "fetch", "-q", "--prune", "origin"], network=True)
         if not self.finish_merged_task():

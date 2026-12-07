@@ -1496,3 +1496,35 @@ def test_an_earlier_merged_pr_in_the_history_can_cover_the_worktree(run):
                            "head": {"ref": "cursor/issue-297", "sha": head, "repo": {"full_name": "owner/app"}}}])
     assert run.merger().finish_merged_task()
     assert not run.wt.exists() and queued(run)
+
+
+# --- review round 2 of #650 ---
+
+def pr_review_checkout(run):
+    review = Path(run.env["WT_ROOT"], f"pr-{PR}")
+    sh(run.repo, "git", "worktree", "add", "-q", "-b", "feature/no-agent", str(review))
+    return review
+
+
+def test_a_partial_slice_keeps_agent_wip_until_its_settlement_succeeds(run):
+    run.gh.set(body=PARTIAL, open_prs=[], closingIssuesReferences=[])
+    (run.wt / "dirty.txt").write_text("x")
+    run.go()
+    assert not [c for c in run.gh.calls() if c[:2] == ["issue", "edit"] and "agent-wip" in c]
+
+
+def test_a_dirty_pr_review_checkout_of_a_non_agent_branch_survives_a_partial_merge(run):
+    review = pr_review_checkout(run)
+    (review / "dirty.txt").write_text("x")
+    squashed(run, headRefName="feature/no-agent")
+    assert not run.merger().finish_merged_task()
+    assert (review / "dirty.txt").exists() and not queued(run)
+
+
+def test_a_clean_merged_pr_review_checkout_is_released_with_a_partial_merge(run):
+    review = pr_review_checkout(run)
+    sh(run.wt, "git", "push", "-q", "origin", "HEAD:main")
+    sh(run.repo, "git", "fetch", "-q", "origin")
+    squashed(run, headRefName="feature/no-agent")
+    assert run.merger().finish_merged_task()
+    assert not review.exists() and queued(run)

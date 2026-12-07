@@ -318,10 +318,14 @@ def linked_task(data, repo):
     return issue, completion
 
 
+class Unreadable(ValueError):
+    """The PR could not be read, as opposed to its metadata being malformed."""
+
+
 def relation(pr):
     data = view(pr, "headRefName,body")
     if data is None:
-        raise ValueError(f"cannot read PR #{pr}")
+        raise Unreadable(f"cannot read PR #{pr}")
     issue, completion = pr_contract.relation(data)
     return {"issue": issue, "completion": completion}
 
