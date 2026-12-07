@@ -98,7 +98,7 @@ def test_the_check_dispatches_the_followup_spec_review_route_and_dev_avoids_its_
     child.script = [implements()]
     child.go()
     assert ("spec_review", "claude", True) in routes and not [r for r in routes if r[0] == "spec_reviewer"]
-    assert child.picks == [("spec_reviewer", ()), ("dev", ["claude"])]
+    assert child.picks == [("spec_reviewer", ()), ("dev", ("claude",))]
 
 
 def test_dev_uses_the_checks_vendor_when_no_other_dev_vendor_can_run(child, monkeypatch):
