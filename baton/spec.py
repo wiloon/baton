@@ -36,7 +36,7 @@ import time
 from . import advisor, agents, checks as check_section, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, subissues, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, changed, child_env, format_author_marker, git,
                      parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
-                     restore, strip_markers, defang_markers)
+                     restore, defang_markers)
 from .quota import atomic_json
 
 REPLY_CAP = 60000
@@ -1082,9 +1082,7 @@ class Spec:
     def format_answer_body(self, binding, answers, questions_digest):
         cleaned = []
         for row in answers:
-            text = "\n".join(
-                line for line in strip_markers(row["text"]).split("\n") if not VERDICT_LINE.match(line)
-            ).rstrip("\n")
+            text = reply_text(row["text"])
             cites = ", ".join(row["citations"])
             cleaned.append(f"### {row['id']}\n{text}\n\nCitations: {cites}")
         backend = binding.get("backend") or "deepseek"
@@ -1512,8 +1510,8 @@ class Spec:
             owner = self.path("spec-owner-body").read_text()
         except OSError:
             owner = ""
-        kept = set(check_section.lines(body.stdout))
-        lost = [line for line in check_section.lines(owner) if line not in kept]
+        kept = set(check_section.lines(defang_markers(body.stdout)))
+        lost = [line for line in check_section.lines(defang_markers(owner)) if line not in kept]
         if lost:
             problems.append(f"`## {check_section.HEADING}` must keep every check the owner wrote, word for word; these are "
                             "missing (never move them to `## Before release`):\n" + "\n".join(f"   {line}" for line in lost))
@@ -1842,7 +1840,7 @@ class Spec:
                 limit_why=f"{reviewer}'s split plan breaks the runner's rules after {round} spec rounds.")
             return self.post_comment(owner_handoff.SPEC_REVIEW_POST, binding, initial=True, context=context)
         body = (f"{head_line}{split.PROPOSAL}\n## Spec review ({reviewer}), round {round}: split proposal\n\n"
-                f"{mode_note}{shown}\n\n{split.render_block(pieces)}")
+                f"{mode_note}{shown}\n\n{defang_markers(split.render_block(pieces))}")
         binding = self.comment_post_binding(
             body, round, reviewer, inputs, next_step="split-review", reply=reply[:REPLY_CAP], reply_cut=len(reply) > REPLY_CAP,
             max_rounds=max_rounds,
@@ -2959,10 +2957,10 @@ class Spec:
                 return "stop"
             _, reviser = retry
             attempt += 1
-        text = strip_markers(comment.read_text()).encode()[:REPLY_CAP].decode(errors="ignore").rstrip("\n")
+        text = defang_markers(comment.read_text()).encode()[:REPLY_CAP].decode(errors="ignore").rstrip("\n")
         applied = None
         if body.is_file() and body.stat().st_size:
-            revised_body = check_section.canonicalize(strip_markers(body.read_text())).rstrip("\n") + "\n"
+            revised_body = check_section.canonicalize(defang_markers(body.read_text())).rstrip("\n") + "\n"
             if marker_vendor:
                 revised_body = prepend_author_marker(revised_body, format_author_marker(marker_vendor, marker_model))
             body.write_text(revised_body)

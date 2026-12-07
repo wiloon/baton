@@ -126,6 +126,32 @@ def test_split_review_changes_go_to_a_reviser_then_a_split_review_of_the_latest_
     assert loop.gh.body == BODY   # the parent body is not rewritten into pieces
 
 
+QUOTE_ONE = "- [ ] post a comment carrying the `<!-- baton-closing-summary -->` marker"
+QUOTE_BODY = BODY.replace("- [ ] one", QUOTE_ONE)
+QUOTE_PIECES = [piece("a", [QUOTE_ONE], ["x.py"]), PIECES[1]]
+
+
+def test_a_split_proposal_quoting_a_marker_is_posted_defanged_and_recorded(parent):
+    loop = parent
+    loop.gh.body = QUOTE_BODY
+    loop.script = [SPLIT(QUOTE_PIECES), ACCEPT]
+    assert loop.run() is False
+    proposal, accepted = comments(loop, "review")
+    assert "<!-- baton​-closing-summary -->" in proposal and "<!-- baton-closing-summary" not in proposal
+    assert not [c for c in split.FENCE.findall(proposal) if "<!-- baton-" in c]
+    plan = json.loads(loop.path("split-plan").read_text())
+    assert plan["pieces"][0]["acceptance"] == [QUOTE_ONE.replace("<!-- baton-", "<!-- baton​-")]
+
+
+@pytest.mark.parametrize("parent_raw", [True, False])
+def test_split_check_compares_acceptance_lines_through_defanging(parent_raw):
+    defanged = QUOTE_ONE.replace("<!-- baton-", "<!-- baton​-")
+    body = QUOTE_BODY if parent_raw else QUOTE_BODY.replace(QUOTE_ONE, defanged)
+    text = split.render_block([piece("a", [defanged if parent_raw else QUOTE_ONE], ["x.py"]), PIECES[1]])
+    pieces, problems = split.check(text, body)
+    assert problems == [] and len(pieces) == 2
+
+
 def test_split_review_changes_until_the_ceiling_hand_off(parent, monkeypatch):
     loop = parent
     events = []
