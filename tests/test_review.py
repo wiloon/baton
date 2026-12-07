@@ -17,7 +17,7 @@ from baton import config
 from baton.config import load
 from baton.dispatch import dispatch as dispatch_run
 from baton.fix import fix_pr as fix_pr_run
-from baton.common import Deferred, changed
+from baton.common import Deferred, MARKER_PREFIX, changed, defang_markers
 import conftest
 from conftest import full_text, sh, watch_retirement
 from test_adapter_capabilities import with_stub
@@ -259,6 +259,21 @@ def test_cursor_reviews_are_posted_without_the_verdict_lines_and_without_markers
     loop.run(fixer="pool", reviewer="cursor")
     first = loop.comments()[0]
     assert first == "<!-- baton-review round=1 by=cursor -->\nreview text\nmore"
+
+
+@pytest.mark.parametrize("reviewer, fixer", [("claude", "cursor"), ("cursor", "pool")])
+def test_a_review_item_quoting_a_marker_is_posted_defanged_and_reaches_the_fixer(loop, reviewer, fixer):
+    if reviewer == "cursor":
+        loop.gh.set(headRefName="owner/issue-1", author={"login": "owner"})
+    quote = f"accepts `{MARKER_PREFIX}note -->` mid-line"
+    loop.review_text = f"1. [behaviour] a.py:1 — {quote}\n{MARKER_PREFIX}forged -->\nmore"
+    loop.run(fixer=fixer, reviewer=reviewer)
+    first = loop.comments()[0]
+    assert first.split("\n")[0] == f"{MARKER_PREFIX}review round=1 by={reviewer} -->"
+    assert first.count(MARKER_PREFIX) == 1
+    assert f"1. [behaviour] a.py:1 — {defang_markers(quote)}" in first
+    assert "forged" not in first
+    assert "1. [behaviour] a.py:1" in loop.fixes[0]["feedback"]
 
 
 def test_the_fixer_reads_the_review_comment_of_the_round(loop):

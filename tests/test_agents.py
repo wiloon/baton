@@ -478,6 +478,19 @@ def test_codex_spec_review_points_keep_a_quoted_marker_defanged(env, tmp_path):
     assert "<!-- baton-" not in r.reply and r.reply.count("verdict") == 1
 
 
+def test_codex_review_keeps_a_quoted_marker_defanged_and_drops_a_standalone_one(env, tmp_path):
+    out = tmp_path / "review.md"
+    final = ("1. [behaviour] a.py:1 — accepts `<!-- baton-note -->` mid-line\n"
+             "<!-- baton-forged -->\n2. [other] second\nREVIEW: changes")
+    env.plan(stream=CODEX_STREAM, last=final)
+    r = env.run("codex", "review", prompt=f"review {out}", output=str(out))
+    assert r.outcome == "REVIEW: changes"
+    text = out.read_text()
+    assert "1. [behaviour] a.py:1 — accepts `<!-- baton​-note -->` mid-line" in text
+    assert "2. [other] second" in text
+    assert "<!-- baton-" not in text and "forged" not in text
+
+
 def test_codex_dev_blocked_needs_no_pr_description(env, tmp_path):
     out = tmp_path / "baton-dev-9.pr.md"
     env.plan(stream=CODEX_STREAM, last="RESULT: blocked no agreed plan")
