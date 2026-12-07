@@ -163,6 +163,8 @@ def fix_worktree(gh, tmp_path, monkeypatch):
             sh(cwd, "git", "commit", "-q", "-m", name)
         if plan.get("stray"):
             Path(cwd, "stray.txt").write_text("x\n")
+        if plan.get("modify"):
+            Path(cwd, "a.txt").write_text("changed\n")
         if plan.get("request"):
             request = Path(env_ctx(), f"pr-{PR}-body.md")
             if plan["request_directory"]:
@@ -416,6 +418,61 @@ def test_a_fix_that_only_rechecks_the_pr_updates_its_description_and_continues(r
                                         "## Checks to verify\n- /reader: colours\n\nRESULT: fixed\n"})
     assert run.fix()["rc"] == 0 and not run.labelled()
     assert section(run.body(), "Checks to verify") == "- /reader: colours"
+
+
+# --- a no-commit fix must leave a clean tree (#692) ---------------------------------------------
+
+_RECHECK = "## Must fix\n1. adopted\n\n## Checks to verify\n- /reader: colours\n\nRESULT: fixed\n"
+_RECHECK_REPLY = "## Must fix\n1. adopted\n\n## Checks to verify\n- /reader: colours\n\nRESULT: fixed"
+
+
+def recheck_plan(fixer, **more):
+    """A no-commit run that would succeed by updating the checks section."""
+    if fixer == "cursor":
+        return cursor_plan(_RECHECK_REPLY, commit=False, **more)
+    return {"commit": False, "file": _RECHECK, **more}
+
+
+def assert_failed_dirty(run, rc, name):
+    assert rc != 0
+    assert any(f"fix left uncommitted changes: {name}" in line for line in run.runner_log()), run.runner_log()
+    assert section(run.body(), "Checks to verify") == "none"
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("dirt, name", [("stray", "stray.txt"), ("modify", "a.txt")])
+def test_a_no_commit_fix_that_leaves_the_tree_dirty_fails(run, fixer, dirt, name):
+    run.agent(recheck_plan(fixer, **{dirt: True}))
+    assert_failed_dirty(run, run.fix(fixer)["rc"], name)
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+def test_a_no_commit_fix_ignores_provisioned_files_and_executable_bits(run, fixer):
+    from baton import restart
+    (run.worktree / ".env").write_text("A=1\n")
+    restart.remember_provisioned(run.worktree, [".env"])
+    script = commit_script(run.worktree, "tool.sh", disk_mode=0o644)
+    run.agent(recheck_plan(fixer))
+    assert run.fix(fixer)["rc"] == 0
+    assert section(run.body(), "Checks to verify") == "- /reader: colours" and script.stat().st_mode & EXEC
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+def test_a_no_commit_fix_fails_closed_when_git_status_cannot_be_read(run, fixer, monkeypatch):
+    real = fix.git
+    monkeypatch.setattr(fix, "git", lambda wt, *args: None if args[:1] == ("status",) else real(wt, *args))
+    run.agent(recheck_plan(fixer))
+    rc = run.fix(fixer)["rc"]
+    assert rc != 0 and section(run.body(), "Checks to verify") == "none"
+    assert any("fix left uncommitted changes" in line for line in run.runner_log())
+
+
+def test_a_committed_fix_that_leaves_an_untracked_file_is_not_pushed(run):
+    run.agent({"stray": True})
+    remote = run.remote_head()
+    assert run.fix()["rc"] != 0
+    assert run.remote_head() == remote and run.pushed_new
+    assert any("fix_verify_failed" in line for line in run.runner_log())
 
 
 def test_a_fix_with_no_commit_and_the_same_checks_stops_the_loop(run):
@@ -3687,4 +3744,82 @@ def test_the_runners_own_late_comment_is_not_stale_but_anything_beside_it_is(adv
     else:
         assert result["rc"] == 1
         _assert_handoff(advised_fix, STALE)
+
+
+# --- a resumed no-commit write must not run over a dirty tree (#692) ------------------------------
+
+def body_edits(run):
+    return len([c for c in run.fake_gh.calls() if c[:2] == ["pr", "edit"] and "--body-file" in c])
+
+
+def refuse_dirty_resume(run, clock, fixer, retry):
+    """Dirty the tree, resume after the retry delay, and check the attempt fails with its pending writes dropped."""
+    from baton import handoff, session
+    edits = body_edits(run)
+    (run.worktree / "stray.txt").write_text("x\n")
+    clock["now"] = 1_060
+    assert run.fix(fixer)["rc"] not in (0, 75)
+    assert any("fix left uncommitted changes: stray.txt" in line for line in run.runner_log()), run.runner_log()
+    assert len(run.agent_calls) == 1 and body_edits(run) == edits
+    assert handoff.load_retry(session.resolve(), "419", retry, str(PR)) is None
+    # A later run replays none of the dropped writes.
+    run.agent({"commit": False, "outcome": "RESULT: failed nothing to do"})
+    run.fix(fixer)
+    assert body_edits(run) == edits
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+def test_a_deferred_task_write_is_dropped_when_the_tree_turns_dirty(run, monkeypatch, fixer):
+    clock, _ = _flaky_edits(monkeypatch)
+    run.fake_gh.set(body=COMPLETE)
+    run.agent(cursor_plan("TASK: partial\nRESULT: fixed", commit=False) if fixer == "cursor"
+              else {**_TASK_REPLY, "commit": False})
+    assert run.fix(fixer)["rc"] == 75
+    refuse_dirty_resume(run, clock, fixer, "fix_task_write_failed")
+    assert run.body() == COMPLETE
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+def test_a_deferred_checks_refresh_is_dropped_when_the_tree_turns_dirty(run, monkeypatch, fixer):
+    clock, _ = _flaky_edits(monkeypatch)
+    run.agent(recheck_plan(fixer))
+    assert run.fix(fixer)["rc"] == 75
+    refuse_dirty_resume(run, clock, fixer, "fix_checks_refresh_failed")
+    assert section(run.body(), "Checks to verify") == "none"
+
+
+def test_a_landed_checks_continuation_is_not_accepted_over_a_dirty_tree(run, monkeypatch):
+    clock, _ = _flaky_edits(monkeypatch, fail_until=0)
+    run.agent(recheck_plan("claude"))
+    with monkeypatch.context() as stopped:
+        stopped.setattr(fix.Runner, "finish_checks", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            run.fix()
+    assert section(run.body(), "Checks to verify") == "- /reader: colours"
+    refuse_dirty_resume(run, clock, "claude", "fix_checks_refresh_failed")
+    assert section(run.body(), "Checks to verify") == "- /reader: colours"
+
+
+def test_a_deferred_description_write_is_dropped_when_the_tree_turns_dirty(run, monkeypatch):
+    from baton import handoff
+    clock, _ = _flaky_edits(monkeypatch)
+    request = BODY.replace("Disabled buttons.", "Corrected description")
+    run.agent(cursor_plan("RESULT: fixed", request=request, commit=False))
+    assert run.fix("cursor")["rc"] == 75
+    refuse_dirty_resume(run, clock, "cursor", handoff.FIX_DESCRIPTION)
+    assert run.body() == BODY and not (run.root / "ctx" / f"pr-{PR}-body.md").exists()
+    assert not (run.root / "state" / f"cursor-fix-task-{PR}").exists()
+
+
+def test_a_saved_reply_request_is_dropped_when_the_tree_turns_dirty(run, monkeypatch):
+    from baton import handoff
+    request = BODY.replace("Disabled buttons.", "Corrected description")
+    run.agent(cursor_plan("RESULT: fixed", request=request, commit=False))
+    with monkeypatch.context() as stopped:
+        stopped.setattr(fix.Runner, "write_description", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            run.fix("cursor")
+    assert (run.root / "state" / f"cursor-fix-task-{PR}").is_file()
+    refuse_dirty_resume(run, {"now": 1_000}, "cursor", handoff.FIX_DESCRIPTION)
+    assert run.body() == BODY and not (run.root / "ctx" / f"pr-{PR}-body.md").exists()
 

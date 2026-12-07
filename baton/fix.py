@@ -24,7 +24,7 @@ import sys
 import tempfile
 import time
 
-from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors, verify_report
+from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
 from .common import Deferred, Exhausted, RestoreFailed, child_env, git, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
@@ -974,6 +974,48 @@ class Runner:
             return rc, False
         return 0, self.checks_written
 
+    def fix_left_dirty(self, wt):
+        """The dirty paths of a no-commit fix (first 20, comma-separated), or why they could not be read; "" when clean.
+
+        Dirty is what the dev stage's ready check means, and an unreadable tree counts as dirty."""
+        sync_executable_bits(wt)
+        try:
+            paths = restart.pathspecs(restart.provisioned_excludes(wt, require_untracked=True))
+        except restart.Failed as exc:
+            return str(exc)
+        status = git(wt, "status", "--porcelain", *paths)
+        if status is None:
+            return f"git status could not be read in {wt}"
+        return ", ".join([line[3:] for line in status.split("\n") if line][:20])
+
+    def retire_pending_fix(self, pr, fixer):
+        """Drop the saved metadata writes of a failed no-commit attempt; a saved push stays."""
+        from . import handoff as owner_handoff
+        for reason in (owner_handoff.FIX_DESCRIPTION, owner_handoff.FIX_TASK, owner_handoff.FIX_CHECKS):
+            owner_handoff.clear_retry(self.env, self.push_episode(pr), reason, str(pr))
+        pr_helpers.checks_file(self.ctx, pr).unlink(missing_ok=True)
+        self.clear_reply_request(pr, fixer, keep_base=True)
+
+    def reject_dirty_fix(self, pr, wt, fixer, source, feedback, head, *, agent_head, model="", cursor_base=""):
+        """None when a no-commit fix left a clean tree; otherwise fail the attempt and return its rc (#692)."""
+        dirty = self.fix_left_dirty(wt)
+        if not dirty:
+            return None
+        failure = f"fix left uncommitted changes: {dirty}"
+        notify.log(f"PR #{pr}: {failure}")
+        self.retire_pending_fix(pr, fixer)
+        adapter = agents.ADAPTERS[fixer]
+        reply = adapter.FIX_RESUMABLE_VIA_REPLY
+        if not self.record(pr, fixer, wt, agent_head, "" if reply else model, "" if reply else cursor_base):
+            return 1
+        url = f"https://github.com/{self.repo}/pull/{pr}"
+        title = f"{adapter.DISPLAY_NAME} PR #{pr} fix failed" if reply else f"PR #{pr} fix failed ({fixer})"
+        action, alt, _ = self.recover(pr, "fix_run_failed", title, f"RESULT: failed {failure} {url}", fixer,
+                                      wt=wt, head=head)
+        if action == "handoff":
+            return 1
+        return self.dispatch_fixer(pr, wt, alt, source, feedback, head)
+
     def head(self, wt):
         return git(wt, "rev-parse", "HEAD")
 
@@ -1395,6 +1437,10 @@ class Runner:
                     self.comment(pr, f"{marker}\n{rest.rstrip(chr(10))}")
             self.hooks.fix(fixer, self.round or 0, out["reply"], str(fix_file))
         task_changed, description_rc, description_changed, description_reason = False, 0, False, ""
+        if outcome.startswith("RESULT: fixed") and self.head(wt) == head:
+            if (rc := self.reject_dirty_fix(pr, wt, fixer, source, feedback, head, agent_head=agent_head,
+                                            model=model, cursor_base=cursor_base)) is not None:
+                return rc
         if outcome.startswith("RESULT: fixed"):
             want = pr_helpers.task_wanted(out["reply"])
             has_request = description_request.exists() or description_request.is_symlink()
@@ -1492,6 +1538,9 @@ class Runner:
         url = f"https://github.com/{self.repo}/pull/{pr}"
         base_file = Path(self.state, f"cursor-fix-base-{pr}")
         if self.head(wt) == head:
+            if (rc := self.reject_dirty_fix(pr, wt, fixer, source, feedback, head, agent_head=agent_head,
+                                            model=model, cursor_base=cursor_base)) is not None:
+                return rc
             rc, checks_changed = self.recheck_without_commit(
                 pr, "", url, description_changed, fixer=fixer,
                 description_rc=description_rc, description_reason=description_reason)
@@ -1706,6 +1755,9 @@ class Runner:
                 temp = task_file.with_suffix(".tmp")
                 temp.write_text(f"{want}\n{self.push_feedback or ''}\n{json.dumps(self.base_evidence)}\n")
                 temp.replace(task_file)
+        if self.head(wt) == head and (rc := self.reject_dirty_fix(
+                pr, wt, fixer, source, feedback, head, agent_head=agent_head)) is not None:
+            return rc
         has_request = request.exists() or request.is_symlink()
         resume = {"head": head, "agent_head": agent_head, "description_changed": False,
                   "model": model, "cursor_base": "", "base_note": self.base_evidence}
@@ -1754,6 +1806,9 @@ class Runner:
         self.last_fixer = fixer
         self.base_evidence = saved.get("base_note")
         self.push_feedback = binding["feedback"] or None
+        if self.head(wt) == saved["head"] and (rc := self.reject_dirty_fix(
+                pr, wt, fixer, source, feedback, saved["head"], agent_head=saved["agent_head"])) is not None:
+            return rc
         request = Path(self.ctx, f"pr-{pr}-body.md")
         rc, body_changed, description_reason, task_changed, discarded = self.write_description(
             pr, str(request) if request.exists() or request.is_symlink() else "",
@@ -1815,6 +1870,10 @@ class Runner:
                                     "The saved Cursor fix base is missing or damaged.")
             saved = {"head": head, "agent_head": self.head(wt), "description_changed": False}
         self.base_evidence = saved.get("base_note")
+        if self.head(wt) == saved["head"] and (rc := self.reject_dirty_fix(
+                pr, wt, fixer, source, feedback, saved["head"], agent_head=saved["agent_head"],
+                model=saved.get("model") or "", cursor_base=saved.get("cursor_base") or "")) is not None:
+            return rc
         rc, task_changed, _ = self.write_task(pr, url, pending=pending, fixer=fixer)
         if rc != 0:
             return rc
@@ -1843,6 +1902,8 @@ class Runner:
         moved = self.head(wt) != head
         recorded_before_retry = False
         if not moved:
+            if (rc := self.reject_dirty_fix(pr, wt, fixer, source, feedback, head, agent_head=agent_head)) is not None:
+                return rc
             rc, checks_changed = self.recheck_without_commit(
                 pr, who, url, body_changed, fixer=fixer,
                 description_rc=2 if discarded else 0, description_reason=description_reason)
@@ -2023,6 +2084,10 @@ def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered
         runner.clear_task_write(pr)
         binding = waiting_checks["continuation"]
         runner.last_fixer = binding.get("fixer") or runner.last_fixer
+        if binding.get("consume", True) and binding.get("fixer") in agents.ADAPTERS and (
+                rc := runner.reject_dirty_fix(pr, wt, binding["fixer"], source, feedback, runner.head(wt),
+                                              agent_head=runner.head(wt))) is not None:
+            return rc
         return runner.refresh_checks(
             pr, binding.get("who") or "", url, consume=binding.get("consume", True),
             pending=waiting_checks, fixer=binding.get("fixer") or "")
