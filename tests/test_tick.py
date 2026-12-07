@@ -2239,16 +2239,77 @@ def test_the_dev_body_is_published_under_the_new_checks_heading(devrun):
     assert "## Manual checks" not in body
 
 
-def test_the_gate_result_goes_in_the_pr_description(devrun, monkeypatch):
+def opened_body(devrun, monkeypatch, **outcome):
+    """The body of the PR a dev run opens when its verify passes, setting OUTCOME on the runner."""
     def verify(self, *args):
-        self.gate_result = "E2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed)"
+        for name, value in outcome.items():
+            setattr(self, name, value)
         return 0, "", 0
     monkeypatch.setattr(dev.fix.Runner, "verify", verify)
     devrun.script = [implements()]
     devrun.go()
     create, = devrun.gh.ran("pr", "create")
-    body = create[create.index("--body") + 1]
+    return create[create.index("--body") + 1]
+
+
+def test_the_gate_result_goes_in_the_pr_description(devrun, monkeypatch):
+    body = opened_body(devrun, monkeypatch, gate_result="E2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed)")
     assert "## E2E gate\nE2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed), on " in body and "Refs #300" in body
+
+
+def test_a_dev_verify_continued_past_base_failures_opens_the_pr_with_their_bug_entries(devrun, monkeypatch):
+    from baton import baseline
+    identity = ("e2e", "chromium", "e2e/a.spec.ts", "adds a card")
+    error = {"type": "Error", "message": "expected 1 got 2", "site": "e2e/a.spec.ts:10"}
+    comparison = baseline.Comparison(sha="f" * 40, outcomes={identity: (baseline.PREEXISTING, error)})
+    body = opened_body(devrun, monkeypatch, confirmed=comparison)
+    assert "- [bug] [" in body and "e2e/a.spec.ts › adds a card" in body and "f" * 40 in body
+    assert [issue for _, issue in devrun.filed] == ["300"]   # the runner files it through the PR follow-up route
+
+
+def test_a_confirmed_base_failure_is_redacted_before_it_reaches_the_pr(devrun, monkeypatch):
+    from baton import advisor, baseline
+    secret = "sk-live-0123456789abcdef"
+    identity = ("e2e", "chromium", "e2e/a.spec.ts", "adds a card")
+    error = {"type": "Error", "message": f"bad token {secret}", "site": "e2e/a.spec.ts:10"}
+    monkeypatch.setattr(advisor, "redaction_values", lambda env: {secret})
+    body = opened_body(devrun, monkeypatch, confirmed=baseline.Comparison(
+        sha="f" * 40, outcomes={identity: (baseline.PREEXISTING, error)}))
+    assert "bad token [redacted]" in body and secret not in body
+
+
+def test_main_broken_observes_the_comparison_before_handoff_without_a_retry_grant(advised_dev, monkeypatch):
+    from baton import advisor, baseline
+
+    advised_dev.action = "retry_step"
+    advised_dev.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
+    identity = ("e2e", "chromium", "e2e/a.spec.ts", "adds a card")
+    comparison = baseline.Comparison(sha="f" * 40, outcomes={identity: (baseline.FLAKY, None)})
+    calls, seen = [], _watch_handoffs(monkeypatch)
+    advise = advisor.call_deepseek
+
+    def advise_before_handoff(*args, **kwargs):
+        assert not _reasons(seen)
+        return advise(*args, **kwargs)
+
+    def verify(self, *args, **kwargs):
+        calls.append(kwargs)
+        self.verify_outcome = {"disposition": "main_broken", "comparison": comparison}
+        return 1, baseline.evidence(comparison), 0
+
+    monkeypatch.setattr(advisor, "call_deepseek", advise_before_handoff)
+    monkeypatch.setattr(fix.Runner, "verify", verify)
+    advised_dev.script = [implements()]
+    t, rc = advised_dev.go()
+    (snapshot, actions), = advised_dev.advice_calls
+    assert tuple(actions) == ("handoff",)
+    assert comparison.sha in snapshot and "passed once and failed once on the base" in snapshot
+    assert rc == 80 and _reasons(seen) == ["main_broken"]
+    assert len(calls) == 1 and not advised_dev.gh.ran("pr", "create")
+    decision, = [record for record in advisor.read_records(t.env)
+                 if record["kind"] == "decision" and record["point"] == "main_broken"]
+    assert (decision["mode"], decision["executed"]) == ("observe", "handoff")
+    assert not advisor.granted(t.env, "main_broken", 300)
 
 
 def test_a_partial_dev_slice_skips_the_gate_and_a_complete_one_runs_it(devrun, monkeypatch):
