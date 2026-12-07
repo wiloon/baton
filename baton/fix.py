@@ -25,7 +25,7 @@ import tempfile
 import time
 
 from . import agents, base_note, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
-from .common import Deferred, Exhausted, RestoreFailed, child_env, git, outcome_line, push, strip_markers
+from .common import Deferred, Exhausted, RestoreFailed, child_env, git, git_result, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
@@ -60,8 +60,7 @@ def uncommitted(wt):
         paths = restart.pathspecs(restart.provisioned_excludes(wt, require_untracked=True))
     except restart.Failed as exc:
         return "", str(exc)
-    result = git_retry.run(["git", "-C", str(wt), "status", "--porcelain", *paths], runner=subprocess.run,
-                           capture_output=True, text=True, env=child_env())
+    result = git_result(wt, "status", "--porcelain", *paths)
     if result.returncode != 0:
         return "", f"git status could not be read in {wt}: {(result.stderr or '').strip()}"
     return result.stdout.rstrip("\n"), ""
@@ -1684,6 +1683,12 @@ class Runner:
         task_file = Path(self.state, f"{fixer}-fix-task-{pr}")
         design_file = Path(self.state, f"{fixer}-fix-design-{pr}")
         model = ""   # stays empty when a resume runs no agent
+        if agent_head is None:
+            failure = f"git HEAD could not be read in {wt}"
+            notify.log(f"PR #{pr}: {failure}")
+            self.retire_pending_fix(pr, fixer)
+            title = f"{name} PR #{pr} fix failed" if adapter.FIX_RESUMABLE_VIA_REPLY else f"PR #{pr} fix failed ({fixer})"
+            return self.fail_fix_run(pr, wt, fixer, source, feedback, head, title, f"RESULT: failed {failure} {url}")
         head = self.claim_fix(pr, fixer, head, agent_head)
         base_file.write_text(head + "\n")
         request = Path(self.ctx, f"pr-{pr}-body.md")

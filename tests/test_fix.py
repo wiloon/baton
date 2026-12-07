@@ -3864,10 +3864,35 @@ def test_a_saved_reply_request_is_dropped_when_the_tree_turns_dirty(run, monkeyp
     from baton import session
     task_file = run.root / "state" / f"cursor-fix-task-{PR}"
     assert task_file.is_file()
-    assert handoff.load_retry(session.resolve(), "419", handoff.FIX_DESCRIPTION, str(PR)) is None   # no retry saved
+    for reason in (handoff.FIX_DESCRIPTION, handoff.FIX_TASK, handoff.FIX_CHECKS):   # no retry of any kind saved
+        assert handoff.load_retry(session.resolve(), "419", reason, str(PR)) is None
     refuse_dirty_resume(run, {"now": 1_000}, "cursor", handoff.FIX_DESCRIPTION,
                         after_refusal=lambda: (not task_file.exists()) or pytest.fail("the task file survived"))
     assert run.body() == BODY and not (run.root / "ctx" / f"pr-{PR}-body.md").exists()
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+def test_a_git_status_that_cannot_start_fails_the_no_commit_fix(run, fixer):
+    real = fix.subprocess.run
+
+    def run_git(cmd, *args, **kwargs):
+        if "status" in cmd and "--porcelain" in cmd:
+            raise FileNotFoundError("git vanished")
+        return real(cmd, *args, **kwargs)
+    run.agent(cursor_plan("RESULT: fixed", commit=False) if fixer == "cursor" else {"commit": False, "outcome": "RESULT: fixed"})
+    from unittest import mock
+    with mock.patch("baton.common.subprocess.run", run_git):
+        assert run.fix(fixer)["rc"] not in (0, 75)
+    assert any("git vanished" in line for line in run.runner_log()), run.runner_log()
+
+
+def test_a_cursor_fix_with_an_unreadable_head_fails_through_the_handler(run, monkeypatch):
+    real = fix.git
+    monkeypatch.setattr(fix, "git", lambda wt, *args: None if args[:2] == ("rev-parse", "HEAD") else real(wt, *args))
+    run.agent({"commit": False, "outcome": "RESULT: failed nothing"})
+    assert run.fix("cursor")["rc"] not in (0, 75)
+    assert any("git HEAD could not be read" in line for line in run.runner_log()), run.runner_log()
+    assert not run.agent_calls
 
 
 
