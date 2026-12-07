@@ -179,6 +179,39 @@ def test_cursor_usage_without_windows_or_login_leaves_auth_expired_in_a_cooldown
     assert _cursor_refresh(tmp_path, _status('{"isAuthenticated": false}'), fetch=fetch)[1] == 'auth_expired'
 
 
+def _secret_store_auth(directory):
+    auth = directory / 'secret-store-auth.json'
+    auth.write_text('{"storedIn": "os-secret-store"}')
+    return auth
+
+
+@pytest.mark.parametrize("status,expected", [(_status('{"isAuthenticated": false}'), 'auth_expired'),
+                                              (_status('{"isAuthenticated": true}'), 'authenticated')])
+def test_an_unreadable_token_in_an_auth_cooldown_leaves_the_login_the_status_check_wrote(tmp_path, status, expected):
+    from baton import quota
+    now = time.time()
+    quota.credential(str(tmp_path), 'cursor', 'auth_expired', now - 3600)
+    (tmp_path / 'cursor-cooldown-until').write_text(f'{int(now) + 3600}\n')
+    with pytest.raises(cursor_cli.LoginUnreadable):
+        REAL_REFRESH(str(tmp_path), now, auth=_secret_store_auth(tmp_path), status=status,
+                     lookup=lambda: None, fetch=lambda token: {})
+    assert _credential(tmp_path, 'cursor') == expected
+
+
+def test_a_cursor_worker_run_with_a_working_login_but_unreadable_token_ends_the_auth_cooldown(
+        cursor_worker, tmp_path, monkeypatch):
+    from baton import quota_worker
+    cw = cursor_worker
+    _cursor_auth_cooldown(cw)
+    auth = tmp_path / 'auth.json'
+    auth.write_text('{"storedIn": "os-secret-store"}')
+    monkeypatch.setattr(cursor_cli, 'refresh_quota', lambda state, at: REAL_REFRESH(
+        state, at, auth=auth, lookup=lambda: None, status=_status('{"isAuthenticated": true}')))
+    quota_worker.run(cw.config)
+    assert not (cw.state / 'cursor-cooldown-until').exists()
+    assert _credential(cw.state, 'cursor') == 'authenticated'
+
+
 def test_cursor_refresh_outside_a_cooldown_does_not_run_the_status_check(tmp_path):
     windows, credential = _cursor_refresh(tmp_path, _raising(AssertionError('status ran')), cooldown=False)
     assert windows and credential == 'authenticated'

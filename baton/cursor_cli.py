@@ -213,7 +213,8 @@ def refresh_quota(state, now, auth=None, fetch=_fetch_usage, lookup=_secret_look
     try:
         token = access_token(auth or Path.home() / ".config/cursor/auth.json", lookup)
     except LoginUnreadable:
-        quota.credential(state, ID, "probe_failed", now)   # kept out while cooling (quota.credential)
+        if not cooling:
+            quota.credential(state, ID, "probe_failed", now)
         raise
     if token is None:
         return {}
