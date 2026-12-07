@@ -4224,8 +4224,12 @@ QUESTIONS = ("### Questions for the owner\n"
              "- Use the gate path or defer for manual checks?\n")
 
 
-def test_live_grounded_spec_answers_post_once_and_resume_revision(advised, monkeypatch):
-    excerpt = "Manual checks use the existing gate path."
+@pytest.mark.parametrize("excerpt", [
+    "Manual checks use the existing gate path.",
+    "Post a comment carrying the `<!-- baton-closing-summary -->` marker.",   # posted defanged (#651)
+], ids=["plain", "quoted-marker"])
+def test_live_grounded_spec_answers_post_once_and_resume_revision(advised, monkeypatch, excerpt):
+    posted = excerpt.replace("<!-- baton-", "<!-- baton​-")
     advised.gh.body = f"Goal\n{excerpt}\n"
     advised.script = [
         CHANGES,
@@ -4240,12 +4244,13 @@ def test_live_grounded_spec_answers_post_once_and_resume_revision(advised, monke
     monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
     assert advised.run() is True
     answers = advised.gh.posted("<!-- baton-advisor-answer")
-    assert len(answers) == 1 and excerpt in answers[0] and "by=deepseek" in answers[0]
+    assert len(answers) == 1 and posted in answers[0] and "by=deepseek" in answers[0]
+    assert answers[0].count("<!-- baton-") == 1   # only the runner's own marker
     assert [r["role"] for r in advised.runs] == ["spec_review", "spec", "spec", "spec_review"]
     assert "ready-for-human" not in advised.gh.labels
     assert advised.gh.posted("<!-- baton-verdict: accept")
     ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-*-revise-*.md"))]
-    assert any("<advisor-answer" in c and excerpt in c for c in ctxs)
+    assert any("<advisor-answer" in c and posted in c for c in ctxs)
 
 
 def test_an_advisor_answer_row_drops_a_forged_marker_line_and_defangs_a_quoted_one():
@@ -4254,22 +4259,6 @@ def test_an_advisor_answer_row_drops_a_forged_marker_line_and_defangs_a_quoted_o
     body = spec.Spec.format_answer_body(None, {"round": 1, "backend": "deepseek"}, rows, "d" * 64)
     assert "Post the `<!-- baton​-closing-summary -->` marker." in body
     assert "baton-forged" not in body and body.count("<!-- baton-") == 1   # only the runner's own marker
-
-
-def test_a_grounded_answer_quoting_a_marker_is_posted_defanged_and_reaches_the_reviser(advised, monkeypatch):
-    excerpt = "Post a comment carrying the `<!-- baton-closing-summary -->` marker."
-    advised.gh.body = f"Goal\n{excerpt}\n"
-    advised.script = [CHANGES, reviser(QUESTIONS, outcome="SPEC: human"), reviser("adopted"), ACCEPT]
-    advised.advice = [{"action": "answer_spec_questions", "reason": "settled in the issue body",
-                       "evidence": [excerpt],
-                       "answers": [{"id": "q1", "case": "grounded", "text": excerpt, "citations": ["c1"]}]}]
-    monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
-    assert advised.run() is True
-    answer, = advised.gh.posted("<!-- baton-advisor-answer")
-    defanged = excerpt.replace("<!-- baton-", "<!-- baton​-")
-    assert defanged in answer and answer.count("<!-- baton-") == 1
-    ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-*-revise-*.md"))]
-    assert any("<advisor-answer" in c and defanged in c for c in ctxs)
 
 
 DECISIONS = ("### Decisions for the owner\n"
