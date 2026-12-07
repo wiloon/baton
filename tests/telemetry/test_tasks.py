@@ -237,22 +237,15 @@ class TaskTests(unittest.TestCase):
                 self.store.event(pipeline, kind, f'bad:{verdict}', verdict=verdict)
 
     def test_the_collector_keeps_conflict_fix_events_and_their_verdicts(self):
+        from baton.config import EFFORTS
         alloy = (Path(__file__).resolve().parents[2] / 'telemetry/runner.alloy').read_text()
-        for attribute, values in (('event_kind', t.EVENTS), ('verdict', ('pass', 'changes', 'accept', 'reject',
+        for attribute, values in (('requested_effort', [e for e in EFFORTS if e]), ('event_kind', t.EVENTS), ('verdict', ('pass', 'changes', 'accept', 'reject',
                 'clean', 'resolved', 'failed', 'owner_path', 'push_failed'))):
             allowed = re.findall(rf'IsMatch\(attributes\["{attribute}"\], "\^\(([^)]*)\)\$"\)', alloy)
             self.assertEqual(len(allowed), 2, attribute)
             for pattern in allowed:
                 self.assertEqual(set(pattern.split('|')), set(values), attribute)
         self.assertIn('conflict_fix', t.EVENTS)
-
-    def test_the_collector_requested_effort_allowlists_match_the_known_efforts(self):
-        from baton.config import EFFORTS
-        alloy = (Path(__file__).resolve().parents[2] / 'telemetry/runner.alloy').read_text()
-        allowed = re.findall(r'IsMatch\(attributes\["requested_effort"\], "\^\(([^)]*)\)\$"\)', alloy)
-        self.assertEqual(len(allowed), 2)
-        for pattern in allowed:
-            self.assertEqual(set(pattern.split('|')), {e for e in EFFORTS if e})
 
 
 @unittest.skipUnless(__import__('shutil').which(__import__('os').environ.get('ALLOY_BIN','alloy')), 'Alloy required')

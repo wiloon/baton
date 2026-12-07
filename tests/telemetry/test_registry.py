@@ -1,4 +1,5 @@
 """Effective vendor registry in telemetry collect and begin (#103)."""
+import contextlib
 import importlib.util
 import io
 import sys
@@ -76,9 +77,12 @@ class RegistryTests(unittest.TestCase):
         if runner_config:
             args += ['--runner-config', str(self.config)]
         args += ['begin', vendor, 'review', '123', '60', '7', '8', '1', '--repo', 'test/repo', *extra]
+        printed = io.StringIO()
         with patch.object(sys, 'argv', args), patch.object(t, 'identity', return_value=OWNER), \
-                patch.object(t.subprocess, 'run', side_effect=OSError), patch.object(t.subprocess, 'Popen'):
+                patch.object(t.subprocess, 'run', side_effect=OSError), patch.object(t.subprocess, 'Popen'), \
+                contextlib.redirect_stdout(printed):
             t.main()
+        return printed.getvalue().split()[0]
 
     def test_begin_rejects_undeclared_vendor(self):
         self.without_cursor()
@@ -92,10 +96,12 @@ class RegistryTests(unittest.TestCase):
     def test_begin_cli_records_and_exports_only_a_known_requested_effort(self):
         for effort, kept in (('medium', True), ('xhigh', True), ('minimal', False), ('', False)):
             with self.subTest(effort=effort):
-                self.begin_cli('codex', True, '--requested-effort', effort)
-                run_path = max((self.ledger.root / 'runs').glob('*.json'), key=lambda p: p.stat().st_mtime_ns)
-                run = t.read(run_path)
-                self.assertEqual(run.get('requested_effort'), effort if kept else None)
+                run_id = self.begin_cli('codex', True, '--requested-effort', effort)
+                run = t.read(self.ledger.root / 'runs' / f'{run_id}.json')
+                if kept:
+                    self.assertEqual(run['requested_effort'], effort)
+                else:
+                    self.assertNotIn('requested_effort', run)
                 done = dict(run, status='success', usage_state='complete', ended=run['started'] + 1)
                 for payload in (t.summary_payload(done), t.run_span_payload(done)):
                     values = [a['value']['stringValue'] for row in payload.get('resourceLogs', payload.get('resourceSpans', []))
