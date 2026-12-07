@@ -41,7 +41,7 @@ _ERROR_LINE = re.compile(r"error[ :\[(]|error TS\d+|\bFAILED\b|✖|Traceback|^E 
 # lines. The verify log is never evidence: branch-controlled checks print into it. The hook keeps
 # the variable from the branch's own checks. The bounded text report below stays what fix prompts
 # show; absence from a failure list, a skipped test, an exit code or that report never establishes a result.
-TEST_LINE = re.compile(r"^BATON-TEST (.*)$", re.M)
+TEST_LINE = re.compile(r"^BATON-TEST(?: (.*))?\r?$", re.M)
 CHECKS_COMPLETE = re.compile(r"^BATON-CHECKS complete\s*$", re.M)
 STATUSES = ("passed", "failed", "skipped")
 INVALID = "invalid"

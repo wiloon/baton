@@ -221,6 +221,7 @@ def test_direct_ci_failure_has_no_results_channel(world):
     'BATON-TEST {"suite":"e2e","project":"p","file":"e2e/a.spec.ts","title":"other","status":"failed",'
     '"error":{"type":"E","message":"m","site":"/etc/passwd:1"}}',
     "BATON-TEST not json",
+    "BATON-TEST",
 ])
 def test_an_invalid_failure_record_blocks_the_continuation(world, bad):
     unresolved_repair(world, [result_line(), bad], result_line())
