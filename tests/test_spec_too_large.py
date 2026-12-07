@@ -81,6 +81,10 @@ def test_a_saved_too_large_post_that_landed_hands_off_without_a_second_comment(l
     runs = len(loop.runs)
     assert loop.run() is False
     assert len(loop.runs) == runs and len(reviews(loop)) == before
+    _assert_handed_off_once(loop, spec_handoffs)
+
+
+def _assert_handed_off_once(loop, spec_handoffs):
     assert len([c for c in reviews(loop) if MARKER in c]) == 1
     assert "ready-for-human" in loop.gh.labels and not LABELS & loop.gh.labels
     assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REVIEW_POST) is None
@@ -104,10 +108,8 @@ def test_a_stop_just_before_the_too_large_handoff_resumes_without_a_second_revie
     clock["now"] += handoff.DELAYS[0]
     runs = len(loop.runs)
     assert loop.run() is False
-    assert len(loop.runs) == runs and len([c for c in reviews(loop) if MARKER in c]) == 1
-    assert "ready-for-human" in loop.gh.labels and not LABELS & loop.gh.labels
-    assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REVIEW_POST) is None
-    spec_handoffs("spec_too_large", removed=("agent-wip", "ready-for-agent"))
+    assert len(loop.runs) == runs
+    _assert_handed_off_once(loop, spec_handoffs)
 
 
 # --- the real adapters ---------------------------------------------------------------------
