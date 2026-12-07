@@ -15,4 +15,5 @@ This is review round {{ROUND}} of at most {{MAX_ROUNDS}}.
 {{> review-pr-sort}}
 5. Write the comment to `{{REVIEW_FILE}}` with the Write tool. Do not post it; the runner posts it. Do not include any `<!-- baton-` markers. Include `## Must fix` (as below), `## Nits` and `## Follow-ups` (`- [bug] <one-line title> — <file:line, what is wrong>`, or "none"). Add `## Task completion`: `agree: <partial|complete>` or `disagree: should be <partial|complete>`, with one line why. A disagreement is also a Must fix item. List only bugs not already under `## Follow-ups` in the PR description or an earlier review round: the runner files each listed bug as its own issue.
    {{> must-fix-classes}}
+6. Shell commands: keep them simple, one command per call.
 {{> review-end-pr}}

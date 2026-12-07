@@ -411,8 +411,13 @@ def by_role(*suffixes):
     return {name for name in TEMPLATES if name.endswith(suffixes) and name not in NOT_WRITER_OR_REVIEW}
 
 
-def includes(name, partial):
-    return re.search(rf"(?m)^[ \t]*\{{\{{> {partial}\}}\}}$", (BIN / name).read_text())
+def includes(name, partial, text=None):
+    """Whether the template NAME pulls in PARTIAL, on a line of its own or through another partial."""
+    text = (BIN / name).read_text() if text is None else text
+    if re.search(rf"(?m)^[ \t]*\{{\{{> {partial}\}}\}}$", text):
+        return True
+    return any(includes(name, partial, (BIN / "partials" / f"{inner}.md").read_text())
+               for inner in re.findall(r"(?m)^[ \t]*\{\{> ([A-Za-z0-9_-]+)\}\}$", text))
 
 
 def test_every_writer_and_review_template_includes_the_base_note():
@@ -496,6 +501,11 @@ def test_a_partial_can_include_another_partial_with_the_marker_indent(tmp_path):
     (shipped / "inner.md").write_text("two\n")
     out = prompts.expand_partials("a\n  {{> outer}}\nb\n", (shipped,), SimpleNamespace(prompt_dir=None))
     assert out == "a\n  one\n  two\nb\n"
+
+
+def test_a_base_note_included_by_a_partial_is_not_added_again(tmp_path):
+    out = prompts.render(BIN / "agy-review-prompt.md", [("BASE_FACTS", "THE-FACTS")], env=other_repo(tmp_path))
+    assert out.count("THE-FACTS") == 1
 
 
 def test_partials_that_include_each_other_are_an_error(tmp_path):

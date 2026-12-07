@@ -1,4 +1,3 @@
-      {{> task-completion-rule}}
      {{> checks-rules}}
      {{> checks-review}}
      {{> existing-code-review}}
