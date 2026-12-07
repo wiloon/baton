@@ -234,9 +234,10 @@ def plan_status(state, issue):
 
 
 def waiting(state, issue):
-    """True while a split plan exists for the parent, whatever it has created: the parent is never
-    developed (unreadable counts, as does a plan that cannot be read)."""
-    return plan_path(state, issue).exists()
+    """True while the parent's split plan is present but not a readable plan with "complete": true, since
+    GitHub may not show every planned sub-issue yet (ADR 0021). A missing file is no evidence of anything;
+    a complete plan stays on disk for inherit.recorded() but no longer blocks the parent."""
+    return plan_status(state, issue) in ("incomplete", "damaged")
 
 
 def save(state, issue, plan):

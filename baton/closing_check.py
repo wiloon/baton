@@ -1,0 +1,178 @@
+"""The closing check of a parent whose sub-issues are all closed (#483, ADR 0021).
+
+A read-only `spec_reviewer` run on the `spec_review` route at the light tier, in a detached worktree at
+`origin/main` (no branch, no commits, nothing pushed). It reads the parent and each sub-issue's result
+and closing PRs, and ends with one verdict. Every read must succeed before a vendor is launched: the
+check never runs on partial evidence (a failed read defers, 75).
+
+This stage ends every verdict with the owner: `SPEC: handoff`, a close verdict (closing the parent and
+the follow-up sub-issue come in later slices) and a reply without a valid verdict go through
+`handoff.perform()` with `closing_check_handoff`."""
+import json
+from pathlib import Path
+
+from . import dispatch, eligibility, git_retry, handoff as owner_handoff, notify, pr as pr_helpers, prompts, review
+from .common import Deferred, defang_markers
+
+GITHUB = "github"    # the "vendor" of a deferral caused by an unreadable read
+WORKTREE = "closing-{issue}"
+CLOSE_VERDICTS = ("SPEC: close completed", "SPEC: close not_planned")
+CLOSING_PRS = """
+query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      closedByPullRequestsReferences(first: 100, after: $endCursor) {
+        nodes { number title url repository { nameWithOwner } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+"""
+
+
+def well_formed(data):
+    """Whether DATA has every field review.issue_context_from() consumes, well formed: a string `title`
+    and `body` (an empty body is fine), a list `comments` of objects with a string `body` and an
+    `author` that is null or an object whose `login` is a string or null."""
+    if not isinstance(data, dict) or not isinstance(data.get("title"), str) or not isinstance(data.get("body"), str) \
+            or not isinstance(data.get("comments"), list):
+        return False
+    for comment in data["comments"]:
+        if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+            return False
+        author = comment.get("author")
+        if author is not None and (not isinstance(author, dict)
+                                   or not (author.get("login") is None or isinstance(author["login"], str))):
+            return False
+    return True
+
+
+def parent_context(env, issue):
+    """The parent's title, body and trusted comments as the reviewers read them (external comments are
+    left out), or None when the read failed or is malformed. Unlike review.issue_context(), a failed
+    read is never an empty context."""
+    result = pr_helpers.gh("issue", "view", str(issue), "-R", env.repo.gh_repo, "--json", "title,body,comments")
+    if result.returncode != 0:
+        return None
+    try:
+        data = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        return None
+    if not well_formed(data):
+        return None
+    return review.issue_context(env, issue, data)
+
+
+def closing_prs(repo, number):
+    """The pull requests that closed ISSUE (REPO's issue NUMBER) as [{"number", "title", "url", "repo"}],
+    every page followed, or None when any page fails, carries a GraphQL error, lacks the issue, or says
+    there is another page without a cursor."""
+    owner, name = repo.split("/", 1)
+    found, cursor = [], None
+    while True:
+        args = ["api", "graphql", "-f", f"query={CLOSING_PRS}", "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"number={number}"]
+        result = pr_helpers.gh(*args, *(["-f", f"endCursor={cursor}"] if cursor else []))
+        if result.returncode != 0:
+            return None
+        try:
+            page = json.loads(result.stdout)
+            if not isinstance(page, dict) or page.get("errors"):
+                return None
+            refs = page["data"]["repository"]["issue"]["closedByPullRequestsReferences"]
+            nodes, info = refs["nodes"], refs["pageInfo"]
+            if not isinstance(nodes, list) or not isinstance(info["hasNextPage"], bool):
+                return None
+            for node in nodes:
+                found.append({"number": node["number"], "title": str(node["title"]), "url": str(node["url"]),
+                              "repo": node["repository"]["nameWithOwner"]})
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not info["hasNextPage"]:
+            return found
+        cursor = info.get("endCursor")
+        if not isinstance(cursor, str) or not cursor:
+            return None
+
+
+def evidence(gh_json, repo, issue):
+    """The parent's closed sub-issues with their closing PRs, or None when any read is incomplete."""
+    read = eligibility.read_sub_issues(gh_json, repo, issue)
+    if read is None or read.open or not read.closed:
+        return None
+    rows = []
+    for sub in read.closed:
+        prs = closing_prs(sub["repo"], sub["number"])
+        if prs is None:
+            return None
+        rows.append({**sub, "prs": prs})
+    return rows
+
+
+def render_evidence(rows):
+    lines = []
+    for row in rows:
+        closed_by = "; ".join(f'{pr["repo"]}#{pr["number"]} "{pr["title"]}" {pr["url"]}' for pr in row["prs"]) or "none"
+        lines.append(f'- {row["repo"]}#{row["number"]} "{row["title"]}": state_reason={row["state_reason"]}; '
+                     f"closing PRs: {closed_by}")
+    return "\n".join(lines)
+
+
+def remove_worktree(repo_dir, wt):
+    return git_retry.run(["git", "-C", str(repo_dir), "worktree", "remove", "--force", str(wt)]).returncode == 0
+
+
+def handoff(tick, issue, why):
+    """The owner takes over the parent: ready-for-human, agent-wip removed."""
+    url = f"https://github.com/{tick.gh_repo}/issues/{issue}"
+    return owner_handoff.perform(
+        tick.env, "closing_check_handoff", kind="issue", number=issue, remove=("agent-wip",),
+        title=f"#{issue}: closing check needs you", text=f"{why} {url}", hooks=tick.hooks(issue),
+        item=issue, episode=issue)
+
+
+def run(tick, issue):
+    """The closing check of the parent ISSUE (a string or number); the item's exit code: 80 when it ended,
+    75 when a read failed or the vendor deferred (Deferred, nothing posted, retried next tick)."""
+    issue = str(issue)
+    tick.active["issue"] = issue
+    env = tick.env.with_runtime(issue=issue, tiers={**tick.env.runtime.tiers, "spec_review": "light"})
+    parent = parent_context(env, issue)
+    if parent is None:
+        raise Deferred(GITHUB, f"#{issue}: the parent's title, body and comments cannot be read")
+    rows = evidence(tick.gh_json, tick.gh_repo, issue)
+    if rows is None:
+        raise Deferred(GITHUB, f"#{issue}: its sub-issues and their closing PRs cannot be read completely")
+    vendor = tick.pick_vendor("spec_reviewer", "contrib", tick.all_vendors(), issue=issue, env=env)
+    wt = tick.wt_root / WORKTREE.format(issue=issue)
+    if git_retry.run(["git", "-C", str(tick.repo_dir), "worktree", "add", "-q", "--detach", str(wt),
+                      "origin/main"]).returncode != 0:
+        raise Deferred(GITHUB, f"#{issue}: the closing-check worktree cannot be created")
+    try:
+        prompt = prompts.render(tick.self_dir / "closing-check-prompt.md",
+                                [("VENDOR", vendor), ("ISSUE", issue), ("GH_REPO", tick.gh_repo),
+                                 ("PARENT", parent), ("EVIDENCE", render_evidence(rows))], env=env)
+        out = dispatch.dispatch(vendor, "spec_review", prompt, f"closing-check-{issue}", str(wt),
+                                str(tick.self_dir / "review-settings.json"), "", env, tick.hooks(issue))
+    finally:
+        remove_worktree(tick.repo_dir, wt)
+    if out["rc"] == 75:
+        raise Deferred(vendor, out["defer"])
+    outcome, reply = out["outcome"], defang_markers(out["reply"] or "").strip()
+    if out["rc"] != 0 and not out.get("no_verdict"):   # a CLI failure keeps the existing run-failure handling
+        owner_handoff.perform(
+            tick.env, "spec_review_run_failed", kind="issue", number=issue, remove=("agent-wip",),
+            title=f"#{issue}: closing check failed", text=f"{vendor}'s closing check failed: {outcome}",
+            hooks=tick.hooks(issue), item=issue, episode=issue)
+        return 80
+    if outcome == "SPEC: handoff":
+        why = f"The closing check could not decide.\n\n{reply}"
+    elif outcome in CLOSE_VERDICTS:
+        notify.log(f"#{issue}: closing check verdict: {outcome}")
+        why = (f"The closing check answered `{outcome}`, but baton does not close a parent yet: close it by "
+               f"hand if you agree.\n\n{reply}")
+    else:
+        why = f"The closing check ended without a valid verdict (`{outcome}`).\n\n{reply}"
+    handoff(tick, issue, why)
+    return 80

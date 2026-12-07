@@ -190,7 +190,8 @@ VERDICTS = {
     "screenshot_review": ("REVIEW: pass", "REVIEW: changes"),
     "spec": ("SPEC: revised", "SPEC: human"),
     "fix": ("RESULT: fixed", "RESULT: needs-info"),
-    "spec_review": ("SPEC: accept", "SPEC: changes", "SPEC: reject", "SPEC: split"),
+    "spec_review": ("SPEC: accept", "SPEC: changes", "SPEC: reject", "SPEC: split",
+                    "SPEC: close completed", "SPEC: close not_planned", "SPEC: handoff"),
     "dev": ("RESULT: ready",),
 }
 # Fixed context the runner's agents never use (measured with codex-cli 0.163.0: a "reply
@@ -325,6 +326,8 @@ def run(req):
     else:
         outcome = f"RESULT: failed Codex rc={rc} or missing final message (log {req.log})"
     failed = lambda: outcome.startswith("RESULT: failed")  # noqa: E731
+    # The CLI finished (rc 0) but its final message has no valid verdict: not a CLI failure.
+    no_verdict = rc == 0 and (not final.strip() or outcome == "RESULT: failed invalid Codex terminal verdict")
     if req.readonly:
         if head is None or changed(cwd, head):
             restore(cwd, head or "HEAD")
@@ -366,7 +369,7 @@ def run(req):
             outcome = f"RESULT: failed {what[req.role]}"
     used = usage(text)
     return Run(rc, outcome, final, used, f"{outcome} {used} {identity}",
-               no_result_line=no_result, resume=resume_data)
+               no_result_line=no_result, no_verdict=no_verdict, resume=resume_data)
 
 
 def _nonempty(path):

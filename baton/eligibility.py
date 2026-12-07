@@ -33,6 +33,7 @@ class Candidate:
     number: int
     priority: int
     parent: int | None = None    # the parent whose authorization an inherited child runs on
+    closing: bool = False        # a parent with every sub-issue closed: it gets the closing check, not spec/dev
 
 
 class InFlight(NamedTuple):
@@ -70,22 +71,27 @@ def priority_of(labels):
     return min((int(name[1]) for name in labels if re.fullmatch(r"[Pp][0-3]", name)), default=4)
 
 
-def owner_ready(gh_json, repo, issue, owner, *, cache=None, updated_at=None):
-    """Whether the owner's latest ready-for-agent label event authorizes ISSUE. CACHE keeps only
-    answers read from a whole history: an unreadable one is asked again."""
-    key = (repo, str(issue), updated_at)
+def owner_ready(gh_json, repo, issue, owner, *, cache=None, updated_at=None, after_close=False):
+    """Whether the owner's latest ready-for-agent label event authorizes ISSUE. AFTER_CLOSE (a closing
+    check, ADR 0021) also needs that event newer than the issue's latest `closed` event, so a reopened
+    parent waits for a fresh label. CACHE keeps only answers read from a whole history: an unreadable
+    one is asked again."""
+    key = (repo, str(issue), updated_at, after_close)
     if cache is not None and key in cache:
         return cache[key]
     pages = gh_json("api", f"repos/{repo}/issues/{issue}/events?per_page=100", "--paginate", "--slurp")
     ready = False
     if isinstance(pages, list) and all(isinstance(page, list) for page in pages):
         latest = None
+        closed = 0
         valid = True
         for page in pages:
             for event in page:
                 if not isinstance(event, dict):
                     valid = False
                     break
+                if event.get("event") == "closed" and type(event.get("id")) is int:
+                    closed = max(closed, event["id"])
                 if event.get("event") not in ("labeled", "unlabeled") or (event.get("label") or {}).get("name") != "ready-for-agent":
                     continue
                 if type(event.get("id")) is not int:
@@ -96,7 +102,7 @@ def owner_ready(gh_json, repo, issue, owner, *, cache=None, updated_at=None):
             if not valid:
                 break
         if valid:
-            ready = bool(latest and latest["event"] == "labeled"
+            ready = bool(latest and latest["event"] == "labeled" and (not after_close or latest["id"] > closed)
                          and ((latest.get("actor") or {}).get("login") or "").casefold() == owner.casefold())
             if cache is not None:
                 cache[key] = ready
@@ -164,28 +170,35 @@ def cap_allows(priority, pending, deferred, cap):
 HOLD_LABELS = ("ready-for-human", "needs-info", "agent-wip", "needs-verify")
 
 
-def open_sub_issues(gh_json, repo, parent):
-    """The numbers of PARENT's open native sub-issues in REPO, or None when they cannot be read. An open
-    sub-issue in another repository is listed as a None entry: it holds the parent but is never walked."""
+class SubIssues(NamedTuple):
+    open: list      # numbers of the open ones in the repository, None for an open one elsewhere
+    closed: list    # {"number", "state_reason", "repo", "title"} of the closed ones
+
+
+def read_sub_issues(gh_json, repo, parent):
+    """PARENT's native sub-issues from one paginated read, or None when they cannot be read. An open
+    sub-issue in another repository is a None entry of `open`: it holds the parent but is never walked."""
     pages = gh_json("api", f"repos/{repo}/issues/{parent}/sub_issues?per_page=100", "--paginate", "--slurp")
     if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
         return None
-    found = []
+    found = SubIssues([], [])
     for item in (item for page in pages for item in page):
         if not isinstance(item, dict) or type(item.get("number")) is not int \
                 or item.get("state") not in ("open", "closed"):
             return None
         url = item.get("repository_url")
-        if item.get("state") == "open" and url is not None and not (
-                isinstance(url, str) and url.casefold().endswith(f"/{repo.casefold()}")):
-            found.append(None)   # an open sub-issue elsewhere still makes the parent a parent
-        elif item.get("state") == "open" and (url is None or url.casefold().endswith(f"/{repo.casefold()}")):
-            found.append(item["number"])
+        here = url is None or (isinstance(url, str) and url.casefold().endswith(f"/{repo.casefold()}"))
+        if item["state"] == "open":
+            found.open.append(item["number"] if here else None)   # an open one elsewhere still makes a parent
+        else:
+            where = repo if here else "/".join(str(url).split("/")[-2:])
+            found.closed.append({"number": item["number"], "state_reason": item.get("state_reason"), "repo": where,
+                                 "title": item["title"] if isinstance(item.get("title"), str) else ""})
     return found
 
 
 def wait_reasons(children, state, issue):
-    """Why ISSUE waits instead of starting, from its open sub-issues CHILDREN (open_sub_issues) and its
+    """Why ISSUE waits instead of starting, from its open sub-issues CHILDREN (SubIssues.open) and its
     saved split plan in STATE: every reason that holds it, [] when nothing does (ADR 0021)."""
     status = split.plan_status(state, issue) if state is not None else "none"
     reasons = []
@@ -200,9 +213,35 @@ def wait_reasons(children, state, issue):
     return reasons
 
 
-def waiting_reasons(gh_json, repo, state, issue):
-    """wait_reasons() for ISSUE, reading its sub-issues now: the guard before any vendor is launched."""
-    return wait_reasons(open_sub_issues(gh_json, repo, issue), state, issue)
+class Admission(NamedTuple):
+    reasons: list    # why the issue waits; [] when it may start
+    closing: bool    # an authorized parent with every sub-issue closed: it gets the closing check
+    open: list       # its open sub-issues, None when unreadable
+
+
+def closing_authorized(gh_json, repo, issue, owner, labels=None, *, cache=None, updated_at=None):
+    """Whether the parent ISSUE itself may get its closing check: no hold label, and the owner's
+    ready-for-agent newer than its latest close. LABELS are its label names when the caller has them.
+    Neither claude-found, an assigned run nor inheritance authorizes it (ADR 0021)."""
+    if labels is None:
+        data = gh_json("issue", "view", str(issue), "-R", repo, "--json", "labels")
+        labels = [label.get("name") for label in data.get("labels") or []
+                  if isinstance(label, dict)] if isinstance(data, dict) else None
+    return (labels is not None and not any(x in labels for x in HOLD_LABELS)
+            and owner_ready(gh_json, repo, issue, owner, cache=cache, updated_at=updated_at,
+                            after_close=True))
+
+
+def admission(gh_json, repo, state, issue, owner, *, labels=None, cache=None, updated_at=None):
+    """Whether ISSUE may start, reading its sub-issues now: the guard before any vendor is launched."""
+    read = read_sub_issues(gh_json, repo, issue)
+    reasons = wait_reasons(None if read is None else read.open, state, issue)
+    closing = False
+    if not reasons and read and read.closed:   # a parent, every sub-issue closed
+        closing = closing_authorized(gh_json, repo, issue, owner, labels, cache=cache, updated_at=updated_at)
+        if not closing:
+            reasons.append("its closing check is not authorized")
+    return Admission(reasons, closing, None if read is None else read.open)
 
 
 def log_wait_reasons(issue, reasons, log):
@@ -273,8 +312,9 @@ def inherited_children(gh_json, repo, state, parent, children, owner, *, log=Non
             if log:
                 log(f"#{child}: skipped; blocked by {' '.join(f'#{n}' for n in blockers)}")
             continue
-        if reasons := waiting_reasons(gh_json, repo, state, child):   # a sub-parent waits for its own children
-            log_wait_reasons(child, reasons, log)
+        # A sub-parent waits for its own children; with all of them closed it needs its own owner label.
+        if (admitted := admission(gh_json, repo, state, child, owner, labels=label_names)).reasons or admitted.closing:
+            log_wait_reasons(child, admitted.reasons, log)
             continue
         origin = inherit.decide(gh_json, repo, state, parent, child, owner,
                                 author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
@@ -295,7 +335,7 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, s
                      "--limit", "1000", "--json", "number,author,labels,blockedBy,updatedAt")
     if not isinstance(listed, list):
         return None
-    found, parents = {}, {}
+    found, parents, closing = {}, {}, set()
     for item in listed:
         number = item["number"]
         label_names = [label["name"] for label in item["labels"]]
@@ -310,8 +350,9 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, s
             if log:
                 log(f"#{number}: skipped; cannot verify ready-for-agent was applied by {owner}")
             continue
-        children = open_sub_issues(gh_json, repo, number)
-        reasons = wait_reasons(children, state, number)
+        admitted = admission(gh_json, repo, state, number, owner, labels=label_names, cache=cache,
+                             updated_at=item.get("updatedAt"))
+        children, reasons = admitted.open, admitted.reasons
         log_wait_reasons(number, reasons, log)
         if children:    # a parent with an open sub-issue is no candidate itself; its sub-issues may be
             local = [child for child in children if child is not None]
@@ -321,7 +362,9 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, s
         if reasons:
             continue
         found[number] = priority_of(label_names)
-    return [Candidate(n, found[n], parents.get(n)) for n in sorted(found, key=lambda n: (found[n], n))
+        if admitted.closing:
+            closing.add(number)
+    return [Candidate(n, found[n], parents.get(n), n in closing) for n in sorted(found, key=lambda n: (found[n], n))
             if only is None or str(n) in only]
 
 

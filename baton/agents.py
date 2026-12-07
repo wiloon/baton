@@ -69,6 +69,7 @@ class RunResult:
     launched: bool = True   # the vendor CLI process started (#435)
     resume: Resume | None = None
     discard: bool = False
+    no_verdict: bool = False  # the CLI finished (rc 0) with no valid verdict: not a CLI failure
 
     @property
     def exit_code(self):
@@ -200,7 +201,8 @@ def run(req, cooldown_hours=COOLDOWN_HOURS):
     return RunResult(status, r.outcome, r.reply, r.usage, str(req.log), r.rc, r.rc in (124, 137), until,
                      r.summary, adapter.reported_model(r), getattr(r, "denial", None),
                      getattr(r, "no_result_line", False), launched,
-                     getattr(r, "resume", None), getattr(r, "discard", False))
+                     getattr(r, "resume", None), getattr(r, "discard", False),
+                     bool(getattr(r, "no_verdict", False)) and r.rc == 0)
 
 
 def main(argv=None):

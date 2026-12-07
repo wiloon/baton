@@ -45,7 +45,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, subissues, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, subissues, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -104,6 +104,7 @@ class Tick:
         self.active = {}
         self.recovered_issues = {}
         self.priorities = {}   # issue number -> priority_of, as last listed
+        self.closing = set()   # listed parents that go to the closing check (eligibility.Candidate.closing)
         self.parents = {}      # issue number -> the parent whose authorization a listed sub-issue inherits
         self.tried = set()     # (kind, number) of what this tick already tried
         self.flight = None     # eligibility.in_flight_items(), listed once under a resume bar
@@ -514,16 +515,34 @@ class Tick:
                 return stopped
         return None
 
+    def guard(self, issue):
+        """Read and log the reasons ISSUE waits for its sub-issues, split plan or closing-check
+        authorization, and whether it goes to the closing check instead. The one guard before any
+        vendor is launched (ADR 0021)."""
+        admitted = eligibility.admission(self.gh_json, self.gh_repo, self.state, issue, self.owner)
+        eligibility.log_wait_reasons(issue, admitted.reasons, self.log)
+        return admitted
+
     def parent_waits(self, issue):
-        """Read and log the reasons ISSUE waits for its sub-issues or split plan, or return [] when
-        it may go on. The one guard before any vendor is launched (ADR 0021)."""
-        reasons = eligibility.waiting_reasons(self.gh_json, self.gh_repo, self.state, issue)
-        eligibility.log_wait_reasons(issue, reasons, self.log)
-        return reasons
+        """The reasons ISSUE may not go to spec or dev now, [] when it may: a parent also waits there
+        while its closing check is due."""
+        admitted = self.guard(issue)
+        if admitted.closing:
+            reason = "it is a parent whose closing check is due"
+            eligibility.log_wait_reasons(issue, [reason], self.log)
+            return [reason]
+        return admitted.reasons
+
+    def start_closing_check(self, issue):
+        self.log(f"#{issue}: starting its closing check")
+        return self.attempt(lambda: closing_check.run(self, issue))
 
     def start(self, issue, note=""):
-        if self.parent_waits(issue):
+        admitted = self.guard(issue)
+        if admitted.reasons:
             return None
+        if admitted.closing:
+            return self.start_closing_check(issue)
         if str(issue) in self.parents and not self.force_issue and not self.has_saved_runs(issue) \
                 and not self.owner_ready(issue) and not self.child_authorized(issue):
             self.log(f"#{issue}: not started; it no longer inherits #{self.parents[str(issue)]}'s authorization")
@@ -608,6 +627,8 @@ class Tick:
                 merge.remove_worktree(self.repo_dir, wt)
                 self.sweep(n)
                 self.log(f"cleaned up spec worktree for closed #{n}")
+        for wt in sorted(glob.glob(str(self.wt_root / "closing-*/"))):   # a closing check that was cut short
+            closing_check.remove_worktree(self.repo_dir, wt.rstrip("/"))
         for wt in sorted(glob.glob(str(self.wt_root / "pr-*/"))):
             wt = wt.rstrip("/")
             n = os.path.basename(wt).removeprefix("pr-")
@@ -1190,6 +1211,11 @@ class Tick:
         return eligibility.pending_specs(self.state)
 
     def resume_spec(self, issue):
+        admitted = self.guard(issue)   # before spec_loop: a parent's spec step is never continued
+        if admitted.reasons:
+            return 80
+        if admitted.closing:
+            return closing_check.run(self, issue)
         if self.spec_loop(issue):
             if self.parent_waits(issue):   # a child may have opened while the spec ran
                 return 80
@@ -1284,6 +1310,7 @@ class Tick:
         if not candidates or str(candidates[0].number) != str(issue):
             return False
         self.priorities[str(issue)] = candidates[0].priority
+        self.mark_closing(candidates[0])
         if candidates[0].parent:
             self.parents[str(issue)] = candidates[0].parent
         prs = self.open_prs()
@@ -1335,10 +1362,13 @@ class Tick:
                 if not isinstance(labels, list) or any(not isinstance(label, dict)
                                                       or label.get("name") == "ready-for-human" for label in labels):
                     continue
-            if self.parent_waits(issue):
+            admitted = self.guard(issue)
+            if admitted.reasons:
                 continue   # its pending step stays on disk until the sub-issues are done
             self.tried.add(("issue", issue))
-            if reason in ("spec_pending_adr_read_failed", *owner_handoff.SPEC_WRITE_POSTS,
+            if admitted.closing:
+                done = self.start_closing_check(issue)
+            elif reason in ("spec_pending_adr_read_failed", *owner_handoff.SPEC_WRITE_POSTS,
                           owner_handoff.SPEC_ADR_PUSH, owner_handoff.SPEC_ADR_MERGE):
                 done = self.attempt(lambda: self.resume_spec(issue))
             else:
@@ -1359,7 +1389,7 @@ class Tick:
             print(f"#{self.force_issue} is labelled needs-verify (ADR 0031): it waits for the owner and is never run; "
                   "close it, or open a new issue for what is wrong", file=sys.stderr)
             raise Stop(2)
-        if reasons := self.parent_waits(self.force_issue):
+        if reasons := self.guard(self.force_issue).reasons:
             eligibility.log_wait_reasons(self.force_issue, reasons, lambda line: print(line, file=sys.stderr))
             raise Stop(2)
         inherits = False
@@ -1514,7 +1544,15 @@ class Tick:
                 continue
             self.tried.add(("issue", issue))
             if split.waiting(self.state, issue):
-                continue   # an accepted split plan: the parent waits for its sub-issues (#481)
+                continue   # a split plan not yet complete: the parent waits for its sub-issues (#481)
+            if issue in self.closing:   # a closing check needs a reviewer, not a spec role
+                try:
+                    self.pick_vendor("spec_reviewer", "contrib", self.all_vendors(), issue=issue)
+                except Deferred as deferred:
+                    self.defer(deferred.vendor, deferred.reason)
+                    continue
+                yield issue
+                continue
             try:
                 payload = spec.Spec(self.env, self.hooks(issue), issue).issue_payload()
             except Deferred as deferred:
@@ -1574,6 +1612,9 @@ class Tick:
             stalled.add(issue)
         return stalled
 
+    def mark_closing(self, candidate):
+        (self.closing.add if candidate.closing else self.closing.discard)(str(candidate.number))
+
     def candidates(self, only=None):
         """The owner's ready-for-agent is what makes an issue a candidate, whoever opened it.
         Priority labels only order the candidates (ADR 0010). ONLY restricts them to these issue
@@ -1584,6 +1625,7 @@ class Tick:
             return []
         for candidate in ready:
             self.priorities[str(candidate.number)] = candidate.priority
+            self.mark_closing(candidate)
             if candidate.parent:
                 self.parents[str(candidate.number)] = candidate.parent
         return [candidate.number for candidate in ready]

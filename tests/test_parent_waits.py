@@ -38,19 +38,18 @@ def test_an_unreadable_sub_issue_read_starts_nothing(ctx, monkeypatch):
     assert "#7: skipped; its sub-issues cannot be read" in ctx.log()
 
 
-def test_a_parent_whose_sub_issues_are_closed_still_starts_as_today(ctx, monkeypatch):
-    started = parent_world(ctx, monkeypatch, children=[(11, "closed")])
-    ctx.make().start("7")
-    assert started == ["7"]
-
-
-def test_a_manual_run_of_a_waiting_parent_prints_the_line_and_stops(ctx, monkeypatch, capsys):
-    parent_world(ctx, monkeypatch)
+def forced_refusal(ctx, capsys):
+    """What a manual run of issue 7 prints on stderr when it is refused (it must stop)."""
     ctx.gh.answers["pr list"] = ""
     ctx.gh.answers["issue view"] = {"labels": [{"name": "claude-found"}], "author": {"login": "owner"}}
     with pytest.raises(tick.Stop):
         ctx.make("7").forced_issue()
-    assert "#7: skipped; has open sub-issues" in capsys.readouterr().err
+    return capsys.readouterr().err
+
+
+def test_a_manual_run_of_a_waiting_parent_prints_the_line_and_stops(ctx, monkeypatch, capsys):
+    parent_world(ctx, monkeypatch)
+    assert "#7: skipped; has open sub-issues" in forced_refusal(ctx, capsys)
 
 
 def test_a_pending_spec_step_of_a_waiting_parent_is_not_continued(ctx, monkeypatch):
@@ -185,7 +184,7 @@ def test_an_inherited_sub_parent_with_an_open_sub_issue_is_not_admitted(tmp_path
     gh.answers[api("issues/12/sub_issues?per_page=100")] = [[{"number": 22, "state": "closed"}]]
     lines = []
     found = [c.number for c in eligibility.ready_candidates(gh, REPO, owner="alice", state=state, log=lines.append)]
-    assert found == [12]   # until the closing check lands, a closed-out sub-parent runs as today
+    assert found == []   # a closed-out sub-parent needs its own owner label for its closing check
     assert "#11: skipped; has open sub-issues" in lines
 
 
