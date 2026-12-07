@@ -254,7 +254,7 @@ case "$tool" in
 
     # An optional -R/--repo flag (space or = form) may sit between gh and the noun. Its value stops at
     # whitespace and at the separators S treats as a command start, so flag, noun and verb stay one invocation.
-    gh_repo='([[:space:]]+(-R|--repo)([[:space:]]+|=)[^[:space:];&|(`]+)?'
+    gh_repo='([[:space:]]+(-R|--repo)([[:space:]]+|=)[^[:space:];&|()`]+)?'
     has "${S}gh${gh_repo}[[:space:]]+(release|workflow|api|secret|variable|repo|auth|ruleset|cache|codespace|gpg-key|ssh-key)\b" && deny "gh subcommand not allowed for the agent"
     has "${S}gh${gh_repo}[[:space:]]+(label[[:space:]]+delete|issue[[:space:]]+(delete|transfer)|pr[[:space:]]+(close|reopen))\b" && deny "destructive gh action"
     has "${S}gh${gh_repo}[[:space:]]+pr[[:space:]]+merge\b" && deny "agents never merge; the runner does"
@@ -278,14 +278,16 @@ case "$tool" in
       has "${S}gh${gh_repo}[[:space:]]+(pr[[:space:]]+(create|new|edit|close|reopen|ready|review|merge)|issue[[:space:]]+(create|new|edit|comment|close|reopen))\b" \
         && deny "the reviewer has no GitHub write access"
     fi
+    # One verb list for the spec author and the scanner; their denial messages differ.
+    gh_write_verbs='(pr|issue)[[:space:]]+(create|new|edit|comment|close|reopen|ready|review|merge|lock|unlock|pin|unpin|develop)'
     if [[ "$ROLE" == spec ]]; then
-      has "${S}gh${gh_repo}[[:space:]]+(pr|issue)[[:space:]]+(create|new|edit|comment|close|reopen|ready|review|merge|lock|unlock|pin|unpin|develop)\b" \
+      has "${S}gh${gh_repo}[[:space:]]+${gh_write_verbs}\b" \
         && deny "the spec author has no GitHub write access; write the body and reply in the scratch directory"
       has "${S}git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(push|rebase|reset|cherry-pick|merge)\b" && deny "the spec author only commits; the runner pushes"
       has 'principles\.md' && has '(>|sed[[:space:]]+-i|tee|mv|cp|rm)' && deny "docs/agents/principles.md changes need the owner's approval"
     fi
     if [[ "$ROLE" == scan ]]; then
-      has "${S}gh${gh_repo}[[:space:]]+(pr|issue)[[:space:]]+(create|new|edit|comment|close|reopen|ready|review|merge|lock|unlock|pin|unpin|develop)\b" \
+      has "${S}gh${gh_repo}[[:space:]]+${gh_write_verbs}\b" \
         && deny "the scanner has no GitHub write access; write the issue in the scratch directory"
     fi
 
