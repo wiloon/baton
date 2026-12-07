@@ -2,7 +2,7 @@
 (#483, ADR 0021): the guard at every entry point, on the fake GitHub client."""
 import pytest
 from test_inherit import REPO, api, world
-from test_parent_waits import BASE, SUBS, parent_world
+from test_parent_waits import BASE, SUBS, forced_refusal, parent_world
 from test_tick import (  # noqa: F401  (fixtures)
     ctx, env, issue, issues, label_event, label_history, numbered, queue,
 )
@@ -108,11 +108,7 @@ def test_the_scheduler_marks_the_candidate_and_runs_the_closing_check(ctx, queue
 def test_a_manual_run_without_the_owners_label_is_refused_even_with_claude_found(ctx, monkeypatch, capsys):
     parent_world(ctx, monkeypatch, children=CLOSED, labels=["claude-found"])
     label_history(ctx, 7, [])
-    ctx.gh.answers["pr list"] = ""
-    ctx.gh.answers["issue view"] = {"labels": [{"name": "claude-found"}], "author": {"login": "owner"}}
-    with pytest.raises(tick.Stop):
-        ctx.make("7").forced_issue()
-    assert "#7: skipped; its closing check is not authorized" in capsys.readouterr().err
+    assert "#7: skipped; its closing check is not authorized" in forced_refusal(ctx, capsys)
 
 
 def test_a_pending_spec_step_of_a_closed_out_parent_runs_the_closing_check_not_the_spec(ctx, ran, monkeypatch):
