@@ -509,12 +509,11 @@ def test_an_auth_expired_vendor_in_cooldown_is_probed_every_auth_probe_interval(
     cw = cursor_worker
     quota.credential(str(cw.state), 'cursor', 'auth_expired', cw.now)
     _rest(cw, 5 * 3600)
-    _cursor_snapshot(cw, probed_ago=10 * 60)
-    quota_worker.run(cw.config)
-    assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
-    _cursor_snapshot(cw, probed_ago=31 * 60)
-    quota_worker.run(cw.config)
-    assert len(cw.calls) == 1 and (cw.state / 'cursor-cooldown-until').exists()
+    for probed_ago_minutes, expected_calls in ((10, 0), (31, 1)):
+        _cursor_snapshot(cw, probed_ago=probed_ago_minutes * 60)
+        quota_worker.run(cw.config)
+        assert len(cw.calls) == expected_calls
+        assert (cw.state / 'cursor-cooldown-until').exists()
 
 
 def test_a_busy_rest_is_not_probed(cursor_worker):
