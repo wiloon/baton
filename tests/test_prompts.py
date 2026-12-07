@@ -489,6 +489,23 @@ def test_an_unknown_partial_is_an_error(tmp_path):
         prompts.render(BIN / "scan-prompt.md", [], env=other_repo(tmp_path, prompt_dir=str(custom)))
 
 
+def test_a_partial_can_include_another_partial_with_the_marker_indent(tmp_path):
+    shipped = tmp_path / "partials"
+    shipped.mkdir()
+    (shipped / "outer.md").write_text("one\n{{> inner}}\n")
+    (shipped / "inner.md").write_text("two\n")
+    out = prompts.expand_partials("a\n  {{> outer}}\nb\n", (shipped,), SimpleNamespace(prompt_dir=None))
+    assert out == "a\n  one\n  two\nb\n"
+
+
+def test_partials_that_include_each_other_are_an_error(tmp_path):
+    shipped = tmp_path / "partials"
+    shipped.mkdir()
+    (shipped / "loop.md").write_text("{{> loop}}\n")
+    with pytest.raises(ValueError, match="too deep"):
+        prompts.expand_partials("{{> loop}}\n", (shipped,), SimpleNamespace(prompt_dir=None))
+
+
 # --- #426: one spec reviser template; each adapter declares its own words ------------------
 
 PARITY_PAIRS = [("VENDOR", "somevendor"), ("ISSUE", "7"), ("GH_REPO", "acme/shop"), ("WORKTREE", "/wt"),

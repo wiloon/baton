@@ -1,1 +1,0 @@
-Commit locally on this branch, run `{{CI_COMMAND}}`, fix reported failures, and leave no untracked files. The runner repeats CI checks before pushing; skipping them only costs a repair round. The runner pushes and posts your reply. Never touch `main`.
