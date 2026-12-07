@@ -3705,7 +3705,8 @@ def assert_quotes_are_defanged(run):
     assert f"quotes {defang_markers(QUOTED)} inline" in posted and "by=evil" not in posted
     assert f"- /billing: the {defang_markers(QUOTED)} text shows" in section(run.body(), "Checks to verify")
     assert MARKER_PREFIX + "task issue=1" not in run.body()
-    assert sum("dropped 1 line(s) quoting a marker" in line for line in run.runner_log()) == 1
+    drop, = [line for line in run.runner_log() if "dropped 1 line(s) quoting a marker" in line]
+    return drop
 
 
 def test_an_artifact_fix_reply_keeps_an_inline_quoted_marker_defanged(run):
@@ -3746,7 +3747,5 @@ def test_a_codex_fix_reply_is_defanged_once_by_the_copy_step_and_published_defan
     monkeypatch.setattr(fix.dispatch, "dispatch", through_codex)
     run.agent({})
     assert run.fix("codex")["rc"] == 0
-    assert_quotes_are_defanged(run)
-    drop, = [line for line in run.runner_log() if "dropped 1 line(s) quoting a marker" in line]
-    assert f"Codex artifact {name[0]}" in drop
+    assert f"Codex artifact {name[0]}" in assert_quotes_are_defanged(run)
 
