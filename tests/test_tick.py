@@ -1797,24 +1797,20 @@ def test_an_owner_merge_is_recorded_once_per_pr(ctx, monkeypatch):
 
 
 # --- the dev run --------------------------------------------------------------------------------------------------------------
-def advance_main(devrun, file=None):
-    """Another clone moves origin's main (with FILE = (name, text) added, else an empty commit); returns its new head."""
+def advance_main(devrun):
+    """Another clone moves origin's main; returns its new head."""
     other = Path(devrun.env["CTX"], "other-clone")
     if not other.exists():
         sh(devrun.repo, "git", "clone", "-q", sh(devrun.repo, "git", "remote", "get-url", "origin").strip(), str(other))
-    if file:
-        (other / file[0]).write_text(file[1])
-        sh(other, "git", "add", "-A")
     sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "m")
     sh(other, "git", "push", "-q", "origin", "HEAD:main")
     return sh(other, "git", "rev-parse", "HEAD").strip()
 
 
-def move_main(devrun, file=None):
-    """main moves and the next tick's fetch brings it into the clone; returns the new head."""
-    head = advance_main(devrun, file)
+def move_main(devrun):
+    """main moves and the next tick's fetch brings it into the clone."""
+    advance_main(devrun)
     sh(devrun.repo, "git", "fetch", "-q", "origin")
-    return head
 
 
 def assert_dev_base(devrun, base, fetch):

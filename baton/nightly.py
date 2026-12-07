@@ -29,7 +29,7 @@ def _git(repo, *args, env=None):
 
 
 def _remove(repo, wt, env):
-    git_retry.worktree_remove(repo, wt, runner=subprocess.run, capture_output=True, text=True, env=env)
+    _git(repo, "worktree", "remove", "--force", str(wt), env=env)
     _git(repo, "worktree", "prune", env=env)
 
 
@@ -54,8 +54,7 @@ def run(*, state, gh_repo, exclusive=True, logs, wt_root, repo, env_files, hook,
         wt = Path(wt_root, WORKTREE)
         _remove(repo, wt, tools)
         fetched = _git(repo, "fetch", "-q", "--prune", "origin", env=tools)
-        added = git_retry.worktree_add_detached(repo, wt, "origin/main", runner=subprocess.run, capture_output=True,
-                                                text=True, env=tools)
+        added = _git(repo, "worktree", "add", "-q", "--detach", str(wt), "origin/main", env=tools)
         if fetched.returncode or added.returncode:
             log("nightly: could not set up the worktree")
             notify("nightly could not start", (fetched.stderr + added.stderr)[-500:])
