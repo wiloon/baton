@@ -126,6 +126,81 @@ def test_split_review_changes_go_to_a_reviser_then_a_split_review_of_the_latest_
     assert loop.gh.body == BODY   # the parent body is not rewritten into pieces
 
 
+QUOTE_ONE = "- [ ] post a comment carrying the `<!-- baton-closing-summary -->` marker"
+QUOTE_BODY = BODY.replace("- [ ] one", QUOTE_ONE)
+QUOTE_PIECES = [piece("a", [QUOTE_ONE], ["x.py"]), PIECES[1]]
+
+
+def test_a_split_proposal_quoting_a_marker_is_posted_defanged_and_recorded(parent):
+    loop = parent
+    loop.gh.body = QUOTE_BODY
+    loop.script = [SPLIT(QUOTE_PIECES), ACCEPT]
+    assert loop.run() is False
+    proposal, accepted = comments(loop, "review")
+    assert "<!-- baton​-closing-summary -->" in proposal and "<!-- baton-closing-summary" not in proposal
+    assert not [c for c in split.FENCE.findall(proposal) if "<!-- baton-" in c]
+    plan = json.loads(loop.path("split-plan").read_text())
+    assert plan["pieces"][0]["acceptance"] == [QUOTE_ONE.replace("<!-- baton-", "<!-- baton​-")]
+
+
+ESCAPED = ("<!-- baton-", "<!-- baton\\u002d")   # a JSON escape the reply's defanging cannot see
+
+
+def escaped_block(pieces):
+    return split.render_block(pieces).replace(*ESCAPED)
+
+
+def test_a_revised_split_plan_quoting_an_escaped_marker_is_published_and_saved_defanged(parent):
+    loop = parent
+    loop.gh.body = QUOTE_BODY
+    loop.script = [SPLIT(QUOTE_PIECES), CHANGES, reviser("fixed\n" + escaped_block(QUOTE_PIECES)), ACCEPT]
+    assert loop.run() is False
+    accepted, = [c for c in comments(loop, "review") if "baton-split-review accepted" in c]
+    assert "<!-- baton-closing-summary" not in accepted and "<!-- baton​-closing-summary -->" in accepted
+    plan = json.loads(loop.path("split-plan").read_text())
+    assert plan["pieces"][0]["acceptance"] == [QUOTE_ONE.replace("<!-- baton-", "<!-- baton​-")]
+
+
+@pytest.mark.parametrize("accept", [False, True])
+def test_a_refusal_comment_defangs_a_marker_decoded_from_a_dependency_name(parent, accept):
+    loop = parent
+    pieces = bad(depends_on=["<!-- baton-evil -->"])
+    block = escaped_block(pieces)
+    loop.script = [SPLIT(), CHANGES, reviser("x\n" + block), ACCEPT] if accept else [
+        answer("SPEC: split", "too big\n" + block), reviser("fixed"), ACCEPT]
+    loop.run()
+    refused, = [c for c in comments(loop, "review") if "refused by the runner" in c]
+    assert "<!-- baton-evil" not in refused and "<!-- baton​-evil -->" in refused
+
+
+@pytest.mark.parametrize("parent_raw", [True, False])
+def test_split_check_compares_acceptance_lines_through_defanging(parent_raw):
+    defanged = QUOTE_ONE.replace("<!-- baton-", "<!-- baton​-")
+    body = QUOTE_BODY if parent_raw else QUOTE_BODY.replace(QUOTE_ONE, defanged)
+    text = split.render_block([piece("a", [defanged if parent_raw else QUOTE_ONE], ["x.py"]), PIECES[1]])
+    pieces, problems = split.check(text, body)
+    assert problems == [] and len(pieces) == 2
+
+
+def test_split_check_refuses_ids_that_collide_once_defanged():
+    raw, defanged = "<!-- baton-x -->", "<!-- baton​-x -->"
+    pieces = [{**PIECES[0], "id": raw}, {**PIECES[1], "id": defanged, "depends_on": []}]
+    text = split.render_block(pieces)
+    assert split.check(text)[1] == ["Piece ids must be unique."]
+    assert split.check(text.replace(*ESCAPED))[1] == ["Piece ids must be unique."]
+
+
+def test_split_check_refuses_ids_that_collide_once_defanged_on_accept(parent):
+    loop = parent
+    raw, defanged = "<!-- baton-x -->", "<!-- baton​-x -->"
+    pieces = [piece(raw, ["- [ ] one"], ["x.py"]), piece(defanged, ["- [ ] two"], ["y.py"])]
+    loop.script = [SPLIT(), CHANGES, reviser("x\n" + escaped_block(pieces)), ACCEPT]
+    loop.run()
+    assert not loop.path("split-plan").exists()
+    refused, = [c for c in comments(loop, "review") if "refused by the runner" in c]
+    assert "Piece ids must be unique." in refused
+
+
 def test_split_review_changes_until_the_ceiling_hand_off(parent, monkeypatch):
     loop = parent
     events = []

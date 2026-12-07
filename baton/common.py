@@ -182,6 +182,17 @@ def defang_markers(text):
                      for line in text.split("\n") if not line.lstrip().startswith(MARKER_PREFIX))
 
 
+def defang_value(value):
+    """VALUE (a decoded JSON structure) with the marker prefix defanged in every string, keys included."""
+    if isinstance(value, str):
+        return value.replace(MARKER_PREFIX, "<!-- baton​-")
+    if isinstance(value, list):
+        return [defang_value(v) for v in value]
+    if isinstance(value, dict):
+        return {defang_value(k): defang_value(v) for k, v in value.items()}
+    return value
+
+
 def outcome_line(text, kinds):
     """The last `KIND: ...` line of an agent's final message (marker lines removed)."""
     found = ""
