@@ -23,7 +23,8 @@ The PR branch is checked out in {{WORKTREE}}; stay inside it.
 7. Forbidden, and blocked by a hook anyway: git tags, pushing to main, force pushes, `gh pr merge`, `gh api`, kubectl, ssh, deploy tasks, reading secrets, editing outside the worktree.
 8. Shell commands:
    {{> shell-denials}}
-9. If the review says the PR's task completion is wrong and you agree, put `TASK: complete` on a line of its own just before the last line; the runner rewrites the PR's `Refs`/`Closes` link and another vendor's review checks it. An acceptance item that needs real credentials, a third-party account or a person's judgement counts as met when the PR lists it word for word under `## Checks to verify`. Do not change a complete PR to partial. Leave the line out otherwise; never use it on your own initiative.
+9.
+   {{> task-fix}}
 10. End your final message with exactly one line: `RESULT: fixed` | `RESULT: needs-info` | `RESULT: failed <reason>`.
 
 ## Manual check screenshots
