@@ -47,17 +47,6 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(run['retry'], 'denied')
         self.assertNotIn('retry', plain)
 
-    def test_begin_records_only_a_known_requested_effort(self):
-        with patch.object(t, 'identity', return_value=OWNER):
-            for effort, kept in (('medium', True), ('xhigh', True), ('minimal', False), ('', False)):
-                with self.subTest(effort=effort):
-                    run = self.ledger.begin('codex', 'review', 123, 60, repo='test/repo', requested_effort=effort)
-                    self.assertEqual(run.get('requested_effort'), effort if kept else None)
-                    self.assertEqual('requested_effort' in run, kept)
-                    for payload in (t.summary_payload(dict(run, status='success', usage_state='complete', ended=run['started'] + 1)),
-                                    t.run_span_payload(dict(run, status='success', usage_state='complete', ended=run['started'] + 1))):
-                        self.assertEqual('"requested_effort"' in json.dumps(payload), kept)
-
     def test_pid_reuse_boot_heartbeat_deadline_and_zombie(self):
         run = self.begin()
         self.assertEqual(t.health(run, identify=lambda _: OWNER), 'running')

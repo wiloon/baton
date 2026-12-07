@@ -492,30 +492,34 @@ def test_the_end_line_and_the_run_record_name_the_tier(runner):
 FIX_FOLLOWUP = '\n[models.routes.fix_followup]\nclaude = { model = "claude_probe", effort = "low" }\n'
 
 
-def requested_effort(runner, tables, **runtime):
+LIGHT_REVIEW_NO_EFFORT = '\n[models.routes.review_light]\ncodex = { model = "codex_fast" }\n'
+
+
+def requested_effort(runner, tables, vendor, role, tier=None, **runtime):
     from baton import tiers
     runner.enable_telemetry()
     sess = tiered(runner, tables)
-    tiers.write(sess, "142", {"fix": "heavy"})
-    requested(runner, sess.with_runtime(**runtime), "fix")
+    if tier:
+        tiers.write(sess, "142", {role: tier})
+    if vendor == "claude":
+        runner.plan(stream=claude_stream("ok"))
+    dispatch.dispatch(vendor, role, "p", "t", str(runner.worktree), settings=REAL_SETTINGS,
+                      env=sess.with_runtime(**runtime))
     begin = runner.calls()[0]
     return begin[begin.index("--requested-effort") + 1]
 
 
-@pytest.mark.parametrize("tables, runtime, effort", [
-    (HEAVY_FIX + FIX_FOLLOWUP, {"fix_followup": True}, "low"),   # the follow-up entry
-    (HEAVY_FIX, {"fix_followup": True}, "medium"),                # the base, not the tier's high
-    (HEAVY_FIX + FIX_FOLLOWUP, {}, "high"),                       # a tier entry on a first run
+@pytest.mark.parametrize("vendor, role, tables, tier, runtime, effort", [
+    ("claude", "fix", HEAVY_FIX + FIX_FOLLOWUP, "heavy", {"fix_followup": True}, "low"),   # the follow-up entry
+    ("claude", "fix", HEAVY_FIX, "heavy", {"fix_followup": True}, "medium"),               # the base, not the tier's high
+    ("claude", "fix", HEAVY_FIX + FIX_FOLLOWUP, "heavy", {}, "high"),                      # a tier entry on a first run
+    ("codex", "review", "", None, {}, "high"),
+    ("codex", "review", "", None, {"review_followup": True}, "low"),                       # the review_followup route
+    ("codex", "review", LIGHT_REVIEW_NO_EFFORT, "light", {}, ""),                          # a route with no effort
+    ("cursor", "review", "", None, {}, ""),                                                # an adapter with no effort option
 ])
-def test_the_run_record_carries_the_effort_of_the_selected_route(runner, tables, runtime, effort):
-    assert requested_effort(runner, tables, **runtime) == effort
-
-
-def test_a_run_whose_route_passes_no_effort_records_none(runner):
-    runner.enable_telemetry()
-    runner.run(vendor="cursor")
-    begin = runner.calls()[0]
-    assert begin[begin.index("--requested-effort") + 1] == ""
+def test_the_run_record_carries_the_effort_of_the_selected_route(runner, vendor, role, tables, tier, runtime, effort):
+    assert requested_effort(runner, tables, vendor, role, tier, **runtime) == effort
 
 
 def test_an_adapter_error_still_names_the_tier(runner, monkeypatch):

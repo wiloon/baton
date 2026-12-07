@@ -246,6 +246,14 @@ class TaskTests(unittest.TestCase):
                 self.assertEqual(set(pattern.split('|')), set(values), attribute)
         self.assertIn('conflict_fix', t.EVENTS)
 
+    def test_the_collector_requested_effort_allowlists_match_the_known_efforts(self):
+        from baton.config import EFFORTS
+        alloy = (Path(__file__).resolve().parents[2] / 'telemetry/runner.alloy').read_text()
+        allowed = re.findall(r'IsMatch\(attributes\["requested_effort"\], "\^\(([^)]*)\)\$"\)', alloy)
+        self.assertEqual(len(allowed), 2)
+        for pattern in allowed:
+            self.assertEqual(set(pattern.split('|')), {e for e in EFFORTS if e})
+
 
 @unittest.skipUnless(__import__('shutil').which(__import__('os').environ.get('ALLOY_BIN','alloy')), 'Alloy required')
 class TaskAlloyTests(unittest.TestCase):

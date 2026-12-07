@@ -71,11 +71,11 @@ class RegistryTests(unittest.TestCase):
         self.assertIn('baton_state_collect_success 0', metrics)
         self.assertEqual(before.read_text().strip(), '12345')
 
-    def begin_cli(self, vendor, runner_config=True):
+    def begin_cli(self, vendor, runner_config=True, *extra):
         args = ['telemetry.py', '--state', str(self.state)]
         if runner_config:
             args += ['--runner-config', str(self.config)]
-        args += ['begin', vendor, 'review', '123', '60', '7', '8', '1', '--repo', 'test/repo']
+        args += ['begin', vendor, 'review', '123', '60', '7', '8', '1', '--repo', 'test/repo', *extra]
         with patch.object(sys, 'argv', args), patch.object(t, 'identity', return_value=OWNER), \
                 patch.object(t.subprocess, 'run', side_effect=OSError), patch.object(t.subprocess, 'Popen'):
             t.main()
@@ -88,6 +88,21 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(self.ledger.root.exists())
         self.begin_cli('codex')
         self.assertEqual(len(list((self.ledger.root / 'runs').glob('*.json'))), 1)
+
+    def test_begin_cli_records_and_exports_only_a_known_requested_effort(self):
+        for effort, kept in (('medium', True), ('xhigh', True), ('minimal', False), ('', False)):
+            with self.subTest(effort=effort):
+                self.begin_cli('codex', True, '--requested-effort', effort)
+                run_path = max((self.ledger.root / 'runs').glob('*.json'), key=lambda p: p.stat().st_mtime_ns)
+                run = t.read(run_path)
+                self.assertEqual(run.get('requested_effort'), effort if kept else None)
+                done = dict(run, status='success', usage_state='complete', ended=run['started'] + 1)
+                for payload in (t.summary_payload(done), t.run_span_payload(done)):
+                    values = [a['value']['stringValue'] for row in payload.get('resourceLogs', payload.get('resourceSpans', []))
+                              for scope in row.get('scopeLogs', row.get('scopeSpans', []))
+                              for rec in scope.get('logRecords', scope.get('spans', []))
+                              for a in rec['attributes'] if a['key'] == 'requested_effort']
+                    self.assertEqual(values, [effort] if kept else [])
 
     def test_begin_requires_config_and_rejects_a_broken_file(self):
         with self.assertRaises(SystemExit) as missing:
