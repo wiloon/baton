@@ -3804,13 +3804,19 @@ def refuse_dirty_resume(run, clock, fixer, retry, *, after_refusal=None):
     assert body_edits(run) == edits
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
-def test_a_deferred_task_write_is_dropped_when_the_tree_turns_dirty(run, monkeypatch, fixer):
+def defer_task_write(run, monkeypatch, fixer):
+    """A no-commit fix whose TASK write GitHub refuses (rc 75); returns the clock."""
     clock, _ = _flaky_edits(monkeypatch)
     run.fake_gh.set(body=COMPLETE)
     run.agent(cursor_plan("TASK: partial\nRESULT: fixed", commit=False) if fixer == "cursor"
               else {**_TASK_REPLY, "commit": False})
     assert run.fix(fixer)["rc"] == 75
+    return clock
+
+
+@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+def test_a_deferred_task_write_is_dropped_when_the_tree_turns_dirty(run, monkeypatch, fixer):
+    clock = defer_task_write(run, monkeypatch, fixer)
     refuse_dirty_resume(run, clock, fixer, "fix_task_write_failed")
     assert run.body() == COMPLETE
 
@@ -3867,11 +3873,7 @@ def test_a_saved_reply_request_is_dropped_when_the_tree_turns_dirty(run, monkeyp
 
 @pytest.mark.parametrize("fixer", ["claude", "cursor"])
 def test_a_deferred_task_write_is_dropped_when_head_cannot_be_read_on_resume(run, monkeypatch, fixer):
-    clock, _ = _flaky_edits(monkeypatch)
-    run.fake_gh.set(body=COMPLETE)
-    run.agent(cursor_plan("TASK: partial\nRESULT: fixed", commit=False) if fixer == "cursor"
-              else {**_TASK_REPLY, "commit": False})
-    assert run.fix(fixer)["rc"] == 75
+    clock = defer_task_write(run, monkeypatch, fixer)
     edits = body_edits(run)
     real = fix.git
     monkeypatch.setattr(fix, "git", lambda wt, *args: None if args[:2] == ("rev-parse", "HEAD") else real(wt, *args))
