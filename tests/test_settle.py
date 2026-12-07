@@ -504,12 +504,12 @@ def test_a_cooldown_stays_when_a_longer_one_was_written_during_the_probe(cursor_
     assert (cw.state / 'cursor-cooldown-until').read_text() == f'{later}\n'
 
 
-def test_an_auth_expired_vendor_in_cooldown_is_not_probed(cursor_worker):
+def test_an_auth_expired_vendor_in_cooldown_is_not_probed_before_the_auth_interval(cursor_worker):
     from baton import quota, quota_worker
     cw = cursor_worker
     quota.credential(str(cw.state), 'cursor', 'auth_expired', cw.now)
     _rest(cw, 5 * 3600)
-    _cursor_snapshot(cw, probed_ago=3 * 3600)
+    _cursor_snapshot(cw, probed_ago=10 * 60)
     quota_worker.run(cw.config)
     assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
 
