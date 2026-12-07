@@ -84,7 +84,7 @@ def _real_cursor(cw, monkeypatch, tmp_path, *, status, fetch=None):
 
 def _cursor_auth_cooldown(cw):
     from baton import quota
-    quota.credential(str(cw.state), 'cursor', 'auth_expired', cw.now - 3600)
+    quota.credential(str(cw.state), 'cursor', 'auth_expired', cw.now)
     until = _rest(cw, 5 * 3600)
     _cursor_snapshot(cw, probed_ago=31 * 60)
     return until

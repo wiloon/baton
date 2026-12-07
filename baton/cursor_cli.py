@@ -187,21 +187,41 @@ def access_token(auth, lookup=_secret_lookup):
     raise LoginUnreadable("cursor auth.json has neither accessToken nor storedIn")
 
 
-def refresh_quota(state, now, auth=None, fetch=_fetch_usage, lookup=_secret_lookup):
+def _login_status():
+    """`cursor-agent status --format json`: a logged-out one also exits 0, so only its JSON counts."""
+    return subprocess.run(["cursor-agent", "status", "--format", "json"], capture_output=True, text=True,
+                          timeout=30, check=False)
+
+
+def _logged_in(status):
+    """True only when STATUS (a runner like _login_status) reports isAuthenticated true."""
+    try:
+        done = status()
+        return done.returncode == 0 and json.loads(done.stdout).get("isAuthenticated") is True
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def refresh_quota(state, now, auth=None, fetch=_fetch_usage, lookup=_secret_lookup, status=_login_status):
     """Record Cursor's usage; {} when it isn't logged in here. Raises when the login can't be
-    read (recording probe_failed) or the API fails."""
-    from . import quota
+    read (recording probe_failed) or the API fails. During a live auth cooldown the usage call
+    says nothing about the login: the CLI's own status check writes the credential (#658)."""
+    from . import quota, vendor_policy
+    cooling = quota.credential_expired(state, ID) and vendor_policy.cooldown_until(state, ID, now) is not None
+    if cooling and _logged_in(status):
+        quota.credential(state, ID, "authenticated", now)
     try:
         token = access_token(auth or Path.home() / ".config/cursor/auth.json", lookup)
     except LoginUnreadable:
-        quota.credential(state, ID, "probe_failed", now)
+        quota.credential(state, ID, "probe_failed", now)   # kept out while cooling (quota.credential)
         raise
     if token is None:
         return {}
     windows = parse_usage(fetch(token))
     if windows:
         quota.record(state, ID, windows, now)
-        quota.credential(state, ID, "authenticated", now)
+        if not cooling:
+            quota.credential(state, ID, "authenticated", now)
     return windows
 
 

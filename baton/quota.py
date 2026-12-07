@@ -188,6 +188,10 @@ def credential(state, vendor, result, now):
             previous = json.loads(path.read_text()) if path.exists() else {}
         except ValueError:
             previous = {}
+        if result == "probe_failed" and previous.get('result') == "auth_expired":
+            from . import vendor_policy   # function-level: vendor_policy imports this module
+            if vendor_policy.cooldown_until(state, vendor, now) is not None:
+                return   # during a live auth cooldown only a login check changes the credential
         if now >= previous.get('observed_at', 0):
             atomic_json(path, {"result": result, "observed_at": now})
 
@@ -196,6 +200,15 @@ def credential_current(state, vendor, now):
     try:
         row = json.loads((Path(state) / f'credential-{vendor}.json').read_text())
         return row.get('result') == 'authenticated' and 0 <= now - row.get('observed_at', 0) <= 86400
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def credential_verified_since(state, vendor, since):
+    """The latest credential check found VENDOR logged in, at or after SINCE."""
+    try:
+        row = json.loads((Path(state) / f'credential-{vendor}.json').read_text())
+        return row.get('result') == 'authenticated' and row.get('observed_at', 0) >= since
     except (OSError, ValueError, TypeError, AttributeError):
         return False
 
