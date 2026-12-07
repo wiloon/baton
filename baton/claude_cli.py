@@ -302,7 +302,7 @@ def run(req):
         denial = form_denials(text, result) or None
     return Run(rc, outcome or f"RESULT: failed rc={rc} (log {req.log})", final, used,
                f"{outcome or 'no result line'} {used} effort={req.effort or 'default'}", model=model,
-               no_result_line=no_result, resume=resume_data, denial=denial,
+               no_result_line=no_result, no_verdict=rc == 0 and not outcome, resume=resume_data, denial=denial,
                discard=denial is not None and not req.readonly)
 
 

@@ -157,6 +157,7 @@ REASONS = {
     "dev_blocked": Reason(4, "direct"),
     "pr_opening_unreconciled": Reason(4, "direct"),
     "spec_questions": Reason(2, "live", ("answer_spec_questions",)),
+    "closing_check_handoff": Reason(4, "direct"),
 }
 
 def capped_mode(global_mode, point_mode):

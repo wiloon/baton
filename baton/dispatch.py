@@ -232,7 +232,8 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
 
     def result(rc, status, outcome, reply=None, model="", defer="", log="", interrupted=False):
         return {"rc": rc, "status": status, "outcome": outcome, "reply": reply, "model": model, "defer": defer,
-                "log": log, "interrupted": interrupted, "denial_retried": False, "discarded": False}
+                "log": log, "interrupted": interrupted, "denial_retried": False, "discarded": False,
+                "no_verdict": False}
 
     if why := vendors.vendor_blocked(state, vendor):
         return result(75, "deferred", "", defer=why)
@@ -356,6 +357,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         hooks.end(run, ran.status, str(run_log))
         out = result(rc, ran.status, outcome, ran.reply, ran.model, defer, str(run_log), interrupted)
         out["discarded"] = needs_restore and not started_in_operation
+        out["no_verdict"] = ran.no_verdict
         if ran.resume:
             if interrupted and not second and not recovery:
                 out["resume"] = asdict(ran.resume)
