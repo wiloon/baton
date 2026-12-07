@@ -425,6 +425,15 @@ def test_codex_fix_copies_a_description_request_with_markers_stripped(env, tmp_p
     assert Path(f"{out}.body").read_text().strip() == "New description"
 
 
+def test_codex_fix_reply_keeps_an_inline_quoted_marker_defanged_but_not_the_description_request(env, tmp_path):
+    out = tmp_path / "baton-fix-10.md"
+    quoted = f"keeps `{MARKER_PREFIX}task issue=1 -->` inline\n"
+    env.plan(stream=CODEX_STREAM, last="RESULT: fixed", base=out.name, artifacts={"": quoted, ".body": f"kept\n{quoted}"})
+    assert env.run("codex", "fix", prompt=f"fix {out}", output=str(out)).outcome == "RESULT: fixed"
+    assert out.read_text() == defang_markers(quoted)
+    assert Path(f"{out}.body").read_text() == "kept\n"
+
+
 def test_codex_fix_keeps_the_reason_it_reports_for_a_failure(env, tmp_path):
     out = tmp_path / "baton-fix-10.md"
     env.plan(stream=CODEX_STREAM, last="Stuck.\nRESULT: failed the suite needs a browser")

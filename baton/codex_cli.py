@@ -250,10 +250,18 @@ def model(text):
     return "model=unknown"
 
 
-def copy_stripped(src, dest, defang=False):
-    if defang:
+def defanger(role, suffix, dest):
+    """How an artifact copy keeps a quoted marker: spec copies quietly, the fix reply logs its drops."""
+    if role == "fix" and not suffix:
         from . import notify   # imported late: notify reads the session, which adapters do not need at import
-        Path(dest).write_text(notify.defang_logged(read(src), f"Codex artifact {Path(dest).name}"))
+        return lambda text: notify.defang_logged(text, f"Codex artifact {Path(dest).name}")
+    return defang_markers if role == "spec" else None
+
+
+def copy_stripped(src, dest, defang=None):
+    """Copy SRC to DEST without marker lines; DEFANG (a text -> text function) keeps quoted markers as text instead."""
+    if defang:
+        Path(dest).write_text(defang(read(src)))
         return
     Path(dest).write_text("".join(line for line in read(src).splitlines(keepends=True)
                                   if "<!-- baton-" not in line))
@@ -347,7 +355,7 @@ def run(req):
                 src = artifacts / f"{base}{suffix}"
                 if src.is_file():
                     try:
-                        copy_stripped(src, f"{output}{suffix}", defang=req.role == "spec" or (req.role == "fix" and not suffix))
+                        copy_stripped(src, f"{output}{suffix}", defang=defanger(req.role, suffix, f"{output}{suffix}"))
                     except OSError:
                         outcome = "RESULT: failed copying Codex artifact"
     text = read(req.log)

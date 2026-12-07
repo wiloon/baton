@@ -174,13 +174,18 @@ def strip_markers(text):
 MARKER_PREFIX = "<!-- baton-"
 
 
+def defang_markers_counted(text):
+    """(defang_markers(TEXT), how many standalone marker lines it dropped)."""
+    kept = [line for line in text.split("\n") if not line.lstrip().startswith(MARKER_PREFIX)]
+    return "\n".join(line.replace(MARKER_PREFIX, "<!-- baton\u200b-") for line in kept), len(text.split("\n")) - len(kept)
+
+
 def defang_markers(text):
     """Like strip_markers, but a line that only quotes a marker keeps its text.
 
     A line that starts with the marker prefix (after whitespace) is dropped; in any other line each
     prefix gets a zero-width space after `baton`, so no runner parser takes it for a trusted marker."""
-    return "\n".join(line.replace(MARKER_PREFIX, "<!-- baton​-")
-                     for line in text.split("\n") if not line.lstrip().startswith(MARKER_PREFIX))
+    return defang_markers_counted(text)[0]
 
 
 def defang_value(value):

@@ -19,7 +19,7 @@ import urllib.request
 import uuid
 
 from . import checks as check_items, pr as pr_helpers
-from .common import MARKER_PREFIX, defang_markers
+from .common import defang_markers_counted
 
 SHOT_NAME = re.compile(r"[0-9]{2}-[a-z0-9-]+\.png")
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -59,10 +59,10 @@ def log(message, config=None, name=None):
 
 def defang_logged(text, what):
     """defang_markers(TEXT), logging how many standalone marker lines it dropped (WHAT names the text)."""
-    dropped = sum(line.lstrip().startswith(MARKER_PREFIX) for line in text.split("\n"))
+    clean, dropped = defang_markers_counted(text)
     if dropped:
         log(f"{what}: dropped {dropped} line(s) quoting a marker")
-    return defang_markers(text)
+    return clean
 
 
 def credentials(config=None):
