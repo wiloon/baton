@@ -10,6 +10,10 @@
 # Both hooks get VERIFY_ARTIFACTS, an empty directory beside this attempt's log, for test output
 # worth keeping (Playwright's traces and screenshots): a later run in the same worktree would erase
 # it there. It is removed when the attempt passes or the hooks leave it empty.
+# VERIFY_RESULTS (set by the runner, passed through) names the file where a hook writes structured
+# test evidence (`BATON-TEST` and `BATON-CHECKS` lines); the log is never read as evidence. A hook
+# keeps it out of the environment of the branch's own checks. VERIFY_SKIP_CHECKS=1 skips the checks
+# and runs only the E2E gate through the code below, for the runner after a red check it compared with main.
 set -u
 [[ $# == 2 && -d "$1" ]] || { echo 'usage: verify.sh WORKTREE BASE' >&2; exit 2; }
 wt=$1 base=$2
@@ -31,7 +35,9 @@ export VERIFY_ARTIFACTS="$logs/$stamp-$tag-artifacts"
 mkdir -p "$VERIFY_ARTIFACTS"
 start=$(date +%s)
 checks() {
-  if [[ -n "${VERIFY_HOOK:-}" ]]; then
+  if [[ -n "${VERIFY_SKIP_CHECKS:-}" ]]; then   # the runner asks for the E2E gate alone, after a red check it judged
+    return 0
+  elif [[ -n "${VERIFY_HOOK:-}" ]]; then
     "$VERIFY_HOOK" "$wt" "$base"
   elif [[ -n "${CI_COMMAND:-}" ]]; then
     (cd "$wt" && bash -c "$CI_COMMAND")

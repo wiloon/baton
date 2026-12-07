@@ -33,20 +33,22 @@ CONTEXT_AFTER = 3          # jscpd lists a clone's two locations right after its
 _ERROR_LINE = re.compile(r"error[ :\[(]|error TS\d+|\bFAILED\b|✖|Traceback|^E {2,}|SyntaxError|\bpanic:|\[NEW\]|\bexit(?:ed with| code| status)(?: code| status)? [1-9]", re.I)
 
 
-# Structured test evidence (#662). A host hook that can prove individual test executions prints one
-# `BATON-TEST {json}` line per test: suite, project, file (repository-relative), title, status
-# (passed, failed or skipped) and, for a failure, error {type, message, site}. The verify hook also
-# prints `BATON-CHECKS complete` once every ordinary check ran to its end and its only failures
-# are the BATON-TEST failed lines. The bounded text report below stays what fix prompts show;
-# absence from a failure list, a skipped test, an exit code or that report never establishes a result.
-TEST_LINE = re.compile(r"^BATON-TEST (\{.*\})\s*$", re.M)
+# Structured test evidence (#662). A host hook that can prove individual test executions writes one
+# `BATON-TEST {json}` line per test to the file named by $VERIFY_RESULTS, which the runner created
+# and reads: suite, project, file (repository-relative), title, status (passed, failed or skipped)
+# and, for a failure, error {type, message, site}. The verify hook also writes `BATON-CHECKS complete`
+# there once every ordinary check ran to its end and its only failures are the BATON-TEST failed
+# lines. The verify log is never evidence: branch-controlled checks print into it. The hook keeps
+# the variable from the branch's own checks. The bounded text report below stays what fix prompts
+# show; absence from a failure list, a skipped test, an exit code or that report never establishes a result.
+TEST_LINE = re.compile(r"^BATON-TEST (.*)$", re.M)
 CHECKS_COMPLETE = re.compile(r"^BATON-CHECKS complete\s*$", re.M)
 STATUSES = ("passed", "failed", "skipped")
-ERROR_CAP = 400
+INVALID = "invalid"
 
 
 def checks_complete(text):
-    """True when the hook output says every ordinary check ran."""
+    """True when the results channel says every ordinary check ran."""
     return bool(CHECKS_COMPLETE.search(_ANSI.sub("", text)))
 
 
@@ -58,30 +60,44 @@ def redact(text, *roots):
     return " ".join(text.split())
 
 
+def _field(data, key, *roots):
+    value = data.get(key) if isinstance(data, dict) else None
+    return redact(value, *roots) if isinstance(value, str) else ""
+
+
+def _relative(path):
+    return bool(path) and not path.startswith(("/", "-")) and ".." not in path.split("/")
+
+
 def parse_results(text, *roots):
-    """The tests the output reports, the last report of an identity winning: {identity: result}.
-    An identity is (suite, project, file, title); a line missing one of them, or a failure missing
-    its error type, message or site, is not evidence and is left out."""
-    found = {}
+    """The tests the results channel reports, the last report of an identity winning: {identity: result}.
+    An identity is (suite, project, file, title) with a repository-relative file. A record that is
+    not valid evidence (not JSON, a field missing or not a string, a failure without its error type,
+    message or relative site, an unknown status) is kept as a result with status "invalid", so it
+    can only block a decision."""
+    found, bad = {}, []
+
     for raw in TEST_LINE.findall(_ANSI.sub("", text)):
         try:
             data = json.loads(raw)
         except ValueError:
-            continue
-        if not isinstance(data, dict):
-            continue
-        identity = tuple(redact(data.get(key, ""), *roots) for key in ("suite", "project", "file", "title"))
-        status = data.get("status")
-        if not all(identity) or status not in STATUSES or identity[2].startswith(("/", "-")):
-            continue
+            data = None
+        identity = tuple(_field(data, key, *roots) for key in ("suite", "project", "file", "title"))
+        status = data.get("status") if isinstance(data, dict) else None
         error = None
-        if status == "failed":
-            given = data.get("error") if isinstance(data.get("error"), dict) else {}
-            parts = [redact(given.get(key, ""), *roots) for key in ("type", "message", "site")]
-            if not all(parts):
-                continue
-            error = {"type": parts[0], "message": parts[1][:ERROR_CAP], "site": parts[2]}
+        ok = all(identity) and _relative(identity[2]) and status in STATUSES
+        if ok and status == "failed":
+            given = data.get("error")
+            parts = [_field(given, key, *roots) for key in ("type", "message", "site")]
+            ok = all(parts) and _relative(parts[2])
+            error = {"type": parts[0], "message": parts[1], "site": parts[2]}
+        if not ok:
+            if status != "passed" and status != "skipped":
+                bad.append(("", "", "(unidentified)", f"record {len(bad) + 1}"))
+            continue
         found[identity] = {"identity": identity, "status": status, "error": error}
+    for identity in bad:
+        found[identity] = {"identity": identity, "status": INVALID, "error": None}
     return found
 
 

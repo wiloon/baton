@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -105,6 +106,8 @@ class Runner:
         self.gate_applies = True   # dev.run clears it for a partial slice
         self.compare_base = False  # dev.run sets it: a red pre-review verify is compared with the pinned base (ADR 0041)
         self.verify_outcome = {"disposition": "failed", "comparison": None}
+        self.confirmed = baseline.Comparison(sha="")   # failures confirmed on the pinned base, across red checks
+        self.base_seen = {}        # their base runs, reused for the same SHA
         self.handed_off = False    # set once handoff() labels the PR; callers tell it apart from rc 1
         self.push_feedback = None
         self.changed_input = ""
@@ -641,41 +644,42 @@ class Runner:
             self.comment(number, f"<!-- baton-e2e-gate -->\n{line}, on {git(wt, 'rev-parse', '--short', 'HEAD')}. "
                          "The runner ran this.", f"PR #{number}: posting the E2E gate result failed")
 
-    def run_skipped_gate(self, wt, gate):
-        """(ok, text): verify.sh skips the gate after a red check; this runs it through the same hook.
-        TEXT is the passing line, or the gate's failure."""
+    def run_script(self, wt, base, tag, gate, results, *, gate_only=False):
+        """One production verify.sh run (the hooks, VERIFY_ARTIFACTS and the report lines);
+        GATE_ONLY skips the ordinary checks and runs the E2E gate alone. The hooks write their
+        structured evidence to the RESULTS file the runner made."""
         repo = self.env.repo
-        if repo.gate_hook is None:
-            return False, "verify: the issue asks for an E2E gate but the repository has no gate hook"
-        try:
-            done = session.run_process([str(repo.gate_hook), str(wt), *gate.split()], text=True, capture_output=True,
-                                       env=child_env(), stdin=subprocess.DEVNULL)
-        except OSError as error:
-            return False, f"E2E gate could not start: {error}"
-        output = verify_report.redact(done.stdout + done.stderr) if done.returncode else ""
-        if done.returncode:
-            return False, f"E2E gate failed (exit {done.returncode}): {output[-1500:]}"
-        last = [line.strip() for line in verify_report._ANSI.sub("", done.stdout).replace("\r", "").splitlines() if line.strip()]
-        return True, f"E2E gate passed: {gate} ({last[-1] if last else 'no result in its output'})"
+        return session.run_process(
+            [str(self.self_dir / "verify.sh"), str(wt), base], text=True, capture_output=True,
+            env=child_env(VERIFY_TAG=tag, LOGS=str(self.env.dirs.logs), RUNNER_LOGS=str(self.env.config.paths.logs),
+                          RUNNER_LOG_LABEL=notify.label(self.env), E2E_GATE=gate, CI_COMMAND=repo.ci_command.replace("{base}", base),
+                          VERIFY_HOOK=str(repo.verify_hook or ""), GATE_HOOK=str(repo.gate_hook or ""),
+                          VERIFY_RESULTS=str(results), VERIFY_SKIP_CHECKS="1" if gate_only else ""))
 
-    def compare_with_base(self, wt, base, failure, gate, kind, number, dirty):
-        """Compare the failing tests of this verify with the pinned base before any repair (ADR 0041).
+    def compare_with_base(self, wt, base, results_text, gate, kind, number, dirty, *, checked, tag):
+        """Compare the failing tests of this verify (RESULTS_TEXT, the hook's results channel) with
+        the pinned base (ADR 0041). CHECKED is the commit the red checks ran on.
         {disposition: continued | main_broken | failed, evidence: text for the repair prompt,
         failure: the failure to use instead, or ""}. Sets verify_outcome."""
         verdict = {"disposition": "failed", "evidence": "", "failure": ""}
-        log = verify_report._LOG_PATH.search(failure)
+        if self.confirmed.sha != self.verified_base:
+            self.confirmed, self.base_seen = baseline.Comparison(sha=self.verified_base), {}
+        from . import advisor
+        values = advisor.redaction_values(self.env)
+        redact = lambda text: advisor.redact(text, values)
         try:
             from .dev import copy_env_files
-            text = Path(log.group(1)).read_text(errors="replace") if log else ""
             comparison = baseline.compare(
-                wt, self.verified_base, text, repo=self.env.repo,
-                setup=lambda path: (copy_env_files(path, self.env.repo.env_files), True)[1])
+                wt, self.verified_base, results_text, repo=self.env.repo, seen=self.base_seen,
+                setup=lambda path: not copy_env_files(path, self.env.repo.env_files))
         except Exception as error:   # a comparison is a help; the ordinary failure path stays
             notify.log(f"{kind} #{number}: the base comparison failed: {error}")
             return verdict
         if comparison is None:
             return verdict
-        verdict["evidence"] = baseline.evidence(comparison)
+        for identity in comparison.of(baseline.PREEXISTING):
+            self.confirmed.outcomes[identity] = comparison.outcomes[identity]   # kept for the follow-ups
+        verdict["evidence"] = baseline.evidence(comparison, redact)
         self.verify_outcome = {"disposition": "failed", "comparison": comparison}
         notify.log(f"{kind} #{number}: " + verdict["evidence"].replace("\n", " "))
         if comparison.to_repair:
@@ -686,11 +690,21 @@ class Runner:
         if comparison.of(baseline.FLAKY) or not comparison.complete:
             self.verify_outcome["disposition"] = verdict["disposition"] = "main_broken"
             return verdict
-        if gate:
-            ok, line = self.run_skipped_gate(wt, gate)
-            if not ok or dirty():
-                verdict["failure"] = line if not ok else "The E2E gate left uncommitted or untracked files."
+        line = ""
+        if gate:   # verify.sh skips the gate after a red check: run it alone, through the same script
+            results = Path(tempfile.mkdtemp(prefix="baton-results-")) / "results"
+            try:
+                done = self.run_script(wt, base, f"{tag}-gate", gate, results, gate_only=True)
+            finally:
+                shutil.rmtree(results.parent, ignore_errors=True)
+            if done.returncode:
+                verdict["failure"] = (done.stdout + done.stderr).rstrip("\n")
                 return verdict
+            line = next((text for text in done.stdout.splitlines() if text.startswith("E2E gate passed:")), "")
+        if dirty() or git(wt, "rev-parse", "HEAD") != checked:
+            verdict["failure"] = "The checks or the E2E gate left uncommitted or untracked files, or moved HEAD."
+            return verdict
+        if gate:
             self.record_gate(wt, kind, number, line)
         self.verify_outcome["disposition"] = verdict["disposition"] = "continued"
         return verdict
@@ -731,13 +745,15 @@ class Runner:
                 notify.log(f"{kind} #{number}: {failure}")
                 return 1, failure, total_rounds + local_repairs
             started = time.monotonic()
-            repo = self.env.repo
             tag_round = total_rounds + local_repairs
-            done = session.run_process([str(self.self_dir / "verify.sh"), str(wt), base], text=True, capture_output=True,
-                                  env=child_env(VERIFY_TAG=f"{kind}-{number}-verify-{tag_round}", LOGS=str(self.env.dirs.logs),
-                                                RUNNER_LOGS=str(self.env.config.paths.logs), RUNNER_LOG_LABEL=notify.label(self.env),
-                                                E2E_GATE=gate, CI_COMMAND=repo.ci_command.replace("{base}", base),
-                                                VERIFY_HOOK=str(repo.verify_hook or ""), GATE_HOOK=str(repo.gate_hook or "")))
+            tag = f"{kind}-{number}-verify-{tag_round}"
+            checked = git(wt, "rev-parse", "HEAD")
+            results = Path(tempfile.mkdtemp(prefix="baton-results-")) / "results"   # the hook's evidence, not the log
+            try:
+                done = self.run_script(wt, base, tag, gate, results)
+                results_text = results.read_text(errors="replace") if results.is_file() else ""
+            finally:
+                shutil.rmtree(results.parent, ignore_errors=True)
             failure = (done.stdout + done.stderr).rstrip("\n") if done.returncode else done.stdout.rstrip("\n")
             if done.returncode == 0:
                 if not dirty():
@@ -750,8 +766,9 @@ class Runner:
                 failure = "CI checks passed but left uncommitted or untracked files."
             elif "full log: " in failure:
                 base_evidence = ""
-                if self.compare_base and tag_round == 0:   # the first red check of the attempt, before any repair
-                    verdict = self.compare_with_base(wt, base, failure, gate, kind, number, dirty)
+                if self.compare_base:   # every red check: fresh task evidence, base runs reused for the same SHA
+                    verdict = self.compare_with_base(wt, base, results_text, gate, kind, number, dirty,
+                                                     checked=checked, tag=tag)
                     base_evidence = verdict["evidence"]
                     if verdict["failure"]:
                         failure = verdict["failure"]

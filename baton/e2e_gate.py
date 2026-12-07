@@ -11,6 +11,11 @@ from . import md
 from .common import strip_author_markers
 
 
+def valid_target(repo, token):
+    """Whether TOKEN is one of the repository's allowed gate targets."""
+    return bool(re.fullmatch(repo.gate_target, token))
+
+
 def parse(body, repo):
     """The gate hook's arguments, "" for no gate; ValueError when the section is malformed."""
     if repo.gate_hook is None:
@@ -25,7 +30,7 @@ def parse(body, repo):
         while count and re.fullmatch(repo.gate_option, tokens[count - 1]):
             count -= 1
     targets = tokens[:count]
-    if "\n" in line or not targets or not all(re.fullmatch(repo.gate_target, token) for token in targets):
+    if "\n" in line or not targets or not all(valid_target(repo, token) for token in targets):
         raise ValueError("the `## E2E gate` section must be one line of targets and then options, in the forms "
                          f"this repository allows: {text!r}")
     return " ".join(tokens)

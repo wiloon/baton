@@ -35,9 +35,10 @@ def clean_file(path):
 
 
 def copy_env_files(wt, env_files):
-    """The agent's copies of the untracked env files a worktree needs (.worktreeinclude)."""
+    """The agent's copies of the untracked env files a worktree needs (.worktreeinclude).
+    Returns the listed files the worktree still lacks."""
     include = wt / ".worktreeinclude"
-    copied = []
+    copied, missing = [], []
     for line in include.read_text().splitlines() if include.is_file() else ():
         name = line.strip()
         if not name or name.startswith("#"):
@@ -47,8 +48,11 @@ def copy_env_files(wt, env_files):
             (wt / name).parent.mkdir(parents=True, exist_ok=True)
             (wt / name).write_bytes(src.read_bytes())
             copied.append(Path(name).as_posix())
+        elif not (wt / name).is_file():
+            missing.append(name)
     if copied:
         restart.remember_provisioned(wt, copied)
+    return missing
 
 
 def setup_worktree(tick, wt, branch, issue):
@@ -1070,6 +1074,10 @@ def run(tick, issue):
                 f"{max_repairs} fix rounds. Nothing was pushed.\n\n{failure[:REPLY_CAP]}")
             if posted.returncode != 0:
                 tick.log(f"#{issue}: could not post the verification failure note{pr_helpers.why(posted)}")
+        if verifier.verify_outcome["disposition"] == "main_broken":   # no retry or repair grant can fix main
+            ask("dev_main_broken", f"#{issue}: main fails the same checks", failure, local=True,
+                before_labels=lambda: explain(rounds))
+            return 80
         if not verification:
             remaining = max(0, max_repairs - rounds)
             retry = ask(reason, title, recovery.verify_status(repairs_used=rounds, max_repairs=max_repairs,
@@ -1091,10 +1099,15 @@ def run(tick, issue):
                 if trusted:
                     note_attempt(dev_vendor, "unknown", end)
         if rc:
+            if verifier.verify_outcome["disposition"] == "main_broken":
+                ask("dev_main_broken", f"#{issue}: main fails the same checks", failure, local=True,
+                    before_labels=lambda: explain(rounds))
+                return 80
             return stop(tick, issue, reason, title, url, before_labels=lambda: explain(rounds))
-    if verifier.verify_outcome["disposition"] == "continued":   # ADR 0041: only base failures were red
-        Path(body).write_text(md.add_items("Follow-ups", Path(body).read_text(),
-                                           baseline.follow_ups(verifier.verify_outcome["comparison"], url)))   # replay-safe
+    if verifier.confirmed.outcomes:   # ADR 0041: failures confirmed on main, whether or not a repair followed
+        values = advisor.redaction_values(env)
+        Path(body).write_text(md.add_items("Follow-ups", Path(body).read_text(), baseline.follow_ups(
+            verifier.confirmed, url, redact=lambda text: advisor.redact(text, values))))   # replay-safe
     lines = Path(body).read_text().split("\n")
     try:
         text = pr_body(check_section.canonicalize(Path(body).read_text()), issue)

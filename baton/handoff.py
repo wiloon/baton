@@ -132,6 +132,7 @@ REASONS = {
     "spec_adr_push_failed": Reason(1, "rule"),
     "review_author_state_failed": Reason(3, "live", ("retry_step",)),
     "dev_verify_failed": Reason(3, "live", ("retry_step",)),
+    "dev_main_broken": Reason(3, "live"),   # main fails the same checks (#662): advisor-first stop, no retry grant
     "fix_verify_failed": Reason(3, "live", ("retry_step",)),
     "fix_worktree_diverged": Reason(3, "live", ("retry_step",)),
     "merge_failed": Reason(3, "observe", ("retry_step",)),
