@@ -18,19 +18,6 @@ def _credential(state, vendor):
     return json.loads((state / f'credential-{vendor}.json').read_text())['result']
 
 
-def test_an_auth_expired_vendor_in_cooldown_is_probed_every_auth_probe_interval(cursor_worker):
-    from baton import quota, quota_worker
-    cw = cursor_worker
-    quota.credential(str(cw.state), 'cursor', 'auth_expired', cw.now)
-    _rest(cw, 5 * 3600)
-    _cursor_snapshot(cw, probed_ago=10 * 60)
-    quota_worker.run(cw.config)
-    assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
-    _cursor_snapshot(cw, probed_ago=31 * 60)
-    quota_worker.run(cw.config)
-    assert len(cw.calls) == 1 and (cw.state / 'cursor-cooldown-until').exists()
-
-
 def test_the_auth_probe_interval_defaults_to_thirty_minutes(gh):
     from baton import session
     assert session.resolve().config.quota.quota_auth_probe_minutes == 30
