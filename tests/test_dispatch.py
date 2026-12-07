@@ -489,6 +489,35 @@ def test_the_end_line_and_the_run_record_name_the_tier(runner):
     assert begin[begin.index("--tier") + 1] == "light"
 
 
+FIX_FOLLOWUP = '\n[models.routes.fix_followup]\nclaude = { model = "claude_probe", effort = "low" }\n'
+
+
+def requested_effort(runner, tables, **runtime):
+    from baton import tiers
+    runner.enable_telemetry()
+    sess = tiered(runner, tables)
+    tiers.write(sess, "142", {"fix": "heavy"})
+    requested(runner, sess.with_runtime(**runtime), "fix")
+    begin = runner.calls()[0]
+    return begin[begin.index("--requested-effort") + 1]
+
+
+@pytest.mark.parametrize("tables, runtime, effort", [
+    (HEAVY_FIX + FIX_FOLLOWUP, {"fix_followup": True}, "low"),   # the follow-up entry
+    (HEAVY_FIX, {"fix_followup": True}, "medium"),                # the base, not the tier's high
+    (HEAVY_FIX + FIX_FOLLOWUP, {}, "high"),                       # a tier entry on a first run
+])
+def test_the_run_record_carries_the_effort_of_the_selected_route(runner, tables, runtime, effort):
+    assert requested_effort(runner, tables, **runtime) == effort
+
+
+def test_a_run_whose_route_passes_no_effort_records_none(runner):
+    runner.enable_telemetry()
+    runner.run(vendor="cursor")
+    begin = runner.calls()[0]
+    assert begin[begin.index("--requested-effort") + 1] == ""
+
+
 def test_an_adapter_error_still_names_the_tier(runner, monkeypatch):
     def boom(*args):
         raise RuntimeError("boom")
