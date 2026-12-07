@@ -59,9 +59,11 @@ def test_spec_revisers_treat_an_advisor_adoption_as_the_advisor_not_the_owner(ve
     assert "owner comments, including one that lands after the adoption, still win over it" in prompt
 
 
-def test_dev_prompt_asks_for_as_many_acceptance_items_as_one_pr_holds():
+def test_dev_prompt_delivers_the_whole_issue_or_answers_too_large():
     prompt = text("dev-prompt.md")
-    assert "as many of the remaining acceptance items as one reviewable PR holds" in prompt
+    assert "Deliver every remaining acceptance item in this one PR" in prompt
+    assert "`RESULT: too-large <one-line reason>`" in prompt
+    assert "partial slice" not in prompt and "## Acceptance advanced" not in prompt
     assert "Implement the next safely deployable slice" not in prompt
 
 
@@ -76,7 +78,7 @@ def test_every_dev_review_and_fix_prompt_carries_the_human_only_rule():
         assert HUMAN_ONLY in prompt and "`## Checks to verify`" in prompt, name
         if "review" in name:
             assert "is not \"an acceptance criterion of the issue not met\"" in prompt, name
-            assert "`partial` for it is the wrong task relation" in prompt, name
+            assert "a new dev PR is complete-only" in prompt, name
 
 
 def test_dev_prompt_keeps_closing_keywords_to_its_own_issue():
@@ -91,7 +93,7 @@ def test_fix_prompts_route_description_fixes_through_the_runner():
         assert "adopt a description review point" in prompt, name
         assert "make that description inaccurate" in prompt, name
         assert "keeping the task relation" in prompt, name
-        assert "`TASK: complete` or `TASK: partial`" in prompt, name
+        assert "`TASK: complete`" in prompt and "Do not change a complete PR to partial" in prompt, name
         assert "allowed only for issue #{{ISSUE}}" in prompt, name
         assert "Mention any other issue by its number without a keyword" in prompt, name
 
