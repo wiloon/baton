@@ -103,6 +103,8 @@ class Runner:
         self.max_verify = int(env.config.scheduling.max_verify_fixes or 2)
         self.pr, self.reply, self.gate_result = pr, "", ""
         self.gate_applies = True   # dev.run clears it for a partial slice
+        self.compare_base = False  # dev.run sets it: a red pre-review verify is compared with the pinned base (ADR 0041)
+        self.verify_outcome = {"disposition": "failed", "comparison": None}
         self.handed_off = False    # set once handoff() labels the PR; callers tell it apart from rc 1
         self.push_feedback = None
         self.changed_input = ""
@@ -693,11 +695,11 @@ class Runner:
         self.verify_outcome["disposition"] = verdict["disposition"] = "continued"
         return verdict
 
-    def verify(self, wt, base, vendor, kind, number, *, repairs=None, repairs_before=0, compare_base=False):
+    def verify(self, wt, base, vendor, kind, number, *, repairs=None, repairs_before=0):
         """(rc, failure, rounds): rc 0 passed, 1 failed or refused, 75 deferred (Deferred).
 
         REPAIRS caps how many verification-fix runs may follow a red check. REPAIRS_BEFORE
-        counts repairs already consumed earlier in the episode (#125 point 12). COMPARE_BASE:
+        counts repairs already consumed earlier in the episode (#125 point 12). With `self.compare_base`,
         before the first repair, compare the failing tests with the pinned base (ADR 0041); the
         outcome is `self.verify_outcome`.
         """
@@ -748,7 +750,7 @@ class Runner:
                 failure = "CI checks passed but left uncommitted or untracked files."
             elif "full log: " in failure:
                 base_evidence = ""
-                if compare_base and tag_round == 0:   # the first red check of the attempt, before any repair
+                if self.compare_base and tag_round == 0:   # the first red check of the attempt, before any repair
                     verdict = self.compare_with_base(wt, base, failure, gate, kind, number, dirty)
                     base_evidence = verdict["evidence"]
                     if verdict["failure"]:

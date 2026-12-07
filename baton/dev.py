@@ -1044,6 +1044,7 @@ def run(tick, issue):
 
     verifier = fix.Runner(env, hooks)
     verifier.gate_applies = not is_partial(Path(body).read_text(), issue)
+    verifier.compare_base = True   # pre-review verify against main (ADR 0041)
     start = git(wt, "rev-parse", "HEAD")
     try:
         if verification:
@@ -1052,7 +1053,7 @@ def run(tick, issue):
                 repairs=budget["verify_repairs"], repairs_before=budget["repairs_used"])
         else:
             with recovery.dispatching(env, issue, issue, binding, role="dev"):
-                rc, failure, rounds = verifier.verify(str(wt), base, dev_vendor, "issue", issue, compare_base=True)
+                rc, failure, rounds = verifier.verify(str(wt), base, dev_vendor, "issue", issue)
     except Deferred:
         note_attempt(dev_vendor, "unknown", start)
         raise
@@ -1093,7 +1094,7 @@ def run(tick, issue):
             return stop(tick, issue, reason, title, url, before_labels=lambda: explain(rounds))
     if verifier.verify_outcome["disposition"] == "continued":   # ADR 0041: only base failures were red
         Path(body).write_text(md.add_items("Follow-ups", Path(body).read_text(),
-                                           baseline.follow_ups(verifier.verify_outcome["comparison"], url)))
+                                           baseline.follow_ups(verifier.verify_outcome["comparison"], url)))   # replay-safe
     lines = Path(body).read_text().split("\n")
     try:
         text = pr_body(check_section.canonicalize(Path(body).read_text()), issue)

@@ -74,7 +74,8 @@ def world(run):
         env = session.resolve(os.environ)
         hooks = telemetry.from_env(env, issue="419", pr=PR, round="")
         runner = fix.Runner(env, hooks=hooks, pr=PR, round="")
-        out = runner.verify(str(wt), base, "claude", "pr", PR, compare_base=True, **kwargs)
+        runner.compare_base = True
+        out = runner.verify(str(wt), base, "claude", "pr", PR, **kwargs)
         return runner, out
 
     w.red, w.gate, w.calls, w.verify = red, gate, calls, verify
