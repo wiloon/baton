@@ -204,6 +204,21 @@ def marker_of(body):
         return None
 
 
+def plan_status(state, issue):
+    """The saved plan of ISSUE: "none" (no file), "complete", "incomplete" or "damaged" (present but
+    not a readable plan). A missing file is no evidence of anything (ADR 0021)."""
+    path = plan_path(state, issue)
+    if not path.exists():
+        return "none"
+    try:
+        plan = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return "damaged"
+    if not isinstance(plan, dict) or not isinstance(plan.get("pieces"), list):
+        return "damaged"
+    return "complete" if plan.get("complete") is True else "incomplete"
+
+
 def waiting(state, issue):
     """True while a split plan exists for the parent, whatever it has created: the parent is never
     developed (unreadable counts, as does a plan that cannot be read)."""

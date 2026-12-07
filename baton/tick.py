@@ -514,7 +514,17 @@ class Tick:
                 return stopped
         return None
 
+    def parent_waits(self, issue):
+        """The reason ISSUE waits for its sub-issues or its split plan instead of starting (logged as
+        `#N: skipped; ...`), or "" when it may go on. The one guard before any vendor is launched (ADR 0021)."""
+        reason = eligibility.waiting_reason(self.gh_json, self.gh_repo, self.state, issue)
+        if reason:
+            self.log(f"#{issue}: skipped; {reason}")
+        return reason or ""
+
     def start(self, issue, note=""):
+        if self.parent_waits(issue):
+            return None
         if str(issue) in self.parents and not self.force_issue and not self.has_saved_runs(issue) \
                 and not self.owner_ready(issue) and not self.child_authorized(issue):
             self.log(f"#{issue}: not started; it no longer inherits #{self.parents[str(issue)]}'s authorization")
@@ -1324,6 +1334,8 @@ class Tick:
                 if not isinstance(labels, list) or any(not isinstance(label, dict)
                                                       or label.get("name") == "ready-for-human" for label in labels):
                     continue
+            if self.parent_waits(issue):
+                continue   # its pending step stays on disk until the sub-issues are done
             self.tried.add(("issue", issue))
             if reason in ("spec_pending_adr_read_failed", *owner_handoff.SPEC_WRITE_POSTS,
                           owner_handoff.SPEC_ADR_PUSH, owner_handoff.SPEC_ADR_MERGE):
@@ -1345,6 +1357,9 @@ class Tick:
         if "needs-verify" in label_names:
             print(f"#{self.force_issue} is labelled needs-verify (ADR 0031): it waits for the owner and is never run; "
                   "close it, or open a new issue for what is wrong", file=sys.stderr)
+            raise Stop(2)
+        if reason := self.parent_waits(self.force_issue):
+            print(f"#{self.force_issue}: skipped; {reason}", file=sys.stderr)
             raise Stop(2)
         inherits = False
         if "ready-for-agent" not in label_names and "claude-found" not in label_names:

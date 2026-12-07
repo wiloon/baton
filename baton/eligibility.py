@@ -13,7 +13,7 @@ import re
 import time
 from typing import NamedTuple
 
-from . import checkpoint, handoff, inherit, names
+from . import checkpoint, handoff, inherit, names, split
 
 CALL_LIMIT = 20          # seconds per GitHub call
 PASS_BUDGET = 60         # seconds for one listing pass
@@ -183,6 +183,28 @@ def open_sub_issues(gh_json, repo, parent):
     return found
 
 
+def wait_reason(children, state, issue):
+    """Why ISSUE waits instead of starting, from its open sub-issues CHILDREN (open_sub_issues) and its
+    saved split plan in STATE, or None when nothing holds it (ADR 0021). The log line is
+    `#N: skipped; <reason>`."""
+    if children is None:    # unreadable: it may be a parent, so neither it nor any child is admitted
+        return "its sub-issues cannot be read"
+    if children:
+        return "has open sub-issues"
+    if state is not None:
+        status = split.plan_status(state, issue)
+        if status == "damaged":
+            return "its split plan cannot be read"
+        if status == "incomplete":
+            return "its split plan is not complete"
+    return None
+
+
+def waiting_reason(gh_json, repo, state, issue):
+    """wait_reason() for ISSUE, reading its sub-issues now: the guard before any vendor is launched."""
+    return wait_reason(open_sub_issues(gh_json, repo, issue), state, issue)
+
+
 def child_data(gh_json, repo, child):
     """CHILD's author login, body, labels and blockers as `gh issue view` reads them, or None."""
     data = gh_json("issue", "view", str(child), "-R", repo, "--json", "number,author,labels,blockedBy,body,state")
@@ -245,6 +267,10 @@ def inherited_children(gh_json, repo, state, parent, children, owner, *, log=Non
             if log:
                 log(f"#{child}: skipped; blocked by {' '.join(f'#{n}' for n in blockers)}")
             continue
+        if reason := waiting_reason(gh_json, repo, state, child):   # a sub-parent waits for its own children
+            if log:
+                log(f"#{child}: skipped; {reason}")
+            continue
         origin = inherit.decide(gh_json, repo, state, parent, child, owner,
                                 author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
                                 parent_ready=True)
@@ -280,15 +306,15 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, s
                 log(f"#{number}: skipped; cannot verify ready-for-agent was applied by {owner}")
             continue
         children = open_sub_issues(gh_json, repo, number)
-        if children is None:    # unreadable: it may be a parent, so neither it nor any child is admitted
-            if log:
-                log(f"#{number}: skipped; its sub-issues cannot be read")
-            continue
-        if children:    # a parent with an open sub-issue is no candidate itself (ADR 0021)
+        reason = wait_reason(children, state, number)
+        if reason and log:
+            log(f"#{number}: skipped; {reason}")
+        if children:    # a parent with an open sub-issue is no candidate itself; its sub-issues may be
             local = [child for child in children if child is not None]
             for child, priority in inherited_children(gh_json, repo, state, number, local, owner, log=log).items():
                 found.setdefault(child, priority)
                 parents.setdefault(child, number)
+        if reason:
             continue
         found[number] = priority_of(label_names)
     return [Candidate(n, found[n], parents.get(n)) for n in sorted(found, key=lambda n: (found[n], n))
