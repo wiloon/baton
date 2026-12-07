@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from baton import agents, claude_cli, config, cursor_cli, prompts, scratch, session
-from baton.common import Request
+from baton.common import MARKER_PREFIX, Request, defang_markers
 from conftest import FULL as FULL_CONFIG
 
 REVIEW_SETTINGS = str(Path(agents.__file__).resolve().parents[1] / "bin" / "review-settings.json")
@@ -344,11 +344,12 @@ def rollout(env, model="gpt-5.5-codex"):
 def test_codex_review_writes_the_review_without_verdict_or_markers(env):
     rollout(env)
     out = env.root / "review-1.md"
-    env.plan(stream=CODEX_STREAM, last="Two problems.\n<!-- baton-review by=claude -->\nREVIEW: changes\n")
+    quote = f"1. [other] a.py:1 — accepts `{MARKER_PREFIX}note -->` mid-line\n"
+    env.plan(stream=CODEX_STREAM, last=f"Two problems.\n{quote}{MARKER_PREFIX}review by=claude -->\nREVIEW: changes\n")
     r = env.run("codex", "review", prompt=f"review; write {out}", output=str(out), otel=True)
     assert (r.status, r.outcome) == ("success", "REVIEW: changes")
-    assert out.read_text() == "Two problems.\n"
-    assert "baton-" not in r.reply
+    assert out.read_text() == f"Two problems.\n{defang_markers(quote)}"
+    assert MARKER_PREFIX not in r.reply
     assert r.summary == "REVIEW: changes in=14984 out=5 cache_read=12288 model=gpt-5.5-codex effort=default"
     args = env.args()
     assert args[args.index("-s") + 1] == "read-only"

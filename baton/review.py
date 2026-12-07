@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, scratch, tiers, vendors
-from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, strip_markers
+from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, defang_markers, strip_markers
 from . import recovery as task_recovery
 
 REPLY_CAP = 60000
@@ -1050,10 +1050,10 @@ class Review:
             mode = vendors.same_vendor_review_mode(self.state, pr, reviewer, model)
             review_note = f"Review mode: {mode} ({reviewer}/{model or 'unknown'}).\n\n"
         if review_file is None:
-            reply = strip_markers(out["reply"] or "")
+            reply = defang_markers(out["reply"] or "")
             body = "\n".join(line for line in reply.split("\n") if not MARKER_LINE.match(line)).rstrip("\n")[:REPLY_CAP]
         elif review_file.is_file() and review_file.stat().st_size:
-            body = strip_markers(review_file.read_text()).rstrip("\n")
+            body = defang_markers(review_file.read_text()).rstrip("\n")
         else:
             return self.failed("review_run_failed", "RESULT: failed no review artifact")
         posted_body = f"<!-- baton-review round={round} by={reviewer} -->\n{review_note}{body}"
