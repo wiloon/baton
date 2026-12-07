@@ -2239,15 +2239,21 @@ def test_the_dev_body_is_published_under_the_new_checks_heading(devrun):
     assert "## Manual checks" not in body
 
 
-def test_the_gate_result_goes_in_the_pr_description(devrun, monkeypatch):
+def opened_body(devrun, monkeypatch, **outcome):
+    """The body of the PR a dev run opens when its verify passes, setting OUTCOME on the runner."""
     def verify(self, *args):
-        self.gate_result = "E2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed)"
+        for name, value in outcome.items():
+            setattr(self, name, value)
         return 0, "", 0
     monkeypatch.setattr(dev.fix.Runner, "verify", verify)
     devrun.script = [implements()]
     devrun.go()
     create, = devrun.gh.ran("pr", "create")
-    body = create[create.index("--body") + 1]
+    return create[create.index("--body") + 1]
+
+
+def test_the_gate_result_goes_in_the_pr_description(devrun, monkeypatch):
+    body = opened_body(devrun, monkeypatch, gate_result="E2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed)")
     assert "## E2E gate\nE2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed), on " in body and "Refs #300" in body
 
 
@@ -2255,16 +2261,8 @@ def test_a_dev_verify_continued_past_base_failures_opens_the_pr_with_their_bug_e
     from baton import baseline
     identity = ("e2e", "chromium", "e2e/a.spec.ts", "adds a card")
     error = {"type": "Error", "message": "expected 1 got 2", "site": "e2e/a.spec.ts:10"}
-
-    def verify(self, *args):
-        self.verify_outcome = {"disposition": "continued", "comparison": baseline.Comparison(
-            sha="f" * 40, outcomes={identity: (baseline.PREEXISTING, error)})}
-        return 0, "", 0
-    monkeypatch.setattr(dev.fix.Runner, "verify", verify)
-    devrun.script = [implements()]
-    devrun.go()
-    create, = devrun.gh.ran("pr", "create")
-    body = create[create.index("--body") + 1]
+    comparison = baseline.Comparison(sha="f" * 40, outcomes={identity: (baseline.PREEXISTING, error)})
+    body = opened_body(devrun, monkeypatch, verify_outcome={"disposition": "continued", "comparison": comparison})
     assert "- [bug] [" in body and "e2e/a.spec.ts › adds a card" in body and "f" * 40 in body
     assert [issue for _, issue in devrun.filed] == ["300"]   # the runner files it through the PR follow-up route
 
