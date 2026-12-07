@@ -1513,6 +1513,31 @@ def test_a_partial_slice_keeps_agent_wip_until_its_settlement_succeeds(run):
     assert not [c for c in run.gh.calls() if c[:2] == ["issue", "edit"] and "agent-wip" in c]
 
 
+def test_an_inherited_child_keeps_agent_wip_when_its_branch_moves_after_merge(run, monkeypatch):
+    head = sh(run.wt, "git", "rev-parse", "HEAD")
+    branch_ref = "refs/heads/cursor/issue-297"
+    run.gh.set(body=PARTIAL, closingIssuesReferences=[], headRefOid=head,
+               parents={"297": {"number": 7}}, issue_labels={"297": ["agent-wip"]})
+    gh = pr_helpers.gh
+    remote_heads = []
+
+    def move_branch_after_merge(*args, **kwargs):
+        result = gh(*args, **kwargs)
+        if args[:2] == ("pr", "merge") and result.returncode == 0:
+            remote_heads.append(other_commit(run, branch_ref, parent=head))
+        return result
+
+    monkeypatch.setattr(pr_helpers, "gh", move_branch_after_merge)
+    run.go()
+
+    assert run.gh.pr["state"] == "MERGED"
+    assert not run.wt.exists()
+    [moved_head] = remote_heads
+    assert origin_ref(run, branch_ref) == moved_head
+    assert "issue edit agent-wip" not in run.events
+    assert any(line.endswith(f"PR #{PR}: task recovery will retry") for line in run.log())
+
+
 def test_a_dirty_pr_review_checkout_of_a_non_agent_branch_survives_a_partial_merge(run):
     review = pr_review_checkout(run)
     (review / "dirty.txt").write_text("x")
