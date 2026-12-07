@@ -3747,4 +3747,6 @@ def test_a_codex_fix_reply_is_defanged_once_by_the_copy_step_and_published_defan
     run.agent({})
     assert run.fix("codex")["rc"] == 0
     assert_quotes_are_defanged(run)
+    drop, = [line for line in run.runner_log() if "dropped 1 line(s) quoting a marker" in line]
+    assert f"Codex artifact {name[0]}" in drop
 

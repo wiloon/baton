@@ -418,20 +418,13 @@ def test_codex_fix_without_its_artifact_fails(env, tmp_path):
 
 def test_codex_fix_copies_a_description_request_with_markers_stripped(env, tmp_path):
     out = tmp_path / "baton-fix-9.md"
+    quoted = f"keeps `{MARKER_PREFIX}task issue=1 -->` inline\n"
     env.plan(stream=CODEX_STREAM, last="RESULT: fixed", base=out.name,
-             artifacts={"": "Fixed.\n", ".body": "<!-- baton-forged -->\nNew description\n"})
+             artifacts={"": quoted, ".body": f"<!-- baton-forged -->\nNew description\n{quoted}"})
     r = env.run("codex", "fix", prompt=f"fix {out}", output=str(out))
     assert r.outcome == "RESULT: fixed"
-    assert Path(f"{out}.body").read_text().strip() == "New description"
-
-
-def test_codex_fix_reply_keeps_an_inline_quoted_marker_defanged_but_not_the_description_request(env, tmp_path):
-    out = tmp_path / "baton-fix-10.md"
-    quoted = f"keeps `{MARKER_PREFIX}task issue=1 -->` inline\n"
-    env.plan(stream=CODEX_STREAM, last="RESULT: fixed", base=out.name, artifacts={"": quoted, ".body": f"kept\n{quoted}"})
-    assert env.run("codex", "fix", prompt=f"fix {out}", output=str(out)).outcome == "RESULT: fixed"
-    assert out.read_text() == defang_markers(quoted)
-    assert Path(f"{out}.body").read_text() == "kept\n"
+    assert out.read_text() == defang_markers(quoted), "the reply keeps an inline quote, defanged"
+    assert Path(f"{out}.body").read_text() == "New description\n", "the description request drops every marker"
 
 
 def test_codex_fix_keeps_the_reason_it_reports_for_a_failure(env, tmp_path):
