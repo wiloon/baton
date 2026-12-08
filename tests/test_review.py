@@ -324,6 +324,7 @@ def test_codex_pr_self_review_picks_a_distinct_model_and_reports_the_actual_one(
         assert not calls and not loop.comments()
     else:
         assert rv.run_review(2, "") == "REVIEW: pass"
+        assert loop.comments()[0].split("\n")[0] == f"<!-- baton-review round=2 by=" f"codex model={calls[-1]} -->"
         if scenario == "capacity":
             assert calls == [other, fallback]
             assert f"same-vendor-different-model (codex/{fallback})" in loop.comments()[0]
@@ -987,27 +988,19 @@ def test_no_eligible_checks_preserve_the_code_verdict(loop, section, resume):
     assert not loop.labelled("ready-for-human") and not loop.checkpoint()
 
 
-def test_a_screenshot_review_with_an_invalid_model_is_posted_as_unknown(loop):
+@pytest.mark.parametrize("reported, posted", [("gpt-6.1-luna", "gpt-6.1-luna"), ("bad model", "unknown")])
+def test_a_qualifying_round_runs_the_code_review_then_its_own_screenshot_review(loop, reported, posted):
     shoot(loop, "01-library-390.png")
     loop.reviews, loop.screens = ["pass"], ["pass"]
-    loop.role_models = {"review": "gpt-6.2-sol", "screenshot_review": "bad model"}
-    assert screen_run(loop) == 0
-    assert loop.comments()[1].split("\n")[0].endswith(" model=unknown -->")
-
-
-def test_a_qualifying_round_runs_the_code_review_then_its_own_screenshot_review(loop):
-    shoot(loop, "01-library-390.png")
-    loop.reviews, loop.screens = ["pass"], ["pass"]
-    loop.role_models = {"review": "gpt-6.2-sol", "screenshot_review": "gpt-6.1-luna"}
+    loop.role_models = {"review": "gpt-6.2-sol", "screenshot_review": reported}
     assert screen_run(loop) == 0
     assert roles(loop) == ["review", "screenshot_review"]
     assert loop.agents[1]["tag"] == f"pr-{PR}-screenshot-review-1"
     markers = [c.split("\n")[0] for c in loop.comments()]
     assert len(markers) == 2 and markers[0].startswith("<!-- baton-review round=1 by=")
     assert markers[1].startswith("<!-- baton-screenshot-review round=1 by=")
-    for marker, kind, model in zip(markers, ("review", "screenshot-review"), ("gpt-6.2-sol", "gpt-6.1-luna")):
-        vendor = re.fullmatch(rf"<!-- baton-{kind} round=1 by=([a-z]+) model=\S+ -->", marker)[1]
-        assert marker == f"<!-- baton-{kind} round=1 by={vendor} model={model} -->"
+    assert markers == [f"<!-- baton-{kind} round=1 by={agent['vendor']} model={model} -->" for agent, kind, model in
+                       zip(loop.agents, ("review", "screenshot-review"), ("gpt-6.2-sol", posted))]
     assert loop.comments()[1].endswith("## Screenshots\n- a.png — ok")
     assert dict(loop.artifacts)["review"] != dict(loop.artifacts)["screenshot_review"]
     assert loop.merged == [PR] and not loop.fixes
@@ -2340,7 +2333,7 @@ def test_review_comment_reconciliation_respects_the_saved_id_boundary(loop, monk
     loop.reviews[:] = ["pass"]
     loop.review_text = "review text"
     body = "<!-- baton-review round=1 by=claude model=unknown -->\nreview text"
-    old ={"id": 1, "author": {"login": "owner"}, "body": body}
+    old = {"id": 1, "author": {"login": "owner"}, "body": body}
     loop.gh.set(comments=[old] + [{"body": "filler", "author": {"login": "other"}}] * 101)
     call, writes = review.pr_helpers.call, []
 
@@ -3868,6 +3861,7 @@ def test_cursor_reviews_its_own_pr_when_nobody_else_can(loop, monkeypatch, write
     assert rv.run_review(1, "", None) == "REVIEW: pass"
     assert dispatched(calls[0]) == requested
     assert review_modes(loop) == [f"Review mode: {mode} (cursor/{labelled})."]
+    assert loop.comments()[0].split("\n")[0] == f"<!-- baton-review round=1 by=" f"cursor model={labelled} -->"
     assert not loop.labelled("ready-for-human")
 
 

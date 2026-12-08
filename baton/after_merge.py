@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 from . import credentials, md, notify as notifier, vendors
-from .common import format_author_marker, prepend_author_marker, strip_markers, valid_model, AUTHOR_MODEL
+from .common import format_author_marker, parse_role_header, prepend_author_marker, strip_markers
 from .notify import log, notify
 from .pr import body as pr_body, create_issue, gh, missing_requested_labels, view, why
 
@@ -28,8 +28,6 @@ REVIEW_MARKER = "<!-- baton-review "
 SCREENSHOT_REVIEW_MARKER = "<!-- baton-screenshot-review "
 FIX_MARKER = "<!-- baton-fix "
 BY_RE = re.compile(r"\bby=([A-Za-z0-9_-]+)\b")
-MODEL_RE = re.compile(
-    rf"<!-- baton-(?:screenshot-)?review round=\d+ by=[A-Za-z0-9_-]+ model=({AUTHOR_MODEL.pattern}) -->\s*$")
 ADOPTED = re.compile(r"`?:?\s+adopted\b", re.I)
 FILED_BUGS_MARKER = "<!-- baton-filed-bugs -->"
 LINEAR_ERROR_MAX = 500
@@ -145,14 +143,14 @@ def _comment_author(text):
     """(vendor, model) from a review or screenshot review comment's marker, else ('', '').
     The model is 'unknown' on a legacy marker or an invalid model field."""
     first = (text or "").split("\n", 1)[0]
-    match = BY_RE.search(first)
+    header = parse_role_header(first)
+    match = header or BY_RE.search(first)
     if not match:
         return "", ""
-    vendor = match.group(1)
+    vendor = match["vendor"] if header else match.group(1)
     if vendor not in session.resolve().config.declared():
         return "", ""
-    model = MODEL_RE.match(first)
-    return vendor, valid_model(model.group(1) if model else "")
+    return vendor, (header["model"] or "unknown") if header else "unknown"
 
 
 def _combined_author(authors):

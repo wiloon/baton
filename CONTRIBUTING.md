@@ -47,11 +47,13 @@ audit metadata for readers; authorization stays with the owner's login
   configured route is never substituted. Markers written before this field existed have no model
   field and are read as before.
 - **Agent output** carries it. Today that is the code review and screenshot review comments, and
-  the issues the runner files from them (side bugs, nits and follow-ups): such an issue starts with
-  a `baton-author` line naming the vendor and, when every review it came from agrees on one known
-  model, that model, else `unknown`. A header that does not match the marker grammar gives
-  `unknown`. The other agent posts (spec reviews and replies, fix replies, advisor comments, closing
-  summaries) follow as they are converted.
+  the issues the runner files from them (side bugs, nits and follow-ups). Such an issue starts with
+  a `baton-author` line only when every source of its items (reviews, and the PR text when an
+  aggregate includes it) has one known vendor; the line names that vendor and, when every
+  contributing review marker agrees on one known model, that model. A mixed or unknown source
+  vendor omits the line; a known vendor with no agreed model, a legacy marker or a header that does
+  not match the marker grammar gives `model=unknown`. The other agent posts (spec reviews and
+  replies, fix replies, advisor comments, closing summaries) follow as they are converted.
 - **Runner notices** (E2E gate result, local verification failures, owner actions, filed-bug links,
   handoffs, the split completion comment) keep their operational markers with no authorship field.
 

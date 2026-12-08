@@ -160,8 +160,15 @@ def model_suffix(model=""):
     return f" model={valid_model(model)}"
 
 
-# The optional trailing field of a role marker: absent on historical markers.
-MODEL_FIELD = r"(?: model=%s)?" % AUTHOR_MODEL.pattern
+# Header line of a review or screenshot review comment; the model field is absent on historical ones.
+ROLE_HEADER = re.compile(
+    r"<!-- baton-(?P<kind>screenshot-review|review) round=(?P<round>[1-9][0-9]*) by=(?P<vendor>[A-Za-z0-9_-]+)"
+    rf"(?: model=(?P<model>{AUTHOR_MODEL.pattern}))? -->")
+
+
+def parse_role_header(text):
+    """The ROLE_HEADER match of the first line of TEXT (exact, no trailing space), else None."""
+    return ROLE_HEADER.fullmatch((text or "").split("\n", 1)[0])
 
 
 def prepend_author_marker(body, marker):
