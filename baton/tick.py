@@ -45,7 +45,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, subissues, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, subissues, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -1104,7 +1104,8 @@ class Tick:
             return 1
         for commit in vendors.seed_contrib(str(self.state), pr, wt):
             self.log(f"PR #{pr}: commit {commit} has no known vendor; not counted")
-        step = tiers.carry(self.env.with_runtime(issue=issue), "fix", issue, pr)   # one read: pick and fix
+        reconciled = intake.reconcile(self.env.with_runtime(issue=issue), issue)
+        step = tiers.carry(reconciled, "fix", issue, pr)   # one read: pick and fix
         fixer = recovery.pending_fix(self.env, episode, pr) or self.pick_vendor(
             "fixer", "contrib", self.all_vendors(), pr=pr, issue=issue, env=step)
         self.notify(f"PR #{pr}: {fixer} is addressing your review", url)
@@ -1216,6 +1217,7 @@ class Tick:
             return 80
         if admitted.closing:
             return closing_check.run(self, issue)
+        intake.reconcile(self.env, issue)   # this path skips dev's pickup intake
         if self.spec_loop(issue):
             if self.parent_waits(issue):   # a child may have opened while the spec ran
                 return 80

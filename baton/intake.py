@@ -9,7 +9,7 @@ from fnmatch import fnmatchcase
 import re
 import subprocess
 
-from . import advisor, git_retry, notify, pr as pr_helpers, review, session, spec
+from . import advisor, git_retry, notify, pr as pr_helpers, review, session, spec, tiers
 from .common import PROFILE_MARKER
 from .config import TIERED_ROUTES, TIERS
 
@@ -18,6 +18,9 @@ PROMPT_VERSION = "intake-1"
 FIELDS = {"size": ("S", "M", "L"), "kind": ("docs", "test", "bugfix", "feature", "refactor"),
           "risk": ("low", "medium", "high")}
 FLOORED_ROUTES = ("review", "spec_review")   # never light under a floor
+OBSERVE_NOTE = "Observation only: profile-driven routing is off, so these tiers are not applied."
+LIVE_NOTE = ("Live: each role requests the tier below; floors on the PR, follow-up rounds and missing tier "
+             "entries can change the route that runs.")
 REASON_CAP = 600
 HISTORY_PATHS, SUBJECTS, SUBJECT_CAP = 20, 10, 200
 ADR_DOCUMENTS, ADR_CHARS = 3, 3000
@@ -60,6 +63,45 @@ def attempted(env, issue, stage):
     return any((r.get("kind"), r.get("point"), r.get("repo"), r.get("task_kind"), r.get("item"), r.get("stage"))
                == ("decision", POINT, env.repo.gh_repo, "issue", str(issue), stage)
                for r in advisor.read_records(env, strict=True))
+
+
+def saved_tiers(env, issue):
+    """{route: {"advised", "tier"}} of the issue's valid accept profile, else its valid pickup one, from
+    the saved decision records; {} when there is none. Raises OSError when the ledger is unreadable."""
+    found = {}
+    for r in advisor.read_records(env, strict=True):
+        if ((r.get("kind"), r.get("point"), r.get("repo"), r.get("task_kind"), r.get("item"))
+                == ("decision", POINT, env.repo.gh_repo, "issue", str(issue))):
+            rows = (r.get("profile") or {}).get("tiers")
+            if (isinstance(rows, dict) and all(isinstance(rows.get(route), dict) and rows[route].get("advised") in TIERS
+                                               and rows[route].get("tier") in TIERS for route in TIERED_ROUTES)):
+                found[r.get("stage")] = {route: {k: rows[route][k] for k in ("advised", "tier")}
+                                         for route in TIERED_ROUTES}
+    return found.get("accept") or found.get("pickup") or {}
+
+
+def reconcile(env, issue):
+    """ENV holding the issue's tier record, rewritten from the saved profile when it differs: a cache
+    repair that needs no advisor call, posts nothing and never fails or defers a step (#312). When the
+    record cannot be written, the returned env carries the saved profile's tiers for this step only."""
+    key = tiers.episode(issue)
+    if not key:
+        return env
+    try:
+        wanted = saved_tiers(env, issue)
+    except OSError as error:
+        notify.log(f"#{issue} intake: decision ledger unreadable, tier record kept ({type(error).__name__})")
+        return env
+    if not wanted or tiers.stored(env, key) == wanted:
+        return env
+    try:
+        tiers.write(env, key, wanted)
+    except OSError as error:
+        notify.log(f"#{issue} intake: tier record not written ({type(error).__name__}); using the saved profile")
+        if tiers.live(env):
+            carried = {route: row["tier"] for route, row in wanted.items() if route not in env.runtime.tiers}
+            return env.with_runtime(tiers={**env.runtime.tiers, **carried})
+    return env
 
 
 def profile(env, issue, payload, stage):
@@ -197,10 +239,11 @@ def post(env, issue, stage, decision):
         return " ".join(text.split()).replace("<!--", "&lt;!--")
 
     found = decision.profile
+    effect = LIVE_NOTE if tiers.live(env) else OBSERVE_NOTE
     rows = [f"{PROFILE_MARKER}stage={stage} decision={decision.decision_id} -->",
-            f"**Task profile** (advisor, {stage}). Observation only: every role still runs at the standard tier.", ""]
+            f"**Task profile** (advisor, {stage}). {effect}", ""]
     rows += [f"- {name}: `{found[name]['value']}`: {line(found[name]['reason'])}" for name in FIELDS]
-    rows += ["", "Tier each route would use:", ""]
+    rows += ["", "Tier each route requests:", ""]
     for route, row in found["tiers"].items():
         raised = f" (advised {row['advised']}, raised by a floor)" if row["tier"] != row["advised"] else ""
         rows.append(f"- {route}: `{row['tier']}`{raised}: {line(row['reason'])}")

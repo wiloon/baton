@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from baton import config
+from conftest import without_tier_tables
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / 'config.example.toml').read_text()
@@ -241,7 +242,7 @@ def test_model_route_config_rejects_invalid_references_and_entries(tmp_path, old
 def test_tier_route_tables_load_and_resolve_per_vendor(tmp_path):
     tables = ''.join(f'\n[models.routes.{role}_{tier}]\nclaude = {{ model = "claude_probe" }}\n'
                      for role in ('dev', 'fix', 'review', 'spec_review', 'spec') for tier in ('light', 'heavy'))
-    routes = config.load(write(tmp_path, TEXT + tables), home=tmp_path).models
+    routes = config.load(write(tmp_path, without_tier_tables(TEXT) + tables), home=tmp_path).models
     assert routes.route('dev', 'claude', tier='light').model == 'haiku'
     assert routes.route('dev', 'claude').model == 'sonnet'
     assert routes.route('dev', 'codex', tier='light') == routes.route('dev', 'codex')   # no entry: base
@@ -262,7 +263,27 @@ def test_tier_route_tables_load_and_resolve_per_vendor(tmp_path):
 ])
 def test_invalid_tier_route_tables_are_rejected(tmp_path, table, entry, field):
     with pytest.raises(config.ConfigError, match=field):
-        config.load(write(tmp_path, f'{TEXT}\n[models.routes.{table}]\n{entry}\n'), home=tmp_path)
+        config.load(write(tmp_path, f'{without_tier_tables(TEXT)}\n[models.routes.{table}]\n{entry}\n'), home=tmp_path)
+
+
+def test_an_unknown_tier_mode_is_rejected(tmp_path):
+    with pytest.raises(config.ConfigError, match='models.tier_mode'):
+        config.load(write(tmp_path, TEXT.replace('tier_mode = "observe"', 'tier_mode = "on"')), home=tmp_path)
+
+
+def test_the_baseline_tier_routes_follow_the_agreed_table_and_never_use_xhigh(tmp_path):
+    routes = config.load(write(tmp_path, TEXT), home=tmp_path).models
+    assert routes.tier_mode == 'observe'
+    models = lambda role, vendor, tier: (lambda r: (r.model, r.effort))(routes.route(role, vendor, tier=tier))
+    for tier, effort in (('light', 'low'), ('standard', 'medium'), ('heavy', 'high')):
+        assert models('dev', 'codex', tier) == ('gpt-6.2-sol', effort)
+        assert models('fix', 'claude', tier) == (('opus' if tier == 'heavy' else 'sonnet'), effort)
+        assert models('review', 'codex', tier) == ('gpt-6.2-astra', effort)
+        assert models('spec_review', 'claude', tier) == ('opus', effort)
+        assert models('spec', 'codex', tier) == ('gpt-6.2-sol', effort)
+        assert routes.route('review', 'claude', tier=tier).subagent_model == 'sonnet'
+    assert routes.route('dev', 'cursor', tier='heavy') == routes.route('dev', 'cursor')   # model IDs carry effort
+    assert 'xhigh' not in {route.effort for _, _, route in routes.routes}
 
 
 def test_claude_route_accepts_a_fable_alias(tmp_path):

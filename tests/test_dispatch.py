@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from baton import dispatch, hooks
-from conftest import in_flight
+from conftest import in_flight, without_tier_tables
 from test_agents import CODEX_STREAM, FAKE_CLI, claude_stream, lines
 
 REAL_SETTINGS = str(Path(dispatch.__file__).resolve().parents[1] / "bin" / "settings.json")
@@ -448,8 +448,9 @@ def tiered(runner, tables):
     from baton import config, session
     sess = session.resolve(runner.env)
     path = runner.root / "tiered.toml"
-    path.write_text(sess.config.source.read_text() + tables)
-    sess.config = replace(sess.config, models=config.load(path, home=runner.root / "home").models)
+    path.write_text(without_tier_tables(sess.config.source.read_text()) + tables)
+    sess.config = replace(sess.config, models=replace(config.load(path, home=runner.root / "home").models,
+                                                      tier_mode="live"))
     return sess
 
 

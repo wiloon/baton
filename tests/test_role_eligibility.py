@@ -209,10 +209,10 @@ def test_saved_reviewer_is_reselected_after_losing_role(gh, worktree, tmp_path, 
         'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
         'roles = ["dev", "fixer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"', 1)
     text = text.replace(
-        '[models.routes.review]\nclaude = { model = "claude_strong", subagent_model = "claude_fast", effort = "high" }\n'
-        'codex = { model = "codex_strong", effort = "high" }\ncursor = { model = "cursor_auto" }\n',
-        '[models.routes.review]\nclaude = { model = "claude_strong", subagent_model = "claude_fast", effort = "high" }\n'
-        'codex = { model = "codex_strong", effort = "high" }\n',
+        '[models.routes.review]\nclaude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }\n'
+        'codex = { model = "codex_strong", effort = "medium" }\ncursor = { model = "cursor_auto" }\n',
+        '[models.routes.review]\nclaude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }\n'
+        'codex = { model = "codex_strong", effort = "medium" }\n',
     )
     from dataclasses import replace
     cfg = config.load(write_config(tmp_path / "cfg", text), home=tmp_path)

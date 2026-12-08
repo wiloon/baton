@@ -45,11 +45,14 @@ def intake_run(devrun, monkeypatch):
         state.sent.append({"snapshot": snapshot, "actions": actions, **options})
         if isinstance(state.reply, Exception):
             raise state.reply
-        return state.reply, {}
+        return (state.reply("accept" if "Intake stage: accept" in snapshot else "pickup")
+                if callable(state.reply) else state.reply), {}
     monkeypatch.setattr(advisor, "call_deepseek", call)
+    state.tier_mode, state.spec_tiers = "observe", []
 
     def spec_loop(self, issue):
         state.specs.append(issue)
+        state.spec_tiers.append(tiers.step(self.env, "spec_review", issue))
         if not state.accept:
             return False
         state.data["comments"].append({"author": {"login": "owner"}, "body": ACCEPT})
@@ -58,6 +61,8 @@ def intake_run(devrun, monkeypatch):
 
     def go(**repo):
         made = state.make()
+        made.env = replace(made.env, config=replace(made.env.config, models=replace(
+            made.env.config.models, tier_mode=state.tier_mode)))
         if repo:
             made.env = replace(made.env, repo=replace(made.env.repo, **repo))
         state.session = made.env
@@ -255,8 +260,7 @@ def test_intake_never_changes_what_is_dispatched(intake_run, mode):
     intake_run.go()
     [record] = intake_run.records()
     assert record["mode"] == "observe" and record["executed"] == "standard_tier"
-    state = intake_run.session.dirs.state
-    assert not (state / "tiers-300.json").exists()
+    assert tiers.stored(intake_run.session, "300")["review"] == {"advised": "heavy", "tier": "heavy"}   # recorded
     assert tiers.step(intake_run.session, "review", "300") == "standard"
     assert not advisor.granted(intake_run.session, "intake", "300")
 
@@ -375,3 +379,123 @@ def test_a_failed_fetch_leaves_the_history_out(intake_run, monkeypatch):
     snapshot = intake_run.sent[0]["snapshot"]
     assert "Named paths: a.txt" in snapshot and "commits" not in snapshot
     assert intake_run.records()[0]["failure"] == ""
+
+
+# --- the profile steers the tier (#312) ------------------------------------------------------------------------
+def dev_route(state):
+    """The (tier, effort) of the first dev dispatch on codex: its env's tier, resolved on the config."""
+    run = next(r for r in state.runs if r["role"] == "dev")
+    tier = tiers.step(run["env"], "dev", state.issue)
+    return tier, run["env"].config.models.route("dev", "codex", tier=tier).effort
+
+
+def by_stage(pickup, accept):
+    return lambda stage: profile_reply(tier=pickup if stage == "pickup" else accept)
+
+
+def test_live_the_accept_profile_steers_dev_and_the_pickup_profile_steers_the_spec_review(intake_run):
+    intake_run.tier_mode, intake_run.accept, intake_run.reply = "live", True, by_stage("light", "heavy")
+    intake_run.go()
+    assert intake_run.spec_tiers == ["light"]
+    assert dev_route(intake_run) == ("heavy", "high")
+    assert tiers.stored(intake_run.session, "300")["dev"] == {"advised": "heavy", "tier": "heavy"}
+    assert "Live: each role requests the tier below" in intake_run.posted()[0]
+
+
+def test_live_a_light_dev_profile_runs_the_dev_light_route(intake_run):
+    intake_run.tier_mode, intake_run.accept = "live", True
+    intake_run.go()
+    assert dev_route(intake_run) == ("light", "low")
+
+
+def test_observe_runs_standard_also_over_a_record_of_an_earlier_live_period(intake_run):
+    intake_run.accept, intake_run.reply = True, by_stage("heavy", "heavy")
+    tiers.write(intake_run.make().env, "300", {"dev": {"advised": "heavy", "tier": "heavy"}})
+    intake_run.go()
+    assert intake_run.spec_tiers == ["standard"] and dev_route(intake_run) == ("standard", "medium")
+    assert intake_run.records()[0]["profile"]["tiers"]["dev"]["tier"] == "heavy"
+    assert "Observation only: profile-driven routing is off, so these tiers are not applied" in intake_run.posted()[0]
+
+
+def seed_crash(state):
+    """A saved accept decision whose tier record never got written."""
+    state.tier_mode, state.accept, state.reply = "live", True, by_stage("light", "heavy")
+    state.go()
+    tiers.path(state.session, "300").unlink()
+    state.runs.clear()
+    del state.sent[:], state.spec_tiers[:]
+
+
+def test_live_a_saved_decision_without_a_record_is_reconciled_on_the_next_pick(intake_run):
+    seed_crash(intake_run)
+    posted = len(intake_run.posted())
+    intake_run.go()
+    assert dev_route(intake_run) == ("heavy", "high") and not intake_run.sent
+    assert len(intake_run.posted()) == posted
+
+
+def test_live_a_spec_resume_reconciles_the_saved_pickup_profile(intake_run, monkeypatch):
+    intake_run.tier_mode, intake_run.reply = "live", by_stage("heavy", "light")
+    intake_run.go()
+    tiers.path(intake_run.session, "300").unlink()
+    del intake_run.sent[:], intake_run.spec_tiers[:]
+    monkeypatch.setattr(tick.Tick, "guard", lambda self, issue: type("Admitted", (), {"reasons": (), "closing": False})())
+    made, _ = intake_run.go()
+    made.item(lambda: made.resume_spec("300"))
+    assert intake_run.spec_tiers == ["heavy", "heavy"] and not intake_run.sent
+
+
+@pytest.mark.parametrize("branch, expected", [("agent/issue-300", "heavy"), ("feature/x", "standard")])
+def test_live_an_owner_fix_reconciles_the_linked_issues_profile(intake_run, monkeypatch, branch, expected):
+    seed_crash(intake_run)   # a saved accept profile at heavy; the tier is read through the dev route's key
+    seen = []
+    monkeypatch.setattr(tick.Tick, "pick_vendor",
+                        lambda self, *a, env=None, **k: seen.append(("pick", tiers.step(env, "dev", "300", "11"))) or "codex")
+    monkeypatch.setattr(tick.Tick, "fix_pr",
+                        lambda self, *a, env=None, **k: seen.append(("fix", tiers.step(env, "dev", "300", "11"))) or 0)
+    monkeypatch.setattr(tick.Tick, "finish_standalone_fix", lambda self, *a: 0)
+    monkeypatch.setattr(tick.review, "human_feedback", lambda *a: review.HumanFeedback(owner="please fix", findings=""))
+    monkeypatch.setattr(tick.vendors, "seed_authors", lambda *a: 0)
+    monkeypatch.setattr(tick.vendors, "seed_contrib", lambda *a: [])
+    monkeypatch.setattr(tick.Tick, "fix_push_episodes", lambda self: {})
+    monkeypatch.setattr(tick.session, "run_process", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    made = intake_run.make()
+    made.env = replace(made.env, config=replace(made.env.config, models=replace(made.env.config.models,
+                                                                                 tier_mode="live")))
+    Path(made.wt_root, branch.replace("/", "-")).mkdir(parents=True, exist_ok=True)
+    made.item(lambda: made.fix_item("11", branch))
+    assert [kind for kind, _ in seen] == ["pick", "fix"] and {tier for _, tier in seen} == {expected}
+
+
+def test_live_an_unreadable_ledger_leaves_the_record_and_the_step_uses_it(intake_run):
+    intake_run.tier_mode, intake_run.accept = "live", True
+    tiers.write(intake_run.make().env, "300", {"dev": {"advised": "heavy", "tier": "heavy"}})
+    advisor.records_path(intake_run.make().env).mkdir(parents=True)
+    intake_run.go()
+    assert dev_route(intake_run) == ("heavy", "high")
+
+
+@pytest.mark.parametrize("after_replacement", [False, True])
+def test_live_a_failing_record_write_still_runs_the_step_on_the_saved_profile(intake_run, monkeypatch,
+                                                                              after_replacement):
+    from baton import statefile
+    seed_crash(intake_run)
+    stored = {route: {"advised": "standard", "tier": "standard"} for route in TIERED_ROUTES}
+    tiers.write(intake_run.session, "300", stored)
+    write = tiers.atomic_json
+
+    def broken(*args, **kwargs):
+        raise OSError("disk")
+
+    def synced_badly(path, value):   # the file is replaced, then the directory sync fails
+        with monkeypatch.context() as patch:
+            patch.setattr(statefile, "sync_directory", broken)
+            write(path, value)
+    monkeypatch.setattr(tiers, "atomic_json", synced_badly if after_replacement else broken)
+    intake_run.go()
+    assert dev_route(intake_run) == ("heavy", "high")
+    assert (tiers.stored(intake_run.session, "300") == stored) is not after_replacement
+    monkeypatch.setattr(tiers, "atomic_json", write)
+    intake_run.runs.clear()
+    intake_run.go()
+    assert tiers.stored(intake_run.session, "300")["dev"]["tier"] == "heavy" and not intake_run.sent

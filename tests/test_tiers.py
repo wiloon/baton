@@ -7,7 +7,7 @@ import pytest
 
 from baton import config, pick, recovery, session, tiers, vendors
 from baton.common import Deferred, Exhausted
-from conftest import FULL
+from conftest import FULL, without_tier_tables
 
 # A light review on the model that wrote the PR (claude_fast); standard review stays claude_strong.
 LIGHT_REVIEW = '\n[models.routes.review_light]\nclaude = { model = "claude_fast" }\n'
@@ -20,15 +20,22 @@ def env(tmp_path, monkeypatch):
     legacy = {"STATE": str(tmp_path / "state"), "LOGS": str(tmp_path / "logs"), "GH_REPO": "owner/app"}
     for name, value in legacy.items():
         monkeypatch.setenv(name, value)
-    return session.resolve(legacy)
+    return live(session.resolve(legacy))
+
+
+def live(env, mode="live"):
+    from dataclasses import replace
+    env.config = replace(env.config, models=replace(env.config.models, tier_mode=mode))
+    return env
 
 
 def with_routes(env, tmp_path, monkeypatch, tables):
     """`env` with `tables` among its routes, also as the ambient session (as session.scoped makes it)."""
     from dataclasses import replace
     path = tmp_path / "tiered.toml"
-    path.write_text(FULL.read_text() + tables)
-    env.config = replace(env.config, models=config.load(path, home=tmp_path / "home").models)
+    path.write_text(without_tier_tables(FULL.read_text()) + tables)
+    env.config = replace(env.config, models=replace(config.load(path, home=tmp_path / "home").models,
+                                                    tier_mode=env.config.models.tier_mode))
     resolve = session.resolve
     monkeypatch.setattr(session, "resolve", lambda value=None: resolve(env if value is None else value))
     return env
@@ -65,6 +72,16 @@ def test_a_step_keeps_the_tier_it_read(env):
     assert tiers.step(step, "dev", "142") == "light"
     assert tiers.step(tiers.carry(step, "dev", "142"), "dev", "142") == "light"
     assert tiers.step(env, "dev", "142") == "heavy"
+
+
+def test_observe_runs_standard_whatever_the_record_says_but_a_code_set_tier_applies(env):
+    tiers.write(env, "142", {"dev": {"advised": "heavy", "tier": "heavy"}})   # a record of an earlier live period
+    assert tiers.step(env, "dev", "142") == "heavy"
+    observed = live(env, "observe")
+    assert tiers.step(observed, "dev", "142") == "standard"
+    assert tiers.step(tiers.carry(observed, "dev", "142"), "dev", "142") == "standard"
+    override = observed.with_runtime(tiers={"spec_review": "light"})
+    assert tiers.step(override, "spec_review", "142") == "light"
 
 
 def test_the_episode_is_the_issue_or_the_pr_without_one(env):

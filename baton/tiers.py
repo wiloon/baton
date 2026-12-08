@@ -1,5 +1,7 @@
 """The route tier of a step (#237, ADR 0009): a per-route record under the repository's state dir,
-keyed by the episode (the issue, or the PR without one). Nothing writes a non-standard tier yet.
+keyed by the episode (the issue, or the PR without one). `intake.reconcile` writes it from the saved
+task profile; it holds both the advised and the floored tier of each route. `[models] tier_mode`
+decides whether a step reads it (`live`) or runs `standard` (`observe`).
 
 A step reads its tier once (`carry`) and takes it along in Runtime, so vendor selection, eligibility
 checks and dispatch see the same value."""
@@ -20,9 +22,21 @@ def path(env, key):
     return env.dirs.state / f"tiers-{key}.json"
 
 
+def live(env):
+    return env.config.models.tier_mode == "live"
+
+
 def write(env, key, record):
-    """Replace the episode's record: {route: tier} over the tiered routes."""
+    """Replace the episode's record: {route: {"advised": tier, "tier": floored tier}} over the tiered routes."""
     atomic_json(path(env, key), record)
+
+
+def stored(env, key):
+    """The episode's record as saved, else None (absent or unreadable)."""
+    try:
+        return json.loads(path(env, key).read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def read(env, key, route):
@@ -30,6 +44,8 @@ def read(env, key, route):
     record = path(env, key)
     try:
         tier = json.loads(record.read_text()).get(route, STANDARD)
+        if isinstance(tier, dict):
+            tier = tier.get("tier")
         if tier not in TIERS:
             raise ValueError(f"unknown tier {tier!r} for {route}")
     except FileNotFoundError:
@@ -41,13 +57,13 @@ def read(env, key, route):
 
 
 def step(env, route, issue, pr=""):
-    """The tier this step carries, else the recorded one. Untiered routes are `standard`."""
+    """The tier this step carries, else the recorded one (`live` only). Untiered routes are `standard`."""
     if route not in TIERED_ROUTES:
         return STANDARD
     if route in env.runtime.tiers:
         return env.runtime.tiers[route]
     key = episode(issue, pr)
-    return read(env, key, route) if key else STANDARD
+    return read(env, key, route) if key and live(env) else STANDARD
 
 
 def carry(env, route, issue, pr=""):

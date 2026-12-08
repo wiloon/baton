@@ -77,7 +77,7 @@ def test_unsupported_role_grant_raises(tmp_path):
 
 def test_missing_required_role_coverage_raises(tmp_path):
     text = three_vendor_text().replace('roles = ["dev", ', 'roles = [')
-    text = re.sub(r"(?ms)^\[models\.routes\.dev(?:_followup)?\]\n.*?(?=^\[|\Z)", "", text)
+    text = re.sub(r"(?ms)^\[models\.routes\.dev(?:_followup|_light|_heavy)?\]\n.*?(?=^\[|\Z)", "", text)
     text = text.replace('dev = ["cursor", "codex", "claude"]\n', "")
     with pytest.raises(config.ConfigError, match="no eligible vendor for role dev"):
         config.load(write(tmp_path, text), home=tmp_path)

@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tempfile
@@ -84,6 +85,11 @@ def full_text(baseline=None, equal_caps=True):
     tail = rest[rest.index('\n[models]\n') + 1:]
     entry = (ROOT / 'tests/fixtures/repo.toml').read_text().split('[[repos]]\n', 1)[1]
     return head + '[[repos]]\n' + entry + '\n' + tail
+
+
+def without_tier_tables(text):
+    """TEXT without the baseline's `[models.routes.<role>_light|heavy]` tables, for a test that adds its own."""
+    return re.sub(r'\[models\.routes\.\w+_(?:light|heavy)\]\n(?:(?!\[|\n#).*\n)*\n?', '', text)
 
 
 # Hooks in it are relative to its own directory, like a deployed config's.
