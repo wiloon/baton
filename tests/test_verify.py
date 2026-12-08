@@ -2,7 +2,9 @@
 
 What the checks are is the repository's: a verify hook on this host or, with none, its CI command.
 A deployment's own hooks are tested where they live."""
+import json
 import os
+import re
 from conftest import DAILY
 from pathlib import Path
 import shutil
@@ -47,11 +49,16 @@ def world(tmp_path):
             seen = Path(f"{calls}-artifacts")
             return seen.read_text().splitlines() if seen.exists() else []
 
-        def verify(self, gate="", verify_hook=True, gate_hook=True, ci=f'echo "ci $(pwd)" >> "{calls}"', write=""):
+        def records(self):
+            """The parsed lines of verify-records.jsonl; every line must parse."""
+            path = tmp_path / "logs" / "verify-records.jsonl"
+            return [json.loads(line) for line in path.read_text().split("\n") if line] if path.exists() else []
+
+        def verify(self, gate="", verify_hook=True, gate_hook=True, ci=f'echo "ci $(pwd)" >> "{calls}"', write="", path=None, **extra):
             env = {**os.environ, "LOGS": str(tmp_path / "logs"), "VERIFY_TAG": "t", "E2E_GATE": gate, "CI_COMMAND": ci,
                    "RUNNER_LOG": "", "WRITE_ARTIFACT": write,
                    "VERIFY_HOOK": str(self.verify_hook) if verify_hook else "",
-                   "GATE_HOOK": str(self.gate_hook) if gate_hook else ""}
+                   "GATE_HOOK": str(self.gate_hook) if gate_hook else "", **extra, **({"PATH": path} if path else {})}
             return subprocess.run([str(bin_dir / "verify.sh"), str(wt), "origin/main"], capture_output=True, text=True, env=env)
     return World()
 
@@ -132,3 +139,103 @@ def test_a_failing_attempt_whose_hooks_wrote_nothing_leaves_no_directory_or_ment
     assert done.returncode != 0
     assert not Path(world.artifact_dirs()[0]).exists()
     assert "Test output kept" not in done.stderr
+
+
+# --- the run record (#724) ---------------------------------------------------------------------
+
+FIELDS = ["type", "id", "tag", "issue", "pr", "by", "scope", "commit", "tree", "dirty", "rc", "finished"]
+TIME = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
+
+
+def git_init(wt):
+    git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_a_run_appends_one_record_with_the_fields_and_types(world):
+    done = world.verify(VERIFY_RUN_ID="run-1:a.b", VERIFY_ISSUE="7", VERIFY_PR="9", VERIFY_BY="runner")
+    (record,) = world.records()
+    assert list(record) == FIELDS
+    assert {**record, "finished": ""} == {"type": "run", "id": "run-1:a.b", "tag": "t", "issue": "7", "pr": "9", "by": "runner",
+                                          "scope": "checks", "commit": "", "tree": "", "dirty": "", "rc": 0, "finished": ""}
+    assert re.match(TIME, record["finished"]) and done.returncode == 0
+
+
+def test_defaults_and_invalid_values_are_normalised(world):
+    world.verify(VERIFY_RUN_ID="bad id!", VERIFY_ISSUE="7x", VERIFY_PR="", VERIFY_BY="somebody", VERIFY_SKIP_CHECKS="1")
+    (record,) = world.records()
+    assert record["id"] != "bad id!" and "-t-" in record["id"]
+    assert (record["issue"], record["pr"], record["by"], record["scope"]) == ("", "", "agent", "gate-only")
+
+
+def test_a_red_run_records_its_exit_code_as_an_integer(world):
+    Path(f"{world.fail}-verify").touch()
+    done = world.verify()
+    (record,) = world.records()
+    assert isinstance(record["rc"], int) and record["rc"] == done.returncode != 0
+
+
+def test_a_git_worktree_records_its_starting_commit_tree_and_dirt(world):
+    wt = world.calls.parent / "wt"
+    head = git_init(wt)
+    world.verify()
+    (wt / "new.txt").write_text("x\n")
+    world.verify()
+    clean, dirty = world.records()
+    tree = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True).stdout.strip()
+    assert (clean["commit"], clean["tree"], clean["dirty"]) == (head, tree, "no")
+    assert (dirty["commit"], dirty["dirty"]) == (head, "yes")
+
+
+@pytest.mark.parametrize("args", [[], ["/nonexistent", "origin/main"]])
+def test_an_argument_refusal_writes_no_record(world, args):
+    done = subprocess.run([str(world.calls.parent / "bin" / "verify.sh"), *args], capture_output=True, text=True,
+                          env={**os.environ, "LOGS": str(world.calls.parent / "logs")})
+    assert done.returncode == 2 and "usage: verify.sh WORKTREE BASE" in done.stderr
+    assert world.records() == []
+
+
+def test_a_bad_tag_writes_no_record(world):
+    done = world.verify(VERIFY_TAG="bad tag")
+    assert done.returncode == 2 and "invalid VERIFY_TAG" in done.stderr and world.records() == []
+
+
+def test_a_failed_append_changes_neither_the_exit_code_nor_the_daily_line(world):
+    logs = world.calls.parent / "logs"
+    clean = world.verify()
+    (logs / "verify-records.jsonl").unlink()
+    (logs / "verify-records.jsonl").mkdir()
+    broken = world.verify()
+    assert (broken.returncode, broken.stderr) == (clean.returncode, clean.stderr)
+    assert len((logs / DAILY).read_text().splitlines()) == 2
+
+
+def test_a_torn_tail_stays_on_its_own_line(world):
+    path = world.calls.parent / "logs" / "verify-records.jsonl"
+    path.parent.mkdir()
+    path.write_text('{"type": "run", "id": "to')
+    world.verify()
+    lines = path.read_text().split("\n")
+    assert lines[0] == '{"type": "run", "id": "to' and json.loads(lines[1])["type"] == "run" and lines[2] == ""
+
+
+def test_concurrent_runs_leave_only_whole_json_lines(world):
+    root = world.calls.parent
+    env = {**os.environ, "LOGS": str(root / "logs"), "VERIFY_TAG": "t", "CI_COMMAND": "true", "E2E_GATE": ""}
+    procs = [subprocess.Popen([str(root / "bin" / "verify.sh"), str(root / "wt"), "b"], env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(12)]
+    assert [proc.wait() for proc in procs] == [0] * 12
+    assert len(world.records()) == 12
+
+
+def test_without_flock_nothing_is_written_and_the_run_is_unchanged(world, tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("bash", "env", "date", "mkdir", "rm", "rmdir", "cat", "tr", "sed", "grep", "tail", "git", "mktemp", "sh", "dirname"):
+        if found := shutil.which(name):
+            (tools / name).symlink_to(found)
+    done = world.verify(path=str(tools))
+    assert done.returncode == 0 and "verify.sh: flock not found; verify record not written" in done.stderr
+    assert world.records() == [] and "verify tag=t rc=0" in (tmp_path / "logs" / DAILY).read_text()

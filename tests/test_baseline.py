@@ -434,3 +434,126 @@ def test_a_record_a_real_night_wrote_answers_the_comparison_for_the_pinned_commi
                            notify=lambda *a: None, log=lambda message: None) == 1
     assert baseline.load_nightly(env.dirs.state)["sha"] == world.base
     continues_on_the_record(world)
+
+
+# --- verify records (#724): one run row per verify.sh run, one disposition row per judged run -----------
+
+def records_file():
+    return session.resolve(os.environ).dirs.logs / "verify-records.jsonl"
+
+
+def ledger():
+    """The parsed lines of verify-records.jsonl; every non-blank line must parse."""
+    path = records_file()
+    return [json.loads(line) for line in path.read_text().split("\n") if line] if path.exists() else []
+
+
+def trail():
+    """[(scope, [dispositions])] per run row, in order; each disposition row must name a recorded run."""
+    rows = ledger()
+    runs = [row for row in rows if row["type"] == "run"]
+    assert len({row["id"] for row in runs}) == len(runs)
+    assert {row["id"] for row in rows if row["type"] == "disposition"} <= {row["id"] for row in runs}
+    return [(run["scope"], [row["disposition"] for row in rows if row["type"] == "disposition" and row["id"] == run["id"]]) for run in runs]
+
+
+def test_a_pass_records_one_run_and_its_passed_disposition(world):
+    world.verify()
+    assert trail() == [("checks", ["passed"])]
+    run = ledger()[0]
+    assert (run["by"], run["pr"], run["dirty"], run["rc"]) == ("runner", str(PR), "no", 0)
+    assert run["commit"] == sh(world.wt, "git", "rev-parse", "HEAD")
+
+
+def test_an_issue_run_carries_its_number_and_the_runners_pr(world):
+    env = session.resolve(os.environ)
+    runner = fix.Runner(env, hooks=telemetry.from_env(env, issue="419", pr="55", round=""), pr="55", round="")
+    assert runner.verify(str(world.wt), world.base, "claude", "issue", "419")[0] == 0
+    run = ledger()[0]
+    assert (run["issue"], run["pr"]) == ("419", "55")
+
+
+def test_a_green_run_that_leaves_files_is_dirty(world):
+    world.verify_hook.write_text('#!/bin/sh\ntouch "$1/junk.txt"\n')
+    _, (rc, _, rounds) = world.verify(repairs=0)
+    assert (rc, rounds) == (1, 0) and trail() == [("checks", ["dirty"])]
+
+
+def test_a_flaky_base_is_recorded_as_main_broken(world):
+    world.red(result_line())
+    world.gate(result_line(), result_line(status="passed"))
+    world.verify()
+    assert trail() == [("checks", ["main_broken"])]
+
+
+def test_a_continuation_without_a_gate_leaves_the_ordinary_pair_only(world):
+    nightly(world, result_line(), result_line())
+    continues_on_the_record(world)
+    assert trail() == [("checks", ["continued"])]
+
+
+def test_a_continuation_through_a_passing_gate_has_two_runs(world):
+    gated(world, "15 passed")
+    world.verify()
+    assert trail() == [("checks", ["continued"]), ("gate-only", ["gate_passed"])]
+    ordinary, gate = (row for row in ledger() if row["type"] == "run")
+    assert ordinary["id"] != gate["id"] and gate["tag"].endswith("-gate")
+
+
+def test_a_red_gate_fails_the_attempt_and_the_repair_passes_under_a_new_id(world):
+    world.red(result_line())
+    world.gate(*twice(result_line()), "boom", fail_call=2)
+    world.run.fake_gh.set(issues={"419": {"body": "Goal\n\n## E2E gate\ne2e/a.spec.ts\n"}},
+                          body=world.run.body().replace("completion=partial", "completion=complete"))
+    world.run.agent({"commit": True})
+    world.verify()
+    assert trail() == [("checks", ["failed"]), ("gate-only", ["gate_failed"]), ("checks", ["passed"])]
+
+
+def test_a_gate_that_leaves_files_is_dirty_and_the_attempt_failed(world):
+    gated(world, "15 passed", task_command='touch "$1/more.txt"')
+    world.verify(repairs=0)
+    assert trail() == [("checks", ["failed"]), ("gate-only", ["dirty"])]
+
+
+def test_a_failed_attempt_then_a_successful_repair_has_two_ids(world):
+    assert ordinary_repair(world, result_line(), base=result_line(status="passed"))[:2] == (0, 1)
+    assert trail() == [("checks", ["failed"]), ("checks", ["passed"])]
+
+
+def test_a_record_that_cannot_be_appended_leaves_the_verify_result_unchanged(world, monkeypatch):
+    shape = lambda out: (out[0], out[1].split(" (")[0], out[2])
+    _, clean = world.verify()
+    records_file().unlink()
+    records_file().mkdir()
+    _, broken = world.verify()
+    assert shape(broken) == shape(clean)
+    monkeypatch.setattr(fix.notify, "append", lambda *a: (_ for _ in ()).throw(OSError("full")))   # the diagnostic fails too
+    _, again = world.verify()
+    assert shape(again) == shape(clean)
+
+
+def test_a_fragment_before_the_disposition_stays_on_its_own_line(world, monkeypatch):
+    real = fix.Runner.run_script
+
+    def torn(self, *args, **kwargs):
+        done = real(self, *args, **kwargs)   # the script has written its run record
+        with open(records_file(), "a") as file:
+            file.write('{"type": "disposition", "id"')
+        return done
+    monkeypatch.setattr(fix.Runner, "run_script", torn)
+    world.verify()
+    lines = records_file().read_text().split("\n")
+    assert json.loads(lines[0])["type"] == "run" and lines[1] == '{"type": "disposition", "id"'
+    assert json.loads(lines[2])["disposition"] == "passed"
+
+
+def test_concurrent_shell_runs_and_the_disposition_writer_leave_whole_lines(world):
+    import subprocess
+    child = {**os.environ, "LOGS": str(records_file().parent), "VERIFY_TAG": "other", "CI_COMMAND": "true", "E2E_GATE": "", "VERIFY_HOOK": ""}
+    procs = [subprocess.Popen([str(world.run.bin / "verify.sh"), str(world.wt), world.base], env=child,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(8)]
+    world.verify()
+    assert [proc.wait() for proc in procs] == [0] * 8
+    assert len([row for row in ledger() if row["type"] == "run"]) == 9
+    assert [row["disposition"] for row in ledger() if row["type"] == "disposition"] == ["passed"]

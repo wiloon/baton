@@ -166,7 +166,7 @@ def _remove_new_paths(path, before):
 VERIFY_ROLES = ("dev", "fix")
 
 
-def write_verify_request(adapter, env, role, cwd, run_log, extra_env, repo):
+def write_verify_request(adapter, env, role, cwd, run_log, extra_env, repo, pr=""):
     """The verify request bin/agent-verify.sh reads (#638), in the run's log directory, for a dev or fix run of an
     adapter with the VERIFY_LAUNCHER capability whose caller named the base it will verify. Returns its path, or ""."""
     base = env.runtime.verify_base
@@ -177,7 +177,7 @@ def write_verify_request(adapter, env, role, cwd, run_log, extra_env, repo):
     request = {"worktree": str(Path(cwd)), "repo": repo, "base": base,
                "ci_command": env.repo.ci_command.replace("{base}", base), "verify_hook": str(env.repo.verify_hook or ""),
                "logs": str(env.dirs.logs), "runner_logs": str(env.config.paths.logs), "runner_log_label": notify.label(env),
-               "verify_tag": f"{kind}-{number}-agent-verify", "unset": adapter.verify_unset_names(extra_env)}
+               "verify_tag": f"{kind}-{number}-agent-verify", "issue": env.runtime.issue, "pr": pr, "unset": adapter.verify_unset_names(extra_env)}
     path.write_text(json.dumps(request))
     return str(path)
 
@@ -286,7 +286,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         child_overrides.update(secret_overrides(env, role))
         # Claude's setup-token, for this child only (#255); {} for any other adapter.
         child_overrides.update(claude_cli.oauth_env(vendor_settings))
-        verify_request = write_verify_request(adapter, env, role, cwd, run_log, child_overrides, run_options.get("repo", ""))
+        verify_request = write_verify_request(adapter, env, role, cwd, run_log, child_overrides, run_options.get("repo", ""), pr)
         request = Request(vendor=vendor, role=role, prompt=prompt_text, cwd=Path(cwd), log=run_log,
                           minutes=run_minutes, model=model, otel=adapter.request_otel(run),
                           env=child_overrides, recover_interrupt=recover_interrupt, resume=resume,

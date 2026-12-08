@@ -105,6 +105,19 @@ def test_each_call_leaves_its_own_log_and_a_tagged_runner_log_line(world):
     assert git(world.worktree, "status", "--porcelain") == ""
 
 
+def test_the_record_comes_from_the_request_and_ignores_an_inherited_id_and_skip_flag(world):
+    world.request(issue="7", pr="12", ci_command=f'echo ran >> "{world.marker}"')
+    first = world.run(VERIFY_RUN_ID="inherited", VERIFY_SKIP_CHECKS="1", VERIFY_BY="runner", VERIFY_ISSUE="99")
+    second = world.run(VERIFY_RUN_ID="inherited", VERIFY_SKIP_CHECKS="1")
+    assert first.returncode == second.returncode == 0
+    assert world.marker.read_text() == "ran\nran\n"   # the checks ran both times
+    rows = [json.loads(line) for line in (world.logs_dir / "verify-records.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 and rows[0]["id"] != rows[1]["id"] != "inherited" and rows[0]["id"] != "inherited"
+    for row in rows:
+        assert (row["type"], row["by"], row["issue"], row["pr"], row["scope"], row["rc"]) == ("run", "agent", "7", "12", "checks", 0)
+        assert row["commit"] == world.base and row["dirty"] == "no"
+
+
 def test_no_e2e_gate_runs(world):
     world.request()
     done = world.run(E2E_GATE="e2e/a.spec.ts", GATE_HOOK="/nonexistent")
