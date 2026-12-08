@@ -1461,15 +1461,6 @@ def test_a_forced_issue_with_only_closed_blockers_runs(ctx):
     assert ctx.make("7").forced_issue() == "7"
 
 
-def test_a_forced_decision_issue_is_refused(ctx, capsys):
-    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}, {"name": "decision"}],
-                                    "author": {"login": "owner"}}
-    label_history(ctx, 7, [label_event(1, "owner")])
-    ctx.gh.answers["pr list"] = ""
-    with pytest.raises(tick.Stop) as stop:
-        ctx.make("7").forced_issue()
-    assert stop.value.rc == 2
-    assert "a decision issue is closed by its ADR PR and is never run" in capsys.readouterr().err
 
 
 def test_a_spec_in_review_considers_all_vendors(ctx, monkeypatch):
@@ -1541,14 +1532,16 @@ def test_a_forced_issue_needs_a_label_and_no_pr(ctx, capsys, labels, pr, ok):
         assert stop.value.rc == 2 and capsys.readouterr().err
 
 
-@pytest.mark.parametrize("labels", [("needs-verify", "ready-for-agent"), ("needs-verify", "claude-found")])
-def test_a_forced_needs_verify_issue_is_refused(ctx, capsys, labels):
+@pytest.mark.parametrize("labels, message", [
+    (("needs-verify", "ready-for-agent"), "needs-verify"), (("needs-verify", "claude-found"), "needs-verify"),
+    (("decision", "ready-for-agent"), "a decision issue is closed by its ADR PR and is never run")])
+def test_a_forced_held_issue_is_refused(ctx, capsys, labels, message):
     ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels], "author": {"login": "owner"}}
     label_history(ctx, 7, [label_event(1, "owner")])
     ctx.gh.answers["pr list"] = ""
     with pytest.raises(tick.Stop) as stop:
         ctx.make("7").forced_issue()
-    assert stop.value.rc == 2 and "needs-verify" in capsys.readouterr().err
+    assert stop.value.rc == 2 and message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("actor", ["collaborator", ""])
