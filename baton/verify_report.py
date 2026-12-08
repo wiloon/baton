@@ -69,14 +69,19 @@ def _relative(path):
     return bool(path) and not path.startswith(("/", "-")) and ".." not in path.split("/")
 
 
-def parse_results(text, *roots):
-    """The tests the results channel reports, the last report of an identity winning: {identity: result}.
-    An identity is (suite, project, file, title) with a repository-relative file. A record that is
-    not valid evidence (not JSON, a field missing or not a string, a failure without its error type,
-    message or relative site, an unknown status) is kept as a result with status "invalid", so it
-    can only block a decision."""
-    found, bad = {}, []
+def valid_observation(identity, status, error):
+    """Whether (IDENTITY, STATUS, ERROR) is valid evidence: a four-part identity with a relative file, a
+    known status, and for a failure an error with a type, message and relative site."""
+    ok = (isinstance(identity, (tuple, list)) and len(identity) == 4 and all(isinstance(p, str) and p for p in identity)
+          and _relative(identity[2]) and status in STATUSES)
+    if ok and status == "failed":
+        ok = (isinstance(error, dict) and all(isinstance(error.get(k), str) and error[k] for k in ("type", "message", "site"))
+              and _relative(error["site"]))
+    return ok
 
+
+def _records(text, roots):
+    """Each BATON-TEST line of TEXT in order: its result, or None for a record that blocks a decision."""
     for raw in TEST_LINE.findall(_ANSI.sub("", text)):
         try:
             data = json.loads(raw)
@@ -85,18 +90,32 @@ def parse_results(text, *roots):
         identity = tuple(_field(data, key, *roots) for key in ("suite", "project", "file", "title"))
         status = data.get("status") if isinstance(data, dict) else None
         error = None
-        ok = all(identity) and _relative(identity[2]) and status in STATUSES
-        if ok and status == "failed":
-            given = data.get("error")
-            parts = [_field(given, key, *roots) for key in ("type", "message", "site")]
-            ok = all(parts) and _relative(parts[2])
-            error = {"type": parts[0], "message": parts[1], "site": parts[2]}
-        if not ok:
-            if status != "passed" and status != "skipped":
-                bad.append(("", "", "(unidentified)", f"record {len(bad) + 1}"))
-            continue
-        found[identity] = {"identity": identity, "status": status, "error": error}
-    for identity in bad:
+        if status == "failed":
+            given = data.get("error") if isinstance(data, dict) else None
+            error = {key: _field(given, key, *roots) for key in ("type", "message", "site")}
+        ok = valid_observation(identity, status, error)
+        if ok:
+            yield {"identity": identity, "status": status, "error": error}
+        elif status != "passed" and status != "skipped":
+            yield None
+
+
+def parse_observations(text, *roots):
+    """Every valid test record of TEXT in order, none collapsed: (observations, number of invalid records)."""
+    records = list(_records(text, roots))
+    return [r for r in records if r], records.count(None)
+
+
+def parse_results(text, *roots):
+    """The tests the results channel reports, the last report of an identity winning: {identity: result}.
+    An identity is (suite, project, file, title) with a repository-relative file. A record that is
+    not valid evidence (not JSON, a field missing or not a string, a failure without its error type,
+    message or relative site, an unknown status) is kept as a result with status "invalid", so it
+    can only block a decision."""
+    observed, invalid = parse_observations(text, *roots)
+    found = {r["identity"]: r for r in observed}
+    for number in range(1, invalid + 1):
+        identity = ("", "", "(unidentified)", f"record {number}")
         found[identity] = {"identity": identity, "status": INVALID, "error": None}
     return found
 

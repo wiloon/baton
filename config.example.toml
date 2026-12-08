@@ -135,7 +135,9 @@ e2e_hook = ""
 # gate WORKTREE ARGS: the issue's `## E2E gate` line, after green checks; its last output line is
 # the result posted on the PR. None: issues have no gate.
 gate_hook = ""
-# nightly WORKTREE: once a night on origin/main; exit 0 is green, its last line the summary.
+# nightly WORKTREE: once a night on origin/main; exit 0 is green, its last line the summary. It gets
+# VERIFY_RESULTS like the verify hook (BATON-TEST lines and BATON-CHECKS complete); with two passed
+# or failed lines per test it can answer a verify's base comparison for 24 hours (ADR 0041).
 nightly_hook = ""
 # true (default): the nightly takes this repository's lock, so it excludes only this repository's
 # ticks (never another repository's) and the night is skipped when a tick of it is running. Set

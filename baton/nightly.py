@@ -8,14 +8,17 @@ repository's lock, because such checks may bind fixed ports, so it excludes only
 ticks; with nightly_exclusive = false it runs alongside them. A held lock wins: the night is skipped
 (75). Anything but green reaches the owner.
 """
+import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import time
+import uuid
 
-from . import git_retry, maintenance
+from . import baseline, git_retry, maintenance
 from .dev import copy_env_files
 
 WORKTREE = "nightly"
@@ -39,7 +42,44 @@ def summary(output):
     return lines[-1] if lines else "no output"
 
 
-def run(*, state, gh_repo, exclusive=True, logs, wt_root, repo, env_files, hook, tools, notify, log):
+def _head(wt, tools):
+    """The worktree's HEAD, or None when Git cannot say."""
+    done = _git(wt, "rev-parse", "HEAD", env=tools)
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def _record(repo_state, wt, before, rc, results, tools, log):
+    """Replace the repository's latest structured result with this completed run's (ADR 0041). BEFORE
+    is the HEAD captured before the hook ran: when the hook moved HEAD, or HEAD is unknown, the
+    results prove nothing about one commit and are recorded as no evidence. Nothing here fails the night."""
+    try:
+        try:
+            text = results.read_text(errors="replace") if results.is_file() else ""
+        except OSError as error:
+            log(f"nightly: could not read the structured result: {error}")
+            text = ""
+        if not _discard(results):
+            log("nightly: could not discard the structured result; recording no evidence")
+            text = ""
+        after = _head(wt, tools)
+        if before is None or after != before:
+            log(f"nightly: HEAD moved during the hook ({before} -> {after}); recording no evidence")
+            text = ""
+        baseline.write_nightly(repo_state, baseline.nightly_record(before or "", time.time(), rc, text, wt))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        log(f"nightly: could not record the structured result: {error}")
+
+
+def _discard(path):
+    """Remove the results path the hook may have left (a file or a directory); False when it could not be."""
+    try:
+        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
+def run(*, state, gh_repo, repo_state, exclusive=True, logs, wt_root, repo, env_files, hook, tools, notify, log):
     if hook is None:
         log("nightly: no nightly hook configured; nothing to run")
         return 0
@@ -63,9 +103,12 @@ def run(*, state, gh_repo, exclusive=True, logs, wt_root, repo, env_files, hook,
             copy_env_files(wt, env_files)
             file = Path(logs, f"{time.strftime('%F-%H%M%S')}-nightly.log")
             started = time.monotonic()
+            results = Path(logs, f"{file.stem}-{uuid.uuid4().hex}.results")   # fresh per run: the structured evidence the hook may write (ADR 0041)
+            before = _head(wt, tools)
             with file.open("w") as out:
-                rc = subprocess.run([str(hook), str(wt)], stdout=out, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, env=tools).returncode
+                rc = subprocess.run([str(hook), str(wt)], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    env={**(os.environ if tools is None else tools), "VERIFY_RESULTS": str(results)}).returncode
+            _record(repo_state, wt, before, rc, results, tools, log)
             result = summary(file.read_text(errors="replace"))
             log(f"nightly rc={rc} {result} duration={int(time.monotonic() - started)}s log={file}")
             if rc == 0:
@@ -93,7 +136,7 @@ def main(argv=None):
         env = session.create(config, repo=repo)
         token = session.bind(env)
         try:
-            results.append(run(state=config.paths.state, gh_repo=repo.gh_repo, exclusive=repo.nightly_exclusive,
+            results.append(run(state=config.paths.state, gh_repo=repo.gh_repo, repo_state=env.dirs.state, exclusive=repo.nightly_exclusive,
                                logs=env.dirs.logs, wt_root=env.dirs.worktrees, repo=env.dirs.clone,
                                env_files=repo.env_files, hook=repo.nightly_hook, tools=env.tools,
                                notify=notify.notify, log=notify.log))

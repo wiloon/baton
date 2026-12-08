@@ -666,8 +666,10 @@ class Runner:
         redact = lambda text: advisor.redact(text, values)
         try:
             from .dev import copy_env_files
+            record = baseline.load_nightly(self.env.dirs.state)
             comparison = baseline.compare(
                 wt, self.verified_base, results_text, repo=self.env.repo, seen=self.base_seen,
+                nightly=lambda identity: baseline.nightly_observations(record, self.verified_base, time.time(), identity),
                 setup=lambda path: not copy_env_files(path, self.env.repo.env_files))
         except Exception as error:   # a comparison is a help; the ordinary failure path stays
             notify.log(f"{kind} #{number}: the base comparison failed: {error}")
