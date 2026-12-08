@@ -12,7 +12,7 @@ Prints JSON for the bash caller, which keeps `defer_vendor` (it exits the item's
     failure, rounds   (verify) the last check's output and the repair runs made
 """
 
-from . import git_retry, session
+from . import git_retry, session, statefile
 import argparse
 import fcntl
 import json
@@ -49,14 +49,7 @@ def append_verify_record(logs, record):
         lock = os.open(Path(str(logs), ".verify-records.lock"), os.O_WRONLY | os.O_CREAT, 0o666)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            fd = os.open(Path(str(logs), "verify-records.jsonl"), os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o666)
-            try:
-                size = os.fstat(fd).st_size
-                if size and os.pread(fd, 1, size - 1) != b"\n":   # a torn tail must not swallow this record
-                    data = b"\n" + data
-                os.write(fd, data)
-            finally:
-                os.close(fd)
+            statefile.append_line(Path(str(logs), "verify-records.jsonl"), data)
         finally:
             os.close(lock)   # releases the lock
     except OSError as error:

@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from baton import agents, prompts
+from conftest import init_empty_repo, read_verify_records
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 LAUNCHER = "agent-verify.sh"
@@ -33,8 +34,7 @@ def world(tmp_path):
     for name in ("verify.sh", LAUNCHER):
         if (BIN / name).exists():
             shutil.copy(BIN / name, bin_dir)
-    git(wt, "init", "-q")
-    git(wt, "commit", "-q", "--allow-empty", "-m", "base")
+    init_empty_repo(wt)
 
     class World:
         launcher, worktree, logs_dir, marker = bin_dir / LAUNCHER, wt, logs, tmp_path / "marker"
@@ -111,7 +111,7 @@ def test_the_record_comes_from_the_request_and_ignores_an_inherited_id_and_skip_
     second = world.run(VERIFY_RUN_ID="inherited", VERIFY_SKIP_CHECKS="1")
     assert first.returncode == second.returncode == 0
     assert world.marker.read_text() == "ran\nran\n"   # the checks ran both times
-    rows = [json.loads(line) for line in (world.logs_dir / "verify-records.jsonl").read_text().splitlines()]
+    rows = read_verify_records(world.logs_dir / "verify-records.jsonl")
     assert len(rows) == 2 and rows[0]["id"] != rows[1]["id"] != "inherited" and rows[0]["id"] != "inherited"
     for row in rows:
         assert (row["type"], row["by"], row["issue"], row["pr"], row["scope"], row["rc"]) == ("run", "agent", "7", "12", "checks", 0)

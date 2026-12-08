@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from baton import agents, dispatch, hooks as telemetry, prompts
+from conftest import read_verify_records
 from test_agents import claude_stream
 from test_claude_oauth import host, TOKEN  # noqa: F401  (the fixture)
 
@@ -80,9 +81,14 @@ def test_the_checks_do_not_see_the_agents_token(agent, host):  # noqa: F811
 
 @pytest.mark.parametrize("pr,hooks_pr,recorded", [("12", "", "12"), ("", "33", "33"), ("", "", "")])
 def test_the_request_names_the_issue_and_the_pr_the_hooks_know(agent, host, pr, hooks_pr, recorded):  # noqa: F811
-    _, seen, _ = agent.run("true", role="fix", pr=pr, hooks_pr=hooks_pr)
+    marker = host.fake / "ran"
+    _, seen, _ = agent.run(f'echo ran >> "{marker}"', role="fix", pr=pr, hooks_pr=hooks_pr)
     request = json.loads(Path(seen["env"]["BATON_AGENT_VERIFY_REQUEST"]).read_text())
     assert (request["issue"], request["pr"]) == ("7", recorded)
+    # the launcher the fake agent ran, from this real request, wrote the run record
+    (record,) = read_verify_records(host.session.dirs.logs / "verify-records.jsonl")
+    assert (record["issue"], record["pr"], record["by"], record["scope"], record["rc"]) == ("7", recorded, "agent", "checks", 0)
+    assert record["id"] and marker.read_text() == "ran\n"
 
 
 @pytest.mark.parametrize("role,pr,tag", [("fix", "12", "pr-12"), ("fix", "", "issue-7")])

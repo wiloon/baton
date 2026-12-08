@@ -373,6 +373,24 @@ def sh(cwd, *cmd):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def git_with_identity(wt, *args):
+    """`git -C WT ARGS` with a throwaway identity; returns its stripped stdout."""
+    return sh(wt, "git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args)
+
+
+def init_empty_repo(wt):
+    """WT as a Git repository with one empty commit; returns that commit."""
+    git_with_identity(wt, "init", "-q")
+    git_with_identity(wt, "commit", "-q", "--allow-empty", "-m", "base")
+    return git_with_identity(wt, "rev-parse", "HEAD")
+
+
+def read_verify_records(path):
+    """The lines of a verify-records.jsonl, each parsed strictly (a fragment fails the test)."""
+    path = Path(path)
+    return [json.loads(line) for line in path.read_text().split("\n") if line] if path.exists() else []
+
+
 def push_other_commit(origin_url, clone, ref, parent=None):
     """Clone ORIGIN_URL to CLONE, commit a file named after the clone (on PARENT when given) and
     force-push it to REF, as another clone would; returns the commit SHA."""

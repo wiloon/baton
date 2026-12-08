@@ -98,13 +98,18 @@ issue=${VERIFY_ISSUE:-} pr=${VERIFY_PR:-} by=agent scope=checks
 [[ "$pr" =~ ^[0-9]+$ ]] || pr=
 [[ "${VERIFY_BY:-}" != runner ]] || by=runner
 [[ -z "${VERIFY_SKIP_CHECKS:-}" ]] || scope=gate-only
-record=$(printf '{"type": "run", "id": "%s", "tag": "%s", "issue": "%s", "pr": "%s", "by": "%s", "scope": "%s", "commit": "%s", "tree": "%s", "dirty": "%s", "rc": %s, "finished": "%s"}' \
-  "$run_id" "$tag" "$issue" "$pr" "$by" "$scope" "$commit" "$tree" "$dirty" "$rc" "$(date -u +%FT%TZ)")
 if command -v flock >/dev/null; then
   (
     records="$logs/verify-records.jsonl" lead=
+    finished=$(date -u +%FT%TZ) && [[ -n "$finished" ]] || exit 0   # no timestamp, no record
+    record=$(printf '{"type": "run", "id": "%s", "tag": "%s", "issue": "%s", "pr": "%s", "by": "%s", "scope": "%s", "commit": "%s", "tree": "%s", "dirty": "%s", "rc": %s, "finished": "%s"}' \
+      "$run_id" "$tag" "$issue" "$pr" "$by" "$scope" "$commit" "$tree" "$dirty" "$rc" "$finished")
     exec {record_lock}>>"$logs/.verify-records.lock" && flock -x "$record_lock" || exit 0
-    [[ -s "$records" && -n "$(tail -c1 "$records")" ]] && lead=$'\n'
+    if [[ -s "$records" ]]; then
+      # The last byte as hex, so a trailing NUL or newline survives; a failed read skips the record.
+      last=$(tail -c1 "$records" | od -An -tx1; [[ ${PIPESTATUS[0]} == 0 ]]) || exit 0
+      [[ "${last//[[:space:]]/}" == 0a ]] || lead=$'\n'
+    fi
     printf '%s%s\n' "$lead" "$record" >> "$records"
   ) >/dev/null 2>&1 || true
 else

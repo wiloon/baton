@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from baton import advisor, baseline, dev, fix, hooks as telemetry, md, nightly as nightly_run, session, verify_report
+from conftest import read_verify_records
 from structured import SAME, result_line, write_results_hook
 from test_fix import BIN, PR, env_ctx, fix_worktree, run, sh   # noqa: F401  (fixtures)
 
@@ -148,6 +149,7 @@ def test_a_pass_and_a_failure_on_the_base_is_flaky_and_stops_without_a_repair(wo
     assert (rc, rounds, world.run.agent_calls) == (1, 0, [])
     assert runner.verify_outcome["disposition"] == "main_broken"
     assert "passed once and failed once on the base" in failure
+    assert trail() == [("checks", ["main_broken"])]
 
 
 def test_unproven_check_completion_stops_as_main_broken(world):
@@ -287,6 +289,9 @@ def test_the_skipped_gate_runs_through_verify_sh_on_the_task_head_before_continu
     last = world.calls()[-1]
     assert last == [str(world.wt), "e2e/a.spec.ts", "--repeat-each=15"]   # the hook demands VERIFY_ARTIFACTS
     assert runner.gate_result == "E2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed)"
+    assert trail() == [("checks", ["continued"]), ("gate-only", ["gate_passed"])]
+    ordinary, gate = (row for row in ledger() if row["type"] == "run")
+    assert ordinary["id"] != gate["id"] and gate["tag"].endswith("-gate")
 
 
 def test_the_skipped_gate_cannot_restore_a_tree_changed_by_ordinary_checks(world):
@@ -360,6 +365,7 @@ def continues_on_the_record(world):
 def test_a_usable_nightly_record_answers_the_comparison_without_a_targeted_run(world):
     nightly(world, result_line(), result_line())
     continues_on_the_record(world)
+    assert trail() == [("checks", ["continued"])]   # no gate: the ordinary run alone
 
 
 def test_a_nightly_pass_pair_repairs_with_the_observed_result(world):
@@ -444,8 +450,7 @@ def records_file():
 
 def ledger():
     """The parsed lines of verify-records.jsonl; every non-blank line must parse."""
-    path = records_file()
-    return [json.loads(line) for line in path.read_text().split("\n") if line] if path.exists() else []
+    return read_verify_records(records_file())
 
 
 def trail():
@@ -477,27 +482,6 @@ def test_a_green_run_that_leaves_files_is_dirty(world):
     world.verify_hook.write_text('#!/bin/sh\ntouch "$1/junk.txt"\n')
     _, (rc, _, rounds) = world.verify(repairs=0)
     assert (rc, rounds) == (1, 0) and trail() == [("checks", ["dirty"])]
-
-
-def test_a_flaky_base_is_recorded_as_main_broken(world):
-    world.red(result_line())
-    world.gate(result_line(), result_line(status="passed"))
-    world.verify()
-    assert trail() == [("checks", ["main_broken"])]
-
-
-def test_a_continuation_without_a_gate_leaves_the_ordinary_pair_only(world):
-    nightly(world, result_line(), result_line())
-    continues_on_the_record(world)
-    assert trail() == [("checks", ["continued"])]
-
-
-def test_a_continuation_through_a_passing_gate_has_two_runs(world):
-    gated(world, "15 passed")
-    world.verify()
-    assert trail() == [("checks", ["continued"]), ("gate-only", ["gate_passed"])]
-    ordinary, gate = (row for row in ledger() if row["type"] == "run")
-    assert ordinary["id"] != gate["id"] and gate["tag"].endswith("-gate")
 
 
 def test_a_red_gate_fails_the_attempt_and_the_repair_passes_under_a_new_id(world):

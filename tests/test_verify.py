@@ -5,7 +5,7 @@ A deployment's own hooks are tested where they live."""
 import json
 import os
 import re
-from conftest import DAILY
+from conftest import DAILY, git_with_identity, init_empty_repo, read_verify_records
 from pathlib import Path
 import shutil
 import subprocess
@@ -51,8 +51,7 @@ def world(tmp_path):
 
         def records(self):
             """The parsed lines of verify-records.jsonl; every line must parse."""
-            path = tmp_path / "logs" / "verify-records.jsonl"
-            return [json.loads(line) for line in path.read_text().split("\n") if line] if path.exists() else []
+            return read_verify_records(tmp_path / "logs" / "verify-records.jsonl")
 
         def verify(self, gate="", verify_hook=True, gate_hook=True, ci=f'echo "ci $(pwd)" >> "{calls}"', write="", path=None, **extra):
             env = {**os.environ, "LOGS": str(tmp_path / "logs"), "VERIFY_TAG": "t", "E2E_GATE": gate, "CI_COMMAND": ci,
@@ -147,13 +146,6 @@ FIELDS = ["type", "id", "tag", "issue", "pr", "by", "scope", "commit", "tree", "
 TIME = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
 
 
-def git_init(wt):
-    git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
-    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-
-
 def test_a_run_appends_one_record_with_the_fields_and_types(world):
     done = world.verify(VERIFY_RUN_ID="run-1:a.b", VERIFY_ISSUE="7", VERIFY_PR="9", VERIFY_BY="runner")
     (record,) = world.records()
@@ -179,14 +171,32 @@ def test_a_red_run_records_its_exit_code_as_an_integer(world):
 
 def test_a_git_worktree_records_its_starting_commit_tree_and_dirt(world):
     wt = world.calls.parent / "wt"
-    head = git_init(wt)
+    head = init_empty_repo(wt)
     world.verify()
     (wt / "new.txt").write_text("x\n")
     world.verify()
     clean, dirty = world.records()
-    tree = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True).stdout.strip()
+    tree = git_with_identity(wt, "rev-parse", "HEAD^{tree}")
     assert (clean["commit"], clean["tree"], clean["dirty"]) == (head, tree, "no")
     assert (dirty["commit"], dirty["dirty"]) == (head, "yes")
+
+
+def test_the_record_describes_the_start_even_when_the_checks_move_head_and_leave_files(world):
+    wt = world.calls.parent / "wt"
+    head = init_empty_repo(wt)
+    tree = git_with_identity(wt, "rev-parse", "HEAD^{tree}")
+    world.verify(verify_hook=False, ci='git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved && touch junk.txt')
+    (record,) = world.records()
+    assert git_with_identity(wt, "rev-parse", "HEAD") != head and (wt / "junk.txt").exists()
+    assert (record["commit"], record["tree"], record["dirty"]) == (head, tree, "no")
+
+
+def shim(tmp_path, name, body):
+    """A directory first on PATH whose NAME runs BODY; returns the PATH value."""
+    tools = tmp_path / f"shim-{name}"
+    tools.mkdir()
+    hook(tools / name, body)
+    return f"{tools}:{os.environ['PATH']}"
 
 
 @pytest.mark.parametrize("args", [[], ["/nonexistent", "origin/main"]])
@@ -219,6 +229,31 @@ def test_a_torn_tail_stays_on_its_own_line(world):
     world.verify()
     lines = path.read_text().split("\n")
     assert lines[0] == '{"type": "run", "id": "to' and json.loads(lines[1])["type"] == "run" and lines[2] == ""
+
+
+def test_a_tail_ending_in_a_nul_byte_counts_as_a_torn_tail(world):
+    path = world.calls.parent / "logs" / "verify-records.jsonl"
+    path.parent.mkdir()
+    path.write_bytes(b'{"type": "run"\x00')
+    world.verify()
+    first, second, last = path.read_bytes().split(b"\n")
+    assert first == b'{"type": "run"\x00' and json.loads(second)["type"] == "run" and last == b""
+
+
+def test_a_failed_tail_read_skips_the_record_without_changing_the_run(world, tmp_path):
+    path = world.calls.parent / "logs" / "verify-records.jsonl"
+    path.parent.mkdir()
+    path.write_text('{"type": "run", "id": "to')
+    done = world.verify(path=shim(tmp_path, "tail", "exit 1\n"))
+    assert done.returncode == 0 and done.stderr == ""
+    assert path.read_text() == '{"type": "run", "id": "to'
+
+
+def test_a_failed_timestamp_skips_the_record_silently(world, tmp_path):
+    real = shutil.which("date")
+    done = world.verify(path=shim(tmp_path, "date", f'case "$*" in *-u*) echo date-diagnostic >&2; exit 1;; esac\nexec {real} "$@"\n'))
+    assert done.returncode == 0 and "date-diagnostic" not in done.stderr + done.stdout
+    assert world.records() == []
 
 
 def test_concurrent_runs_leave_only_whole_json_lines(world):
