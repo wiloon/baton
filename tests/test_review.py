@@ -4086,7 +4086,7 @@ def test_the_block_stays_within_its_cap_at_the_smallest_budget(facts, monkeypatc
     allow(monkeypatch, 3, snapshot_chars=1000)
     facts.reviews[:] = ["changes"] * 4
     facts.review_texts[:] = ["## Must fix\n" + "OLD" * 400, "## Must fix\n" + "OLDER" * 200,
-                             "## Must fix\n1. [test] R3MARK a.py:1",
+                             "## Must fix\n1. [test] R3MARK a.py:1 — " + "round three " * 150,
                              "## Must fix\n" + "".join(f"{i}. [test] a.py:{i} — R4MARK row\n" for i in range(1, 40))]
     facts.gh.set(issues={"297": {"title": "I", "body": "ISSUE-" * 400, "comments": []}})
     facts.env["MAX_REVIEW_ROUNDS"] = "4"
@@ -4094,9 +4094,14 @@ def test_the_block_stays_within_its_cap_at_the_smallest_budget(facts, monkeypatc
     request = facts.sent[0]
     system, snapshot = (message["content"] for message in request["messages"])
     block = facts_block(request)
+    head = sh(facts.wt, "git", "rev-parse", "HEAD")
+    assert block.splitlines()[1] == f"PR head {head[:7]} / local HEAD {head[:7]}: same commit"
     assert len(block) <= 200 and "fix round 3" in block and "2 older rounds omitted" in block
-    assert block in snapshot
+    assert block.endswith("2 older rounds omitted")   # whole lines only, the omission line last
+    assert f"{block}\n\n" in snapshot   # the whole block, then the excerpts
     assert snapshot.index(block) < snapshot.index("R4MARK") < snapshot.index("R3MARK")
+    if "Open Must fix classes:" in snapshot:   # any surviving class rows follow both excerpts
+        assert snapshot.index("Open Must fix classes:") > snapshot.index("R3MARK")
     assert advisor.ROUNDS_SYSTEM in system
 
 
@@ -4107,7 +4112,8 @@ def interrupt_after_fix_save(facts, monkeypatch):
     def save(self):
         real_save(self)
         saved = checkpoint.read(self.checkpoint) or {}
-        if saved.get("round") == "2" and saved.get("fix_rounds") and not saves:
+        # Still inside round 1: the next iteration's opening save (hooks.round 2) must not count.
+        if self.hooks.round == 1 and saved.get("round") == "2" and saved.get("fix_rounds") and not saves:
             saves.append(1)
             raise Deferred("codex", "interrupted after the fix save")
     monkeypatch.setattr(review.Review, "save", save)
