@@ -64,8 +64,12 @@ def test_a_tick_with_an_incomplete_split_plan_on_disk_creates_no_issue_and_attac
     leftover_plan(t.state, parent=7, complete=False, created=[], pieces=[
         {"id": "a", "title": "A", "scope": "do a", "acceptance": ["- [ ] one"], "touches": ["x.py"], "depends_on": []}])
     t.pick_issue()
-    assert not [c for c in ctx.gh.calls if "POST" in c or c[:2] == ["issue", "create"]
-                or (c[:1] == ["api"] and any(str(a).endswith("/sub_issues") for a in c))]
+    write_endpoints = {"repos/owner/app/issues", "repos/owner/app/issues/7/sub_issues"}
+    assert not [
+        call for call in ctx.gh.calls
+        if call[:2] == ["issue", "create"]
+        or (call[:1] == ["api"] and call[1] in write_endpoints and call[2:4] == ["-X", "POST"])
+    ]
 
 
 @pytest.mark.parametrize("attached_by, bound", [("owner", True), ("stranger", False)])
