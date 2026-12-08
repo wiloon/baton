@@ -156,13 +156,11 @@ class FakeGH:
         elif head == "issue edit":
             if "--body-file" in args:
                 self.body = Path(args[args.index("--body-file") + 1]).read_text()
-            for flag, add in (("--add-label", True), ("--remove-label", False)):
-                if flag in args:
-                    label = args[args.index(flag) + 1]
-                    self.labels.add(label) if add else self.labels.discard(label)
-            for i, a in enumerate(args):   # a second --add-label, as in gh
+            for i, a in enumerate(args):   # a repeated flag, as in gh
                 if a == "--add-label" and i + 1 < len(args):
                     self.labels.add(args[i + 1])
+                if a == "--remove-label" and i + 1 < len(args):
+                    self.labels.discard(args[i + 1])
         elif head == "issue comment":
             body = args[args.index("--body") + 1]
             if self.fail_body_substr and self.fail_body_substr in body:
@@ -1086,10 +1084,11 @@ def spec_handoffs(loop, monkeypatch):
                         lambda self, kind, *args: events.append(args) if kind == "handoff" else None)
     monkeypatch.setattr(spec.notify, "notify", lambda title, text="": notices.append(title))
 
-    def assert_handoffs(reason=None, *, prior_notices=()):
+    def assert_handoffs(reason=None, *, prior_notices=(), removed=("agent-wip",)):
         edits = [c for c in loop.gh.calls if c[:3] == ["issue", "edit", N]
                  and ("--add-label", "ready-for-human") in zip(c, c[1:])]
-        assert edits == ([["issue", "edit", N, "-R", "owner/app", "--remove-label", "agent-wip",
+        removals = [arg for label in removed for arg in ("--remove-label", label)]
+        assert edits == ([["issue", "edit", N, "-R", "owner/app", *removals,
                            "--add-label", "ready-for-human"]] if reason else [])
         assert events == ([(reason, "--reason", reason)] if reason else [])
         owner_notices = [title for title in notices if not title.startswith(f"#{N}: spec review (round ")]
@@ -1366,6 +1365,10 @@ def test_after_a_revision_the_spec_goes_back_to_a_reviewer(loop):
     with pytest.raises(Deferred):
         loop.run()
     assert [r["role"] for r in loop.runs] == ["spec", "spec_review"]
+    prompt = " ".join(loop.runs[1]["prompt"].split())
+    assert "check first that each point of your earlier reviews" in prompt
+    assert "is resolved by the reviser's reply" in prompt
+    assert "then `AGENTS.md` and the owner's principles" not in prompt
 
 
 # --- later review rounds ------------------------------------------------------------------
