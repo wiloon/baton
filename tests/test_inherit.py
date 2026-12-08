@@ -25,8 +25,8 @@ def leftover_plan(state, parent=7, **plan):
     leftover(state, f"split-plan-{parent}", {"parent": parent, "pieces": [], "created": {"a": 11}, "complete": True, **plan})
 
 
-def child_body(parent=7, piece="a"):
-    return f'<!-- baton-split-child repo={REPO} parent={parent} piece="{piece}" -->\nscope'
+def child_body(parent=7, piece="a", repo=REPO):
+    return f'<!-- baton-split-child repo={repo}parent={parent} piece="{piece}" -->\nscope'
 
 
 def world(state, *, children=None, parent_labels=("ready-for-agent",), parent_by="alice"):

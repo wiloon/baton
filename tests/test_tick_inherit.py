@@ -7,7 +7,7 @@ from test_tick import ctx, env, issue, issues, label_event, label_history  # noq
 from baton import dev, spec, tick
 
 
-def inherited_world(ctx, monkeypatch, author="owner", attached_by="owner", parent_by="owner"):
+def inherited_world(ctx, monkeypatch, author="owner", attached_by="owner", parent_by="owner", body="scope"):
     """Parent 7 (labelled by PARENT_BY) with the open sub-issue 11."""
     issues(ctx, ready=[issue(7, labels=["ready-for-agent"])])
     label_history(ctx, 7, [label_event(1, parent_by)])
@@ -17,7 +17,7 @@ def inherited_world(ctx, monkeypatch, author="owner", attached_by="owner", paren
     ctx.gh.answers[f"{base}/11/timeline?per_page=100"] = [[
         {"event": "parent_issue_added", "actor": {"login": attached_by}}]]
     ctx.gh.answers["issue view"] = lambda args: {
-        "number": 11, "author": {"login": author}, "body": "scope", "labels": [], "state": "OPEN",
+        "number": 11, "author": {"login": author}, "body": body, "labels": [], "state": "OPEN",
         "blockedBy": {"nodes": [], "totalCount": 0}}
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "plan")
 
@@ -56,6 +56,8 @@ def test_a_forced_run_takes_an_inherited_child_and_refuses_a_foreign_one(ctx, mo
 
 def test_a_tick_with_an_incomplete_split_plan_on_disk_creates_no_issue_and_attaches_no_sub_issue(ctx):
     t = ctx.make()
+    ctx.gh.answers["api repos/owner/app/issues/7"] = {"number": 7, "state": "open", "user": {"login": "owner"}}
+    ctx.gh.answers["api user"] = {"login": "owner"}
     leftover_plan(t.state, parent=7, complete=False, created=[], pieces=[
         {"id": "a", "title": "A", "scope": "do a", "acceptance": ["- [ ] one"], "touches": ["x.py"], "depends_on": []}])
     t.pick_issue()
@@ -75,10 +77,7 @@ def test_dev_recovery_binds_an_inherited_child_without_its_own_label(ctx, monkey
 def marked_world(ctx, monkeypatch):
     """Parent 7 owner-authorized, with the open sub-issue 11 whose body carries a `baton-split-child` marker
     and with a matching complete plan and child file left in the state directory."""
-    inherited_world(ctx, monkeypatch, author="runner", attached_by="runner")
-    ctx.gh.answers["issue view"] = lambda args: {
-        "number": 11, "author": {"login": "runner"}, "body": child_body(), "labels": [], "state": "OPEN",
-        "blockedBy": {"nodes": [], "totalCount": 0}}
+    inherited_world(ctx, monkeypatch, body=child_body(repo="owner/app"))
     t = ctx.make()
     leftover_plan(t.state, parent="7")
     leftover(t.state, "split-child-11", {"repo": "owner/app", "parent": 7, "piece": "a"})
@@ -110,3 +109,14 @@ def test_a_saved_run_of_an_inherited_child_resumes_after_its_parent_lost_the_lab
     monkeypatch.setattr(tick.Tick, "has_saved_runs", lambda self, issue: str(issue) == "11")
     t.pick_issue()
     assert started == ["11"]
+
+
+def test_a_marked_child_with_a_saved_run_is_not_resumed_through_pick_issue(ctx, monkeypatch):
+    t = marked_world(ctx, monkeypatch)
+    started = []
+    monkeypatch.setattr(dev, "run", lambda tick, n: started.append(n) or 80)
+    (t.state / "dev-interrupted-11.json").write_text("{}")
+    monkeypatch.setattr(tick.Tick, "has_saved_runs", lambda self, issue: str(issue) == "11")
+    assert not t.resumable_child("11") and t.saved_child_runs() == []
+    t.pick_issue()
+    assert started == []

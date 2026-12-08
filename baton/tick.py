@@ -1433,6 +1433,8 @@ class Tick:
         if data is None:
             return False
         held = {label["name"] for label in data.get("labels") or []} & (set(eligibility.HOLD_LABELS) - {"agent-wip"})
+        if "<!-- baton-split-child" in (data.get("body") or ""):   # legacy runner-created: never resumes (ADR 0035)
+            return False
         return not held and eligibility.inherited(self.gh_json, self.gh_repo, int(issue), self.owner)
 
     def saved_child_runs(self):
