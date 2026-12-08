@@ -43,10 +43,10 @@ SAME_VENDOR_REVIEW = True
 DEFAULT_MAX_MINUTES = 60
 PREFLIGHT_CHECKS = (("codex", "--version"), ("codex", "login", "status"))
 VERSION_EXECUTABLE = "codex"
-PROBE_SENDS_MODEL = False
+PROBE_SENDS_MODEL = True
 RUNS_STEM = "codex-runs"
 LOG_SUFFIX = "-codex"
-CONFIG_FIELDS = frozenset({"fallback_models", "cache_dirs"})
+CONFIG_FIELDS = frozenset({"fallback_models", "cache_dirs", "quota_probe_model"})
 BUSY_RERUN = True
 REQUIRES_CACHE_DIRS = True
 COMMIT_MARKERS = ()
@@ -140,8 +140,9 @@ def reported_model(run):
 
 
 def probe_command(model, directory):
+    chosen = ["-m", model, "-c", 'model_reasoning_effort="low"'] if model else []
     return ["codex", "exec", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "--skip-git-repo-check",
-            "-C", str(directory), "--json", PROBE_PROMPT], {
+            "-C", str(directory), "--json", *chosen, PROBE_PROMPT], {
         "GH_TOKEN": "invalid", "GITHUB_TOKEN": "invalid", "GIT_SSH_COMMAND": "/bin/false"}
 
 
@@ -170,7 +171,7 @@ def parse_quota_in(lines, home):
     for source in sources:
         for event in json_lines(source):
             limits = _find_rate_limits(event)
-            if not limits:
+            if not limits or limits.get("limit_id", "codex") != "codex":
                 continue
             for key in ("primary", "secondary"):
                 window = limits.get(key)

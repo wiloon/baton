@@ -368,6 +368,8 @@ fallback_models = ["codex_prev", "codex_strong"]
 cache_dirs = ["~/.local/share/pnpm", "~/.local/state/pnpm", "~/.cache/pnpm", "~/.cache/node/corepack", "~/.cache/node-compile-cache", "~/.cache/ms-playwright", "~/.cache/go-build", "~/go/pkg/mod", "~/.cache/go-tmp", "~/.cache/uv"]
 # Optional: same fraction rules as cap; falls back to [quota] quota_five_hour_max when omitted.
 # five_hour_max = 1.0
+# Optional: a cheaper model alias for the quota probe (run at low effort); omitted, the probe uses Codex's default.
+# quota_probe_model = "codex_terra"
 
 [vendors.cursor]
 adapter = "cursor"

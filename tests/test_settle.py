@@ -202,6 +202,16 @@ def test_a_codex_probe_has_no_usable_credentials(gh, tmp_path, probe_cli):
     assert "-s" in json.loads((probe_cli / "args.json").read_text())
 
 
+@pytest.mark.parametrize("model, extra", [
+    ("gpt-6.1-terra", ["-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="low"']), ("", [])])
+def test_a_codex_probe_runs_the_chosen_model_at_low_effort(gh, tmp_path, probe_cli, model, extra):
+    settle.probe(str(tmp_path / "state"), str(tmp_path / "logs"), "codex", model)
+    args = json.loads((probe_cli / "args.json").read_text())
+    base = ["exec", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "--skip-git-repo-check",
+            "-C", args[args.index("-C") + 1], "--json"]
+    assert args == base + extra + ["Reply with the word ok."]
+
+
 @pytest.mark.parametrize("out, rc, result", [
     ("Failed to authenticate: OAuth session expired\n", 1, "auth_expired"),
     ("boom\n", 1, "probe_failed"),
@@ -261,6 +271,23 @@ def test_independent_quota_worker_only_probes_stale_data_and_rechecks_under_lock
     monkeypatch.setattr(settle, 'probe', racing)
     quota_worker.run(c)
     assert (probe_cli/'calls').read_text().splitlines() == ['call']
+
+
+def test_the_quota_worker_probes_codex_on_the_configured_model_and_records_both_windows(gh, tmp_path, probe_cli, monkeypatch):
+    from dataclasses import replace
+    from baton import quota, quota_worker, session
+    env = session.resolve()
+    vendors = tuple(replace(v, quota_probe_model="gpt-6.1-terra") if v.id == "codex" else v
+                    for v in env.config.vendors)
+    c = replace(env.config, vendors=vendors, quota=replace(env.config.quota, vendor_pool=('codex',), vendor_extra=()))
+    now = int(time.time())
+    monkeypatch.setenv('FAKE_OUT', json.dumps({'rate_limits': {'limit_id': 'codex',
+        'primary': {'used_percent': 20, 'window_minutes': 300, 'resets_at': now+10000},
+        'secondary': {'used_percent': 20, 'window_minutes': 10080, 'resets_at': now+10000}}}))
+    assert quota_worker.run(c)[0]['state'] == 'fresh'
+    args = json.loads((probe_cli / 'args.json').read_text())
+    assert args[args.index('-m') + 1] == 'gpt-6.1-terra'
+    assert set(quota.load(c.paths.state, 'codex')['windows']) == {'five_hour', 'seven_day'}
 
 
 def test_independent_quota_worker_backs_off_missing_data_without_faking_freshness(gh, tmp_path, probe_cli):
