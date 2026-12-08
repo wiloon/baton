@@ -1017,6 +1017,21 @@ class Runner:
         pr_helpers.checks_file(self.ctx, pr).unlink(missing_ok=True)
         self.clear_reply_request(pr, fixer, keep_base=True)
 
+    def fail_worktree_check(self, pr, wt, fixer, source, feedback, head, failure, *, record=None):
+        """Retire pending writes and recover after a failed worktree check."""
+        notify.log(f"PR #{pr}: {failure}")
+        self.retire_pending_fix(pr, fixer)
+        adapter = agents.ADAPTERS[fixer]
+        if adapter.FIX_RESUMABLE_VIA_REPLY:
+            title = f"{adapter.DISPLAY_NAME} PR #{pr} fix failed"
+            if record is not None:
+                record = (record[0], "", "")
+        else:
+            title = f"PR #{pr} fix failed ({fixer})"
+        url = f"https://github.com/{self.repo}/pull/{pr}"
+        return self.fail_fix_run(pr, wt, fixer, source, feedback, head, title, f"RESULT: failed {failure} {url}",
+                                 record=record)
+
     def reject_dirty_fix(self, pr, wt, fixer, source, feedback, head, *, agent_head, model="", cursor_base=""):
         """None when a no-commit fix left a clean tree; otherwise fail the attempt and return its rc (#692).
 
@@ -1026,15 +1041,8 @@ class Runner:
         dirty = self.fix_left_dirty(wt, head)
         if not dirty:
             return None
-        failure = f"fix left uncommitted changes: {dirty}"
-        notify.log(f"PR #{pr}: {failure}")
-        self.retire_pending_fix(pr, fixer)
-        adapter = agents.ADAPTERS[fixer]
-        reply = adapter.FIX_RESUMABLE_VIA_REPLY
-        url = f"https://github.com/{self.repo}/pull/{pr}"
-        title = f"{adapter.DISPLAY_NAME} PR #{pr} fix failed" if reply else f"PR #{pr} fix failed ({fixer})"
-        return self.fail_fix_run(pr, wt, fixer, source, feedback, head, title, f"RESULT: failed {failure} {url}",
-                                 record=(agent_head, "" if reply else model, "" if reply else cursor_base))
+        return self.fail_worktree_check(pr, wt, fixer, source, feedback, head, f"fix left uncommitted changes: {dirty}",
+                                        record=(agent_head, model, cursor_base))
 
     def head(self, wt):
         return git(wt, "rev-parse", "HEAD")
@@ -1684,11 +1692,7 @@ class Runner:
         design_file = Path(self.state, f"{fixer}-fix-design-{pr}")
         model = ""   # stays empty when a resume runs no agent
         if agent_head is None:
-            failure = f"git HEAD could not be read in {wt}"
-            notify.log(f"PR #{pr}: {failure}")
-            self.retire_pending_fix(pr, fixer)
-            title = f"{name} PR #{pr} fix failed" if adapter.FIX_RESUMABLE_VIA_REPLY else f"PR #{pr} fix failed ({fixer})"
-            return self.fail_fix_run(pr, wt, fixer, source, feedback, head, title, f"RESULT: failed {failure} {url}")
+            return self.fail_worktree_check(pr, wt, fixer, source, feedback, head, f"git HEAD could not be read in {wt}")
         head = self.claim_fix(pr, fixer, head, agent_head)
         base_file.write_text(head + "\n")
         request = Path(self.ctx, f"pr-{pr}-body.md")
