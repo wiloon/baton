@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0047
 ---
 
 # The pipeline acts on GitHub as a GitHub App; only the owner's login authorizes

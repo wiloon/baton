@@ -18,10 +18,10 @@ def claude_event(five, week, status="allowed", limit_type="five_hour"):
                            "seven_day": {"utilization": week, "resetsAt": NOW + 3 * 24 * HOUR}}}})
 
 
-def codex_rollout(five_percent, week_percent):
+def codex_rollout(five_percent, week_percent, limit_id="codex"):
     # Shape of ~/.codex/sessions rollout lines (codex-cli 0.163.0).
     return json.dumps({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
-        "limit_id": "codex",
+        "limit_id": limit_id,
         "primary": {"used_percent": five_percent, "window_minutes": 300, "resets_at": NOW + HOUR},
         "secondary": {"used_percent": week_percent, "window_minutes": 10080, "resets_at": NOW + 4 * 24 * HOUR}}}})
 
@@ -59,17 +59,44 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(windows["five_hour"]["used"], 1.0)
         self.assertEqual(windows["seven_day"]["used"], 0.50)
 
+    def rollout_session(self, home, thread, *lines):
+        day = Path(home, "sessions", "2026", "10", "25")
+        day.mkdir(parents=True)
+        (day / f"rollout-2026-10-25T10-00-00-{thread}.jsonl").write_text("\n".join(lines) + "\n")
+        return [json.dumps({"type": "thread.started", "thread_id": thread})]
+
     def test_codex_reads_rate_limits_from_its_session_file(self):
         with tempfile.TemporaryDirectory() as home:
-            thread = "01a10000-0000-7000-8000-000000000001"
-            day = Path(home, "sessions", "2026", "10", "25")
-            day.mkdir(parents=True)
-            (day / f"rollout-2026-10-25T10-00-00-{thread}.jsonl").write_text(
-                codex_rollout(1.0, 10.0) + "\n" + codex_rollout(2.0, 11.0) + "\n")
-            run_log = [json.dumps({"type": "thread.started", "thread_id": thread}), '{"type":"turn.completed"}']
+            run_log = self.rollout_session(home, "01a10000-0000-7000-8000-000000000001",
+                                           codex_rollout(1.0, 10.0), codex_rollout(2.0, 11.0))
+            run_log.append('{"type":"turn.completed"}')
             self.assertEqual(codex_cli.parse_quota_in(run_log, home), {
                 "five_hour": {"used": 0.02, "resets_at": NOW + HOUR},
                 "seven_day": {"used": 0.11, "resets_at": NOW + 4 * 24 * HOUR}})
+
+    def test_codex_ignores_another_limit_bucket_in_its_output(self):
+        other = codex_rollout(50.0, 60.0, "codex_other")
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(codex_cli.parse_quota_in([codex_rollout(1.0, 10.0), other], home), {
+                "five_hour": {"used": 0.01, "resets_at": NOW + HOUR},
+                "seven_day": {"used": 0.10, "resets_at": NOW + 4 * 24 * HOUR}})
+            self.assertEqual(codex_cli.parse_quota_in([other], home), {})
+
+    def test_codex_accepts_rate_limits_without_a_limit_id(self):
+        line = json.dumps({"rate_limits": {"primary": {"used_percent": 3.0, "window_minutes": 300,
+                                                       "resets_at": NOW + HOUR}}})
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(codex_cli.parse_quota_in([line], home),
+                             {"five_hour": {"used": 0.03, "resets_at": NOW + HOUR}})
+
+    def test_codex_ignores_another_limit_bucket_in_its_rollout_file(self):
+        with tempfile.TemporaryDirectory() as home:
+            run_log = self.rollout_session(home, "01a10000-0000-7000-8000-000000000002",
+                                           codex_rollout(50.0, 60.0, "codex_other"))
+            run_log.append(codex_rollout(1.0, 10.0))
+            self.assertEqual(codex_cli.parse_quota_in(run_log, home), {
+                "five_hour": {"used": 0.01, "resets_at": NOW + HOUR},
+                "seven_day": {"used": 0.10, "resets_at": NOW + 4 * 24 * HOUR}})
 
     def test_cursor_usage_is_its_weekly_window(self):
         self.assertEqual(cursor_cli.parse_usage(cursor_usage(2.25)),
