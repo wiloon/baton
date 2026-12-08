@@ -69,6 +69,17 @@ def _relative(path):
     return bool(path) and not path.startswith(("/", "-")) and ".." not in path.split("/")
 
 
+def valid_observation(identity, status, error):
+    """Whether (IDENTITY, STATUS, ERROR) is valid evidence: a four-part identity with a relative file, a
+    known status, and for a failure an error with a type, message and relative site."""
+    ok = (isinstance(identity, (tuple, list)) and len(identity) == 4 and all(isinstance(p, str) and p for p in identity)
+          and _relative(identity[2]) and status in STATUSES)
+    if ok and status == "failed":
+        ok = (isinstance(error, dict) and all(isinstance(error.get(k), str) and error[k] for k in ("type", "message", "site"))
+              and _relative(error["site"]))
+    return ok
+
+
 def _records(text, roots):
     """Each BATON-TEST line of TEXT in order: its result, or None for a record that blocks a decision."""
     for raw in TEST_LINE.findall(_ANSI.sub("", text)):
@@ -79,12 +90,10 @@ def _records(text, roots):
         identity = tuple(_field(data, key, *roots) for key in ("suite", "project", "file", "title"))
         status = data.get("status") if isinstance(data, dict) else None
         error = None
-        ok = all(identity) and _relative(identity[2]) and status in STATUSES
-        if ok and status == "failed":
-            given = data.get("error")
-            parts = [_field(given, key, *roots) for key in ("type", "message", "site")]
-            ok = all(parts) and _relative(parts[2])
-            error = {"type": parts[0], "message": parts[1], "site": parts[2]}
+        if status == "failed":
+            given = data.get("error") if isinstance(data, dict) else None
+            error = {key: _field(given, key, *roots) for key in ("type", "message", "site")}
+        ok = valid_observation(identity, status, error)
         if ok:
             yield {"identity": identity, "status": status, "error": error}
         elif status != "passed" and status != "skipped":

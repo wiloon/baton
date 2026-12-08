@@ -9,3 +9,9 @@ def result_line(file="e2e/a.spec.ts", title="adds a card", status="failed", erro
     if status == "failed":
         data["error"] = error
     return "BATON-TEST " + json.dumps(data)
+
+
+def write_results_hook(path, lines, rc=0, after=""):
+    """An executable hook at PATH that writes LINES to $VERIFY_RESULTS, runs AFTER (shell), and exits RC."""
+    path.write_text('#!/bin/sh\ncat >> "$VERIFY_RESULTS" <<\'OUT\'\n' + "\n".join(lines) + f"\nOUT\n{after}\nexit {rc}\n")
+    path.chmod(0o755)

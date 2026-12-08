@@ -11,10 +11,12 @@ ticks; with nightly_exclusive = false it runs alongside them. A held lock wins: 
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import time
+import uuid
 
 from . import baseline, git_retry, maintenance
 from .dev import copy_env_files
@@ -53,8 +55,10 @@ def _record(repo_state, wt, before, rc, results, tools, log):
     try:
         try:
             text = results.read_text(errors="replace") if results.is_file() else ""
-        finally:
-            results.unlink(missing_ok=True)
+        except OSError as error:
+            log(f"nightly: could not read the structured result: {error}")
+            text = ""
+        _discard(results)
         after = _head(wt, tools)
         if before is None or after != before:
             log(f"nightly: HEAD moved during the hook ({before} -> {after}); recording no evidence")
@@ -62,6 +66,14 @@ def _record(repo_state, wt, before, rc, results, tools, log):
         baseline.write_nightly(repo_state, baseline.nightly_record(before or "", time.time(), rc, text, wt))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         log(f"nightly: could not record the structured result: {error}")
+
+
+def _discard(path):
+    """Remove the results path the hook may have left (a file or a directory); failing to is not fatal."""
+    try:
+        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def run(*, state, gh_repo, repo_state, exclusive=True, logs, wt_root, repo, env_files, hook, tools, notify, log):
@@ -88,8 +100,7 @@ def run(*, state, gh_repo, repo_state, exclusive=True, logs, wt_root, repo, env_
             copy_env_files(wt, env_files)
             file = Path(logs, f"{time.strftime('%F-%H%M%S')}-nightly.log")
             started = time.monotonic()
-            results = Path(logs, f"{file.stem}.results")   # the structured evidence the hook may write (ADR 0041)
-            results.unlink(missing_ok=True)
+            results = Path(logs, f"{file.stem}-{uuid.uuid4().hex}.results")   # fresh per run: the structured evidence the hook may write (ADR 0041)
             before = _head(wt, tools)
             with file.open("w") as out:
                 rc = subprocess.run([str(hook), str(wt)], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

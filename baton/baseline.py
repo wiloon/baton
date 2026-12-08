@@ -76,10 +76,9 @@ def load_nightly(repo_state):
 
 
 def _observation(o):
-    """O when it is a well-formed observation (a failed one carries its error object), else ValueError."""
-    if o["status"] == "failed" and not (isinstance(o["error"], dict) and all(isinstance(o["error"].get(k), str)
-                                                                             for k in ("type", "message", "site"))):
-        raise ValueError("a failed observation without its error")
+    """O when it is valid evidence (as verify_report accepts it), else ValueError."""
+    if not verify_report.valid_observation(o["identity"], o["status"], o.get("error")):
+        raise ValueError("a malformed observation")
     return o
 
 
@@ -96,7 +95,7 @@ def nightly_observations(record, sha, now, identity):
             return None
         seen = [_observation(o) for o in record["observations"] if tuple(o["identity"]) == tuple(identity)
                 and o["status"] in ("passed", "failed")]
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     return seen[:RUNS] if len(seen) >= RUNS else None
 

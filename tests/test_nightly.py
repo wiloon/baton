@@ -8,7 +8,7 @@ import time
 import pytest
 
 from baton import baseline, git_retry, maintenance, nightly
-from structured import result_line
+from structured import result_line, write_results_hook
 
 
 @pytest.fixture
@@ -239,8 +239,7 @@ def line(title, status):
 
 def results_hook(world, lines, rc=0):
     """A nightly hook that writes LINES to the results file the runner names."""
-    world.hook.write_text('#!/bin/sh\ncat >> "$VERIFY_RESULTS" <<\'OUT\'\n' + "\n".join(lines) + f"\nOUT\nexit {rc}\n")
-    world.hook.chmod(0o755)
+    write_results_hook(world.hook, lines, rc)
 
 
 def head(world):
@@ -296,16 +295,27 @@ def test_a_night_that_could_not_start_records_nothing(world):
 
 
 def test_a_hook_that_moves_head_leaves_no_usable_evidence(world):
-    world.hook.write_text('#!/bin/sh\ncat >> "$VERIFY_RESULTS" <<\'OUT\'\n' + "\n".join(
-        [line("adds", "passed"), line("adds", "passed"), "BATON-CHECKS complete"]) +
-        '\nOUT\ngit -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved\nexit 1\n')
-    world.hook.chmod(0o755)
+    write_results_hook(world.hook, [line("adds", "passed"), line("adds", "passed"), "BATON-CHECKS complete"], rc=1,
+                       after='git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved')
     assert world.run() == 1
     record = baseline.load_nightly(world.repo_state)
     assert (record["observations"], record["complete"], record["coverage"]) == ([], False, [])
     assert baseline.nightly_observations(record, record["sha"], record["completed_at"],
                                          ("e2e", "chromium", "e2e/a.spec.ts", "adds")) is None
     assert "HEAD moved" in world.runner_log()
+
+
+def test_an_evidence_failure_supersedes_a_usable_record_of_the_same_sha(world):
+    results_hook(world, [line("adds", "passed"), line("adds", "passed"), "BATON-CHECKS complete"])
+    assert world.run() == 0
+    usable = baseline.load_nightly(world.repo_state)
+    identity = ("e2e", "chromium", "e2e/a.spec.ts", "adds")
+    assert baseline.nightly_observations(usable, usable["sha"], usable["completed_at"], identity) is not None
+    world.hook.write_text('#!/bin/sh\nmkdir "$VERIFY_RESULTS"\ntouch "$VERIFY_RESULTS/x"\nexit 1\n')
+    assert world.run() == 1
+    record = baseline.load_nightly(world.repo_state)
+    assert record["sha"] == usable["sha"] and record["observations"] == [] and record["complete"] is False
+    assert baseline.nightly_observations(record, record["sha"], record["completed_at"], identity) is None
 
 
 def test_an_evidence_failure_still_reaches_the_nightly_report(world):
