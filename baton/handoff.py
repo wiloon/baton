@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from . import advisor, agents, notify, recovery, statefile
 from . import pr as pr_helpers
+from .common import parse_role_header
 from .quota import atomic_json
 
 HANDOFF = advisor.HANDOFF
@@ -132,6 +133,7 @@ REASONS = {
     "spec_adr_push_failed": Reason(1, "rule"),
     "review_author_state_failed": Reason(3, "live", ("retry_step",)),
     "dev_verify_failed": Reason(3, "live", ("retry_step",)),
+    "main_broken": Reason(3, "observe", (HANDOFF,)),
     "fix_verify_failed": Reason(3, "live", ("retry_step",)),
     "fix_worktree_diverged": Reason(3, "live", ("retry_step",)),
     "merge_failed": Reason(3, "observe", ("retry_step",)),
@@ -151,10 +153,12 @@ REASONS = {
     "owner_review_paths": Reason(4, "direct"),
     "manual_checks": Reason(4, "direct"),
     "spec_rejected": Reason(4, "direct"),
+    "spec_too_large": Reason(4, "direct"),
     "spec_adr_closed": Reason(4, "direct"),
     "spec_adr_head_moved": Reason(4, "direct"),
     "fix_needs_info": Reason(4, "direct"),
     "dev_blocked": Reason(4, "direct"),
+    "dev_too_large": Reason(4, "direct"),
     "pr_opening_unreconciled": Reason(4, "direct"),
     "spec_questions": Reason(2, "live", ("answer_spec_questions",)),
     "closing_check_handoff": Reason(4, "direct"),
@@ -206,8 +210,11 @@ def _comment_post_valid(item, binding, *, marker):
     body = binding.get("body")
     reviewer, round = binding.get("reviewer"), binding.get("round")
     if (reviewer not in agents.ADAPTERS or type(round) is not int or round <= 0
-            or not isinstance(body, str)
-            or not body.startswith(f"<!-- {marker} round={round} by={reviewer} -->\n")):
+            or not isinstance(body, str) or "\n" not in body):
+        return False
+    header = parse_role_header(body)
+    if (not header or f"baton-{header['kind']}" != marker or header["round"] != str(round)
+            or header["vendor"] != reviewer):
         return False
     try:
         if binding.get("digest") != body_digest(body):
@@ -236,9 +243,8 @@ def _spec_comment_post_valid(item, binding, *, reason):
     if reason == SPEC_REVIEW_POST:
         if not body.startswith(f"<!-- baton-spec-review round={round} by={reviewer} -->\n"):
             return False
-        # revise: points for the reviser; split-review / ordinary-review: the next review round, of a
-        # proposed or a refused split; split-record: the accepted split plan (ADR 0020).
-        if binding.get("next") not in ("revise", "split-review", "ordinary-review", "split-record"):
+        # revise: points for the reviser; too-large: the owner takes the issue over (ADR 0043).
+        if binding.get("next") not in ("revise", "too-large"):
             return False
     else:
         if not re.match(rf"<!-- baton-spec-reply round={round}( human)? by={re.escape(reviewer)} -->\n", body):
@@ -920,8 +926,14 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision):
 def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, item, episode,
             after_labels, decision=None, before_labels=None):
     """The one terminal handoff: outcomes, labels, telemetry, notify, log."""
+    def clear_handoff_episode():
+        clear_episode(env, episode, item or number)
+        recovery.clear_episode(env, episode)
+
     finishing_push = (kind == "pr" and reason in ("fix_run_failed", "fix_needs_info", "fix_checks_refresh_failed")
                       and Path(env.dirs.state, f"fix-push-waiting-{number}").exists())
+    # The confirmed spec review is the continuation until the label swap hands the issue to the owner.
+    finishing_spec_review = reason == "spec_too_large"
     if kind == "pr":
         # Written before the continuation goes: the PR is never both unlabelled and checkpoint-free (#265).
         _write_ready_pending(env, number)
@@ -930,8 +942,8 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
             # Retire the continuation before publishing the handoff or releasing its grant.
             Path(env.dirs.state, f"review-pending-{number}").unlink(missing_ok=True)
             Path(env.dirs.state, f"fix-push-waiting-{number}").unlink(missing_ok=True)
-        clear_episode(env, episode, item or number)
-        recovery.clear_episode(env, episode)
+        if not finishing_spec_review:
+            clear_handoff_episode()
     # The comment that explains the handoff goes up before the label; a caller's own replaces ours.
     if before_labels:
         before_labels()
@@ -939,6 +951,8 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
         _post_reason(env, reason, entry, kind=kind, number=number, why=text() if callable(text) else text,
                      decision=decision)
     result = label_ready(env, kind, number, remove=remove)
+    if finishing_spec_review and result.returncode == 0:
+        clear_handoff_episode()
     if kind == "pr" and result.returncode == 0:
         ready_pending_path(env, number).unlink(missing_ok=True)
     if after_labels:

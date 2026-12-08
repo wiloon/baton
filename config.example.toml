@@ -122,14 +122,22 @@ prompt_dir = ""
 # verify WORKTREE BASE: the checks before every push (none: ci_command in the worktree). It gets
 #   CI_COMMAND and E2E_GATE in its environment. It and the gate hook also get VERIFY_ARTIFACTS, a
 #   directory beside the attempt's log for test output (traces, screenshots); a failed attempt
-#   keeps what they wrote there, a passing one doesn't.
+#   keeps what they wrote there, a passing one doesn't. The verify hook also gets VERIFY_RESULTS
+#   during ordinary verification, and the gate hook gets it only during targeted base comparisons
+#   (bin/verify.sh unsets it before the ordinary task-tree gate). It is a file the
+#   runner reads (never the log) for structured evidence: one `BATON-TEST {json}` line per test
+#   (suite, project, file, title, status, error {type, message, site} for a failure) and, from the
+#   verify hook, `BATON-CHECKS complete` once every ordinary check ran. Write it from the hook
+#   itself and keep the variable out of the branch's own checks.
 verify_hook = ""
 # e2e WORKTREE [args]: how agents run e2e themselves, {{E2E_HOOK}} in prompt_notes.
 e2e_hook = ""
 # gate WORKTREE ARGS: the issue's `## E2E gate` line, after green checks; its last output line is
 # the result posted on the PR. None: issues have no gate.
 gate_hook = ""
-# nightly WORKTREE: once a night on origin/main; exit 0 is green, its last line the summary.
+# nightly WORKTREE: once a night on origin/main; exit 0 is green, its last line the summary. It gets
+# VERIFY_RESULTS like the verify hook (BATON-TEST lines and BATON-CHECKS complete); with two passed
+# or failed lines per test it can answer a verify's base comparison for 24 hours (ADR 0041).
 nightly_hook = ""
 # true (default): the nightly takes this repository's lock, so it excludes only this repository's
 # ticks (never another repository's) and the night is skipped when a tick of it is running. Set

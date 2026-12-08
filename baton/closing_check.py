@@ -12,7 +12,7 @@ import json
 import re
 
 from . import dispatch, eligibility, git_retry, handoff as owner_handoff, notify, pr as pr_helpers, prompts, review
-from .common import Deferred, defang_markers, defang_value
+from .common import Deferred, defang_markers, defang_value, last_line
 
 GITHUB = "github"    # the "vendor" of a deferral caused by an unreadable read
 WORKTREE = "closing-{issue}"
@@ -222,8 +222,7 @@ def close(tick, issue, outcome, reply, rows):
 
 def ends_with(reply, outcome):
     """Whether the last non-blank line of REPLY is exactly the verdict OUTCOME."""
-    lines = [line.strip() for line in reply.split("\n") if line.strip()]
-    return bool(lines) and lines[-1] == outcome
+    return bool(outcome) and last_line(reply) == outcome
 
 
 def run(tick, issue):

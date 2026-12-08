@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 from . import credentials, md, notify as notifier, vendors
-from .common import format_author_marker, prepend_author_marker, strip_markers
+from .common import format_author_marker, parse_role_header, prepend_author_marker, strip_markers
 from .notify import log, notify
 from .pr import body as pr_body, create_issue, gh, missing_requested_labels, view, why
 
@@ -140,15 +140,17 @@ def _pr_author(pr):
 
 
 def _comment_author(text):
-    """(vendor, 'unknown') from a review or screenshot review comment's by= marker, else ('', '')."""
+    """(vendor, model) from a review or screenshot review comment's marker, else ('', '').
+    The model is 'unknown' on a legacy marker or an invalid model field."""
     first = (text or "").split("\n", 1)[0]
-    match = BY_RE.search(first)
+    header = parse_role_header(first)
+    match = header or BY_RE.search(first)
     if not match:
         return "", ""
-    vendor = match.group(1)
+    vendor = match["vendor"] if header else match.group(1)
     if vendor not in session.resolve().config.declared():
         return "", ""
-    return vendor, "unknown"
+    return vendor, (header["model"] or "unknown") if header else "unknown"
 
 
 def _combined_author(authors):

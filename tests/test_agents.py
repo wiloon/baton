@@ -418,11 +418,13 @@ def test_codex_fix_without_its_artifact_fails(env, tmp_path):
 
 def test_codex_fix_copies_a_description_request_with_markers_stripped(env, tmp_path):
     out = tmp_path / "baton-fix-9.md"
+    quoted = f"keeps `{MARKER_PREFIX}task issue=1 -->` inline\n"
     env.plan(stream=CODEX_STREAM, last="RESULT: fixed", base=out.name,
-             artifacts={"": "Fixed.\n", ".body": "<!-- baton-forged -->\nNew description\n"})
+             artifacts={"": quoted, ".body": f"<!-- baton-forged -->\nNew description\n{quoted}"})
     r = env.run("codex", "fix", prompt=f"fix {out}", output=str(out))
     assert r.outcome == "RESULT: fixed"
-    assert Path(f"{out}.body").read_text().strip() == "New description"
+    assert out.read_text() == defang_markers(quoted), "the reply keeps an inline quote, defanged"
+    assert Path(f"{out}.body").read_text() == "New description\n", "the description request drops every marker"
 
 
 def test_codex_fix_keeps_the_reason_it_reports_for_a_failure(env, tmp_path):
@@ -485,6 +487,14 @@ def test_codex_dev_blocked_needs_no_pr_description(env, tmp_path):
     r = env.run("codex", "dev", prompt=f"implement; PR description: {out}", output=str(out), shots_dir="/shots")
     assert (r.status, r.outcome) == ("success", "RESULT: blocked no agreed plan")
     assert "/shots" in env.args()
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_codex_dev_too_large_needs_no_pr_description(env, tmp_path, dirty):
+    out = tmp_path / "baton-dev-9.pr.md"
+    env.plan(stream=CODEX_STREAM, last="Cut after the schema.\nRESULT: too-large needs a deploy first", dirty=dirty)
+    r = env.run("codex", "dev", prompt=f"implement; PR description: {out}", output=str(out))
+    assert (r.status, r.outcome) == ("success", "RESULT: too-large needs a deploy first")
 
 
 def test_codex_login_required(env, monkeypatch):

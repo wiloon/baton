@@ -7,6 +7,7 @@ and leaves a searchable copy of the log (and the small `error-context.md` files)
 directory, where every fixer can already read and search.
 """
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -30,6 +31,93 @@ MAX_MARKERS = 12           # marker lines kept in the fallback report, each with
 CONTEXT_BEFORE = 1
 CONTEXT_AFTER = 3          # jscpd lists a clone's two locations right after its `[NEW]` line
 _ERROR_LINE = re.compile(r"error[ :\[(]|error TS\d+|\bFAILED\b|✖|Traceback|^E {2,}|SyntaxError|\bpanic:|\[NEW\]|\bexit(?:ed with| code| status)(?: code| status)? [1-9]", re.I)
+
+
+# Structured test evidence (#662). A host hook that can prove individual test executions writes one
+# `BATON-TEST {json}` line per test to the file named by $VERIFY_RESULTS, which the runner created
+# and reads: suite, project, file (repository-relative), title, status (passed, failed or skipped)
+# and, for a failure, error {type, message, site}. The verify hook also writes `BATON-CHECKS complete`
+# there once every ordinary check ran to its end and its only failures are the BATON-TEST failed
+# lines. The verify log is never evidence: branch-controlled checks print into it. The hook keeps
+# the variable from the branch's own checks. The bounded text report below stays what fix prompts
+# show; absence from a failure list, a skipped test, an exit code or that report never establishes a result.
+TEST_LINE = re.compile(r"^BATON-TEST(?: (.*))?\r?$", re.M)
+CHECKS_COMPLETE = re.compile(r"^BATON-CHECKS complete\s*$", re.M)
+STATUSES = ("passed", "failed", "skipped")
+INVALID = "invalid"
+
+
+def checks_complete(text):
+    """True when the results channel says every ordinary check ran."""
+    return bool(CHECKS_COMPLETE.search(_ANSI.sub("", text)))
+
+
+def redact(text, *roots):
+    """TEXT without terminal formatting, absolute worktree prefixes and runs of whitespace."""
+    text = _ANSI.sub("", str(text))
+    for root in roots:
+        text = text.replace(str(root).rstrip("/") + "/", "")
+    return " ".join(text.split())
+
+
+def _field(data, key, *roots):
+    value = data.get(key) if isinstance(data, dict) else None
+    return redact(value, *roots) if isinstance(value, str) else ""
+
+
+def _relative(path):
+    return bool(path) and not path.startswith(("/", "-")) and ".." not in path.split("/")
+
+
+def valid_observation(identity, status, error):
+    """Whether (IDENTITY, STATUS, ERROR) is valid evidence: a four-part identity with a relative file, a
+    known status, and for a failure an error with a type, message and relative site."""
+    ok = (isinstance(identity, (tuple, list)) and len(identity) == 4 and all(isinstance(p, str) and p for p in identity)
+          and _relative(identity[2]) and status in STATUSES)
+    if ok and status == "failed":
+        ok = (isinstance(error, dict) and all(isinstance(error.get(k), str) and error[k] for k in ("type", "message", "site"))
+              and _relative(error["site"]))
+    return ok
+
+
+def _records(text, roots):
+    """Each BATON-TEST line of TEXT in order: its result, or None for a record that blocks a decision."""
+    for raw in TEST_LINE.findall(_ANSI.sub("", text)):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        identity = tuple(_field(data, key, *roots) for key in ("suite", "project", "file", "title"))
+        status = data.get("status") if isinstance(data, dict) else None
+        error = None
+        if status == "failed":
+            given = data.get("error") if isinstance(data, dict) else None
+            error = {key: _field(given, key, *roots) for key in ("type", "message", "site")}
+        ok = valid_observation(identity, status, error)
+        if ok:
+            yield {"identity": identity, "status": status, "error": error}
+        elif status != "passed" and status != "skipped":
+            yield None
+
+
+def parse_observations(text, *roots):
+    """Every valid test record of TEXT in order, none collapsed: (observations, number of invalid records)."""
+    records = list(_records(text, roots))
+    return [r for r in records if r], records.count(None)
+
+
+def parse_results(text, *roots):
+    """The tests the results channel reports, the last report of an identity winning: {identity: result}.
+    An identity is (suite, project, file, title) with a repository-relative file. A record that is
+    not valid evidence (not JSON, a field missing or not a string, a failure without its error type,
+    message or relative site, an unknown status) is kept as a result with status "invalid", so it
+    can only block a decision."""
+    observed, invalid = parse_observations(text, *roots)
+    found = {r["identity"]: r for r in observed}
+    for number in range(1, invalid + 1):
+        identity = ("", "", "(unidentified)", f"record {number}")
+        found[identity] = {"identity": identity, "status": INVALID, "error": None}
+    return found
 
 
 def log_copy_path(ctx, kind, number):

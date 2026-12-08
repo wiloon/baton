@@ -145,10 +145,30 @@ def parse_author_marker(text, configured_vendors):
     return match["vendor"], match["model"]
 
 
+def valid_model(model):
+    """MODEL when it is a well-formed model name, else 'unknown'."""
+    return model if model and AUTHOR_MODEL.fullmatch(model) else "unknown"
+
+
 def format_author_marker(vendor, model=""):
     """Format a valid baton-author marker line; invalid or missing models become 'unknown'."""
-    value = model if model and AUTHOR_MODEL.fullmatch(model) else "unknown"
-    return f"<!-- baton-author: vendor={vendor} model={value} -->"
+    return f"<!-- baton-author: vendor={vendor} model={valid_model(model)} -->"
+
+
+def model_suffix(model=""):
+    """The ` model=M` field a pipeline role marker ends with, before ` -->` (#728)."""
+    return f" model={valid_model(model)}"
+
+
+# Header line of a review or screenshot review comment; the model field is absent on historical ones.
+ROLE_HEADER = re.compile(
+    r"<!-- baton-(?P<kind>screenshot-review|review) round=(?P<round>[1-9][0-9]*) by=(?P<vendor>[A-Za-z0-9_-]+)"
+    rf"(?: model=(?P<model>{AUTHOR_MODEL.pattern}))? -->")
+
+
+def parse_role_header(text):
+    """The ROLE_HEADER match of the first line of TEXT (exact, no trailing space), else None."""
+    return ROLE_HEADER.fullmatch((text or "").split("\n", 1)[0])
 
 
 def prepend_author_marker(body, marker):
@@ -174,13 +194,18 @@ def strip_markers(text):
 MARKER_PREFIX = "<!-- baton-"
 
 
+def defang_markers_counted(text):
+    """(defang_markers(TEXT), how many standalone marker lines it dropped)."""
+    kept = [line for line in text.split("\n") if not line.lstrip().startswith(MARKER_PREFIX)]
+    return "\n".join(line.replace(MARKER_PREFIX, "<!-- baton\u200b-") for line in kept), len(text.split("\n")) - len(kept)
+
+
 def defang_markers(text):
     """Like strip_markers, but a line that only quotes a marker keeps its text.
 
     A line that starts with the marker prefix (after whitespace) is dropped; in any other line each
     prefix gets a zero-width space after `baton`, so no runner parser takes it for a trusted marker."""
-    return "\n".join(line.replace(MARKER_PREFIX, "<!-- baton​-")
-                     for line in text.split("\n") if not line.lstrip().startswith(MARKER_PREFIX))
+    return defang_markers_counted(text)[0]
 
 
 def defang_value(value):
@@ -202,6 +227,14 @@ def outcome_line(text, kinds):
         if m := pattern.search(line):
             found = m.group(0)
     return found
+
+
+TOO_LARGE_VERDICT = "SPEC: too-large"
+
+
+def last_line(text):
+    """The last non-blank line of TEXT, stripped; empty when there is none."""
+    return next((line.strip() for line in reversed((text or "").split("\n")) if line.strip()), "")
 
 
 RESULT_LINE = re.compile(r"\s*(?:RESULT|SPEC): ")

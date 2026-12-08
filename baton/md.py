@@ -22,6 +22,32 @@ def section(heading, text):
     return found + "\n"
 
 
+def add_items(heading, text, entries):
+    """TEXT with the list ENTRIES under `## HEADING`: appended to its items, replacing a bare `none`,
+    or in a new section at the end; an entry already there (same bug_key of its title) is left out."""
+    have = {bug_key(entry.split("\n", 1)[0].split(" — ", 1)[0]) for _, entry in items(section(heading, text))}
+    new = [e for e in entries if bug_key(re.sub(r"^[-*]\s+(\[(bug|nit)\]\s*)?", "", e).split(" — ", 1)[0]) not in have]
+    if not new:
+        return text
+    lines, out, on, placed = text.replace("\r", "").split("\n"), [], False, False
+    kept = section(heading, text).rstrip("\n")
+    for line in lines:
+        if line.startswith("## "):
+            if on and not placed:
+                out += [*([kept] if kept else []), *new, ""]
+                placed = True
+            on = line == f"## {heading}"
+            out.append(line)
+        elif not on:
+            out.append(line)
+    if on and not placed:
+        out += [*([kept] if kept else []), *new, ""]
+        placed = True
+    if not placed:
+        out += ["", f"## {heading}", *new, ""]
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 def items(text):
     """(kind, text) of each list item; kind "bug" for a `[bug]` tag, else "nit". An
     item runs until the next item or `## ` heading, continuation lines included."""

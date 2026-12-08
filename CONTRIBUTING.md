@@ -32,6 +32,35 @@ Place it on its own line (at the top of the body, or after a leading `<!-- baton
 line). Replace the marker when a different session edits the body outside the spec loop. The
 marker only steers spec reviewer selection toward another vendor and grants no authorization.
 
+### Who wrote what the pipeline posts
+
+The pipeline names the vendor and model of the agent run behind the text it posts. Authorship is
+audit metadata for readers; authorization stays with the owner's login
+([ADR 0046](docs/adr/0046-the-pipeline-acts-on-github-as-a-github-app.md)).
+
+- **Owner session**: the `baton-author` line above.
+- **Pipeline role markers** keep their name, their vendor field and the field order, and end with
+  a `model` field before the closing `-->`, for example
+  `<!-- baton-review round=1 by=claude model=claude-opus-5-5 -->`. The model is the one the run
+  reported: dispatch reports the model a Claude log shows unambiguously, and Cursor reports its
+  pinned model. A run that reports none, or a malformed value, is written as `unknown`; the
+  configured route is never substituted. Markers written before this field existed have no model
+  field and are read as before.
+- **Agent output** carries it. Today that is the code review and screenshot review comments, and
+  the issues the runner files from them (side bugs, nits and follow-ups). Such an issue starts with
+  a `baton-author` line only when every source of its items (reviews, and the PR text when an
+  aggregate includes it) has one known vendor; the line names that vendor and, when every
+  contributing source, review markers and any PR text alike, agrees on one known model, that
+  model. A mixed or unknown source
+  vendor omits the line; a known vendor with no agreed model, a legacy marker or a header that does
+  not match the marker grammar gives `model=unknown`. The other agent posts (spec reviews and
+  replies, fix replies, advisor comments, closing summaries) follow as they are converted.
+- **Runner notices** (E2E gate result, local verification failures, owner actions, filed-bug links,
+  handoffs, the split completion comment) keep their operational markers with no authorship field.
+
+The vendor field of a spec marker still decides spec reviewer selection (a reviewer other than
+the drafting vendor is preferred); the model field does not.
+
 ## Pull requests
 
 1. Fork the repository and create a branch in your fork.

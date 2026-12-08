@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import time
 
-from . import advisor, after_merge, agents, base_note, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
+from . import advisor, after_merge, agents, base_note, baseline, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
 from . import intake, recovery_step
 from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, RestoreFailed, Resume, child_env, git, push, strip_markers
 
@@ -35,9 +35,10 @@ def clean_file(path):
 
 
 def copy_env_files(wt, env_files):
-    """The agent's copies of the untracked env files a worktree needs (.worktreeinclude)."""
+    """The agent's copies of the untracked env files a worktree needs (.worktreeinclude).
+    Returns the listed files the worktree still lacks."""
     include = wt / ".worktreeinclude"
-    copied = []
+    copied, missing = [], []
     for line in include.read_text().splitlines() if include.is_file() else ():
         name = line.strip()
         if not name or name.startswith("#"):
@@ -47,8 +48,11 @@ def copy_env_files(wt, env_files):
             (wt / name).parent.mkdir(parents=True, exist_ok=True)
             (wt / name).write_bytes(src.read_bytes())
             copied.append(Path(name).as_posix())
+        elif not (wt / name).is_file():
+            missing.append(name)
     if copied:
         restart.remember_provisioned(wt, copied)
+    return missing
 
 
 def setup_worktree(tick, wt, branch, issue):
@@ -68,9 +72,10 @@ def setup_worktree(tick, wt, branch, issue):
 def context_file(tick, issue, branch, plan, data):
     """The issue, the agreed plan and the slices already merged, for the prompt."""
     path = tick.ctx / f"issue-{issue}-dev-{time.strftime('%Y%m%d-%H%M%S')}.md"
-    merged = tick.gh("pr", "list", "-R", tick.gh_repo, "--state", "merged", "--head", branch, "--json", "number,title,body")
+    history = pr_helpers.issue_history(tick.gh_repo, issue) or []   # both agent branches: a settled worktree may have been cursor/issue-N's
+    merged = [{key: item.get(key) for key in ("number", "title", "body")} for item in history if item.get("merged_at")]
     path.write_text(f"<issue>\n# {data.get('title', '')}\n\n{data.get('body', '')}\n</issue>\n\n<plan>\n{plan}\n</plan>\n"
-                    f"<completed-slices>\n{merged or ''}</completed-slices>\n")
+                    f"<completed-slices>\n{json.dumps(merged) if merged else ''}\n</completed-slices>\n")
     return path
 
 
@@ -92,7 +97,7 @@ def check_result(tick, dev, outcome, wt, base, body):
         if status:
             return f"{dev} left uncommitted or untracked files"
         return ""
-    if outcome.startswith("RESULT: blocked"):
+    if outcome.startswith(("RESULT: blocked", "RESULT: too-large ")):
         return outcome.removeprefix("RESULT: ")
     return outcome
 
@@ -106,12 +111,12 @@ def pr_body(text, issue):
     return pr_contract.prepare(body + "\n", issue).rstrip("\n")
 
 
-def is_partial(text, issue):
-    """Whether the PR description makes this a partial slice; an invalid one stops later, in pr_body."""
-    try:
-        return pr_contract.MARKER.search(pr_body(text, issue)).group(2) == "partial"
-    except ValueError:
-        return False
+def complete_pr_body(text, issue):
+    """pr_body for new dev output, which is complete-only (ADR 0043). ValueError when partial."""
+    body = pr_body(text, issue)
+    if pr_contract.MARKER.search(body).group(2) == "partial":
+        raise ValueError("a dev PR must be complete; answer RESULT: too-large if the issue does not fit one PR")
+    return body
 
 
 def stop(tick, issue, reason, title, text, **recovery_kw):
@@ -539,6 +544,8 @@ def worker_failure(fail, outcome):
         return ""
     if fail.startswith("blocked"):
         return "dev_blocked"
+    if fail.startswith("too-large"):
+        return "dev_too_large"
     return "dev_result_invalid" if outcome.startswith("RESULT: ready") else "dev_run_failed"
 
 
@@ -1007,7 +1014,7 @@ def run(tick, issue):
         if reason:
             return reason, fail
         try:
-            pr_body(check_section.canonicalize(Path(body).read_text()), issue)
+            complete_pr_body(check_section.canonicalize(Path(body).read_text()), issue)
         except ValueError as error:
             return "dev_task_invalid", str(error)
         # The worker step is complete: a later deferral continues with verification, not the worker.
@@ -1028,7 +1035,7 @@ def run(tick, issue):
             if not reason:
                 break
             title = f"#{issue}: {dev_vendor} stopped"
-            if reason == "dev_blocked" or pending:
+            if reason in ("dev_blocked", "dev_too_large") or pending:
                 return stop(tick, issue, reason, title, f"{fail} {url}")
             budget = {"validation_error": fail} if reason == "dev_task_invalid" else {}
             pending = ask(reason, title, f"{fail} {url}", budget=budget)
@@ -1041,7 +1048,7 @@ def run(tick, issue):
         evidence = budget.get("base_note")   # the finished worker's, never this tick's fetch
 
     verifier = fix.Runner(env, hooks)
-    verifier.gate_applies = not is_partial(Path(body).read_text(), issue)
+    verifier.compare_base = True   # pre-review verify against main (ADR 0041)
     start = git(wt, "rev-parse", "HEAD")
     try:
         if verification:
@@ -1067,6 +1074,14 @@ def run(tick, issue):
                 f"{max_repairs} fix rounds. Nothing was pushed.\n\n{failure[:REPLY_CAP]}")
             if posted.returncode != 0:
                 tick.log(f"#{issue}: could not post the verification failure note{pr_helpers.why(posted)}")
+
+        def stop_for_broken_main():
+            return stop(tick, issue, "main_broken", f"#{issue}: main fails the same checks", failure,
+                        snapshot=f"Decision point: main_broken. Repository {repo}, issue #{issue}.\n{failure}",
+                        observed_actions=(advisor.HANDOFF,), before_labels=lambda: explain(rounds))
+
+        if verifier.verify_outcome["disposition"] == "main_broken":   # no retry or repair grant can fix main
+            return stop_for_broken_main()
         if not verification:
             remaining = max(0, max_repairs - rounds)
             retry = ask(reason, title, recovery.verify_status(repairs_used=rounds, max_repairs=max_repairs,
@@ -1088,10 +1103,16 @@ def run(tick, issue):
                 if trusted:
                     note_attempt(dev_vendor, "unknown", end)
         if rc:
+            if verifier.verify_outcome["disposition"] == "main_broken":
+                return stop_for_broken_main()
             return stop(tick, issue, reason, title, url, before_labels=lambda: explain(rounds))
+    if verifier.confirmed.outcomes:   # ADR 0041: failures confirmed on main, whether or not a repair followed
+        values = advisor.redaction_values(env)
+        Path(body).write_text(md.add_items("Follow-ups", Path(body).read_text(), baseline.follow_ups(
+            verifier.confirmed, url, redact=lambda text: advisor.redact(text, values))))   # replay-safe
     lines = Path(body).read_text().split("\n")
     try:
-        text = pr_body(check_section.canonicalize(Path(body).read_text()), issue)
+        text = complete_pr_body(check_section.canonicalize(Path(body).read_text()), issue)
     except ValueError:
         return stop(tick, issue, "dev_task_invalid", f"#{issue}: invalid PR task relation",
                     f"Review the completion field in {body}. {url}")

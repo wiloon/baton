@@ -117,6 +117,14 @@ def test_mixed_denials_retry_and_quote_only_the_form_denial(runner, fake):
     assert "cd /w && cat x" in prompts[1] and "gh pr merge 9" not in prompts[1]
 
 
+def test_a_too_large_run_with_a_form_denial_keeps_its_direct_handoff(runner, fake):
+    fake.plans(dict(stream=stream("cut\nRESULT: too-large needs a deploy", [FORM]), write=["stray.txt"]))
+    out = run(runner)
+    assert len(fake.prompts()) == 1 and out["denial_retried"] is False and out["discarded"] is False
+    assert out["outcome"] == "RESULT: too-large needs a deploy"
+    assert (runner.worktree / "stray.txt").exists()
+
+
 def test_a_failed_exit_sets_no_denial(runner, fake):
     fake.plans(dict(stream=stream(BLOCKED, [FORM]), rc=1))
     out = run(runner)
