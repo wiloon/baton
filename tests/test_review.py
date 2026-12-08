@@ -3938,7 +3938,8 @@ def test_a_cursor_screenshot_review_posts_its_final_message(loop, monkeypatch, b
         assert written.read_text() == body + "\n"
         [comment] = screenshot_comments(loop)
         header, posted = comment.split("\n", 1)
-        assert "by=" "cursor" in header and posted == body
+        assert header == "<!-- baton-screenshot-review round=1 by=" "cursor model=grok-4.7-high -->"
+        assert posted == body
         assert not handoffs
     else:
         assert not screenshot_comments(loop)

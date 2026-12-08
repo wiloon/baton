@@ -595,7 +595,7 @@ def test_follow_ups_author_markers_for_side_bugs_nits_and_owner_actions(gh, tmp_
         title="feat: example",
         body="## Follow-ups\n- [nit] tidy helper\n\n## Before release\n- rotate secret",
         comments=comments(
-            "<!-- baton-review round=1 by=codex -->\n## Follow-ups\n- [bug] Race in cache — c.py:9\n## Nits\n- rename var",
+            "<!-- baton-review round=1 by=codex -->\n## Nits\n- rename var",
         ),
     )
     after_merge.follow_ups("20", "7")

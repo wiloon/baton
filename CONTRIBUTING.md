@@ -50,7 +50,8 @@ audit metadata for readers; authorization stays with the owner's login
   the issues the runner files from them (side bugs, nits and follow-ups). Such an issue starts with
   a `baton-author` line only when every source of its items (reviews, and the PR text when an
   aggregate includes it) has one known vendor; the line names that vendor and, when every
-  contributing review marker agrees on one known model, that model. A mixed or unknown source
+  contributing source, review markers and any PR text alike, agrees on one known model, that
+  model. A mixed or unknown source
   vendor omits the line; a known vendor with no agreed model, a legacy marker or a header that does
   not match the marker grammar gives `model=unknown`. The other agent posts (spec reviews and
   replies, fix replies, advisor comments, closing summaries) follow as they are converted.
