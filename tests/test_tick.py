@@ -1461,6 +1461,45 @@ def test_a_forced_issue_with_only_closed_blockers_runs(ctx):
     assert ctx.make("7").forced_issue() == "7"
 
 
+def blocked_view(ctx, blockers, labels=("ready-for-agent",)):
+    """A manual run's issue view: LABELS and BLOCKERS as (number, state, labels)."""
+    ctx.gh.answers["issue view"] = {
+        "labels": [{"name": n} for n in labels], "author": {"login": "owner"},
+        "blockedBy": {"nodes": [{"number": n, "state": s, "labels": [{"name": x} for x in names]}
+                                for n, s, names in blockers], "totalCount": len(blockers)}}
+    label_history(ctx, 7, [label_event(1, "owner")])
+    ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
+
+
+@pytest.mark.parametrize("blockers", [
+    [(62, "OPEN", [])],                                   # an ordinary open blocker
+    [(62, "OPEN", ["decision"])],                         # an open decision issue
+    [(61, "CLOSED", ["decision"]), (62, "OPEN", ["decision"])]])
+def test_the_positional_run_does_not_start_an_issue_with_an_open_blocker(ctx, queue, capsys, blockers):
+    blocked_view(ctx, blockers)
+    assert queue.run("7") == 2
+    assert queue.ran == [] and "#7 is blocked by #62" in capsys.readouterr().err
+
+
+def test_the_positional_run_starts_an_issue_whose_blockers_are_all_closed(ctx, queue):
+    blocked_view(ctx, [(61, "CLOSED", ["decision"]), (62, "CLOSED", [])])
+    queue.run("7")
+    assert queue.ran == ["dev 7"]
+
+
+def test_an_inherited_issue_with_an_open_blocker_is_not_started(ctx, queue, monkeypatch, capsys):
+    monkeypatch.setattr(tick.Tick, "child_authorized", lambda self, issue: True)   # its parent is authorized
+    blocked_view(ctx, [(62, "OPEN", ["decision"])], labels=())
+    assert queue.run("7") == 2
+    assert queue.ran == [] and "#7 is blocked by #62" in capsys.readouterr().err
+
+
+def test_an_unreadable_issue_view_does_not_admit_an_inherited_manual_run(ctx, queue, monkeypatch, capsys):
+    monkeypatch.setattr(tick.Tick, "child_authorized", lambda self, issue: True)   # the parent read still works
+    blocked_view(ctx, [(62, "OPEN", ["decision"])], labels=())
+    ctx.gh.fails.add("issue view")
+    assert queue.run("7") == 2
+    assert queue.ran == [] and "its labels and blockers cannot be read" in capsys.readouterr().err
 
 
 def test_a_spec_in_review_considers_all_vendors(ctx, monkeypatch):

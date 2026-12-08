@@ -1392,7 +1392,11 @@ class Tick:
         if not saved and (reason := self.fresh_pickup_blocked()):
             print(f"#{self.force_issue} not started: {reason} (ADR 0032)", file=sys.stderr)
             raise Stop(2)
-        labels = self.gh_json("issue", "view", self.force_issue, "-R", self.gh_repo, "--json", "labels,author,blockedBy") or {"labels": []}
+        labels = self.gh_json("issue", "view", self.force_issue, "-R", self.gh_repo, "--json", "labels,author,blockedBy")
+        if not isinstance(labels, dict) or not isinstance(labels.get("labels"), list):
+            # Without its labels and blockers a run cannot tell a decision issue or an open blocker: not guessed (#631).
+            print(f"#{self.force_issue} not started: its labels and blockers cannot be read", file=sys.stderr)
+            raise Stop(2)
         label_names = [label["name"] for label in labels["labels"]]
         self.priorities[self.force_issue] = priority_of(label_names)
         if "needs-verify" in label_names:
