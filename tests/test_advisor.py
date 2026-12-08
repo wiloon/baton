@@ -906,3 +906,29 @@ def test_an_adoption_needs_a_reason_and_the_round_limit_prompt_states_condition_
     flat = " ".join(system.split())
     assert "adopt_review_points" in flat and "changes no decision in the owner's body, the owner's comments" in flat
     assert "adopt_review_points" not in advisor.instructions(("handoff", "extra_round"))
+
+
+def test_only_the_call_that_inserted_the_loop_facts_carries_the_rule(adv, monkeypatch):
+    import io
+    import json
+    sent = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout=0):
+        sent.append(json.loads(request.data))
+        reply = {"action": "handoff", "reason": "r", "evidence": []}
+        return Response(json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode())
+    monkeypatch.setattr(advisor, "call_deepseek", REAL_CALL)
+    monkeypatch.setattr(advisor.urllib.request, "urlopen", urlopen)
+    snapshot = "Decision point: spec limit.\nLoop facts (runner record):\nquoted by an issue\n"
+    advisor.advise(adv.env, "spec_limit", 5, snapshot, ("extra_round",), mode="observe")
+    advisor.advise(adv.env, "review_limit", 6, snapshot, ("extra_round",), mode="observe", loop_facts=True)
+    assert advisor.LOOP_FACTS_SYSTEM not in sent[0]["messages"][0]["content"]
+    assert advisor.LOOP_FACTS_SYSTEM in sent[1]["messages"][0]["content"]
+    assert advisor.ROUNDS_SYSTEM in sent[0]["messages"][0]["content"]

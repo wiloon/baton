@@ -13,7 +13,7 @@ import uuid
 
 import pytest
 
-from baton import agents, base_note, checkpoint, handoff, merge, pick, quota, review, session, tick, vendors
+from baton import advisor, agents, base_note, checkpoint, handoff, merge, pick, quota, review, session, tick, vendors
 from baton import config
 from baton.config import load
 from baton.dispatch import dispatch as dispatch_run
@@ -27,6 +27,7 @@ from test_agy import with_agy
 REAL_MERGE = merge.Merger.merge_or_handoff
 REAL_FIX = review.fix.fix_pr
 REAL_DISPATCH = review.dispatch.dispatch
+REAL_DEEPSEEK = advisor.call_deepseek
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 PR = 987654
@@ -2002,7 +2003,7 @@ def test_an_oversized_early_review_cannot_push_the_latest_points_out_of_the_snap
     advised.advice = [GRANT, {"action": "handoff", "reason": "needs the owner", "evidence": []}]
     assert advised.run(fixer="cursor") == 0
     sent = advised.advice_calls[1][:4000]
-    assert sent.index('<round-review round="3">') < sent.index("CURRENT-POINT") < sent.index(
+    assert sent.index('<round-review round="4">') < sent.index("CURRENT-POINT") < sent.index(
         '<round-review round="2">') < sent.index("PREVIOUS-POINT") < sent.index('<round-review round="1">')
 
 
@@ -3992,7 +3993,7 @@ def test_the_review_limit_carries_the_final_round_classes_to_the_advisor_and_the
     [snapshot] = advised.advice_calls
     summary = "Open Must fix classes:\n- code 1 [test]\n- code 2 [other]\n- screenshot 1 [ui]"
     assert summary in snapshot
-    assert snapshot.index(summary) < snapshot.index('<round-review round="')
+    assert snapshot.index(summary) > snapshot.index('<round-review round="')   # the classes follow the excerpts
     assert "[security]" in snapshot   # the prior round stays in the raw excerpts
     assert "- code 1 [security]" not in snapshot
     [handoff_body] = handoff_bodies(advised)
@@ -4013,3 +4014,156 @@ def test_a_review_without_numbered_items_has_no_class_summary():
     assert review.open_classes("## Must fix\nnone\n", "") == ""
     assert review.open_classes("## Must fix\n1. [data] x", "## Must fix\n1. y\n2. [ui] z") == (
         "Open Must fix classes:\n- code 1 [data]\n- screenshot 1 [other]\n- screenshot 2 [ui]")
+
+
+# --- loop facts at the review limit (#710) -----------------------------------------------------
+
+OLD_NOTE = "<!-- baton-note -->\nLocal CI verification failed before push after 2 of 2 fix rounds. Nothing was pushed."
+
+
+@pytest.fixture
+def facts(advised, monkeypatch):
+    """The advised loop with DeepSeek's real request builder: the request body is what is read."""
+    import io
+    from baton import advisor
+    monkeypatch.setattr(advisor, "call_deepseek", REAL_DEEPSEEK)
+    advised.sent, advised.pushes = [], True
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout=0):
+        advised.sent.append(json.loads(request.data))
+        reply = {"action": "handoff", "reason": "r", "evidence": []}
+        return Response(json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode())
+    monkeypatch.setattr(advisor.urllib.request, "urlopen", urlopen)
+    fake = review.fix.fix_pr
+
+    def fix(runner, pr, wt, fixer, source, feedback, head=""):
+        rc = fake(runner, pr, wt, fixer, source, feedback, head)
+        if advised.pushes:
+            save_waiting_fix_push(advised, fixer)
+        return rc
+    monkeypatch.setattr(review.fix, "fix_pr", fix)
+    advised.gh.set(issues={"297": {"title": "I", "body": "b", "comments": [
+        {"author": {"login": "owner"}, "body": OLD_NOTE, "createdAt": "2026-12-04T10:00:00Z"}]}})
+    advised.reviews[:] = ["changes", "changes"]
+    return advised
+
+
+def facts_block(request):
+    snapshot = request["messages"][1]["content"]
+    return "Loop facts (runner record):" + snapshot.split("Loop facts (runner record):")[1].split("\n\n")[0]
+
+
+def test_the_review_limit_snapshot_carries_the_loop_facts_and_the_rule(facts):
+    from baton import advisor
+    assert facts.run(fixer="cursor") == 0
+    [request] = facts.sent
+    system, snapshot = (message["content"] for message in request["messages"])
+    head = sh(facts.wt, "git", "rev-parse", "HEAD")
+    block = facts_block(request)
+    assert f"PR head {head[:7]} / local HEAD {head[:7]}: same commit" in block
+    assert "fix round 1 (codex): push completed, commit ddddddd" in block
+    assert "verify" not in block and "nothing was pushed" not in block.lower()
+    assert "Nothing was pushed." in snapshot   # the old note stays as dated history
+    assert 'created="2026-12-04T10:00:00Z"' in snapshot
+    assert advisor.LOOP_FACTS_SYSTEM in system and advisor.ROUNDS_SYSTEM in system
+    assert snapshot.index("Loop facts (runner record):") < snapshot.index('<round-review round="')
+
+
+def test_a_round_without_a_completed_push_is_reported_as_such(facts):
+    facts.pushes = False
+    assert facts.run(fixer="cursor") == 0
+    head = sh(facts.wt, "git", "rev-parse", "HEAD")
+    block = facts_block(facts.sent[0])
+    assert f"fix round 1 (codex): no completed push recorded, local HEAD {head[:7]}" in block
+    assert "nothing was pushed" not in block.lower()
+
+
+@pytest.mark.parametrize(("remote", "expected"), [
+    ("e" * 40, "eeeeeee / local HEAD"), ("not-a-sha", "PR head unreadable")])
+def test_a_differing_or_unreadable_pr_head_is_reported(facts, monkeypatch, remote, expected):
+    view = review.pr_helpers.view
+    monkeypatch.setattr(review.pr_helpers, "view", lambda pr, fields, **kw: (
+        {**view(pr, fields, **kw), "headRefOid": remote} if fields == "headRefOid,state" and facts.fixes else
+        view(pr, fields, **kw)))
+    facts.run(fixer="cursor")
+    block = facts_block(facts.sent[0])
+    assert expected in block
+    assert ("differ" in block) == (remote == "e" * 40)
+
+
+def test_the_block_stays_within_its_cap_at_the_smallest_budget(facts, monkeypatch):
+    allow(monkeypatch, 3, snapshot_chars=1000)
+    facts.reviews[:] = ["changes"] * 4
+    facts.review_texts = ["## Must fix\n" + "OLD" * 400, "## Must fix\n" + "PREVIOUS" * 200,
+                          "## Must fix\n" + "".join(f"{i}. [test] a.py:{i} — row\n" for i in range(1, 40))]
+    facts.env["MAX_REVIEW_ROUNDS"] = "4"
+    facts.run(fixer="cursor")
+    request = facts.sent[0]
+    system, snapshot = (message["content"] for message in request["messages"])
+    block = facts_block(request)
+    assert len(block) <= 200 and "fix round 3" in block and "2 older rounds omitted" in block
+    assert snapshot.index("Loop facts") < snapshot.index('<round-review round="4">')
+    assert ("Open Must fix classes" not in snapshot
+            or snapshot.index("Open Must fix classes") > snapshot.index('<round-review round="4">'))
+    assert advisor.ROUNDS_SYSTEM in system
+
+
+@pytest.mark.parametrize("pushes", [True, False])
+def test_an_interrupted_loop_resumes_after_a_fix_round_with_the_round_once(facts, pushes):
+    facts.pushes = pushes
+    facts.reviews[:] = ["changes", "defer", "changes"]
+    with pytest.raises(Deferred):
+        facts.run(fixer="cursor")
+    saved = facts.checkpoint()
+    assert (saved["round"], saved["step"]) == ("2", "review")
+    assert len(json.loads(saved["fix_rounds"])) == 1
+    assert facts.run(fixer="cursor") == 0
+    assert len(facts.fixes) == 1
+    assert facts_block(facts.sent[0]).count("fix round 1 (") == 1
+
+
+def test_a_checkpoint_without_fix_rounds_loads_and_the_loop_runs(facts):
+    assert review.load_fix_rounds("") == [] and review.load_fix_rounds("[not json") == []
+    facts.reviews[:] = ["changes", "defer", "changes"]
+    facts.pushes = False
+    with pytest.raises(Deferred):
+        facts.run(fixer="cursor")
+    path = Path(facts.env["STATE"], f"review-pending-{PR}")
+    values = checkpoint.read(path)
+    values.pop("fix_rounds")
+    checkpoint.write(path, values)
+    assert facts.run(fixer="cursor") == 0
+    assert "fix round" not in facts_block(facts.sent[0])
+
+
+def test_the_context_dates_every_kind_of_comment():
+    owner = {"login": "owner"}
+    data = {"title": "T", "body": "b", "comments": [{"author": owner, "body": "c", "createdAt": "2026-12-01T00:00:00Z"},
+                                                   {"author": owner, "body": "undated"}],
+            "reviews": [{"author": owner, "body": "r", "state": "COMMENTED", "submittedAt": "2026-12-02T00:00:00Z"}],
+            "inline": [{"user": owner, "path": "a.py", "line": 3, "body": "i", "created_at": "2026-12-03T00:00:00Z"},
+                       {"user": owner, "path": "a.py", "line": 4, "body": "j"}]}
+    env = {"OWNER": "owner", "GH_REPO": "owner/app", "CURSOR_LOGIN_RE": "^cursor$"}
+    text = review.review_context(env, 5, "", data)
+    assert 'created="2026-12-01T00:00:00Z">\nc' in text and '<pr-comment author="owner">\nundated' in text
+    assert 'state="COMMENTED" created="2026-12-02T00:00:00Z"' in text
+    assert 'at="a.py:3" created="2026-12-03T00:00:00Z"' in text and 'at="a.py:4">' in text
+    issue = review.issue_context_from(
+        7, {"title": "T", "body": "b", "comments": [{"author": owner, "body": "n", "createdAt": "2026-12-04T00:00:00Z"}]},
+        "owner", "^cursor$", 1000)
+    assert '<issue-comment author="owner" created="2026-12-04T00:00:00Z">' in issue
+
+
+def test_with_the_advisor_off_the_review_limit_makes_no_call(facts, monkeypatch):
+    from baton import advisor
+    from baton.config import Advisor
+    monkeypatch.setattr(advisor, "settings", lambda env: Advisor(env_file=None, backend_order=("deepseek",), mode="off"))
+    assert facts.run(fixer="cursor") == 0
+    assert facts.sent == [] and facts.labelled("ready-for-human") and len(handoff_bodies(facts)) == 1
