@@ -152,6 +152,7 @@ MALFORMED = {
     "section-then-heading": "### Too large\n### Points\n1. x\n\nSPEC: too-large",
     "missing-section": "**Verdict:** too-large\n\nSPEC: too-large",
     "verdict-lines-only": "### Too large\nSPEC: too-large\nSPEC: too-large",
+    "indented-verdict-lines-only": "### Too large\n SPEC: too-large\n SPEC: too-large",
     "verdict-not-last": f"{SECTION}SPEC: too-large\n\nOne more thing.",
 }
 
