@@ -3893,6 +3893,24 @@ def test_cursor_joins_the_screenshot_pool_by_the_existing_rules(loop, writer, mo
         assert choose() == expected
 
 
+def through_screenshot_cli(monkeypatch, cli_module, cli):
+    """Run the screenshot review through the real dispatch, replacing only the vendor CLI boundary."""
+    from baton import dispatch
+
+    monkeypatch.setattr(cli_module, "run_cli", cli)
+    monkeypatch.setattr(dispatch.agents, "preflight", lambda *_: "")
+    agent = review.dispatch.dispatch
+    monkeypatch.setattr(review.dispatch, "dispatch", lambda v, role, *a, **k:
+                        (dispatch_run if role == "screenshot_review" else agent)(v, role, *a, **k))
+
+
+def cursor_reviews_screenshots(loop):
+    """Rest claude and codex so the screenshot pool falls to Cursor."""
+    loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
+    Path(loop.env["STATE"], f"pr-{PR}-authors").write_text("claude\n")
+    loop.after["review"] = lambda: [rest(loop, v, 86400) for v in ("claude", "codex")]
+
+
 @pytest.mark.parametrize("body, reply", [
     ("## Must fix\nnone\n" + "x" * 61000 + "\n## Screenshots\n- a.png — ok", None),
     ("", "REVIEW: pass"),
@@ -3900,7 +3918,7 @@ def test_cursor_joins_the_screenshot_pool_by_the_existing_rules(loop, writer, mo
     ("", "\nREVIEW: pass"),
 ], ids=["long", "empty", "trailing-newline", "leading-newline"])
 def test_a_cursor_screenshot_review_posts_its_final_message(loop, monkeypatch, body, reply):
-    from baton import cursor_cli, dispatch, scratch
+    from baton import cursor_cli, scratch
 
     calls = []
 
@@ -3912,20 +3930,11 @@ def test_a_cursor_screenshot_review_posts_its_final_message(loop, monkeypatch, b
             + json.dumps({"type": "result", "subtype": "success", "result": text}) + "\n")
         return 0
 
-    monkeypatch.setattr(cursor_cli, "run_cli", cli)
-    monkeypatch.setattr(dispatch.agents, "preflight", lambda *_: "")
-    agent = review.dispatch.dispatch
-
-    def dispatch_at_cli_boundary(vendor, role, *args, **kwargs):
-        return (dispatch_run if role == "screenshot_review" else agent)(vendor, role, *args, **kwargs)
-
-    monkeypatch.setattr(review.dispatch, "dispatch", dispatch_at_cli_boundary)
+    through_screenshot_cli(monkeypatch, cursor_cli, cli)
     handoffs = []
     monkeypatch.setattr(review.Review, "failed",
                         lambda self, reason, outcome, *a, **k: handoffs.append((reason, outcome)) or outcome)
-    loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
-    Path(loop.env["STATE"], f"pr-{PR}-authors").write_text("claude\n")
-    loop.after["review"] = lambda: [rest(loop, vendor, 86400) for vendor in ("claude", "codex")]
+    cursor_reviews_screenshots(loop)
     shots = shoot(loop, "01-a.png")
     loop.reviews = ["pass"]
     screen_run(loop)
@@ -3963,7 +3972,7 @@ def assert_defanged_finding(text):
 
 @pytest.mark.parametrize("vendor", ["claude", "codex", "cursor"])
 def test_a_screenshot_review_keeps_a_finding_that_quotes_a_marker_defanged(loop, monkeypatch, vendor):
-    from baton import codex_cli, cursor_cli, dispatch
+    from baton import codex_cli, cursor_cli
 
     if vendor == "claude":
         loop.screens = ["pass"]
@@ -3974,21 +3983,17 @@ def test_a_screenshot_review_keeps_a_finding_that_quotes_a_marker_defanged(loop,
             if vendor == "codex":
                 Path(args[args.index("--output-last-message") + 1]).write_text(text)
                 log.write_text("")
-            else:
-                log.write_text(json.dumps({"type": "result", "subtype": "success", "result": text}) + "\n")
+            else:   # the final assistant event carries the review; the result event is only the fallback
+                log.write_text(json.dumps({"type": "assistant", "message": {
+                    "role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n"
+                    + json.dumps({"type": "result", "subtype": "success", "result": "FALLBACK ONLY\nREVIEW: pass"}) + "\n")
             return 0
 
-        monkeypatch.setattr(codex_cli if vendor == "codex" else cursor_cli, "run_cli", cli)
-        monkeypatch.setattr(dispatch.agents, "preflight", lambda *_: "")
-        agent = review.dispatch.dispatch
-        monkeypatch.setattr(review.dispatch, "dispatch", lambda v, role, *a, **k:
-                            (dispatch_run if role == "screenshot_review" else agent)(v, role, *a, **k))
+        through_screenshot_cli(monkeypatch, codex_cli if vendor == "codex" else cursor_cli, cli)
         if vendor == "codex":
             monkeypatch.setenv("PREFER_SCREENSHOT_REVIEWER", "codex")
         else:
-            loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
-            Path(loop.env["STATE"], f"pr-{PR}-authors").write_text("claude\n")
-            loop.after["review"] = lambda: [rest(loop, v, 86400) for v in ("claude", "codex")]
+            cursor_reviews_screenshots(loop)
     shoot(loop, "01-a.png")
     loop.reviews = ["pass"]
     screen_run(loop)
@@ -3997,6 +4002,7 @@ def test_a_screenshot_review_keeps_a_finding_that_quotes_a_marker_defanged(loop,
     assert header.startswith(f"{MARKER_PREFIX}screenshot-review round=")
     assert_defanged_finding(body)
     assert [line for line in comment.split("\n") if MARKER_PREFIX in line] == [header]
+    assert "FALLBACK ONLY" not in comment
 
 
 def test_the_fixer_gets_the_defanged_screenshot_finding_with_both_runner_headers(loop):
