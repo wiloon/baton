@@ -145,10 +145,30 @@ def parse_author_marker(text, configured_vendors):
     return match["vendor"], match["model"]
 
 
+def valid_model(model):
+    """MODEL when it is a well-formed model name, else 'unknown'."""
+    return model if model and AUTHOR_MODEL.fullmatch(model) else "unknown"
+
+
 def format_author_marker(vendor, model=""):
     """Format a valid baton-author marker line; invalid or missing models become 'unknown'."""
-    value = model if model and AUTHOR_MODEL.fullmatch(model) else "unknown"
-    return f"<!-- baton-author: vendor={vendor} model={value} -->"
+    return f"<!-- baton-author: vendor={vendor} model={valid_model(model)} -->"
+
+
+def model_suffix(model=""):
+    """The ` model=M` field a pipeline role marker ends with, before ` -->` (#728)."""
+    return f" model={valid_model(model)}"
+
+
+# Header line of a review or screenshot review comment; the model field is absent on historical ones.
+ROLE_HEADER = re.compile(
+    r"<!-- baton-(?P<kind>screenshot-review|review) round=(?P<round>[1-9][0-9]*) by=(?P<vendor>[A-Za-z0-9_-]+)"
+    rf"(?: model=(?P<model>{AUTHOR_MODEL.pattern}))? -->")
+
+
+def parse_role_header(text):
+    """The ROLE_HEADER match of the first line of TEXT (exact, no trailing space), else None."""
+    return ROLE_HEADER.fullmatch((text or "").split("\n", 1)[0])
 
 
 def prepend_author_marker(body, marker):

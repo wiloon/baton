@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from . import advisor, agents, notify, recovery, statefile
 from . import pr as pr_helpers
+from .common import parse_role_header
 from .quota import atomic_json
 
 HANDOFF = advisor.HANDOFF
@@ -209,8 +210,11 @@ def _comment_post_valid(item, binding, *, marker):
     body = binding.get("body")
     reviewer, round = binding.get("reviewer"), binding.get("round")
     if (reviewer not in agents.ADAPTERS or type(round) is not int or round <= 0
-            or not isinstance(body, str)
-            or not body.startswith(f"<!-- {marker} round={round} by={reviewer} -->\n")):
+            or not isinstance(body, str) or "\n" not in body):
+        return False
+    header = parse_role_header(body)
+    if (not header or f"baton-{header['kind']}" != marker or header["round"] != str(round)
+            or header["vendor"] != reviewer):
         return False
     try:
         if binding.get("digest") != body_digest(body):
