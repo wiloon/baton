@@ -28,8 +28,8 @@ claude = { model = "claude_strong", effort = "high" }
 - The task profile is produced at the **intake** decision point (ADR 0008), when the runner
   picks up an issue, and refreshed when its spec is accepted, against the current main branch.
   It records size, kind (docs, test, bugfix, feature, refactor) and risk, each with a reason.
-  The runner stores it with the task episode. Whether an issue is split is decided at spec
-  review (#272), not by the profile.
+  The runner stores it with the task episode. The profile never splits an issue: the owner splits
+  issues at planning time (ADR 0043).
 - Intake keeps ADR 0008's contract: its one action besides handoff records a profile, which the
   reply carries and the runner validates as a whole. The profile comment the runner posts is
   advisor-authored text and never counts as owner input. Linked ADR text is sent only under the

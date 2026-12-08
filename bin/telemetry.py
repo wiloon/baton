@@ -290,14 +290,14 @@ REASONS = ('none', 'run_restore_failed',
            'spec_body_edit_failed', 'spec_adr_open_failed',
            'dev_push_failed', 'fix_push_failed', 'spec_adr_push_failed',
            'review_author_state_failed',
-           'dev_verify_failed', 'fix_verify_failed',
+           'dev_verify_failed', 'main_broken', 'fix_verify_failed',
            'fix_worktree_diverged',
            'merge_failed', 'pr_stalled', 'spec_adr_merge_failed', 'spec_adr_merge_unconfirmed', 'spec_adr_state_invalid',
            'reviewer_unavailable', 'screenshot_reviewer_unavailable', 'reviewer_role_denied',
            'screenshot_reviewer_role_denied', 'review_independence_denied', 'screenshot_independence_denied',
            'spec_reviewer_model_unverified', 'spec_reviser_model_unverified',
-           'auto_merge_off', 'owner_review_paths', 'manual_checks', 'spec_rejected', 'spec_adr_closed',
-           'spec_adr_head_moved', 'fix_needs_info', 'dev_blocked', 'spec_questions',
+           'auto_merge_off', 'owner_review_paths', 'manual_checks', 'spec_rejected', 'spec_too_large', 'spec_adr_closed',
+           'spec_adr_head_moved', 'fix_needs_info', 'dev_blocked', 'dev_too_large', 'spec_questions',
            'pr_opening_unreconciled', 'closing_check_handoff')
 CI_RESULTS = ('pass', 'failure', 'no_checks', 'pending', 'timeout', 'cancelled', 'infra_error', 'unknown')
 

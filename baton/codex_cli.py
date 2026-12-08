@@ -13,7 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, changed, child_env, events, git,
-                     defang_markers, has_result_line, read, restore, resumable, run_cli, strip_markers)
+                     TOO_LARGE_VERDICT, defang_markers, has_result_line, last_line, read, restore, resumable,
+                     run_cli, strip_markers)
 
 ID = "codex"
 DISPLAY_NAME = "Codex"
@@ -190,7 +191,7 @@ VERDICTS = {
     "screenshot_review": ("REVIEW: pass", "REVIEW: changes"),
     "spec": ("SPEC: revised", "SPEC: human"),
     "fix": ("RESULT: fixed", "RESULT: needs-info"),
-    "spec_review": ("SPEC: accept", "SPEC: changes", "SPEC: reject", "SPEC: split",
+    "spec_review": ("SPEC: accept", "SPEC: changes", "SPEC: reject", TOO_LARGE_VERDICT,
                     "SPEC: close completed", "SPEC: close not_planned", "SPEC: handoff"),
     "dev": ("RESULT: ready",),
 }
@@ -214,7 +215,7 @@ def preflight(vendor=None):
 
 def valid(role, outcome):
     return (outcome in VERDICTS.get(role, ())
-            or (role == "dev" and outcome.startswith("RESULT: blocked"))
+            or (role == "dev" and outcome.startswith(("RESULT: blocked", "RESULT: too-large ")))
             # The fix prompt's own failure line: the reason reaches the owner's handoff.
             or (role == "fix" and outcome.startswith("RESULT: failed ")))
 
@@ -330,6 +331,8 @@ def run(req):
     final = scrub(read(last)).rstrip("\n") if last.is_file() and last.stat().st_size else ""
     if rc == 0 and final.strip():
         outcome = final.split("\n")[-1]
+        if req.role == "spec_review" and last_line(final) == TOO_LARGE_VERDICT:
+            outcome = TOO_LARGE_VERDICT   # the same whitespace rule as Spec.review_round
         if not valid(req.role, outcome):
             outcome = "RESULT: failed invalid Codex terminal verdict"
     else:
@@ -368,7 +371,8 @@ def run(req):
             resume_data = replace(data, artifacts=str(artifacts))
     if artifacts and not resume_data:
         shutil.rmtree(artifacts, ignore_errors=True)
-    if not req.readonly and git(cwd, "status", "--porcelain"):
+    if (not req.readonly and git(cwd, "status", "--porcelain")
+            and not (req.role == "dev" and outcome.startswith("RESULT: too-large "))):   # the blocker's own stop stays terminal
         outcome = f"RESULT: failed Codex left uncommitted changes in {cwd}"
     if not failed():
         need = {"fix": "", "spec": ".comment", "review": "", "screenshot_review": ""}.get(req.role)
