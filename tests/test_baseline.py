@@ -501,10 +501,7 @@ def test_a_continuation_through_a_passing_gate_has_two_runs(world):
 
 
 def test_a_red_gate_fails_the_attempt_and_the_repair_passes_under_a_new_id(world):
-    world.red(result_line())
-    world.gate(*twice(result_line()), "boom", fail_call=2)
-    world.run.fake_gh.set(issues={"419": {"body": "Goal\n\n## E2E gate\ne2e/a.spec.ts\n"}},
-                          body=world.run.body().replace("completion=partial", "completion=complete"))
+    gated(world, "boom", fail_call=2)
     world.run.agent({"commit": True})
     world.verify()
     assert trail() == [("checks", ["failed"]), ("gate-only", ["gate_failed"]), ("checks", ["passed"])]
