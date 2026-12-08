@@ -478,10 +478,24 @@ def test_a_no_commit_fix_fails_closed_when_git_status_cannot_be_read(run, fixer,
                for line in run.runner_log()), run.runner_log()
 
 
-def test_a_no_commit_fix_fails_closed_when_head_cannot_be_read(run, monkeypatch):
+@pytest.fixture
+def make_head_unreadable(monkeypatch):
+    def apply():
+        real = fix.git
+
+        def git(wt, *args):
+            if args == ("rev-parse", "HEAD"):
+                return None
+            return real(wt, *args)
+
+        monkeypatch.setattr(fix, "git", git)
+
+    return apply
+
+
+def test_a_no_commit_fix_fails_closed_when_head_cannot_be_read(run, make_head_unreadable):
     fixer = "claude"
-    real = fix.git
-    monkeypatch.setattr(fix, "git", lambda wt, *args: None if args[:2] == ("rev-parse", "HEAD") else real(wt, *args))
+    make_head_unreadable()
     run.agent(recheck_plan(fixer))
     assert run.fix(fixer)["rc"] != 0 and section(run.body(), "Checks to verify") == "none"
     assert any("git HEAD could not be read" in line for line in run.runner_log()), run.runner_log()
@@ -3888,22 +3902,19 @@ def test_a_git_status_that_cannot_start_fails_the_no_commit_fix(run, fixer):
     assert any("git vanished" in line for line in run.runner_log()), run.runner_log()
 
 
-def test_a_cursor_fix_with_an_unreadable_head_fails_through_the_handler(run, monkeypatch):
-    real = fix.git
-    monkeypatch.setattr(fix, "git", lambda wt, *args: None if args[:2] == ("rev-parse", "HEAD") else real(wt, *args))
+def test_a_cursor_fix_with_an_unreadable_head_fails_through_the_handler(run, make_head_unreadable):
+    make_head_unreadable()
     run.agent({"commit": False, "outcome": "RESULT: failed nothing"})
     assert run.fix("cursor")["rc"] not in (0, 75)
     assert any("git HEAD could not be read" in line for line in run.runner_log()), run.runner_log()
     assert not run.agent_calls
 
 
-
 @pytest.mark.parametrize("fixer", ["claude", "cursor"])
-def test_a_deferred_task_write_is_dropped_when_head_cannot_be_read_on_resume(run, monkeypatch, fixer):
+def test_a_deferred_task_write_is_dropped_when_head_cannot_be_read_on_resume(run, monkeypatch, fixer, make_head_unreadable):
     clock = defer_task_write(run, monkeypatch, fixer)
     edits = body_edits(run)
-    real = fix.git
-    monkeypatch.setattr(fix, "git", lambda wt, *args: None if args[:2] == ("rev-parse", "HEAD") else real(wt, *args))
+    make_head_unreadable()
     clock["now"] = 1_060
     assert run.fix(fixer)["rc"] not in (0, 75)
     assert body_edits(run) == edits and run.body() == COMPLETE
