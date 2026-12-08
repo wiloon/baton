@@ -63,6 +63,14 @@ def test_ready_candidates_order_by_priority_and_skip_blocked_and_non_owner(tmp_p
     assert any("blocked" in line for line in logs)
 
 
+def test_a_decision_issue_is_never_a_ready_candidate():
+    gh = FakeGH()
+    gh.answers["issue list"] = [issue(5, ("ready-for-agent", "decision")), issue(6)]
+    for n in (5, 6):
+        gh.answers[f"api repos/acme/app/issues/{n}/events?per_page=100"] = labelled_by_owner(n)
+    assert [c.number for c in eligibility.ready_candidates(gh, "acme/app", owner="alice")] == [6]
+
+
 def test_a_milestone_has_no_effect_on_the_ready_candidates():
     gh = FakeGH()
     gh.answers["issue list"] = [

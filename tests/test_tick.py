@@ -1435,13 +1435,39 @@ def test_blockers_github_did_not_list_count_as_open(ctx):
     assert "#12: skipped; blocked by #?" in ctx.log()
 
 
-def test_a_forced_blocked_issue_warns_and_runs(ctx, capsys):
+@pytest.mark.parametrize("labels", [("ready-for-agent",), ("ready-for-agent", "claude-found")])
+@pytest.mark.parametrize("nodes", [[(62, "OPEN")], [(62, "OPEN"), (63, "OPEN"), (64, "CLOSED")]])
+def test_a_forced_blocked_issue_is_refused(ctx, capsys, nodes, labels):
+    ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels], "author": {"login": "owner"},
+                                    "blockedBy": {"nodes": [{"number": n, "state": s} for n, s in nodes],
+                                                  "totalCount": len(nodes)}}
+    label_history(ctx, 7, [label_event(1, "owner")])
+    ctx.gh.answers["pr list"] = ""
+    names = " ".join(f"#{n}" for n, s in nodes if s == "OPEN")
+    line = f"#7 is blocked by {names}; it is not run until they close"
+    with pytest.raises(tick.Stop) as stop:
+        ctx.make("7").forced_issue()
+    assert stop.value.rc == 2
+    assert line in capsys.readouterr().err and line in ctx.log()
+
+
+def test_a_forced_issue_with_only_closed_blockers_runs(ctx):
     ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"},
-                                    "blockedBy": {"nodes": [{"number": 62, "state": "OPEN"}], "totalCount": 1}}
+                                    "blockedBy": {"nodes": [{"number": 62, "state": "CLOSED"}], "totalCount": 1}}
     label_history(ctx, 7, [label_event(1, "owner")])
     ctx.gh.answers["pr list"] = ""
     assert ctx.make("7").forced_issue() == "7"
-    assert "#7: still blocked by #62; running it as asked" in capsys.readouterr().err
+
+
+def test_a_forced_decision_issue_is_refused(ctx, capsys):
+    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}, {"name": "decision"}],
+                                    "author": {"login": "owner"}}
+    label_history(ctx, 7, [label_event(1, "owner")])
+    ctx.gh.answers["pr list"] = ""
+    with pytest.raises(tick.Stop) as stop:
+        ctx.make("7").forced_issue()
+    assert stop.value.rc == 2
+    assert "a decision issue is closed by its ADR PR and is never run" in capsys.readouterr().err
 
 
 def test_a_spec_in_review_considers_all_vendors(ctx, monkeypatch):
