@@ -4431,11 +4431,11 @@ def test_open_p0_prs_count_toward_the_cap(ctx, queue):
 
 def test_a_forced_issue_has_no_p0_pass_and_logs_its_priority(ctx, queue):
     queue.setup(ready=numbered((20, "P0")), p0=[20])
-    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}, {"name": "p1"}],
-                                    "author": {"login": "owner"},
-                                    "blockedBy": {"nodes": [], "totalCount": 0}}
+    no_blockers = {"nodes": [], "totalCount": 0}
+    ctx.gh.answers["issue view"] = {"blockedBy": no_blockers, "author": {"login": "owner"},
+                                    "labels": [{"name": n} for n in ("ready-for-agent", "p1")]}
     label_history(ctx, 7, [label_event(1, "owner")])
-    ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
+    ctx.gh.answers["pr list"] = lambda args: [] if "--head" not in args else ""
     queue.run("7")
     assert queue.ran == ["dev 7"]
     assert "#7: starting (P1)" in ctx.log()
