@@ -1251,7 +1251,7 @@ def test_the_screenshot_prompt_asks_for_one_must_fix_when_no_png_qualifies(loop)
 
 @pytest.mark.parametrize("vendor", ["claude", "codex"])
 def test_the_screenshot_review_runs_on_its_base_route_in_every_round(loop, monkeypatch, vendor):
-    from baton import claude_cli, codex_cli, dispatch
+    from baton import claude_cli, codex_cli
 
     calls = []
 
@@ -1270,14 +1270,7 @@ def test_the_screenshot_review_runs_on_its_base_route_in_every_round(loop, monke
             log.write_text(json.dumps({"type": "result", "result": "REVIEW: pass"}) + "\n")
         return 0
 
-    monkeypatch.setattr(claude_cli if vendor == "claude" else codex_cli, "run_cli", cli)
-    monkeypatch.setattr(dispatch.agents, "preflight", lambda *_: "")
-    agent = review.dispatch.dispatch
-
-    def dispatch_at_cli_boundary(vendor, role, *args, **kwargs):
-        return (dispatch_run if role == "screenshot_review" else agent)(vendor, role, *args, **kwargs)
-
-    monkeypatch.setattr(review.dispatch, "dispatch", dispatch_at_cli_boundary)
+    through_screenshot_cli(monkeypatch, claude_cli if vendor == "claude" else codex_cli, cli)
     monkeypatch.setenv("PREFER_SCREENSHOT_REVIEWER", vendor)
     shoot(loop, "library.png")
     loop.reviews = ["changes", "pass"]
@@ -3904,6 +3897,13 @@ def through_screenshot_cli(monkeypatch, cli_module, cli):
                         (dispatch_run if role == "screenshot_review" else agent)(v, role, *a, **k))
 
 
+def cursor_events(assistant_text, result_text):
+    """A Cursor stream: the final assistant event carries the review, the result event is the fallback."""
+    return (json.dumps({"type": "assistant", "message": {
+        "role": "assistant", "content": [{"type": "text", "text": assistant_text}]}}) + "\n"
+        + json.dumps({"type": "result", "subtype": "success", "result": result_text}) + "\n")
+
+
 def cursor_reviews_screenshots(loop):
     """Rest claude and codex so the screenshot pool falls to Cursor."""
     loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
@@ -3925,9 +3925,7 @@ def test_a_cursor_screenshot_review_posts_its_final_message(loop, monkeypatch, b
     def cli(args, log, minutes, child, cwd=None):
         calls.append(args)
         text = reply or f"{body}\nREVIEW: pass"
-        log.write_text(json.dumps({"type": "assistant", "message": {
-            "role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n"
-            + json.dumps({"type": "result", "subtype": "success", "result": text}) + "\n")
+        log.write_text(cursor_events(text, text))
         return 0
 
     through_screenshot_cli(monkeypatch, cursor_cli, cli)
@@ -3984,9 +3982,7 @@ def test_a_screenshot_review_keeps_a_finding_that_quotes_a_marker_defanged(loop,
                 Path(args[args.index("--output-last-message") + 1]).write_text(text)
                 log.write_text("")
             else:   # the final assistant event carries the review; the result event is only the fallback
-                log.write_text(json.dumps({"type": "assistant", "message": {
-                    "role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n"
-                    + json.dumps({"type": "result", "subtype": "success", "result": "FALLBACK ONLY\nREVIEW: pass"}) + "\n")
+                log.write_text(cursor_events(text, "FALLBACK ONLY\nREVIEW: pass"))
             return 0
 
         through_screenshot_cli(monkeypatch, codex_cli if vendor == "codex" else cursor_cli, cli)
