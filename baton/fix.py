@@ -26,7 +26,7 @@ import tempfile
 import time
 
 from . import agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, scratch, tiers, vendors, verify_report
-from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, outcome_line, push, strip_markers
+from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, outcome_line, push
 
 REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
@@ -1478,10 +1478,11 @@ class Runner:
         # Suppress failed replies from adapters with denied GitHub access. Partial commits still reach the owner.
         if not (adapter.GITHUB_ACCESS == "denied" and outcome.startswith("RESULT: failed")):
             if fix_file.is_file() and fix_file.stat().st_size:
+                reply_text = notify.defang_logged(fix_file.read_text(), f"PR #{pr}: {fixer} fix reply")
                 try:
-                    rest = pr_helpers.split_checks(pr, strip_markers(fix_file.read_text()), self.ctx)
+                    rest = pr_helpers.split_checks(pr, reply_text, self.ctx)
                 except Exception:
-                    rest = strip_markers(fix_file.read_text())
+                    rest = reply_text
                 self.design_reply = rest
                 loop = f" loop={self.loop_id} round={self.round}" if self.loop_id and str(self.round).isdecimal() else ""
                 marker = (f"<!-- baton-fix by={fixer}{loop} outcome=needs-info -->"
@@ -1757,7 +1758,7 @@ class Runner:
             model = out["model"] or "unknown"
             self.reply = reply_raw
             want = pr_helpers.task_wanted(reply_raw)
-            reply = "\n".join(line for line in strip_markers(reply_raw).split("\n") if not line.startswith("RESULT: ")).rstrip("\n")
+            reply = "\n".join(line for line in notify.defang_logged(reply_raw, f"PR #{pr}: {fixer} fix reply").split("\n") if not line.startswith("RESULT: ")).rstrip("\n")
             if reply_raw:
                 reply = pr_helpers.split_checks(pr, reply, self.ctx).rstrip("\n")
             self.design_reply = reply
