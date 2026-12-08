@@ -36,7 +36,7 @@ marker only steers spec reviewer selection toward another vendor and grants no a
 
 The pipeline names the vendor and model of the agent run behind the text it posts. Authorship is
 audit metadata for readers; authorization stays with the owner's login
-([ADR 0046](docs/adr/0046-the-pipeline-acts-on-github-as-a-github-app.md)).
+([ADR 0047](docs/adr/0047-the-app-key-shares-the-runner-account-until-agents-are-isolated.md)).
 
 - **Owner session**: the `baton-author` line above.
 - **Pipeline role markers** keep their name, their vendor field and the field order, and end with
