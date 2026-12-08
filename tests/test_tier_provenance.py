@@ -8,11 +8,15 @@ from pathlib import Path
 import pytest
 
 from baton import config, dispatch, tiers
-from test_agents import claude_stream
+from conftest import without_tier_tables
+from test_agents import CODEX_STREAM, claude_stream
+from test_closing_check import check, ctx, env  # noqa: F401  (fixtures)
 from test_dispatch import LIGHT_DEV, REAL_SETTINGS, runner, tiered  # noqa: F401  (runner is a fixture)
 
 REAL_BIN = str(Path(dispatch.__file__).resolve().parents[1] / "bin")
 PROFILE = {"advised": "light", "tier": "light"}
+EXAMPLE = Path(dispatch.__file__).resolve().parents[1] / "config.example.toml"
+PROVENANCE = ("tier_source", "tier_advised", "tier_floored", "tier", "route")
 
 
 @pytest.fixture
@@ -32,7 +36,11 @@ def recorded(runner, sess, role="dev", **runtime):
     [path] = (runner.state_dir / "telemetry" / "runs").glob("*.json")
     record = json.loads(path.read_text())
     path.unlink()
-    return {key: record.get(key, "") for key in ("tier_source", "tier_advised", "tier_floored", "tier", "route")}
+    return {key: record[key] for key in (*PROVENANCE, "requested_model") if key in record}
+
+
+def provenance(record):
+    return {key: record[key] for key in PROVENANCE if key in record}
 
 
 def mode_of(sess, mode):
@@ -44,15 +52,15 @@ def mode_of(sess, mode):
 def test_a_profile_driven_step_records_its_advised_floored_tier_and_route(ledger, mode, tier, route):
     sess = mode_of(tiered(ledger, LIGHT_DEV), mode)
     tiers.write(sess, "142", {"dev": PROFILE})
-    assert recorded(ledger, sess) == {"tier_source": "profile", "tier_advised": "light", "tier_floored": "light",
-                                      "tier": tier, "route": route}
+    assert provenance(recorded(ledger, sess)) == {"tier_source": "profile", "tier_advised": "light",
+                                                  "tier_floored": "light", "tier": tier, "route": route}
 
 
 def test_a_flooring_shows_in_the_floored_value_and_not_the_advised_one(ledger):
     sess = tiered(ledger, "")
     tiers.write(sess, "142", {"dev": {"advised": "light", "tier": "standard"}})
-    assert recorded(ledger, sess) == {"tier_source": "profile", "tier_advised": "light", "tier_floored": "standard",
-                                      "tier": "standard", "route": "dev"}
+    assert provenance(recorded(ledger, sess)) == {"tier_source": "profile", "tier_advised": "light",
+                                                  "tier_floored": "standard", "tier": "standard", "route": "dev"}
 
 
 def test_an_inherited_light_entry_reports_the_base_route(ledger):
@@ -74,15 +82,16 @@ def test_a_follow_up_run_reports_its_follow_up_entry_or_the_base_one_when_missin
 
 def test_a_replaced_review_model_keeps_the_route_it_was_resolved_from(ledger):
     sess = tiered(ledger, "")
-    assert recorded(ledger, sess, "review", review_model="haiku")["route"] == "review"
+    got = recorded(ledger, sess, "review", review_model="haiku")
+    assert (got["route"], got["requested_model"]) == ("review", "haiku")
+    assert recorded(ledger, sess, "review")["requested_model"] != "haiku"
 
 
 @pytest.mark.parametrize("mode", ["live", "observe"])
 def test_a_held_review_reports_no_source_and_standard(ledger, mode):
     sess = mode_of(tiered(ledger, ""), mode)
     tiers.write(sess, "142", {"review": {"advised": "light", "tier": "light"}})
-    assert recorded(ledger, sess, "review") == {"tier_source": "none", "tier_advised": "", "tier_floored": "",
-                                                "tier": "standard", "route": "review"}
+    assert provenance(recorded(ledger, sess, "review")) == {"tier_source": "none", "tier": "standard", "route": "review"}
 
 
 @pytest.mark.parametrize("record, source, tier", [
@@ -96,7 +105,8 @@ def test_a_missing_unreadable_or_legacy_record(ledger, record, source, tier):
     if record is not None:
         tiers.path(sess, "142").write_text(record)
     got = recorded(ledger, sess)
-    assert (got["tier_source"], got["tier"], got["tier_advised"], got["tier_floored"]) == (source, tier, "", "")
+    assert (got["tier_source"], got["tier"]) == (source, tier)
+    assert "tier_advised" not in got and "tier_floored" not in got
 
 
 def test_a_legacy_scalar_in_observe_still_requests_standard(ledger):
@@ -110,7 +120,7 @@ def test_a_code_override_is_recorded_with_empty_profile_fields(ledger):
     sess = tiered(ledger, "")
     tiers.write(sess, "142", {"spec_review": {"advised": "heavy", "tier": "heavy"}})
     got = recorded(ledger, sess, "spec_review", tiers={"spec_review": "light"})
-    assert (got["tier_source"], got["tier"], got["tier_advised"], got["tier_floored"]) == ("override", "light", "", "")
+    assert provenance(got) == {"tier_source": "override", "tier": "light", "route": got["route"]}
 
 
 def test_configure_returns_the_first_four_fields_of_the_plan(runner):
@@ -121,8 +131,45 @@ def test_configure_returns_the_first_four_fields_of_the_plan(runner):
     assert (planned.choice, planned.route) == (tiers.Choice("profile", "light", "light", "light"), "dev_light")
 
 
-def test_the_route_keys_are_the_tables_the_loader_accepts():
-    assert config.ROUTE_KEYS == {*config.ROUTE_ROLES,
-                                 *(f"{r}_followup" for r in config.ROUTE_ROLES if r != "screenshot_review"),
-                                 *(f"{r}_{t}" for r in config.TIERED_ROUTES for t in ("light", "heavy"))}
-    assert {"scan_light", "scan_heavy", "screenshot_review_light", "screenshot_review_followup"}.isdisjoint(config.ROUTE_KEYS)
+def loads(tmp_path, table):
+    path = tmp_path / "routes.toml"
+    text = without_tier_tables(EXAMPLE.read_text())
+    if f"[models.routes.{table}]" not in text:   # a table the baseline already has is accepted by the baseline
+        text += f'\n[models.routes.{table}]\nclaude = {{ model = "claude_probe" }}\n'
+    path.write_text(text)
+    try:
+        config.load(path, home=tmp_path / "home")
+    except config.ConfigError:
+        return False
+    return True
+
+
+def test_the_route_keys_are_the_tables_the_loader_accepts(tmp_path):
+    candidates = {f"{r}{s}" for r in config.ROUTE_ROLES for s in ("", "_followup", "_light", "_heavy")}
+    accepted = {name for name in candidates if loads(tmp_path, name)}
+    assert accepted == config.ROUTE_KEYS & candidates
+    assert {"scan_light", "scan_heavy", "screenshot_review_light", "screenshot_review_followup"}.isdisjoint(accepted)
+    assert {"dev", "dev_light", "dev_followup", "fix_followup"} <= accepted
+
+
+REAL_DISPATCH = dispatch.dispatch
+
+
+@pytest.mark.parametrize("mode", ["live", "observe"])
+def test_the_closing_check_records_its_light_override_despite_a_conflicting_saved_profile(ledger, check, monkeypatch,
+                                                                                          mode):
+    """closing_check.run, through the real dispatch and Hooks with a stub CLI."""
+    sess = mode_of(tiered(ledger, '\n[models.routes.spec_review_light]\ncodex = { model = "codex_fast" }\n'), mode)
+    tiers.write(sess, "7", {"spec_review": {"advised": "heavy", "tier": "heavy"}})
+    ledger.plan(stream=CODEX_STREAM)
+
+    def through(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **kw):
+        return REAL_DISPATCH(vendor, role, prompt, tag, str(ledger.worktree), settings=REAL_SETTINGS,
+                             env=sess.with_runtime(issue=env.runtime.issue, tiers=env.runtime.tiers))
+    monkeypatch.setattr(dispatch, "dispatch", through)
+    assert check.run() == 80
+    [path] = (ledger.state_dir / "telemetry" / "runs").glob("*.json")
+    row = json.loads(path.read_text())
+    assert row["role"] == "spec_review" and row["tier_source"] == "override" and row["tier"] == "light"
+    assert row["route"] == "spec_review_light"
+    assert "tier_advised" not in row and "tier_floored" not in row

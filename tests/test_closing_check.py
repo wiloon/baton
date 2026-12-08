@@ -125,22 +125,6 @@ def test_the_closing_check_runs_as_the_spec_reviewer_at_the_light_tier_in_a_deta
     assert remove[-3:] == ["remove", "--force", run["cwd"]]   # removed after the run
 
 
-@pytest.mark.parametrize("mode", ["live", "observe"])
-def test_the_closing_check_plans_a_light_override_even_when_the_saved_profile_conflicts(check, monkeypatch, mode):
-    from dataclasses import replace
-    from baton import dispatch, tiers
-    env = check.tick.env
-    check.tick.env = replace(env, config=replace(env.config, models=replace(env.config.models, tier_mode=mode)))
-    tiers.write(check.tick.env, "7", {"spec_review": {"advised": "heavy", "tier": "heavy"}})
-    plans = []
-    monkeypatch.setattr(closing_check.dispatch, "dispatch",
-                        lambda vendor, role, prompt, tag, cwd, settings, output, env, *a: plans.append(dispatch.plan(vendor, role, env)) or check.out)
-    assert check.run() == 80
-    [planned] = plans
-    assert planned.choice == tiers.Choice("override", "", "", "light")
-    assert planned.route in ("spec_review", "spec_review_light")
-
-
 def test_the_worktree_is_removed_when_the_run_raises(check, monkeypatch):
     monkeypatch.setattr(closing_check.dispatch, "dispatch", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
     with pytest.raises(RuntimeError):
