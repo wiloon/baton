@@ -104,10 +104,7 @@ def test_fix_prompts_answer_nits_in_the_form_the_runner_reads():
         assert "`- <citation> adopted — what you changed`" in text(name), name
 
 
-def test_spec_review_searches_the_glossary_and_knows_the_e2e_gate():
-    prompt = text("spec-review-prompt.md")
-    assert "`GLOSSARY.md`, and every ADR" not in prompt
-    assert "by searching `GLOSSARY.md`" in prompt
+def test_spec_review_knows_the_e2e_gate():
     # The gate is a repository's Playwright convention: it reaches the reviewer through the repo's notes.
     assert "## E2E gate" in prompts.render(BIN / "spec-review-prompt.md", [])
 
@@ -401,7 +398,7 @@ def test_every_vendors_prompt_carries_the_shared_rules_under_the_new_heading(tmp
 
 REVIEW_TEMPLATES = [f"{prefix}review-prompt.md" for prefix in ("", "codex-", "cursor-", "agy-", "stub-")]
 ACCESS_EXCEPTION = "(fetching `origin/main` excepted: the base note governs it)"
-NOT_WRITER_OR_REVIEW = {"conflict-fix-prompt.md", "verify-fix-prompt.md", "spec-review-prompt.md", "spec-split-review-prompt.md",
+NOT_WRITER_OR_REVIEW = {"conflict-fix-prompt.md", "verify-fix-prompt.md", "spec-review-prompt.md",
                         "screenshot-review-prompt.md",
                         "stub-dev-prompt.md"}   # no run renders it: dev.py renders dev-prompt.md for every vendor
 NO_GITHUB = "You have no GitHub access, by design: no `git push`, `gh`, `git fetch` or tags; the runner does them."

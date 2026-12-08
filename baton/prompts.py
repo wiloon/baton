@@ -32,7 +32,14 @@ SPEC_SHELL_STANDALONE = re.compile(r"^([ \t]*)\{\{SPEC_SHELL_RULES\}\}[ \t]*$", 
 SPEC_SHELL_INLINE = re.compile(r"^([ \t]*)(.*?)\{\{SPEC_SHELL_RULES\}\}(.*)$", re.M)
 PLAIN_SHELL ="Shell commands: keep them simple, one command per call."
 NOTES_LINE =re.compile(r"^[ \t]*\{\{REPO_NOTES\}\}[ \t]*\n?", re.M)
-READING_GUIDANCE = """\nRead narrowly: locate symbols with rg -n or git grep, then read the relevant line ranges and callers. Use rg -l when only filenames are needed. Keep exploratory output to about 100 lines per call; narrow a query that exceeds it and inspect every relevant match. Expand to a whole file or repository-wide search when needed to establish correctness. In follow-up rounds, start with the changed points and diff; reuse facts in the supplied context after checking they still hold.\n"""
+NARROW_READING_GUIDANCE = (
+    "Read narrowly: locate symbols with rg -n or git grep, then read the relevant line ranges and callers. "
+    "Use rg -l when only filenames are needed. Keep exploratory output to about 100 lines per call; narrow a query "
+    "that exceeds it and inspect every relevant match. Expand to a whole file or repository-wide search when needed "
+    "to establish correctness."
+)
+READING_GUIDANCE = (NARROW_READING_GUIDANCE + " In follow-up rounds, start with the changed points and diff; "
+                    "reuse facts in the supplied context after checking they still hold.")
 
 
 def name_of(template):
@@ -111,7 +118,8 @@ def render(template, pairs, env=None, shipped_name=None, adapter=None):
     ci_command = repo.ci_command.replace("{base}", base)
     launcher = getattr(adapter, "VERIFY_LAUNCHER", False)
     for key, value in (("OWNER", repo.owner), ("GH_REPO", given.get("GH_REPO", repo.gh_repo)),
-                       ("READING_GUIDANCE", READING_GUIDANCE.strip()),
+                       ("READING_GUIDANCE", READING_GUIDANCE),
+                       ("NARROW_READING_GUIDANCE", NARROW_READING_GUIDANCE),
                        ("CHECKS_HEADING", checks.HEADING),
                        ("CI_COMMAND", ci_command),
                        ("VERIFY_COMMAND", str(adapter.verify_launcher()) if launcher else ci_command),

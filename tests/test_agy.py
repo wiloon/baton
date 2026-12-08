@@ -20,7 +20,7 @@ import pytest
 
 from baton import agents, agy_cli, config, dispatch, quota, scratch, session, settle, vendors
 from baton.common import Resume, RestoreFailed
-from conftest import full_text
+from conftest import full_text, without_tier_tables
 from test_agents import lines
 
 # `agy -p /quota --output-format json`, agy 1.5.17 on SER8 (#252), trimmed as recorded in the issue.
@@ -275,7 +275,7 @@ def test_coverage_passes_when_only_an_extra_vendor_holds_reviser(tmp_path):
         '[models.routes.spec_followup]\n'
         'claude = { model = "claude_fast", effort = "low" }\n',
         '[models.routes.spec_followup]\n')
-    cfg = write(tmp_path, text)
+    cfg = write(tmp_path, without_tier_tables(text))   # the baseline's spec tiers name the removed reviser entries
     assert cfg.for_role("reviser") == ("agy",)
     assert "agy" in cfg.extra()
 
@@ -310,7 +310,7 @@ def test_config_rejects_a_review_model_not_distinct_from_dev_or_fix(tmp_path):
 @pytest.mark.parametrize("table, alias", [("review_light", "agy_dev"), ("spec_review_heavy", None),
                                           ("dev_heavy", "agy_review"), ("fix_light", "agy_review")])
 def test_agy_tier_entries_keep_review_and_write_models_distinct(tmp_path, table, alias):
-    text = with_agy(full_text())
+    text = without_tier_tables(with_agy(full_text()))
     if alias is None:   # spec_review is not a `review` entry: no distinct rule
         assert write(tmp_path, f'{text}\n[models.routes.{table}]\nagy = {{ model = "agy_dev" }}\n')
         return
@@ -319,7 +319,7 @@ def test_agy_tier_entries_keep_review_and_write_models_distinct(tmp_path, table,
 
 
 def test_agy_tier_review_entries_differ_from_tier_write_entries(tmp_path):
-    text = with_agy(full_text()).replace('agy_review = ', 'agy_other = "gemini-4-pro-high"\nagy_review = ')
+    text = without_tier_tables(with_agy(full_text())).replace('agy_review = ', 'agy_other = "gemini-4-pro-high"\nagy_review = ')
     tables = ('\n[models.routes.dev_light]\nagy = { model = "agy_other" }\n'
               '\n[models.routes.review_heavy]\nagy = { model = "agy_other" }\n')
     with pytest.raises(config.ConfigError, match="distinct"):

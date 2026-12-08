@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from baton import dispatch, hooks
-from conftest import in_flight
+from conftest import in_flight, without_tier_tables
 from test_agents import CODEX_STREAM, FAKE_CLI, claude_stream, lines
 
 REAL_SETTINGS = str(Path(dispatch.__file__).resolve().parents[1] / "bin" / "settings.json")
@@ -264,7 +264,7 @@ def test_a_task_event_keeps_the_pipeline_for_the_next_one(runner):
 
 
 @pytest.mark.parametrize("outcome, verdict", [("REVIEW: pass", "pass"), ("REVIEW: changes x", "changes"),
-                                              ("SPEC: reject", "reject"), ("SPEC: split", "split")])
+                                              ("SPEC: reject", "reject")])
 def test_a_verdict_carries_only_codes_and_a_count(runner, outcome, verdict):
     telemetry = make_hooks(runner, pr=168)
     kind = "spec_review" if outcome.startswith("SPEC") else "review"
@@ -449,12 +449,13 @@ def tiered(runner, tables, stored=None, edits=()):
     from baton import config, session, tiers
     sess = session.resolve(runner.env)
     path = runner.root / "tiered.toml"
-    text = sess.config.source.read_text()
+    text = without_tier_tables(sess.config.source.read_text())
     for old, new in edits:
         assert old in text
         text = text.replace(old, new)
     path.write_text(text + tables)
-    sess.config = replace(sess.config, models=config.load(path, home=runner.root / "home").models)
+    sess.config = replace(sess.config, models=replace(config.load(path, home=runner.root / "home").models,
+                                                      tier_mode="live"))
     if stored:
         tiers.write(sess, "142", stored)
     return sess
@@ -498,13 +499,12 @@ def test_the_end_line_and_the_run_record_name_the_tier(runner):
 FIX_FOLLOWUP = '\n[models.routes.fix_followup]\nclaude = { model = "claude_probe", effort = "low" }\n'
 
 
-LIGHT_REVIEW_NO_EFFORT = '\n[models.routes.review_light]\ncodex = { model = "codex_fast" }\n'
+CODEX_REVIEW_NO_EFFORT = ('codex = { model = "codex_strong", effort = "medium" }\ncursor = { model = "cursor_auto" }\n\n'
+                          '[models.routes.screenshot_review]',
+                          'codex = { model = "codex_strong" }\ncursor = { model = "cursor_auto" }\n\n'
+                          '[models.routes.screenshot_review]')
 
 
-CODEX_REVIEW_BASE = ('codex = { model = "codex_strong", effort = "high" }\ncursor = { model = "cursor_auto" }\n\n'
-                     '[models.routes.screenshot_review]',
-                     'codex = { model = "codex_strong", effort = "medium" }\ncursor = { model = "cursor_auto" }\n\n'
-                     '[models.routes.screenshot_review]')
 CODEX_REVIEW_HEAVY = '\n[models.routes.review_heavy]\ncodex = { model = "codex_strong", effort = "high" }\n'
 NO_REVIEW_FOLLOWUP = ('[models.routes.review_followup]\nclaude = { model = "claude_fast", subagent_model = "claude_fast", effort = "low" }\n'
                       'codex = { model = "codex_fast", effort = "low" }\n', '')
@@ -522,11 +522,11 @@ def requested_effort(runner, tables, vendor, role, tier=None, edits=(), **runtim
     ("claude", "fix", HEAVY_FIX + FIX_FOLLOWUP, "heavy", (), {"fix_followup": True}, "low"),   # the follow-up entry
     ("claude", "fix", HEAVY_FIX, "heavy", (), {"fix_followup": True}, "medium"),               # the base, not the tier's high
     ("claude", "fix", HEAVY_FIX + FIX_FOLLOWUP, "heavy", (), {}, "high"),                      # a tier entry on a first run
-    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (CODEX_REVIEW_BASE,), {"review_followup": True}, "low"),
-    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (CODEX_REVIEW_BASE, NO_REVIEW_FOLLOWUP),
+    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (), {"review_followup": True}, "low"),
+    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (NO_REVIEW_FOLLOWUP,),
      {"review_followup": True}, "medium"),                                                     # no follow-up route: the base
-    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (CODEX_REVIEW_BASE,), {}, "high"),        # follow-up disabled: the tier
-    ("codex", "review", LIGHT_REVIEW_NO_EFFORT, "light", (), {}, ""),                          # a route with no effort
+    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (), {}, "medium"),      # review is held standard (tiers.HELD)
+    ("codex", "review", "", None, (CODEX_REVIEW_NO_EFFORT,), {}, ""),                          # a route with no effort
     ("cursor", "review", "", None, (), {}, ""),                                                # an adapter with no effort option
 ])
 def test_the_run_record_carries_the_effort_of_the_selected_route(runner, vendor, role, tables, tier, edits, runtime, effort):

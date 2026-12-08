@@ -220,6 +220,22 @@ def post_binding(pr, body="<!-- baton-review round=1 by=claude -->\npass"):
             "comment_ids": [], "author": "owner", "reviewer": "claude"}
 
 
+@pytest.mark.parametrize("marker, valid", [
+    ("<!-- baton-review round=1 by=claude -->", True),
+    ("<!-- baton-review round=1 by=claude model=unknown -->", True),
+    ("<!-- baton-review round=1 by=claude model=claude-opus-5-5 -->", True),
+    ("<!-- baton-review round=1 by=claude model=bad model -->", False),
+    ("<!-- baton-review round=1 by=claude model= -->", False),
+    ("<!-- baton-review round=1 by=codex model=gpt-6.2-sol -->", False),
+    ("<!-- baton-review round=1 model=x by=claude -->", False),
+])
+def test_a_saved_review_post_accepts_legacy_and_model_markers_only(marker, valid):
+    body = f"{marker}\npass"
+    assert handoff._comment_post_valid("5", post_binding("5", body), marker="baton-review") is valid
+    shot = post_binding("5", body.replace("baton-review", "baton-screenshot-review"))
+    assert handoff._comment_post_valid("5", shot, marker="baton-screenshot-review") is valid
+
+
 def test_category_1_retry_waits_until_due_then_consumes_an_attempt(env, monkeypatch):
     hooks, _ = _hooks()
     monkeypatch.setattr(handoff, "label_ready", lambda *a, **k: MagicMock(returncode=0))

@@ -24,4 +24,6 @@ open, then gets its closing check (ADR 0021), which now either closes the parent
 owner.
 
 This supersedes ADR 0020's splitting rules and amends ADR 0021: no sub-issue created by the runner
-exists any more, so only owner-created sub-issues inherit.
+exists any more, so only owner-created sub-issues inherit. ADR 0035's proof of owner origin stays in
+force, including its rule that a sub-issue carrying a `baton-split-child` marker is not
+owner-created.
