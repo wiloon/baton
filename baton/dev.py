@@ -103,12 +103,11 @@ def check_result(tick, dev, outcome, wt, base, body):
 
 
 def pr_body(text, issue):
-    """The PR description: everything after the title line, markers defanged, the task relation
+    """The PR description: everything after the title line, the task relation
     prepared for ISSUE (Refs for a partial slice, Closes for a complete one). ValueError when
     the relation is invalid."""
     body = "\n".join(text.split("\n")[1:]).lstrip("\n")
-    body = defang_markers(body.rstrip("\n") + "\n").rstrip("\n")
-    return pr_contract.prepare(body + "\n", issue).rstrip("\n")
+    return pr_contract.prepare(body.rstrip("\n") + "\n", issue).rstrip("\n")
 
 
 def complete_pr_body(text, issue):

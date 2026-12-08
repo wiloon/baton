@@ -636,3 +636,19 @@ def watch_retirement(monkeypatch, state, pr):
         return real(path, *args, **kwargs)
     monkeypatch.setattr(Path, "unlink", unlink)
     return seen
+
+
+def quoted_request(header_issue, completion):
+    """A description request that copies the live task header and quotes another task marker inline."""
+    from baton.common import MARKER_PREFIX
+    quote = f"the page shows `{MARKER_PREFIX}task issue=7 completion=complete -->` verbatim"
+    header = f"{MARKER_PREFIX}task issue={header_issue} completion={completion} -->"
+    return f"{header}\n\n## What changed\nCorrected text; {quote}.\n", quote
+
+
+def assert_one_header_and_defanged_quote(body, quote, issue=419):
+    """The canonical partial header for ISSUE is the only marker; the quote stays as defanged text."""
+    from baton.common import MARKER_PREFIX, defang_markers
+    assert body.count(MARKER_PREFIX) == 1
+    assert body.startswith(f"{MARKER_PREFIX}task issue={issue} completion=partial -->\n\nRefs #{issue}\n")
+    assert defang_markers(quote) in body and "issue=7" in body

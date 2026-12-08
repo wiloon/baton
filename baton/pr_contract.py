@@ -37,9 +37,18 @@ def relation(pr):
         return "", ""
     # Old runners prepended Closes even when Cursor explicitly wrote Refs.
     # Honor that conservative, markerless partial intent so its description is repairable.
-    explicit_partial = any(word.lower() in {"ref", "refs"} and n == issue for word, n in links)
-    completion = "complete" if not explicit_partial and issue in CLOSING.findall(body) else "partial"
-    return issue, completion
+    return issue, completion_evidence(body, issue) or "partial"
+
+
+def completion_evidence(body, issue):
+    """The completion a body's own Refs/Closes text states for ISSUE: "partial" for an explicit
+    Refs, "complete" for a closing keyword, None when the body says nothing about it."""
+    links = LINK.findall(body)
+    if any(word.lower() in {"ref", "refs"} and n == issue for word, n in links):
+        return "partial"
+    if issue in CLOSING.findall(body):
+        return "complete"
+    return "partial" if any(n == issue for _, n in links) else None
 
 
 def prepare(body, issue, required_completion=None):
@@ -55,9 +64,7 @@ def prepare(body, issue, required_completion=None):
         raise ValueError("Task completion must be partial or complete")
     completion = fields[0] if fields else None
     if completion is None:
-        evidence = any(n == issue for _, n in LINK.findall(body)) or issue in CLOSING.findall(body)
-        completion = (relation({"body": body, "headRefName": names.BRANCH + issue})[1] if evidence
-                      else required_completion or "partial")
+        completion = completion_evidence(body, issue) or required_completion or "partial"
     if required_completion and completion != required_completion:
         raise ValueError("a body edit cannot change task completion; a fix needs a matching TASK: line")
     closing_issues = CLOSING.findall(body)

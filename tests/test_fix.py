@@ -1,7 +1,7 @@
 """baton.fix: fix runs against a real git worktree with a bare origin, the fake `gh`
 of conftest, and a stub for the agent run. Ported from tests/manual-checks.sh,
 tests/completion.sh and the fix half of tests/verify.sh."""
-from conftest import DAILY, FULL
+from conftest import DAILY, FULL, assert_one_header_and_defanged_quote, quoted_request
 from dataclasses import replace
 import json
 import os
@@ -1073,19 +1073,6 @@ def test_a_description_request_is_applied_with_the_runners_relation_and_the_fixe
     assert "Corrected text." in run.body() and "Disabled buttons." not in run.body()
     assert "<!-- baton-task issue=419 completion=partial -->" in run.body() and "Refs #419" in run.body()
     assert section(run.body(), "Checks to verify") == "- /billing: colour"
-
-
-def quoted_request(header_issue, completion):
-    """A description request that copies the live task header and quotes another task marker inline."""
-    quote = f"the page shows `{MARKER_PREFIX}task issue=7 completion=complete -->` verbatim"
-    header = f"{MARKER_PREFIX}task issue={header_issue} completion={completion} -->"
-    return f"{header}\n\n## What changed\nCorrected text; {quote}.\n", quote
-
-
-def assert_one_header_and_defanged_quote(body, quote):
-    assert body.count(MARKER_PREFIX) == 1
-    assert body.startswith(f"{MARKER_PREFIX}task issue=419 completion=partial -->\n\nRefs #419\n")
-    assert defang_markers(quote) in body and "issue=7" in body
 
 
 def test_a_description_request_with_a_copied_header_and_a_quoted_marker_lands(run):

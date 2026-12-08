@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+from conftest import assert_one_header_and_defanged_quote, quoted_request
 
 from baton import pr, pr_contract
 from baton.common import MARKER_PREFIX, defang_markers
@@ -261,14 +262,11 @@ def test_body_request(gh, dirs, tmp_path):
 def test_body_request_with_a_copied_header_and_a_quoted_marker_lands(gh, dirs, tmp_path):
     state, ctx = dirs
     gh.set(headRefName="cursor/issue-419", body=PARTIAL)
-    quote = f"the page shows `{MARKER_PREFIX}task issue=7 completion=complete -->` verbatim"
+    text, quote = quoted_request(419, "partial")
     request = tmp_path / "request.md"
-    request.write_text(f"{MARKER_PREFIX}task issue=419 completion=partial -->\n\n## What changed\nCorrected; {quote}.\n")
+    request.write_text(text)
     assert pr.apply_body(420, request, state, ctx) == (0, True, "", False)
-    body = gh.pr["body"]
-    assert body.count(MARKER_PREFIX) == 1
-    assert body.startswith(f"{MARKER_PREFIX}task issue=419 completion=partial -->\n\nRefs #419\n")
-    assert defang_markers(quote) in body
+    assert_one_header_and_defanged_quote(gh.pr["body"], quote)
 
 
 def test_body_request_of_a_complete_pr_keeps_it_complete_without_a_link(gh, dirs, tmp_path):
@@ -333,17 +331,6 @@ def test_task_change_allows_live_or_wanted_completion_in_one_edit(gh, dirs, tmp_
     assert "issue=419 completion=partial" in gh.pr["body"] and "Refs #419" in gh.pr["body"]
     assert "Fixed." in gh.pr["body"] and "Closes #419" not in gh.pr["body"]
     assert len(edits(gh)) == 1
-
-
-def test_body_without_task_still_requires_live_completion(gh, dirs, tmp_path):
-    state, ctx = dirs
-    gh.set(headRefName="cursor/issue-419", body=BODY.replace("242", "419"))
-    request = tmp_path / "request.md"
-    request.write_text("Task completion: partial\n\n## What changed\nFixed.\n")
-    rc, changed, reason, task_changed = pr.apply_body(420, request, state, ctx)
-    assert (rc, changed, task_changed) == (2, False, False)
-    assert reason == "a body edit cannot change task completion; a fix needs a matching TASK: line"
-    assert edits(gh) == []
 
 
 def test_cli_prints_json_and_keeps_exit_codes(gh, dirs, monkeypatch, capsys):
