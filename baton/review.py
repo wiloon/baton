@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, scratch, tiers, vendors
-from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, defang_markers, strip_markers
+from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, defang_markers, model_suffix, strip_markers
 from . import recovery as task_recovery
 
 REPLY_CAP = 60000
@@ -1056,7 +1056,7 @@ class Review:
             body = defang_markers(review_file.read_text()).rstrip("\n")
         else:
             return self.failed("review_run_failed", "RESULT: failed no review artifact")
-        posted_body = f"<!-- baton-review round={round} by={reviewer} -->\n{review_note}{body}"
+        posted_body = f"<!-- baton-review round={round} by={reviewer}{model_suffix(model or expected)} -->\n{review_note}{body}"
         self.save_binding(findings_by=reviewer, findings_model=model or expected)
         binding = self.comment_post_binding(posted_body, round, outcome, reviewer, head, data)
         return self.post_review_comment(round, reviewer, binding)
@@ -1130,7 +1130,8 @@ class Review:
                 mode = (vendors.same_vendor_review_mode(self.state, pr, vendor, model)
                         if vendor in vendors.review_excluded(self.state, pr, self.fixed_by) else "")
                 review_note = f"Review mode: {mode} ({vendor}/{model}).\n\n" if mode else ""
-                posted_body = f"<!-- baton-screenshot-review round={round} by={vendor} -->\n{review_note}{body}"
+                posted_body = (f"<!-- baton-screenshot-review round={round} by={vendor}{model_suffix(model)} -->\n"
+                               f"{review_note}{body}")
                 binding = self.comment_post_binding(posted_body, round, outcome, vendor, head, data)
                 return self.post_screenshot_comment(round, vendor, binding)
             outcome = self.failed("screenshot_run_failed", "RESULT: failed no screenshot review artifact")

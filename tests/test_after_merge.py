@@ -622,3 +622,17 @@ def test_follow_ups_author_markers_for_side_bugs_nits_and_owner_actions(gh, tmp_
     after_merge.follow_ups("21", "8")
     single_fu = next(c for c in gh.created() if c["title"].startswith("Follow-ups from #21:"))
     assert single_fu["body"].startswith("<!-- baton-author: vendor=codex model=unknown -->\n")
+
+
+@pytest.mark.parametrize("review, expected", [
+    ("<!-- baton-review round=1 by=codex model=gpt-6.2-sol -->", "model=gpt-6.2-sol"),
+    ("<!-- baton-review round=1 by=codex model=bad model -->", "model=unknown"),
+    ("<!-- baton-review round=1 by=codex model=unknown -->", "model=unknown"),
+    ("<!-- baton-review round=1 by=codex -->", "model=unknown"),
+])
+def test_a_follow_up_issue_names_the_model_of_the_review_it_came_from(gh, review, expected):
+    gh.set(title="feat: example", body="## Follow-ups\nnone",
+           comments=comments(f"{review}\n## Follow-ups\n- [bug] Race in cache — c.py:9"))
+    after_merge.follow_ups("22", "9")
+    bug_issue = next(c for c in gh.created() if c["title"] == "Race in cache")
+    assert bug_issue["body"].startswith(f"<!-- baton-author: vendor=codex {expected} -->\n")

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 import uuid
 
@@ -256,14 +257,16 @@ def test_the_runner_posts_a_review_with_its_own_markers_and_defanged_quotes(loop
     loop.run(fixer=fixer, reviewer=reviewer)
     first = loop.comments()[0]
     body = f"1. [behaviour] a.py:1 — {defang_markers(quote)}\nmore"
-    assert first == f"{MARKER_PREFIX}review round=1 by={reviewer} -->\n{body}"
+    head, text = first.split("\n", 1)
+    assert re.fullmatch(re.escape(f"{MARKER_PREFIX}review round=1 by={reviewer}") + r" model=\S+ -->", head)
+    assert text == body
     assert "forged" not in "".join(loop.comments())
     assert loop.fixes[0]["feedback"] == first
 
 
 def test_the_fixer_reads_the_review_comment_of_the_round(loop):
     loop.run(fixer="cursor")
-    assert loop.fixes[0]["feedback"].startswith("<!-- baton-review round=1 by=claude -->")
+    assert loop.fixes[0]["feedback"].startswith("<!-- baton-review round=1 by=claude model=opus -->\n")
     assert loop.fixes[0]["source"] == "the reviewer agent (round 1)" and loop.fixes[0]["round"] == "1"
 
 
@@ -275,7 +278,7 @@ def test_a_same_model_review_says_so_and_the_pr_still_merges(loop, monkeypatch):
         Path(loop.env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
     loop.reviews = ["pass"]
     assert loop.run(fixer="cursor", reviewer="codex") == 0
-    assert loop.comments()[0].startswith("<!-- baton-review round=1 by=codex -->\n"
+    assert loop.comments()[0].startswith("<!-- baton-review round=1 by=codex model=gpt-test -->\n"
                                          "Review mode: same-model-fresh-context (codex/gpt-test).\n\n")
     assert loop.merged == [PR] and not loop.labelled("ready-for-human")
 
@@ -993,6 +996,7 @@ def test_a_qualifying_round_runs_the_code_review_then_its_own_screenshot_review(
     markers = [c.split("\n")[0] for c in loop.comments()]
     assert len(markers) == 2 and markers[0].startswith("<!-- baton-review round=1 by=")
     assert markers[1].startswith("<!-- baton-screenshot-review round=1 by=")
+    assert all(re.fullmatch(r"<!-- baton-(screenshot-)?review round=1 by=[a-z]+ model=\S+ -->", m) for m in markers)
     assert loop.comments()[1].endswith("## Screenshots\n- a.png — ok")
     assert dict(loop.artifacts)["review"] != dict(loop.artifacts)["screenshot_review"]
     assert loop.merged == [PR] and not loop.fixes
@@ -1112,7 +1116,7 @@ def test_the_dispatched_code_reviewer_never_controls_screenshot_eligibility(loop
     assert screen_run(loop) == 0
     assert picks == ["pool"]
     assert loop.agents[0]["vendor"] == first_pick
-    assert loop.comments()[0].startswith(f"<!-- baton-review round=1 by={first_pick} -->")
+    assert loop.comments()[0].startswith(f"<!-- baton-review round=1 by={first_pick} model=")
     assert roles(loop) == ["review", "screenshot_review"] and len(screenshot_comments(loop)) == 1
     assert loop.merged == [PR]
 
@@ -1166,7 +1170,7 @@ def test_an_imageless_review_with_no_screenshot_model_left_posts_then_hands_off_
     assert screen_run(loop) == 0
     assert [(a["vendor"], a["role"]) for a in loop.agents] == [("agy", "review")]
     [posted] = [c for c in loop.comments() if c.startswith("<!-- baton-")]
-    assert posted.startswith("<!-- baton-review round=1 by=" "agy -->")
+    assert posted.startswith("<!-- baton-review round=1 by=agy model=gemini-3.8-flash-high -->")
     assert not loop.fixes and not loop.merged and not loop.checkpoint()
     _one_handoff(loop, seen, "screenshot_reviewer_unavailable")
 
@@ -2323,8 +2327,8 @@ def test_review_comment_reconciliation_respects_the_saved_id_boundary(loop, monk
     monkeypatch.setattr(review.pr_helpers, "sleep", lambda *_: None)
     loop.reviews[:] = ["pass"]
     loop.review_text = "review text"
-    body = "<!-- baton-review round=1 by=claude -->\nreview text"
-    old = {"id": 1, "author": {"login": "owner"}, "body": body}
+    body = "<!-- baton-review round=1 by=claude model=opus -->\nreview text"
+    old ={"id": 1, "author": {"login": "owner"}, "body": body}
     loop.gh.set(comments=[old] + [{"body": "filler", "author": {"login": "other"}}] * 101)
     call, writes = review.pr_helpers.call, []
 
@@ -3519,7 +3523,7 @@ def test_stub_reply_review_posts_baton_review_by_stub(loop, monkeypatch):
 
     monkeypatch.setattr(review.dispatch, "dispatch", agent)
     assert loop.run(fixer="pool", reviewer="stub") == 0
-    assert loop.comments()[0].startswith("<!-- baton-review round=1 by=stub -->\nstub review findings")
+    assert loop.comments()[0].startswith("<!-- baton-review round=1 by=stub model=stub-1 -->\nstub review findings")
     assert any(a["tag"] == f"pr-{PR}-stub-review-1" for a in loop.agents)
 
 
@@ -3538,7 +3542,7 @@ def test_same_vendor_reply_review_checks_and_reports_actual_model(loop, monkeypa
     monkeypatch.setattr(review.dispatch, "dispatch", agent)
     rv = review.Review(env, review.telemetry.from_env(env, issue="297", pr=PR), PR, loop.wt, "297", "")
     assert rv.run_review(1, "", "stub") == "REVIEW: pass"
-    assert loop.comments()[0].startswith("<!-- baton-review round=1 by=stub -->\n"
+    assert loop.comments()[0].startswith(f"<!-- baton-review round=1 by=stub model={actual_model} -->\n"
                                          f"Review mode: same-model-fresh-context (stub/{actual_model}).\n\n")
 
 
@@ -3720,12 +3724,12 @@ def test_a_transient_stub_review_comment_post_writes_a_valid_record_and_replays(
     assert loop.run(fixer="pool", reviewer="stub") == 75
     saved = handoff.load_retry(session.resolve(loop.env), "297", "review_comment_post_failed", str(PR))
     assert saved["continuation"]["reviewer"] == "stub"
-    assert saved["continuation"]["body"].startswith("<!-- baton-review round=1 by=stub -->\n")
+    assert saved["continuation"]["body"].startswith("<!-- baton-review round=1 by=stub model=stub-1 -->\n")
     assert handoff._binding_valid(handoff.REVIEW_POST, str(PR), saved["continuation"]) is True
     clock["now"] = 1_060
     assert loop.run(fixer="pool", reviewer="stub") == 0
     assert len(runs) == 1
-    assert loop.comments()[0].startswith("<!-- baton-review round=1 by=stub -->\n")
+    assert loop.comments()[0].startswith("<!-- baton-review round=1 by=stub model=stub-1 -->\n")
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
 
 

@@ -145,10 +145,23 @@ def parse_author_marker(text, configured_vendors):
     return match["vendor"], match["model"]
 
 
+def valid_model(model):
+    """MODEL when it is a well-formed model name, else 'unknown'."""
+    return model if model and AUTHOR_MODEL.fullmatch(model) else "unknown"
+
+
 def format_author_marker(vendor, model=""):
     """Format a valid baton-author marker line; invalid or missing models become 'unknown'."""
-    value = model if model and AUTHOR_MODEL.fullmatch(model) else "unknown"
-    return f"<!-- baton-author: vendor={vendor} model={value} -->"
+    return f"<!-- baton-author: vendor={vendor} model={valid_model(model)} -->"
+
+
+def model_suffix(model=""):
+    """The ` model=M` field a pipeline role marker ends with, before ` -->` (#728)."""
+    return f" model={valid_model(model)}"
+
+
+# The optional trailing field of a role marker: absent on historical markers.
+MODEL_FIELD = r"(?: model=%s)?" % AUTHOR_MODEL.pattern
 
 
 def prepend_author_marker(body, marker):

@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from . import advisor, agents, notify, recovery, statefile
 from . import pr as pr_helpers
+from .common import MODEL_FIELD
 from .quota import atomic_json
 
 HANDOFF = advisor.HANDOFF
@@ -209,7 +210,7 @@ def _comment_post_valid(item, binding, *, marker):
     reviewer, round = binding.get("reviewer"), binding.get("round")
     if (reviewer not in agents.ADAPTERS or type(round) is not int or round <= 0
             or not isinstance(body, str)
-            or not body.startswith(f"<!-- {marker} round={round} by={reviewer} -->\n")):
+            or not re.match(rf"<!-- {marker} round={round} by={re.escape(reviewer)}{MODEL_FIELD} -->\n", body)):
         return False
     try:
         if binding.get("digest") != body_digest(body):
