@@ -100,4 +100,3 @@ def test_the_state_reads_a_live_proposal_from_the_comments():
     assert live["live"] and live["proposer"] == "claude" and live["next_review"] and live["round"] == 1
     refused = split.stage(owner + ["<!-- baton-spec-review round=2 by=codex -->\n<!-- baton-split-review refused -->\nno"])
     assert not refused["live"] and refused["next_review"]
-
