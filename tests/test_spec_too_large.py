@@ -91,19 +91,21 @@ def _assert_handed_off_once(loop, spec_handoffs):
     spec_handoffs("spec_too_large", removed=("agent-wip", "ready-for-agent"))
 
 
-def test_a_stop_just_before_the_too_large_handoff_resumes_without_a_second_review(loop, spec_handoffs, monkeypatch):
+def test_a_stop_during_the_too_large_handoff_resumes_without_a_second_review(loop, spec_handoffs, monkeypatch):
     clock = _spec_clock(monkeypatch)
     seed(loop)
     loop.script = [too_large()]
-    original = spec.Spec.handoff
+    call = spec.pr_helpers.call
 
-    def stop_before_handoff(self, why, reason, **kwargs):
-        raise InterruptedError("runner stopped before the too-large handoff")
+    def stop_at_label_swap(*args, **kwargs):
+        if args[:2] == ("issue", "edit") and ("--add-label", "ready-for-human") in zip(args, args[1:]):
+            raise InterruptedError("runner stopped during the too-large handoff")
+        return call(*args, **kwargs)
 
-    monkeypatch.setattr(spec.Spec, "handoff", stop_before_handoff)
+    monkeypatch.setattr(spec.pr_helpers, "call", stop_at_label_swap)
     with pytest.raises(InterruptedError):
         loop.run()
-    monkeypatch.setattr(spec.Spec, "handoff", original)
+    monkeypatch.setattr(spec.pr_helpers, "call", call)
     assert LABELS <= loop.gh.labels and len(reviews(loop)) == 1
     clock["now"] += handoff.DELAYS[0]
     runs = len(loop.runs)

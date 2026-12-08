@@ -922,8 +922,14 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision):
 def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, item, episode,
             after_labels, decision=None, before_labels=None):
     """The one terminal handoff: outcomes, labels, telemetry, notify, log."""
+    def clear_handoff_episode():
+        clear_episode(env, episode, item or number)
+        recovery.clear_episode(env, episode)
+
     finishing_push = (kind == "pr" and reason in ("fix_run_failed", "fix_needs_info", "fix_checks_refresh_failed")
                       and Path(env.dirs.state, f"fix-push-waiting-{number}").exists())
+    # The confirmed spec review is the continuation until the label swap hands the issue to the owner.
+    finishing_spec_review = reason == "spec_too_large"
     if kind == "pr":
         # Written before the continuation goes: the PR is never both unlabelled and checkpoint-free (#265).
         _write_ready_pending(env, number)
@@ -932,8 +938,8 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
             # Retire the continuation before publishing the handoff or releasing its grant.
             Path(env.dirs.state, f"review-pending-{number}").unlink(missing_ok=True)
             Path(env.dirs.state, f"fix-push-waiting-{number}").unlink(missing_ok=True)
-        clear_episode(env, episode, item or number)
-        recovery.clear_episode(env, episode)
+        if not finishing_spec_review:
+            clear_handoff_episode()
     # The comment that explains the handoff goes up before the label; a caller's own replaces ours.
     if before_labels:
         before_labels()
@@ -941,6 +947,8 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
         _post_reason(env, reason, entry, kind=kind, number=number, why=text() if callable(text) else text,
                      decision=decision)
     result = label_ready(env, kind, number, remove=remove)
+    if finishing_spec_review and result.returncode == 0:
+        clear_handoff_episode()
     if kind == "pr" and result.returncode == 0:
         ready_pending_path(env, number).unlink(missing_ok=True)
     if after_labels:

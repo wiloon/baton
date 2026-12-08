@@ -1339,11 +1339,9 @@ class Spec:
                         owner_handoff.clear_retry(self.env, n, reason)
                         return "stop"
                 if binding["next"] == "too-large":
-                    # The confirmed review stays saved until the owner has the issue: a stop in between resumes here.
                     self.handoff(f"{binding['reviewer']} judges the issue too large for one reviewable PR: "
                                  "cut its scope and label it again.", "spec_too_large",
                                  remove=("agent-wip", "ready-for-agent"))
-                    owner_handoff.clear_retry(self.env, n, reason)
                     return "stop"
                 owner_handoff.clear_retry(self.env, n, reason)
                 return "changes"
