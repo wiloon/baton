@@ -1,13 +1,13 @@
 """An authorized parent whose sub-issues are all closed goes to the closing check, never to spec or dev
 (#483, ADR 0021): the guard at every entry point, on the fake GitHub client."""
 import pytest
-from test_inherit import REPO, api, world
+from test_inherit import REPO, api, leftover, world
 from test_parent_waits import BASE, SUBS, forced_refusal, parent_world
 from test_tick import (  # noqa: F401  (fixtures)
     ctx, env, issue, issues, label_event, label_history, numbered, queue,
 )
 
-from baton import closing_check, dev, eligibility, handoff, spec, split, tick
+from baton import closing_check, dev, eligibility, handoff, spec, tick
 
 EVENTS = f"{BASE}/7/events?per_page=100"
 CLOSED = [(11, "closed")]
@@ -69,7 +69,7 @@ def test_a_relabel_newer_than_the_close_is_seen_through_the_shared_serve_cache(c
 
     def closing():
         return [c.closing for c in eligibility.ready_candidates(
-            t.gh_json, "owner/app", owner="owner", state=t.state, cache=cache, log=lambda line: None)]
+            t.gh_json, "owner/app", owner="owner", cache=cache, log=lambda line: None)]
 
     label_history(ctx, 7, [label_event(1, "owner"), closed_event(2)])
     listing("2026-01-01T00:00:00Z")
@@ -82,7 +82,7 @@ def test_a_relabel_newer_than_the_close_is_seen_through_the_shared_serve_cache(c
 def test_a_sub_issue_opened_after_the_queue_read_sends_the_parent_back_to_waiting(ctx, ran):
     t = ctx.make()
     assert [c.closing for c in eligibility.ready_candidates(
-        t.gh_json, "owner/app", owner="owner", state=t.state)] == [True]
+        t.gh_json, "owner/app", owner="owner")] == [True]
     ctx.gh.answers[SUBS] = [[{"number": 11, "state": "closed"}, {"number": 12, "state": "open"}]]
     assert t.start("7") is None
     assert ran == [] and "#7: skipped; has open sub-issues" in ctx.log()
@@ -94,9 +94,15 @@ def test_an_unreadable_sub_issue_read_runs_no_closing_check(ctx, ran):
     assert ran == [] and "#7: skipped; its sub-issues cannot be read" in ctx.log()
 
 
-def test_a_complete_split_plan_lets_the_closed_out_parent_reach_the_closing_check(ctx, ran):
+@pytest.mark.parametrize("name, content", [
+    ("split-plan-7", {"parent": 7, "pieces": [], "created": {}}),
+    ("split-plan-7", "{not json"),
+    ("split-child-7", {"repo": "owner/app", "parent": 3, "piece": "a"}),
+    ("split-child-7", "{"),
+])
+def test_stale_or_malformed_split_files_let_the_closed_out_parent_reach_the_closing_check(ctx, ran, name, content):
     t = ctx.make()
-    split.save(t.state, 7, {"parent": 7, "pieces": [], "created": {}, "complete": True})
+    leftover(t.state, name, content)
     assert t.start("7") == 0
     assert ran == ["7"]
 
@@ -105,16 +111,10 @@ def test_the_runnable_probe_asks_for_the_spec_reviewer_of_a_closing_check(ctx, r
     roles = []
     monkeypatch.setattr(tick.Tick, "pick_vendor", lambda self, role, *a, **k: roles.append(role) or "codex")
     t = ctx.make()
-    split.save(t.state, 7, {"parent": 7, "pieces": [], "created": {}, "complete": True})
+    leftover(t.state, "split-plan-7", {"parent": 7, "pieces": [], "created": {}})
     t.closing.add("7")
-    assert list(t.runnable([7], set())) == ["7"]   # a complete plan no longer blocks the parent
+    assert list(t.runnable([7], set())) == ["7"]   # a leftover plan never blocks the parent
     assert roles == ["spec_reviewer"]
-
-
-def test_an_incomplete_plan_still_blocks_the_runnable_probe(ctx, ran):
-    t = ctx.make()
-    split.save(t.state, 7, {"parent": 7, "pieces": [], "created": {}})
-    assert list(t.runnable([7], set())) == []
 
 
 def test_the_scheduler_marks_the_candidate_and_runs_the_closing_check(ctx, queue, ran):
@@ -152,5 +152,5 @@ def test_an_inherited_sub_parent_with_closed_sub_issues_needs_its_own_authorizat
     gh = world(state, children={11: {}})
     gh.answers[api("issues/11/sub_issues?per_page=100")] = [[{"number": 21, "state": "closed"}]]
     lines = []
-    assert eligibility.ready_candidates(gh, REPO, owner="alice", state=state, log=lines.append) == []
+    assert eligibility.ready_candidates(gh, REPO, owner="alice", log=lines.append) == []
     assert "#11: skipped; its closing check is not authorized" in lines
