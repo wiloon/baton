@@ -534,12 +534,17 @@ def junk_records(monkeypatch, *junk):
     monkeypatch.setattr(advisor, "read_records", lambda *a, **k: [*real(*a, **k), *({**base, **row} for row in junk)])
 
 
-@pytest.mark.parametrize("junk", [{"stage": "accept", "profile": "junk"}, {"stage": ["accept"], "profile": {"tiers": {}}},
-                                  {"stage": "accept", "profile": ["tiers"]}, {"stage": {"x": 1}, "profile": 5}],
-                         ids=["string-profile", "unhashable-stage", "list-profile", "dict-stage"])
-def test_live_an_invalid_ledger_entry_leaves_the_valid_pickup_profile_in_use(routed_intake, monkeypatch, junk):
+@pytest.mark.parametrize("stage, profile", [
+    pytest.param("accept", "junk", id="string-profile"),
+    pytest.param("accept", ["tiers"], id="list-profile"),
+    pytest.param(["accept"], None, id="unhashable-stage"),
+    pytest.param({"x": 1}, None, id="dict-stage"),
+])
+def test_live_an_invalid_ledger_entry_leaves_the_valid_pickup_profile_in_use(routed_intake, monkeypatch, stage, profile):
     routed_intake.tier_mode, routed_intake.reply = "live", by_stage("light", "heavy")
-    junk_records(monkeypatch, junk)
+    if profile is None:   # a malformed stage with an otherwise valid, conflicting profile
+        profile = {"tiers": {route: {"advised": "heavy", "tier": "heavy"} for route in TIERED_ROUTES}}
+    junk_records(monkeypatch, {"stage": stage, "profile": profile})
     routed_intake.go()
     assert requested(routed_intake, "spec_review") == [("opus", "low")] and "skipped" not in routed_intake.log()
     assert tiers.stored(routed_intake.session, "300")["dev"] == {"advised": "light", "tier": "light"}
