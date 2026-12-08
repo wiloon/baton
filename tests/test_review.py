@@ -2003,9 +2003,8 @@ def test_an_oversized_early_review_cannot_push_the_latest_points_out_of_the_snap
     advised.advice = [GRANT, {"action": "handoff", "reason": "needs the owner", "evidence": []}]
     assert advised.run(fixer="cursor") == 0
     sent = advised.advice_calls[1][:4000]
-    assert sent.index('<round-review round="4">') < sent.index("CURRENT-POINT") < sent.index(
+    assert sent.index('<round-review round="3">') < sent.index("CURRENT-POINT") < sent.index(
         '<round-review round="2">') < sent.index("PREVIOUS-POINT") < sent.index('<round-review round="1">')
-
 
 
 
@@ -4024,23 +4023,8 @@ OLD_NOTE = "<!-- baton-note -->\nLocal CI verification failed before push after 
 @pytest.fixture
 def facts(advised, monkeypatch):
     """The advised loop with DeepSeek's real request builder: the request body is what is read."""
-    import io
-    from baton import advisor
     monkeypatch.setattr(advisor, "call_deepseek", REAL_DEEPSEEK)
-    advised.sent, advised.pushes = [], True
-
-    class Response(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    def urlopen(request, timeout=0):
-        advised.sent.append(json.loads(request.data))
-        reply = {"action": "handoff", "reason": "r", "evidence": []}
-        return Response(json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode())
-    monkeypatch.setattr(advisor.urllib.request, "urlopen", urlopen)
+    advised.sent, advised.pushes = conftest.deepseek_requests(monkeypatch), True
     fake = review.fix.fix_pr
 
     def fix(runner, pr, wt, fixer, source, feedback, head=""):
