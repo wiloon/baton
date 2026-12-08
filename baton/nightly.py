@@ -58,7 +58,9 @@ def _record(repo_state, wt, before, rc, results, tools, log):
         except OSError as error:
             log(f"nightly: could not read the structured result: {error}")
             text = ""
-        _discard(results)
+        if not _discard(results):
+            log("nightly: could not discard the structured result; recording no evidence")
+            text = ""
         after = _head(wt, tools)
         if before is None or after != before:
             log(f"nightly: HEAD moved during the hook ({before} -> {after}); recording no evidence")
@@ -69,11 +71,12 @@ def _record(repo_state, wt, before, rc, results, tools, log):
 
 
 def _discard(path):
-    """Remove the results path the hook may have left (a file or a directory); failing to is not fatal."""
+    """Remove the results path the hook may have left (a file or a directory); False when it could not be."""
     try:
         shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
     except OSError:
-        pass
+        return False
+    return True
 
 
 def run(*, state, gh_repo, repo_state, exclusive=True, logs, wt_root, repo, env_files, hook, tools, notify, log):

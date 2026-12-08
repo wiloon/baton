@@ -305,23 +305,32 @@ def test_a_hook_that_moves_head_leaves_no_usable_evidence(world):
     assert "HEAD moved" in world.runner_log()
 
 
-def test_an_evidence_failure_supersedes_a_usable_record_of_the_same_sha(world):
+def test_an_evidence_failure_supersedes_a_usable_record_and_reaches_the_report(world):
     results_hook(world, [line("adds", "passed"), line("adds", "passed"), "BATON-CHECKS complete"])
     assert world.run() == 0
     usable = baseline.load_nightly(world.repo_state)
     identity = ("e2e", "chromium", "e2e/a.spec.ts", "adds")
     assert baseline.nightly_observations(usable, usable["sha"], usable["completed_at"], identity) is not None
-    world.hook.write_text('#!/bin/sh\nmkdir "$VERIFY_RESULTS"\ntouch "$VERIFY_RESULTS/x"\nexit 1\n')
+    world.hook.write_text('#!/bin/sh\nmkdir "$VERIFY_RESULTS"\ntouch "$VERIFY_RESULTS/x"\necho "  1 failed"\nexit 1\n')
     assert world.run() == 1
     record = baseline.load_nightly(world.repo_state)
     assert record["sha"] == usable["sha"] and record["observations"] == [] and record["complete"] is False
     assert baseline.nightly_observations(record, record["sha"], record["completed_at"], identity) is None
-
-
-def test_an_evidence_failure_still_reaches_the_nightly_report(world):
-    world.hook.write_text('#!/bin/sh\nmkdir "$VERIFY_RESULTS"\ntouch "$VERIFY_RESULTS/x"\necho "  1 failed"\nexit 1\n')
-    world.hook.chmod(0o755)
-    assert world.run() == 1
     assert "nightly rc=1" in world.runner_log()
     title, text = world.notices[0]
     assert title == "nightly is not green" and "1 failed" in text
+
+
+def test_readable_evidence_that_cannot_be_discarded_is_not_usable(world, monkeypatch):
+    results_hook(world, [line("adds", "passed"), line("adds", "passed"), "BATON-CHECKS complete"], rc=1)
+    real = nightly.Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self.suffix == ".results":
+            raise PermissionError("no")
+        real(self, missing_ok=missing_ok)
+    monkeypatch.setattr(nightly.Path, "unlink", unlink)
+    assert world.run() == 1
+    record = baseline.load_nightly(world.repo_state)
+    assert (record["observations"], record["complete"], record["coverage"]) == ([], False, [])
+    assert "could not discard" in world.runner_log()
