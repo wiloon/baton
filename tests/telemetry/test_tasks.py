@@ -10,7 +10,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 from test_runner import t, OWNER
-from baton.config import ROUTE_ROLES, load
+from baton.config import ROUTE_KEYS, ROUTE_ROLES, load
 
 
 class TaskTests(unittest.TestCase):
@@ -364,3 +364,99 @@ class SummaryContractTest(unittest.TestCase):
         keys = {a['key'] for a in row}
         self.assertTrue({'baton.issue', 'baton.pr', 'baton.round', 'tier'} <= keys, keys)
         self.assertEqual(keys - kept, set())
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PROVENANCE = ('tier_source', 'tier_advised', 'tier_floored', 'tier', 'route')
+
+
+def attributes(payload, signal='logs'):
+    """The string attributes of the one row of a logs or traces payload."""
+    if signal == 'logs':
+        row = payload['resourceLogs'][0]['scopeLogs'][0]['logRecords'][0]
+    else:
+        row = payload['resourceSpans'][0]['scopeSpans'][0]['spans'][0]
+    return {a['key']: a['value'].get('stringValue') for a in row['attributes']}
+
+
+class TierProvenanceTests(unittest.TestCase):
+    def begin(self, *flags):
+        """The ledger record of `telemetry.py begin` run with FLAGS."""
+        with tempfile.TemporaryDirectory() as state, patch.object(t, 'identity', return_value=OWNER), \
+                patch.object(t.subprocess, 'run', side_effect=OSError), patch.object(t.subprocess, 'Popen'), \
+                patch.object(t, 'CONFIG_PATH', None):
+            args = ['telemetry.py', '--runner-config', str(ROOT / 'config.example.toml'), '--state', state,
+                    'begin', 'codex', 'dev', '123', '60', '7', '8', '1', '--repo', 'test/repo', *flags]
+            with patch.object(sys, 'argv', args), patch('builtins.print') as printed:
+                t.main()
+            return t.Ledger(state).end(printed.call_args.args[0], 'success')
+
+    def test_begin_stores_each_known_value(self):
+        record = self.begin('--tier-source', 'profile', '--tier-advised', 'light', '--tier-floored', 'standard',
+                            '--tier', 'standard', '--route', 'dev_light')
+        self.assertEqual({k: record[k] for k in PROVENANCE},
+                         {'tier_source': 'profile', 'tier_advised': 'light', 'tier_floored': 'standard',
+                          'tier': 'standard', 'route': 'dev_light'})
+        self.assertEqual({k: attributes(t.summary_payload(record))[k] for k in PROVENANCE},
+                         {k: record[k] for k in PROVENANCE})
+
+    def test_begin_leaves_out_empty_and_unknown_values(self):
+        record = self.begin('--tier-source', 'override', '--tier-advised', '', '--tier-floored', 'huge',
+                            '--tier', 'light', '--route', 'scan_light')
+        self.assertEqual({k for k in PROVENANCE if k in record}, {'tier_source', 'tier'})
+        record = self.begin('--tier-source', 'forced', '--route', 'screenshot_review_followup')
+        self.assertEqual({k for k in PROVENANCE if k in record}, set())
+
+    def test_an_older_row_exports_without_the_new_attributes(self):
+        record = {'run_id': 'r1', 'trace_id': '0' * 32, 'span_id': '0' * 16, 'agent': 'codex', 'role': 'review',
+                  'status': 'success', 'usage_state': 'reported', 'started': 1.0, 'ended': 2.0, 'tier': 'light'}
+        exported = attributes(t.summary_payload(record))
+        self.assertEqual(exported['tier'], 'light')
+        self.assertEqual({k for k in PROVENANCE if k in exported}, {'tier'})
+        self.assertEqual(attributes(t.run_span_payload(record), 'traces'), exported)
+
+    def test_the_collector_checks_each_value_in_both_pipelines(self):
+        alloy = (ROOT / 'telemetry/runner.alloy').read_text()
+        for key in PROVENANCE:
+            self.assertEqual(len(re.findall(rf'set\(cache\["safe"\]\["{key}"\], attributes\["{key}"\]\)', alloy)), 2, key)
+        for keep in re.findall(r'keep_keys\(attributes, (\["event_id"[^\]]*\])\)', alloy):
+            self.assertTrue(set(PROVENANCE) <= set(json.loads(keep)))
+        checks = {key: re.findall(rf'delete_key\(attributes, "{key}"\).*?IsMatch\(attributes\["{key}"\], "([^"]+)"\)', alloy)
+                  for key in PROVENANCE}
+        self.assertEqual({key: len(patterns) for key, patterns in checks.items()}, dict.fromkeys(PROVENANCE, 2))
+        for pattern in checks['tier_source']:
+            self.assertEqual({v for v in ('profile', 'override', 'none', 'forced', '') if re.fullmatch(pattern, v)},
+                             {'profile', 'override', 'none'})
+        for key in ('tier', 'tier_advised', 'tier_floored'):
+            for pattern in checks[key]:
+                self.assertEqual({v for v in (*t.TIERS, 'huge', '') if re.fullmatch(pattern, v)}, set(t.TIERS))
+        candidates = {*(f'{r}{s}' for r in ROUTE_ROLES for s in ('', '_followup')),
+                      *(f'{r}_{x}' for r in ROUTE_ROLES for x in t.TIERS)}
+        for pattern in checks['route']:
+            self.assertEqual({v for v in candidates if re.fullmatch(pattern, v)}, ROUTE_KEYS)
+
+
+@unittest.skipUnless(__import__('shutil').which(__import__('os').environ.get('ALLOY_BIN', 'alloy')), 'Alloy required')
+class TierProvenanceAlloyTests(unittest.TestCase):
+    def test_both_pipelines_export_valid_values_and_drop_invalid_ones(self):
+        from test_alloy import AlloyHarness
+        base = dict(run_id='aaaaaaaa-0000-4000-8000-000000000002', trace_id='0' * 32, span_id='0' * 16, agent='codex',
+                    role='dev', stage='implement', status='success', usage_state='complete', started=1., ended=2.,
+                    issue=0, pr=0, round=0)
+        good = dict(base, tier_source='profile', tier_advised='light', tier_floored='standard', tier='standard',
+                    route='dev_light')
+        bad = dict(base, run_id='aaaaaaaa-0000-4000-8000-000000000003', tier_source='forced', tier_advised='huge',
+                   tier_floored='x', tier='y', route='scan_light')
+        with AlloyHarness('runner') as harness:
+            for record in (good, bad):
+                harness.send('logs', t.summary_payload(record))
+                harness.send('traces', t.run_span_payload(record))
+            harness.wait(lambda: len(harness.received) >= 4)
+            sent = {'/v1/logs': [], '/v1/traces': []}
+            for path, payload in harness.received:
+                signal = 'logs' if path == '/v1/logs' else 'traces'
+                sent[path].append(attributes(payload, signal))
+            for rows in sent.values():
+                by_id = {row['baton.run_id']: row for row in rows}
+                self.assertEqual({k: by_id[good['run_id']][k] for k in PROVENANCE}, {k: good[k] for k in PROVENANCE})
+                self.assertEqual({k for k in PROVENANCE if k in by_id[bad['run_id']]}, set())

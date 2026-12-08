@@ -50,19 +50,45 @@ def log(env):
 
 def test_a_written_tier_is_read_back_per_role(env):
     tiers.write(env, "142", {"dev": "light", "review": "heavy"})
-    assert tiers.read(env, "142", "dev") == "light"
-    assert tiers.read(env, "142", "review") == "heavy"
-    assert tiers.read(env, "142", "fix") == "standard"   # a missing role
-    assert tiers.read(env, "143", "dev") == "standard"   # a missing record
+    assert tiers.read(env, "142", "dev") == tiers.Choice("profile", "", "", "light")   # a legacy scalar: no advised value
+    assert tiers.read(env, "142", "review").tier == "heavy"
+    assert tiers.read(env, "142", "fix") == tiers.NONE   # a missing role
+    assert tiers.read(env, "143", "dev") == tiers.NONE   # a missing record
     assert log(env) == ""
 
 
-@pytest.mark.parametrize("content", ["{", "[]", json.dumps({"dev": "huge"}), json.dumps({"dev": ["light"]})])
-def test_a_broken_record_reads_standard_and_is_logged(env, content):
+@pytest.mark.parametrize("content", ["{", "[]", json.dumps({"dev": "huge"}), json.dumps({"dev": ["light"]}),
+                                     json.dumps({"dev": {"tier": "light"}})])
+def test_a_broken_record_reads_none_and_is_logged(env, content):
     tiers.write(env, "142", {"dev": "light"})
     tiers.path(env, "142").write_text(content)
-    assert tiers.read(env, "142", "dev") == "standard"
+    assert tiers.read(env, "142", "dev") == tiers.NONE
     assert "tier record" in log(env)
+
+
+@pytest.mark.parametrize("mode, tier", [("live", "light"), ("observe", "standard")])
+def test_a_profile_record_keeps_its_advised_and_floored_values_in_either_mode(env, mode, tier):
+    tiers.write(env, "142", {"dev": {"advised": "light", "tier": "light"}, "fix": {"advised": "light", "tier": "standard"}})
+    env = live(env, mode)
+    assert tiers.choice(env, "dev", "142") == tiers.Choice("profile", "light", "light", tier)
+    assert tiers.choice(env, "fix", "142").floored == "standard"
+    assert tiers.choice(env, "fix", "142").advised == "light"
+
+
+@pytest.mark.parametrize("mode", ["live", "observe"])
+def test_a_held_or_untiered_route_and_a_missing_episode_choose_none(env, mode):
+    env = live(env, mode)
+    tiers.write(env, "142", {"review": {"advised": "light", "tier": "light"}})
+    assert tiers.choice(env, "review", "142") == tiers.NONE
+    assert tiers.choice(env, "scan", "142") == tiers.NONE
+    assert tiers.choice(env, "dev", "") == tiers.NONE
+
+
+@pytest.mark.parametrize("mode", ["live", "observe"])
+def test_a_bare_tier_in_the_runtime_is_a_code_override(env, mode):
+    tiers.write(env, "142", {"spec_review": {"advised": "heavy", "tier": "heavy"}})
+    env = live(env, mode).with_runtime(tiers={"spec_review": "light"})
+    assert tiers.choice(env, "spec_review", "142") == tiers.Choice("override", "", "", "light")
 
 
 def test_a_step_keeps_the_tier_it_read(env):

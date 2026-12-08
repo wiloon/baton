@@ -467,11 +467,11 @@ def test_live_a_saved_decision_without_a_record_is_reconciled_on_the_next_pick(r
     assert len(routed_intake.posted()) == posted
 
 
-def live_tick(state):
+def live_tick(state, mode="live"):
     """A tick on the same state that `go` builds, without running dev: the resume paths start here."""
     made = state.make()
     made.env = replace(made.env, config=replace(made.env.config, models=replace(
-        made.env.config.models, tier_mode="live")))
+        made.env.config.models, tier_mode=mode)))
     state.session = made.env
     return made
 
@@ -516,6 +516,24 @@ def test_live_a_spec_resume_uses_the_saved_profile_when_the_record_cannot_be_wri
     made.item(lambda: made.resume_spec("300"))
     assert requested(routed_intake, "spec_review") == [("opus", "high")]
     assert tiers.stored(routed_intake.session, "300") is None   # nothing was written; the step still used the profile
+
+
+@pytest.mark.parametrize("mode, tier", [("live", "heavy"), ("observe", "standard")])
+def test_a_failed_record_write_still_reports_the_saved_profile_in_both_modes(routed_intake, monkeypatch, mode, tier):
+    routed_intake.tier_mode, routed_intake.reply = mode, by_stage("heavy", "light")
+    routed_intake.go()
+    saved = tiers.stored(routed_intake.session, "300")["spec_review"]
+    tiers.path(routed_intake.session, "300").unlink()
+    admit(monkeypatch)
+    failing_first_write(monkeypatch)
+    plans = []
+    real_plan = dispatch.plan
+    monkeypatch.setattr(dispatch, "plan", lambda *args: plans.append((args[1], real_plan(*args))) or plans[-1][1])
+    made = live_tick(routed_intake, mode)
+    made.item(lambda: made.resume_spec("300"))
+    assert tiers.stored(routed_intake.session, "300") is None   # the cache write failed
+    chosen = [plan.choice for role, plan in plans if role == "spec_review"]
+    assert chosen == [tiers.Choice("profile", saved["advised"], saved["tier"], tier)]
 
 
 def test_live_a_failed_pickup_write_serves_the_spec_step_only(routed_intake, monkeypatch):
