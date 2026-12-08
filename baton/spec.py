@@ -104,6 +104,54 @@ query($owner: String!, $repo: String!, $issue: Int!, $endCursor: String) {
 """
 
 
+DECISION_CLOSERS = """
+query($owner: String!, $repo: String!, $issue: Int!) {
+  repository(owner: $owner, name: $repo) {
+    issue(number: $issue) {
+      closedByPullRequestsReferences(first: 10) { nodes { number title merged } }
+    }
+  }
+}
+"""
+
+
+def read_decisions(env, issue):
+    """(text, transient): the section naming where the owner's decisions for ISSUE were recorded, built
+    from its closed blockers labelled `decision` (ADR 0038, #631); "" without any; text None when a read failed."""
+    owner, repo = env.repo.gh_repo.split("/", 1)
+    result = pr_helpers.gh("api", f"repos/{env.repo.gh_repo}/issues/{issue}/dependencies/blocked_by?per_page=100",
+                           "--paginate", "--slurp")
+    if result.returncode != 0:
+        return None, pr_helpers.transient(result)
+    try:
+        blockers = [row for page in json.loads(result.stdout) for row in page]
+        lines = []
+        for node in blockers:
+            if (node["state"] or "").upper() != "CLOSED" or "decision" not in {x["name"] for x in node["labels"]}:
+                continue
+            line = f'- #{node["number"]} "{defang_markers(node["title"])}"'
+            found = pr_helpers.gh("api", "graphql", "-f", f"query={DECISION_CLOSERS}", "-f", f"owner={owner}",
+                                  "-f", f"repo={repo}", "-F", f"issue={node['number']}")
+            if found.returncode != 0:
+                return None, pr_helpers.transient(found)
+            closers = json.loads(found.stdout)["data"]["repository"]["issue"]["closedByPullRequestsReferences"]["nodes"]
+            closing = next((p for p in closers if p.get("merged")), None)
+            if closing:
+                shown = pr_helpers.gh("pr", "view", str(closing["number"]), "-R", env.repo.gh_repo, "--json", "files")
+                if shown.returncode != 0:
+                    return None, pr_helpers.transient(shown)
+                paths = [f["path"] for f in json.loads(shown.stdout)["files"] if f["path"].startswith("docs/adr/")]
+                line += (f' was closed by PR #{closing["number"]} "{defang_markers(closing["title"])}"'
+                         + (f"; ADR files: {', '.join(paths)}" if paths else "; it changed no file under docs/adr/"))
+            lines.append(line)
+    except (ValueError, KeyError, TypeError):
+        return None, False
+    if not lines:
+        return "", False
+    return ("<decision-issues>\nThe owner's decisions for this issue were recorded in these closed decision issues "
+            "(its blockers):\n" + "\n".join(lines) + "\n</decision-issues>\n"), False
+
+
 def read_issue(env, issue, *, once=False, recovery=False):
     """Read the issue and full comment history, including IDs shared with saved post records.
     RECOVERY also refuses an issue that is not open or is labelled ready-for-human (#125)."""
@@ -1234,9 +1282,13 @@ class Spec:
                "Reply on the issue, then remove ready-for-human.")
         if DECISIONS_HEADING.search(binding.get("reply") or ""):
             # ADR 0008: owner-only decisions never reach the advisor (#458).
+            also_asks = ("This reply also asks questions: answer them in a reply on this issue first. "
+                         if advisor.QUESTIONS_HEADING.search(binding.get("reply") or "") else "")
             self.handoff(
-                f"{binding['reviewer']} needs your decision on a design question. Please record your decision in an ADR. "
-                "Merge the ADR separately, link it in a reply on the issue, then remove ready-for-human.",
+                f"{binding['reviewer']} needs your decision on a design question. For each decision: open a decision "
+                "issue (label `decision`), mark this issue *blocked by* it, and record the decision in an ADR whose PR "
+                f"says `Closes #<decision issue>`. {also_asks}Then remove ready-for-human. "
+                "This issue waits on its blockers and resumes by itself after the ADR PRs merge.",
                 "spec_questions")
             return "stop"
         questions = advisor.extract_questions(binding.get("reply") or "")
@@ -3184,7 +3236,12 @@ class Spec:
                 self.adr_head = adr["headRefOid"] if adr else ""
             adr = None
             context = Path(self.ctx, f"issue-{n}-spec-{round}-{step}-{time.strftime('%Y%m%d-%H%M%S')}.md")
-            context.write_text(review.issue_context(env, n, data=issue_payload))
+            decisions = self.retry_read(lambda: read_decisions(env, n),
+                                        "Could not read the decision issues that block this issue.",
+                                        "spec_comments_read_failed")
+            if decisions is None:
+                return False
+            context.write_text(review.issue_context(env, n, data=issue_payload) + decisions)
             if step == "review":
                 result = self.review_round(round, max_rounds, context, issue_payload)
                 self.moved = None

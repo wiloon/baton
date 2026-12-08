@@ -53,6 +53,8 @@ class FakeGH:
             answer = "[[]]"   # an empty needs-verify queue, as `--paginate --slurp` returns it
         if args[0] == "api" and "/sub_issues?" in args[1] and head not in self.answers:
             answer = "[[]]"   # no sub-issues unless a test says otherwise
+        if args[0] == "api" and "/dependencies/blocked_by?" in args[1] and head not in self.answers:
+            answer = "[[]]"   # no blockers unless a test says otherwise
         if callable(answer):
             issue = next(arg.removeprefix("issue=") for arg in args if arg.startswith("issue=")) if graphql else None
             answer = answer(("issue", "view", issue, "--json", "title,body,comments") if graphql else args)
