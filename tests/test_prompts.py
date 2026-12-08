@@ -104,10 +104,7 @@ def test_fix_prompts_answer_nits_in_the_form_the_runner_reads():
         assert "`- <citation> adopted — what you changed`" in text(name), name
 
 
-def test_spec_review_searches_the_glossary_and_knows_the_e2e_gate():
-    prompt = text("spec-review-prompt.md")
-    assert "`GLOSSARY.md`, and every ADR" not in prompt
-    assert "by searching `GLOSSARY.md`" in prompt
+def test_spec_review_knows_the_e2e_gate():
     # The gate is a repository's Playwright convention: it reaches the reviewer through the repo's notes.
     assert "## E2E gate" in prompts.render(BIN / "spec-review-prompt.md", [])
 

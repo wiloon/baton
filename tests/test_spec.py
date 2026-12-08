@@ -1365,6 +1365,10 @@ def test_after_a_revision_the_spec_goes_back_to_a_reviewer(loop):
     with pytest.raises(Deferred):
         loop.run()
     assert [r["role"] for r in loop.runs] == ["spec", "spec_review"]
+    prompt = " ".join(loop.runs[1]["prompt"].split())
+    assert "check first that each point of your earlier reviews" in prompt
+    assert "is resolved by the reviser's reply" in prompt
+    assert "then `AGENTS.md` and the owner's principles" not in prompt
 
 
 # --- later review rounds ------------------------------------------------------------------

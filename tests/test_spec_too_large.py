@@ -211,8 +211,15 @@ def test_a_requeued_too_large_issue_gets_a_fresh_review_at_the_next_round(loop):
     loop.script = [ACCEPT]
     assert loop.run() is True
     assert [r["role"] for r in loop.runs] == ["spec_review", "spec_review"]
-    assert "spec review round 2 " in loop.runs[1]["prompt"]
-    assert "a fresh review of the full reduced scope, not a follow-up" in " ".join(loop.runs[1]["prompt"].split())
+    prompt = " ".join(loop.runs[1]["prompt"].split())
+    assert "spec review round 2 " in prompt
+    assert "a fresh review of the full reduced scope, not a follow-up" in prompt
+    assert "then `AGENTS.md` and the owner's principles" in prompt
+    assert "every ADR the issue cites or depends on" in prompt and "by searching `GLOSSARY.md`" in prompt
+    assert "read none of those again" not in prompt
+    assert "only where the revision or an earlier point touches them" not in prompt
+    assert "check first that each point of your earlier reviews" not in prompt
+    assert "start with the changed points and diff" not in prompt
     context, = Path(loop.env["CTX"]).glob(f"issue-{N}-spec-2-review-*.md")
     assert "A smaller scope" in context.read_text()
 

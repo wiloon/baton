@@ -44,6 +44,15 @@ TOO_LARGE_MARKER = "<!-- baton-spec-too-large -->"
 REQUEUED_NOTE = ("The owner cut this issue after a too-large review, so this is a fresh review of the full reduced "
                  "scope, not a follow-up: read AGENTS.md, the ADRs and the code as in round 1, review every part of the "
                  "issue body as it stands now, and treat the earlier too-large review only as background.")
+FRESH_REVIEW_READING = ("Read the full issue, then `AGENTS.md` and the owner's principles it points to, every ADR "
+                        "the issue cites or depends on (AGENTS.md says where ADRs live), and, by searching "
+                        "`GLOSSARY.md`, the entries for the terms the issue uses.")
+FOLLOWUP_REVIEW_READING = ("Revisit `AGENTS.md`, the owner's principles, the relevant ADRs and `GLOSSARY.md` only "
+                           "where the revision or an earlier point touches them.")
+FOLLOWUP_REVIEW_RULE = ("In a follow-up review, check first that each point of your earlier reviews "
+                        "(`<!-- baton-spec-review` comments) is resolved by the reviser's reply "
+                        "(`<!-- baton-spec-reply` comments), the revised issue body and the ADR diff. "
+                        "Raise a resolved point again only if the resolution is wrong.")
 AUTHOR_EDIT_MARKER = "<!-- baton-spec-author-edit -->"
 DENIED_NOTE = ("\n\nA previous attempt at this round ended with `RESULT: failed` after this command was denied: "
                "`{command}`. Only that command was refused. Finish the round with the other allowed commands "
@@ -1736,12 +1745,16 @@ class Spec:
         reviewer = pending[1] if pending else self.pick("spec_reviewer", pick.all_vendors(env),
                                                         last_vendor, other_model, spec_followup=alt_followup,
                                                         avoid_author=avoid_author)
+        requeued = too_large_in(listed, env.owner)
+        fresh_review = round == 1 or requeued
         attempt = int(bool(pending))
         while True:
             tag = f"issue-{n}-spec-{round}" + (f"-retry{attempt}" if attempt else "")
             pairs = dict(VENDOR=reviewer, ISSUE=n, GH_REPO=self.repo, WORKTREE=str(wt),
                          BRANCH=self.branch, ROUND=str(round), MAX_ROUNDS=str(max_rounds), CONTEXT_FILE=str(context),
-                         ROUND_NOTE=REQUEUED_NOTE if too_large_in(listed, env.owner) else self.round_note(round),
+                         REVIEW_READING=FRESH_REVIEW_READING if fresh_review else FOLLOWUP_REVIEW_READING,
+                         FOLLOWUP_REVIEW="" if fresh_review else FOLLOWUP_REVIEW_RULE,
+                         ROUND_NOTE=REQUEUED_NOTE if requeued else self.round_note(round),
                          AUTHOR_NOTE=author_note(prompt_vendor, prompt_model))
             # The diff is data, so no later placeholder may be filled inside it.
             pairs["ADR_NOTE"] = adr_note
