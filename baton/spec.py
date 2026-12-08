@@ -1714,6 +1714,8 @@ class Spec:
         self.env = tiers.carry(self.env, "spec_review", self.issue)
         n, wt, env = self.issue, self.wt, self.env
         listed, issue_body = inputs["comments"], inputs["body"]
+        requeued = too_large_in(listed, env.owner)
+        fresh_review = round == 1 or requeued
         adr_note = "No ADR has been revised yet."
         if git(wt, "rev-list", "origin/main..HEAD"):
             adr_note = (f"Earlier rounds revised ADRs on this branch (docs PR #{self.pr or '?'}): "
@@ -1725,18 +1727,20 @@ class Spec:
         other_model = last_model(env, n, "reply", round - 1, last_vendor)
         (avoid_author, prompt_vendor, prompt_model, telemetry_author,
          stale, marker_vendor, marker_model) = self.review_author_state(round, inputs)
+
+        def preferred_followup(vendor):
+            return not fresh_review and self.followup(round, vendor, last_vendor)
+
         alternating = vendors.alternating_spec_vendor()
-        alt_followup = self.followup(round, alternating, last_vendor)
+        alt_followup = preferred_followup(alternating)
         if alternating and last_vendor == alternating:
             alt_followup = self.alternating_followup(alternating, "spec_review", alt_followup, other_model)
 
         def review_followup(vendor):
-            if vendor == last_vendor:
-                return alt_followup if vendor == alternating else self.followup(round, vendor, last_vendor)
-            if avoid_author and vendor == avoid_author:
-                preferred = self.followup(round, vendor, last_vendor)
+            if vendor != last_vendor and avoid_author and vendor == avoid_author:
+                preferred = preferred_followup(vendor)
                 return self.alternating_followup(vendor, "spec_review", preferred, "" if stale else marker_model)
-            return alt_followup if vendor == alternating else self.followup(round, vendor, last_vendor)
+            return alt_followup if vendor == alternating else preferred_followup(vendor)
 
         pending = self.resume_worker("spec_reviewer", "spec_review_run_failed", round, other_model,
                                      alt_followup, avoid_author=avoid_author)
@@ -1745,8 +1749,6 @@ class Spec:
         reviewer = pending[1] if pending else self.pick("spec_reviewer", pick.all_vendors(env),
                                                         last_vendor, other_model, spec_followup=alt_followup,
                                                         avoid_author=avoid_author)
-        requeued = too_large_in(listed, env.owner)
-        fresh_review = round == 1 or requeued
         attempt = int(bool(pending))
         while True:
             tag = f"issue-{n}-spec-{round}" + (f"-retry{attempt}" if attempt else "")

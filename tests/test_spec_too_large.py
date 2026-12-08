@@ -212,6 +212,7 @@ def test_a_requeued_too_large_issue_gets_a_fresh_review_at_the_next_round(loop):
     loop.script = [ACCEPT]
     assert loop.run() is True
     assert [r["role"] for r in loop.runs] == ["spec_review", "spec_review"]
+    assert [r["followup"] for r in loop.runs] == [False, False]
     prompt = " ".join(loop.runs[1]["prompt"].split())
     assert "spec review round 2 " in prompt
     assert "a fresh review of the full reduced scope, not a follow-up" in prompt
