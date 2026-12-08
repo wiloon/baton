@@ -85,9 +85,10 @@ def test_observe_runs_standard_whatever_the_record_says_but_a_code_set_tier_appl
 
 
 def test_the_episode_is_the_issue_or_the_pr_without_one(env):
-    tiers.write(env, "7", {"review": "light"})
-    assert tiers.step(env, "review", "", "7") == "light"
-    assert tiers.step(env, "review", "142", "7") == "standard"
+    tiers.write(env, "7", {"spec": "light", "review": "light"})
+    assert tiers.step(env, "spec", "", "7") == "light"
+    assert tiers.step(env, "spec", "142", "7") == "standard"
+    assert tiers.step(env, "review", "", "7") == "standard"   # held until the PR-path floor lands (#312)
     assert tiers.step(env, "scan", "", "7") == "standard"
 
 

@@ -117,7 +117,7 @@ def test_a_pending_pr_opening_goes_on_at_the_limit(ctx, queue):
 def test_a_pending_spec_resume_reaches_dev_at_the_limit(ctx, queue, monkeypatch, count):
     queue.setup(ready=numbered((12,)))
     queue.spec(5)
-    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n: True)
+    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n, session=None: True)
     verify_queue(ctx, count)
     ctx.make(**LIMIT).run()
     assert queue.ran == ["dev 5"]

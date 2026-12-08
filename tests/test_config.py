@@ -277,6 +277,7 @@ def test_the_baseline_tier_routes_follow_the_agreed_table_and_never_use_xhigh(tm
     models = lambda role, vendor, tier: (lambda r: (r.model, r.effort))(routes.route(role, vendor, tier=tier))
     for tier, effort in (('light', 'low'), ('standard', 'medium'), ('heavy', 'high')):
         assert models('dev', 'codex', tier) == ('gpt-6.2-sol', effort)
+        assert models('dev', 'claude', tier) == (('opus' if tier == 'heavy' else 'sonnet'), effort)
         assert models('fix', 'claude', tier) == (('opus' if tier == 'heavy' else 'sonnet'), effort)
         assert models('review', 'codex', tier) == ('gpt-6.2-astra', effort)
         assert models('spec_review', 'claude', tier) == ('opus', effort)

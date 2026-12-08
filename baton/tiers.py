@@ -12,6 +12,9 @@ from .config import TIERED_ROUTES, TIERS
 from .quota import atomic_json
 
 STANDARD = "standard"
+# Code review stays standard until the per-head PR-path floor of ADR 0009 is implemented: an issue
+# can omit an owner-review path that the PR changes, and a light review of it is forbidden (#312).
+HELD = ("review",)
 
 
 def episode(issue, pr=""):
@@ -31,10 +34,15 @@ def write(env, key, record):
     atomic_json(path(env, key), record)
 
 
+def load(env, key):
+    """The episode's record as saved; raises OSError or ValueError when absent or unreadable."""
+    return json.loads(path(env, key).read_text())
+
+
 def stored(env, key):
     """The episode's record as saved, else None (absent or unreadable)."""
     try:
-        return json.loads(path(env, key).read_text())
+        return load(env, key)
     except (OSError, ValueError):
         return None
 
@@ -43,7 +51,7 @@ def read(env, key, route):
     """The recorded tier, else `standard`; reading never fails a step."""
     record = path(env, key)
     try:
-        tier = json.loads(record.read_text()).get(route, STANDARD)
+        tier = load(env, key).get(route, STANDARD)
         if isinstance(tier, dict):
             tier = tier.get("tier")
         if tier not in TIERS:
@@ -57,8 +65,8 @@ def read(env, key, route):
 
 
 def step(env, route, issue, pr=""):
-    """The tier this step carries, else the recorded one (`live` only). Untiered routes are `standard`."""
-    if route not in TIERED_ROUTES:
+    """The tier this step carries, else the recorded one (`live` only). Untiered and held routes are `standard`."""
+    if route not in TIERED_ROUTES or route in HELD:
         return STANDARD
     if route in env.runtime.tiers:
         return env.runtime.tiers[route]

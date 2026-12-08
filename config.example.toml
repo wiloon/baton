@@ -222,7 +222,8 @@ busy_minutes = 30
 # Profile-driven routing (ADR 0009), one switch for every repository. "observe": every step runs its
 # standard route, whatever the task profile or an earlier tier record says; the profile is still
 # recorded and posted. "live": each step runs the tier its task profile requests (floors, follow-up
-# rounds and missing tier entries can change the route). Switching back is editing this to "observe":
+# rounds and missing tier entries can change the route); code review stays standard until the per-head
+# PR-path floor is implemented. Switching back is editing this to "observe":
 # the next tick runs standard. A tier the code sets itself (the parent closing check's light
 # spec_review) applies in both modes.
 tier_mode = "observe"

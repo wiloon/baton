@@ -3566,7 +3566,7 @@ def test_run_review_judges_the_review_tiers_model(loop, monkeypatch, tmp_path, t
     monkeypatch.setattr(review.dispatch, "dispatch", agent)
     rv = review.Review(env, review.telemetry.from_env(env, issue="297", pr=PR), PR, loop.wt, "297", "")
     rv.run_review(1, "", "claude")
-    assert ran and set(ran) == {(tier, "opus")}   # dispatch gets the tier and model that were checked
+    assert ran and set(ran) == {("standard", "opus")}   # code review is held at standard whatever the record says
 
 
 def test_stub_dirty_reply_review_restores_and_posts_no_verdict(loop, monkeypatch):

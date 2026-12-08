@@ -901,10 +901,10 @@ def run(tick, issue):
     # The intake profile (#238, observation only): before the spec loop, and again once accepted.
     if not accepted(plan) and not spec.accept_pending(env, issue, listed=payload["comments"]):
         intake.run(env, issue, payload, "pickup")
-    env = intake.reconcile(env, issue)   # the spec loop reads spec and spec_review from this record
+    spec_env = intake.reconcile(env, issue)   # the spec loop reads spec and spec_review from this record; dev reads its own below
     if not plan:
         tick.recovered_issues[str(issue)] = payload
-        if not tick.spec_loop(issue):
+        if not tick.spec_loop(issue, session=spec_env):
             return 80
         if tick.parent_waits(issue):   # a child may have opened while the spec ran
             return 80

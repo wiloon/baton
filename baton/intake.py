@@ -58,25 +58,29 @@ def run(env, issue, payload, stage):
         notify.log(f"#{issue} intake: skipped ({type(error).__name__})")
 
 
+def decisions(env, issue):
+    """The decision records, open or closed, of ISSUE's intake. Raises OSError when the ledger is unreadable."""
+    return [r for r in advisor.read_records(env, strict=True)
+            if (r.get("kind"), r.get("point"), r.get("repo"), r.get("task_kind"), r.get("item"))
+            == ("decision", POINT, env.repo.gh_repo, "issue", str(issue))]
+
+
 def attempted(env, issue, stage):
     """Whether any decision record, open or closed, already covers this stage; failures count."""
-    return any((r.get("kind"), r.get("point"), r.get("repo"), r.get("task_kind"), r.get("item"), r.get("stage"))
-               == ("decision", POINT, env.repo.gh_repo, "issue", str(issue), stage)
-               for r in advisor.read_records(env, strict=True))
+    return any(r.get("stage") == stage for r in decisions(env, issue))
 
 
 def saved_tiers(env, issue):
     """{route: {"advised", "tier"}} of the issue's valid accept profile, else its valid pickup one, from
     the saved decision records; {} when there is none. Raises OSError when the ledger is unreadable."""
     found = {}
-    for r in advisor.read_records(env, strict=True):
-        if ((r.get("kind"), r.get("point"), r.get("repo"), r.get("task_kind"), r.get("item"))
-                == ("decision", POINT, env.repo.gh_repo, "issue", str(issue))):
-            rows = (r.get("profile") or {}).get("tiers")
-            if (isinstance(rows, dict) and all(isinstance(rows.get(route), dict) and rows[route].get("advised") in TIERS
-                                               and rows[route].get("tier") in TIERS for route in TIERED_ROUTES)):
-                found[r.get("stage")] = {route: {k: rows[route][k] for k in ("advised", "tier")}
-                                         for route in TIERED_ROUTES}
+    for r in decisions(env, issue):
+        stage, saved = r.get("stage"), r.get("profile")
+        rows = saved.get("tiers") if isinstance(saved, dict) else None
+        if (stage in ("pickup", "accept") and isinstance(rows, dict)
+                and all(isinstance(rows.get(route), dict) and rows[route].get("advised") in TIERS
+                        and rows[route].get("tier") in TIERS for route in TIERED_ROUTES)):
+            found[stage] = {route: {k: rows[route][k] for k in ("advised", "tier")} for route in TIERED_ROUTES}
     return found.get("accept") or found.get("pickup") or {}
 
 
