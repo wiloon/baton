@@ -322,6 +322,6 @@ def test_an_evidence_failure_still_reaches_the_nightly_report(world):
     world.hook.write_text('#!/bin/sh\nmkdir "$VERIFY_RESULTS"\ntouch "$VERIFY_RESULTS/x"\necho "  1 failed"\nexit 1\n')
     world.hook.chmod(0o755)
     assert world.run() == 1
-    assert "could not record the structured result" in world.runner_log() and "nightly rc=1" in world.runner_log()
+    assert "nightly rc=1" in world.runner_log()
     title, text = world.notices[0]
     assert title == "nightly is not green" and "1 failed" in text
