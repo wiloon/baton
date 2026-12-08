@@ -1075,6 +1075,26 @@ def test_a_description_request_is_applied_with_the_runners_relation_and_the_fixe
     assert section(run.body(), "Checks to verify") == "- /billing: colour"
 
 
+def quoted_request(header_issue, completion):
+    """A description request that copies the live task header and quotes another task marker inline."""
+    quote = f"the page shows `{MARKER_PREFIX}task issue=7 completion=complete -->` verbatim"
+    header = f"{MARKER_PREFIX}task issue={header_issue} completion={completion} -->"
+    return f"{header}\n\n## What changed\nCorrected text; {quote}.\n", quote
+
+
+def assert_one_header_and_defanged_quote(body, quote):
+    assert body.count(MARKER_PREFIX) == 1
+    assert body.startswith(f"{MARKER_PREFIX}task issue=419 completion=partial -->\n\nRefs #419\n")
+    assert defang_markers(quote) in body and "issue=7" in body
+
+
+def test_a_description_request_with_a_copied_header_and_a_quoted_marker_lands(run):
+    request, quote = quoted_request(419, "partial")
+    run.agent({**CHECKED, "description": request})
+    assert run.fix("codex")["rc"] == 0 and run.pushed()
+    assert_one_header_and_defanged_quote(run.body(), quote)
+
+
 def test_a_description_only_fix_needs_no_commit(run):
     run.agent({**CHECKED, "commit": False, "description": NEW_DESCRIPTION})
     assert run.fix("codex")["rc"] == 0 and not run.labelled()

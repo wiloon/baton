@@ -5,6 +5,7 @@ import re
 import sys
 
 from . import checks as checks_section, names
+from .common import defang_markers
 
 MARKER = re.compile(r"<!-- baton-task issue=(\d+) completion=(partial|complete) -->")
 LINK = re.compile(r"(?im)^\s*(refs?|closes|fixes|resolves)\s+#(\d+)\s*$")
@@ -44,18 +45,19 @@ def relation(pr):
 def prepare(body, issue, required_completion=None):
     if not issue.isdigit() or int(issue) <= 0:
         raise ValueError("invalid issue number")
-    markers = MARKER.findall(body)
-    if any(n != issue for n, _ in markers):
-        raise ValueError("a body edit cannot change the associated issue")
+    # ADR 0045: agent and owner text is defanged before it is read. A copied runner header
+    # is a standalone marker line and drops; a quoted marker stays as text and is no metadata.
+    body = defang_markers(body)
     fields = FIELD.findall(body)
-    modes = set(fields + [mode for _, mode in markers])
-    if len(modes) > 1:
+    if len(set(fields)) > 1:
         raise ValueError("conflicting task completion values")
     if len(re.findall(r"(?im)^Task completion:", body)) != len(fields):
         raise ValueError("Task completion must be partial or complete")
-    completion = next(iter(modes), None)
+    completion = fields[0] if fields else None
     if completion is None:
-        _, completion = relation({"body": body, "headRefName": names.BRANCH + issue})
+        evidence = any(n == issue for _, n in LINK.findall(body)) or issue in CLOSING.findall(body)
+        completion = (relation({"body": body, "headRefName": names.BRANCH + issue})[1] if evidence
+                      else required_completion or "partial")
     if required_completion and completion != required_completion:
         raise ValueError("a body edit cannot change task completion; a fix needs a matching TASK: line")
     closing_issues = CLOSING.findall(body)
@@ -63,8 +65,6 @@ def prepare(body, issue, required_completion=None):
         raise ValueError("a task PR cannot close an unrelated issue")
     if completion == "partial" and closing_issues:
         raise ValueError("a partial PR cannot contain issue-closing keywords")
-    # Agents may copy the current body, but only the runner emits protocol markers.
-    body = re.sub(r"<!-- baton-.*?-->", "", body, flags=re.S)
     body = FIELD.sub("", body)
     # Keep trailing spaces on the last line, which may be an owner's check.
     body = LINK.sub(lambda match: "" if match[2] == issue else match[0], body).lstrip().rstrip("\r\n")

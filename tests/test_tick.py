@@ -2000,6 +2000,49 @@ def test_dev_resumes_the_interrupted_codex_session_and_opens_the_pr(devrun, monk
     assert not artifact.parent.exists()
 
 
+def codex_dev(devrun, monkeypatch, last, artifact_text=None):
+    """A Codex dev run through the real dispatch: it commits, writes ARTIFACT_TEXT as the PR description and ends with LAST."""
+    monkeypatch.setattr(dev.dispatch, "dispatch", devrun.real_dispatch)
+    monkeypatch.setattr(codex_cli, "preflight", lambda *_: None)
+
+    def codex(cmd, log, minutes, env, cwd=None):
+        wt = Path(cmd[cmd.index("-C") + 1])
+        log.write_text(json.dumps({"type": "thread.started", "thread_id": "t-1"}) + "\n")
+        if artifact_text is not None:
+            (wt / "new.txt").write_text("new\n")
+            sh(wt, "git", "add", "new.txt")
+            sh(wt, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "work")
+            path = re.search(r"`([^\s`]+/\.baton-codex-[^/`]+/dev-300.pr.md)`", cmd[-1])
+            Path(path.group(1)).write_text(artifact_text)
+        Path(cmd[cmd.index("--output-last-message") + 1]).write_text(last)
+        return 0
+
+    monkeypatch.setattr(codex_cli, "run_cli", codex)
+    return devrun.go()
+
+
+def test_codex_dev_output_keeps_a_quoted_marker_defanged_in_the_pr(devrun, monkeypatch):
+    prefix = common.MARKER_PREFIX
+    quote = f"- [ ] open it; the page quotes `{prefix}task issue=1 completion=partial -->` inline"
+    artifact = (f"Add the thing\n\nSummary\n\n## Checks to verify\n{quote}\n"
+                f"{prefix}task issue=9 completion=partial -->\n\nCloses #300\n")
+    codex_dev(devrun, monkeypatch, "RESULT: ready\n", artifact)
+    create, = devrun.gh.ran("pr", "create")
+    body = body_of(create)
+    assert common.defang_markers(quote) in body and quote not in body
+    assert body.count(prefix) == 1 and body.startswith(f"{prefix}task issue=300 completion=complete -->")
+
+
+def test_codex_dev_stop_reply_keeps_a_quoted_marker_defanged(devrun, monkeypatch):
+    prefix = common.MARKER_PREFIX
+    quote = f"It quotes `{prefix}task issue=1 -->` inline."
+    codex_dev(devrun, monkeypatch, f"{quote}\nRESULT: blocked no plan\n")
+    comment, = devrun.gh.ran("issue", "comment", "300")
+    body = body_of(comment)
+    assert body.startswith(f"{prefix}note by=codex -->\ncodex stopped: ")
+    assert common.defang_markers(quote) in body and quote not in body
+
+
 def interrupted_run(log, rc=1, status="failure", commit=False):
     """A vendor that edited the tree (one tracked, one untracked file) and then died without a result line."""
     def run(cwd, output):
