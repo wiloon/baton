@@ -3,7 +3,6 @@
 Everything enters through dev.run on the devrun fixture, with the backend stubbed through
 advisor.settings: a real clone and bare origin, a scripted issue, a stubbed spec loop."""
 import json
-import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -554,40 +553,31 @@ def test_live_an_invalid_accept_entry_leaves_the_stored_record_in_use(routed_int
     assert requested(routed_intake, "dev") == [("gpt-6.2-sol", "high")]
 
 
-def configured_fix(fixer, env):
-    model, _, _, options = dispatch.configure(fixer, "fix", env)
-    return model, options["effort"]
-
-
 @pytest.mark.parametrize("branch, body, expected", [
     ("agent/issue-300", "", ("opus", "high")),
     ("feature/x", "Refs #300", ("opus", "high")),   # linked through the PR body
     ("feature/x", "No link here", ("sonnet", "medium")),
 ], ids=["agent-branch", "linked-branch", "unlinked-branch"])
-def test_live_an_owner_fix_runs_the_fix_tier_of_the_linked_issues_profile(intake_run, monkeypatch, branch, body, expected):
-    intake_run.tier_mode, intake_run.accept = "live", True
-    intake_run.reply = lambda stage: profile_reply(dev="light", fix="heavy")   # the dev and fix tiers differ
-    intake_run.go()
-    tiers.path(intake_run.session, "300").unlink()   # a saved accept profile with no record
-    seen, requests = [], []
+def test_live_an_owner_fix_runs_the_fix_tier_of_the_linked_issues_profile(routed_intake, monkeypatch, branch, body, expected):
+    routed_intake.tier_mode, routed_intake.accept = "live", True
+    routed_intake.reply = profile_reply(dev="light", fix="heavy")   # the dev and fix tiers differ
+    routed_intake.go()
+    tiers.path(routed_intake.session, "300").unlink()   # a saved accept profile with no record
+    seen = []
     monkeypatch.setattr(tick.Tick, "pick_vendor",
                         lambda self, *a, env=None, **k: seen.append(tiers.step(env, "fix", "", "11")) or "claude")
-    monkeypatch.setattr(tick.fix, "fix_pr", lambda runner, pr, wt, fixer, *a, **k: requests.append(
-        (tiers.step(runner.env, "fix", "", "11"), *configured_fix(fixer, runner.env))) or 0)
-    intake_run.gh.answers["pr view"] = {"headRefName": branch, "body": body, "author": {"login": "owner"},
-                                        "isCrossRepository": False, "state": "OPEN", "isDraft": False,
-                                        "closingIssuesReferences": []}
-    monkeypatch.setattr(tick.Tick, "finish_standalone_fix", lambda self, *a: 0)
+    routed_intake.gh.answers["pr view"] = {"headRefName": branch, "body": body, "author": {"login": "owner"},
+                                          "isCrossRepository": False, "state": "OPEN", "isDraft": False,
+                                          "closingIssuesReferences": []}
     monkeypatch.setattr(tick.review, "human_feedback", lambda *a: review.HumanFeedback(owner="please fix", findings=""))
     monkeypatch.setattr(tick.vendors, "seed_authors", lambda *a: 0)
     monkeypatch.setattr(tick.vendors, "seed_contrib", lambda *a: [])
-    monkeypatch.setattr(tick.Tick, "fix_push_episodes", lambda self: {})
-    monkeypatch.setattr(tick.session, "run_process", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
-    made = live_tick(intake_run)
-    Path(made.wt_root, branch.replace("/", "-")).mkdir(parents=True, exist_ok=True)
+    made = live_tick(routed_intake)
+    sh(routed_intake.repo, "git", "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
     made.item(lambda: made.fix_item("11", branch))
     tier = "heavy" if expected[1] == "high" else "standard"
-    assert seen == [tier] and requests == [(tier, *expected)]
+    assert seen == [tier]
+    assert requested(routed_intake, "fix") == [expected]
 
 
 def test_live_an_unreadable_ledger_leaves_the_record_and_the_step_uses_it(routed_intake):
