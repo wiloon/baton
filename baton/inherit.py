@@ -42,13 +42,18 @@ def attached_by(gh_json, repo, child):
     return (_login(latest.get("actor")) or None) if latest else None
 
 
+def legacy_marked(body):
+    """Whether BODY carries a `baton-split-child` marker in any form: not owner-created (ADR 0035)."""
+    return "<!-- baton-split-child" in (body or "")
+
+
 def decide(gh_json, repo, parent, child, owner, *, author, body, parent_ready):
     """How CHILD is authorized to run under PARENT: "owner", or None (it waits).
     AUTHOR is the child's author login and BODY its body (None when unread); PARENT_READY says the
     parent's latest ready-for-agent event is the owner's."""
     if not parent_ready or body is None or parent_of(gh_json, repo, child) != parent:
         return None
-    if "<!-- baton-split-child" in body:   # a marker in any form: not owner-created (ADR 0035), inherits nothing
+    if legacy_marked(body):   # inherits nothing
         return None
     if not author or author.casefold() != owner.casefold():
         return None

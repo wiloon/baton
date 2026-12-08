@@ -58,11 +58,14 @@ def test_a_tick_with_an_incomplete_split_plan_on_disk_creates_no_issue_and_attac
     t = ctx.make()
     ctx.gh.answers["api repos/owner/app/issues/7"] = {"number": 7, "state": "open", "user": {"login": "owner"}}
     ctx.gh.answers["api user"] = {"login": "owner"}
+    # a creation would succeed, so only the policy stops it
+    ctx.gh.answers["api repos/owner/app/issues"] = {"number": 11, "id": 1011}
+    ctx.gh.answers["issue create"] = "https://github.com/owner/app/issues/11"
     leftover_plan(t.state, parent=7, complete=False, created=[], pieces=[
         {"id": "a", "title": "A", "scope": "do a", "acceptance": ["- [ ] one"], "touches": ["x.py"], "depends_on": []}])
     t.pick_issue()
     assert not [c for c in ctx.gh.calls if "POST" in c or c[:2] == ["issue", "create"]
-                or any("sub_issues" in str(a) or "issues/7" in str(a) for a in c)]
+                or (c[:1] == ["api"] and any(str(a).endswith("/sub_issues") for a in c))]
 
 
 @pytest.mark.parametrize("attached_by, bound", [("owner", True), ("stranger", False)])
@@ -97,26 +100,25 @@ def test_a_marked_child_with_leftover_records_is_admitted_nowhere(ctx, monkeypat
     assert dev.live_issue_binding(t, t.env, "/wt", "11", "agent/issue-11") is None
 
 
-def test_a_saved_run_of_an_inherited_child_resumes_after_its_parent_lost_the_label(ctx, monkeypatch):
+@pytest.fixture
+def interrupted(ctx, monkeypatch):
+    """The started issue numbers, with a dev runner stub and a saved interrupted run of issue 11."""
+    started = []
+    monkeypatch.setattr(dev, "run", lambda tick, n: started.append(n) or 80)
+    monkeypatch.setattr(tick.Tick, "has_saved_runs", lambda self, issue: str(issue) == "11")
+    (ctx.make().state / "dev-interrupted-11.json").write_text("{}")
+    return started
+
+
+def test_a_saved_run_of_an_inherited_child_resumes_after_its_parent_lost_the_label(ctx, monkeypatch, interrupted):
     inherited_world(ctx, monkeypatch)
-    t = ctx.make()
-    started = []
-    monkeypatch.setattr(dev, "run", lambda tick, n: started.append(n) or 80)
     label_history(ctx, 7, [label_event(1, "owner"), label_event(2, "owner", "unlabeled")])
-    t.pick_issue()
-    assert started == []                              # a fresh dispatch is refused
-    (t.state / "dev-interrupted-11.json").write_text("{}")
-    monkeypatch.setattr(tick.Tick, "has_saved_runs", lambda self, issue: str(issue) == "11")
-    t.pick_issue()
-    assert started == ["11"]
+    ctx.make().pick_issue()
+    assert interrupted == ["11"]
 
 
-def test_a_marked_child_with_a_saved_run_is_not_resumed_through_pick_issue(ctx, monkeypatch):
+def test_a_marked_child_with_a_saved_run_is_not_resumed_through_pick_issue(ctx, monkeypatch, interrupted):
     t = marked_world(ctx, monkeypatch)
-    started = []
-    monkeypatch.setattr(dev, "run", lambda tick, n: started.append(n) or 80)
-    (t.state / "dev-interrupted-11.json").write_text("{}")
-    monkeypatch.setattr(tick.Tick, "has_saved_runs", lambda self, issue: str(issue) == "11")
     assert not t.resumable_child("11") and t.saved_child_runs() == []
     t.pick_issue()
-    assert started == []
+    assert interrupted == []

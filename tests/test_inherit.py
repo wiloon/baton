@@ -26,7 +26,7 @@ def leftover_plan(state, parent=7, **plan):
 
 
 def child_body(parent=7, piece="a", repo=REPO):
-    return f'<!-- baton-split-child repo={repo}parent={parent} piece="{piece}" -->\nscope'
+    return f'<!-- baton-split-child repo={repo} parent={parent} piece="{piece}" -->\nscope'
 
 
 def world(state, *, children=None, parent_labels=("ready-for-agent",), parent_by="alice"):
