@@ -9,12 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from baton import advisor, dev, dispatch, intake, review, spec, tick, tiers, vendors
+from baton import advisor, agents, dev, dispatch, intake, review, spec, tick, tiers, vendors
+from baton.common import Run
 from baton.config import Advisor, TIERED_ROUTES
 from conftest import sh
-from test_tick import DONE, ctx, devrun, env  # noqa: F401
+from test_tick import ctx, devrun, env  # noqa: F401
 
 REAL_VERDICT_PLAN = spec.verdict_plan   # the devrun fixture stubs it
+REAL_SPEC_LOOP = tick.Tick.spec_loop
 ACCEPT = "<!-- baton-verdict: accept by=agy -->\nThe agreed plan."
 LOGIN_RE = r"^(app/cursor|cursor(\[bot\])?)$"
 
@@ -48,13 +50,10 @@ def intake_run(devrun, monkeypatch):
         return (state.reply("accept" if "Intake stage: accept" in snapshot else "pickup")
                 if callable(state.reply) else state.reply), {}
     monkeypatch.setattr(advisor, "call_deepseek", call)
-    state.tier_mode, state.spec_tiers, state.spec_requests = "observe", [], []
+    state.tier_mode = "observe"
 
     def spec_loop(self, issue, session=None):
         state.specs.append(issue)
-        held = (session or self.env).with_runtime(issue=str(issue))   # as the real spec_loop builds its runner's env
-        state.spec_tiers.append(tiers.step(held, "spec_review", issue))
-        state.spec_requests.append(dispatch.configure("claude", "spec_review", held)[::3])
         if not state.accept:
             return False
         state.data["comments"].append({"author": {"login": "owner"}, "body": ACCEPT})
@@ -74,6 +73,39 @@ def intake_run(devrun, monkeypatch):
                              if r.get("point") == "intake" and r.get("kind") == "decision"]
     state.posted = lambda: [c[c.index("--body") + 1] for c in state.gh.ran("issue", "comment")
                             if c[c.index("--body") + 1].startswith("<!-- baton-profile")]
+    return state
+
+
+@pytest.fixture
+def routed_intake(intake_run, monkeypatch):
+    """Run dev and spec through dispatch, with offline vendor adapters and GitHub."""
+    state = intake_run
+    monkeypatch.setattr(dispatch, "dispatch", state.real_dispatch)
+    monkeypatch.setattr(tick.Tick, "spec_loop", REAL_SPEC_LOOP)
+    monkeypatch.setattr(agents, "preflight", lambda *a: None)
+    state.requests, state.dev_vendor = [], "codex"
+    monkeypatch.setattr(tick.Tick, "pick_vendor", lambda self, role, *a, **k: state.dev_vendor)
+
+    def run(request):
+        state.requests.append(request)
+        if request.role == "spec_review":
+            outcome = "SPEC: accept" if state.accept else "SPEC: reject"
+        else:
+            outcome = "RESULT: ready"
+        return Run(rc=0, model=request.model, outcome=outcome, reply=f"Reviewed.\n{outcome}")
+
+    for vendor in ("claude", "codex"):
+        monkeypatch.setattr(agents.ADAPTERS[vendor], "run", run)
+
+    monkeypatch.setattr(spec.pr_helpers, "call", lambda *args, **kwargs: state.gh(*args))
+
+    def comment(args):
+        body = args[args.index("--body") + 1]
+        if body.startswith("<!-- baton-verdict: accept"):
+            state.data["comments"].append({"author": {"login": "owner"}, "body": body})
+        return ""
+
+    state.gh.answers["issue comment"] = comment
     return state
 
 
@@ -384,47 +416,39 @@ def test_a_failed_fetch_leaves_the_history_out(intake_run, monkeypatch):
 
 
 # --- the profile steers the tier (#312) ------------------------------------------------------------------------
-def wire(request):
-    """(model, effort) of a `dispatch.configure` result (or its [::3] pair): what the adapter is asked for."""
-    model, options = request[0], request[-1]
-    return model, options["effort"]
-
-
-def dev_route(state, vendor="codex"):
-    """The (tier, model, effort) the first dev dispatch asks its adapter for, built by `dispatch.configure`
-    from the env the dev run handed to dispatch."""
-    run = next(r for r in state.runs if r["role"] == "dev")
-    env = run["env"]
-    return (tiers.step(env, "dev", state.issue), *wire(dispatch.configure(vendor, "dev", env)))
+def requested(state, role):
+    return [(r.model, r.effort) for r in state.requests if r.role == role]
 
 
 def by_stage(pickup, accept):
     return lambda stage: profile_reply(tier=pickup if stage == "pickup" else accept)
 
 
-def test_live_the_accept_profile_steers_dev_and_the_pickup_profile_steers_the_spec_review(intake_run):
-    intake_run.tier_mode, intake_run.accept, intake_run.reply = "live", True, by_stage("light", "heavy")
-    intake_run.go()
-    assert intake_run.spec_tiers == ["light"] and [wire(r) for r in intake_run.spec_requests] == [("opus", "low")]
-    assert dev_route(intake_run) == ("heavy", "gpt-6.2-sol", "high")
-    assert dev_route(intake_run, "claude") == ("heavy", "opus", "high")
-    assert tiers.stored(intake_run.session, "300")["dev"] == {"advised": "heavy", "tier": "heavy"}
-    assert "Live: each role requests the tier below" in intake_run.posted()[0]
+@pytest.mark.parametrize("vendor, model", [("codex", "gpt-6.2-sol"), ("claude", "opus")])
+def test_live_the_accept_profile_steers_dev_and_the_pickup_profile_steers_the_spec_review(routed_intake, vendor, model):
+    routed_intake.dev_vendor = vendor
+    routed_intake.tier_mode, routed_intake.accept, routed_intake.reply = "live", True, by_stage("light", "heavy")
+    routed_intake.go()
+    assert requested(routed_intake, "spec_review") == [("opus", "low")]
+    assert requested(routed_intake, "dev") == [(model, "high")]
+    assert tiers.stored(routed_intake.session, "300")["dev"] == {"advised": "heavy", "tier": "heavy"}
+    assert "Live: each role requests the tier below" in routed_intake.posted()[0]
 
 
-def test_live_a_light_dev_profile_runs_the_dev_light_route(intake_run):
-    intake_run.tier_mode, intake_run.accept = "live", True
-    intake_run.go()
-    assert dev_route(intake_run) == ("light", "gpt-6.2-sol", "low")
+def test_live_a_light_dev_profile_runs_the_dev_light_route(routed_intake):
+    routed_intake.tier_mode, routed_intake.accept = "live", True
+    routed_intake.go()
+    assert requested(routed_intake, "dev") == [("gpt-6.2-sol", "low")]
 
 
-def test_observe_runs_standard_also_over_a_record_of_an_earlier_live_period(intake_run):
-    intake_run.accept, intake_run.reply = True, by_stage("heavy", "heavy")
-    tiers.write(intake_run.make().env, "300", {"dev": {"advised": "heavy", "tier": "heavy"}})
-    intake_run.go()
-    assert intake_run.spec_tiers == ["standard"] and dev_route(intake_run) == ("standard", "gpt-6.2-sol", "medium")
-    assert intake_run.records()[0]["profile"]["tiers"]["dev"]["tier"] == "heavy"
-    assert "Observation only: profile-driven routing is off, so these tiers are not applied" in intake_run.posted()[0]
+def test_observe_runs_standard_also_over_a_record_of_an_earlier_live_period(routed_intake):
+    routed_intake.accept, routed_intake.reply = True, by_stage("heavy", "heavy")
+    tiers.write(routed_intake.make().env, "300", {"dev": {"advised": "heavy", "tier": "heavy"}})
+    routed_intake.go()
+    assert requested(routed_intake, "spec_review") == [("opus", "medium")]
+    assert requested(routed_intake, "dev") == [("gpt-6.2-sol", "medium")]
+    assert routed_intake.records()[0]["profile"]["tiers"]["dev"]["tier"] == "heavy"
+    assert "Observation only: profile-driven routing is off, so these tiers are not applied" in routed_intake.posted()[0]
 
 
 def seed_crash(state):
@@ -432,16 +456,16 @@ def seed_crash(state):
     state.tier_mode, state.accept, state.reply = "live", True, by_stage("light", "heavy")
     state.go()
     tiers.path(state.session, "300").unlink()
-    state.runs.clear()
-    del state.sent[:], state.spec_tiers[:]
+    state.requests.clear()
+    state.sent.clear()
 
 
-def test_live_a_saved_decision_without_a_record_is_reconciled_on_the_next_pick(intake_run):
-    seed_crash(intake_run)
-    posted = len(intake_run.posted())
-    intake_run.go()
-    assert dev_route(intake_run) == ("heavy", "gpt-6.2-sol", "high") and not intake_run.sent
-    assert len(intake_run.posted()) == posted
+def test_live_a_saved_decision_without_a_record_is_reconciled_on_the_next_pick(routed_intake):
+    seed_crash(routed_intake)
+    posted = len(routed_intake.posted())
+    routed_intake.go()
+    assert requested(routed_intake, "dev") == [("gpt-6.2-sol", "high")] and not routed_intake.sent
+    assert len(routed_intake.posted()) == posted
 
 
 def live_tick(state):
@@ -457,16 +481,17 @@ def admit(monkeypatch):
     monkeypatch.setattr(tick.Tick, "guard", lambda self, issue: type("Admitted", (), {"reasons": (), "closing": False})())
 
 
-def test_live_a_spec_resume_reconciles_the_saved_pickup_profile(intake_run, monkeypatch):
-    intake_run.tier_mode, intake_run.reply = "live", by_stage("heavy", "light")
-    intake_run.go()
-    tiers.path(intake_run.session, "300").unlink()   # the record is gone; only resume_spec can repair it
-    del intake_run.sent[:], intake_run.spec_tiers[:], intake_run.spec_requests[:]
+def test_live_a_spec_resume_reconciles_the_saved_pickup_profile(routed_intake, monkeypatch):
+    routed_intake.tier_mode, routed_intake.reply = "live", by_stage("heavy", "light")
+    routed_intake.go()
+    tiers.path(routed_intake.session, "300").unlink()   # the record is gone; only resume_spec can repair it
+    routed_intake.sent.clear()
+    routed_intake.requests.clear()
     admit(monkeypatch)
-    made = live_tick(intake_run)
+    made = live_tick(routed_intake)
     made.item(lambda: made.resume_spec("300"))
-    assert intake_run.spec_tiers == ["heavy"] and [wire(r) for r in intake_run.spec_requests] == [("opus", "high")]
-    assert tiers.stored(intake_run.session, "300")["spec_review"]["tier"] == "heavy" and not intake_run.sent
+    assert requested(routed_intake, "spec_review") == [("opus", "high")]
+    assert tiers.stored(routed_intake.session, "300")["spec_review"]["tier"] == "heavy" and not routed_intake.sent
 
 
 def failing_first_write(monkeypatch, failures=1):
@@ -481,26 +506,26 @@ def failing_first_write(monkeypatch, failures=1):
     monkeypatch.setattr(tiers, "atomic_json", flaky)
 
 
-def test_live_a_spec_resume_uses_the_saved_profile_when_the_record_cannot_be_written(intake_run, monkeypatch):
-    intake_run.tier_mode, intake_run.reply = "live", by_stage("heavy", "light")
-    intake_run.go()
-    tiers.path(intake_run.session, "300").unlink()
-    del intake_run.spec_tiers[:], intake_run.spec_requests[:]
+def test_live_a_spec_resume_uses_the_saved_profile_when_the_record_cannot_be_written(routed_intake, monkeypatch):
+    routed_intake.tier_mode, routed_intake.reply = "live", by_stage("heavy", "light")
+    routed_intake.go()
+    tiers.path(routed_intake.session, "300").unlink()
+    routed_intake.requests.clear()
     admit(monkeypatch)
     failing_first_write(monkeypatch)
-    made = live_tick(intake_run)
+    made = live_tick(routed_intake)
     made.item(lambda: made.resume_spec("300"))
-    assert intake_run.spec_tiers == ["heavy"] and [wire(r) for r in intake_run.spec_requests] == [("opus", "high")]
-    assert tiers.stored(intake_run.session, "300") is None   # nothing was written; the step still used the profile
+    assert requested(routed_intake, "spec_review") == [("opus", "high")]
+    assert tiers.stored(routed_intake.session, "300") is None   # nothing was written; the step still used the profile
 
 
-def test_live_a_failed_pickup_write_serves_the_spec_step_only(intake_run, monkeypatch):
-    intake_run.tier_mode, intake_run.accept, intake_run.reply = "live", True, by_stage("light", "heavy")
+def test_live_a_failed_pickup_write_serves_the_spec_step_only(routed_intake, monkeypatch):
+    routed_intake.tier_mode, routed_intake.accept, routed_intake.reply = "live", True, by_stage("light", "heavy")
     failing_first_write(monkeypatch)   # the pickup reconcile fails; the accept one writes
-    intake_run.go()
-    assert intake_run.spec_tiers == ["light"]   # the spec step ran on the saved pickup profile
-    assert dev_route(intake_run) == ("heavy", "gpt-6.2-sol", "high")   # dev took the accept profile, not the fallback
-    assert tiers.stored(intake_run.session, "300")["dev"]["tier"] == "heavy"
+    routed_intake.go()
+    assert requested(routed_intake, "spec_review") == [("opus", "low")]   # the spec step ran on the saved pickup profile
+    assert requested(routed_intake, "dev") == [("gpt-6.2-sol", "high")]   # dev took the accept profile, not the fallback
+    assert tiers.stored(routed_intake.session, "300")["dev"]["tier"] == "heavy"
 
 
 def junk_records(monkeypatch, *junk):
@@ -513,20 +538,25 @@ def junk_records(monkeypatch, *junk):
 @pytest.mark.parametrize("junk", [{"stage": "accept", "profile": "junk"}, {"stage": ["accept"], "profile": {"tiers": {}}},
                                   {"stage": "accept", "profile": ["tiers"]}, {"stage": {"x": 1}, "profile": 5}],
                          ids=["string-profile", "unhashable-stage", "list-profile", "dict-stage"])
-def test_live_an_invalid_ledger_entry_leaves_the_valid_pickup_profile_in_use(intake_run, monkeypatch, junk):
-    intake_run.tier_mode, intake_run.reply = "live", by_stage("light", "heavy")
+def test_live_an_invalid_ledger_entry_leaves_the_valid_pickup_profile_in_use(routed_intake, monkeypatch, junk):
+    routed_intake.tier_mode, routed_intake.reply = "live", by_stage("light", "heavy")
     junk_records(monkeypatch, junk)
-    intake_run.go()
-    assert intake_run.spec_tiers == ["light"] and "skipped" not in intake_run.log()
-    assert tiers.stored(intake_run.session, "300")["dev"] == {"advised": "light", "tier": "light"}
+    routed_intake.go()
+    assert requested(routed_intake, "spec_review") == [("opus", "low")] and "skipped" not in routed_intake.log()
+    assert tiers.stored(routed_intake.session, "300")["dev"] == {"advised": "light", "tier": "light"}
 
 
-def test_live_an_invalid_accept_entry_leaves_the_stored_record_in_use(intake_run, monkeypatch):
-    intake_run.tier_mode, intake_run.accept = "live", True
-    tiers.write(intake_run.make().env, "300", {route: {"advised": "heavy", "tier": "heavy"} for route in TIERED_ROUTES})
+def test_live_an_invalid_accept_entry_leaves_the_stored_record_in_use(routed_intake, monkeypatch):
+    routed_intake.tier_mode, routed_intake.accept = "live", True
+    tiers.write(routed_intake.make().env, "300", {route: {"advised": "heavy", "tier": "heavy"} for route in TIERED_ROUTES})
     junk_records(monkeypatch, {"stage": "pickup", "profile": "junk"}, {"stage": "accept", "profile": 7})
-    intake_run.go()
-    assert dev_route(intake_run) == ("heavy", "gpt-6.2-sol", "high")
+    routed_intake.go()
+    assert requested(routed_intake, "dev") == [("gpt-6.2-sol", "high")]
+
+
+def configured_fix(fixer, env):
+    model, _, _, options = dispatch.configure(fixer, "fix", env)
+    return model, options["effort"]
 
 
 @pytest.mark.parametrize("branch, body, expected", [
@@ -543,7 +573,7 @@ def test_live_an_owner_fix_runs_the_fix_tier_of_the_linked_issues_profile(intake
     monkeypatch.setattr(tick.Tick, "pick_vendor",
                         lambda self, *a, env=None, **k: seen.append(tiers.step(env, "fix", "", "11")) or "claude")
     monkeypatch.setattr(tick.fix, "fix_pr", lambda runner, pr, wt, fixer, *a, **k: requests.append(
-        (tiers.step(runner.env, "fix", "", "11"), *wire(dispatch.configure(fixer, "fix", runner.env)))) or 0)
+        (tiers.step(runner.env, "fix", "", "11"), *configured_fix(fixer, runner.env))) or 0)
     intake_run.gh.answers["pr view"] = {"headRefName": branch, "body": body, "author": {"login": "owner"},
                                         "isCrossRepository": False, "state": "OPEN", "isDraft": False,
                                         "closingIssuesReferences": []}
@@ -560,21 +590,21 @@ def test_live_an_owner_fix_runs_the_fix_tier_of_the_linked_issues_profile(intake
     assert seen == [tier] and requests == [(tier, *expected)]
 
 
-def test_live_an_unreadable_ledger_leaves_the_record_and_the_step_uses_it(intake_run):
-    intake_run.tier_mode, intake_run.accept = "live", True
-    tiers.write(intake_run.make().env, "300", {"dev": {"advised": "heavy", "tier": "heavy"}})
-    advisor.records_path(intake_run.make().env).mkdir(parents=True)
-    intake_run.go()
-    assert dev_route(intake_run) == ("heavy", "gpt-6.2-sol", "high")
+def test_live_an_unreadable_ledger_leaves_the_record_and_the_step_uses_it(routed_intake):
+    routed_intake.tier_mode, routed_intake.accept = "live", True
+    tiers.write(routed_intake.make().env, "300", {"dev": {"advised": "heavy", "tier": "heavy"}})
+    advisor.records_path(routed_intake.make().env).mkdir(parents=True)
+    routed_intake.go()
+    assert requested(routed_intake, "dev") == [("gpt-6.2-sol", "high")]
 
 
 @pytest.mark.parametrize("after_replacement", [False, True])
-def test_live_a_failing_record_write_still_runs_the_step_on_the_saved_profile(intake_run, monkeypatch,
+def test_live_a_failing_record_write_still_runs_the_step_on_the_saved_profile(routed_intake, monkeypatch,
                                                                               after_replacement):
     from baton import statefile
-    seed_crash(intake_run)
+    seed_crash(routed_intake)
     stored = {route: {"advised": "standard", "tier": "standard"} for route in TIERED_ROUTES}
-    tiers.write(intake_run.session, "300", stored)
+    tiers.write(routed_intake.session, "300", stored)
     write = tiers.atomic_json
 
     def broken(*args, **kwargs):
@@ -585,10 +615,10 @@ def test_live_a_failing_record_write_still_runs_the_step_on_the_saved_profile(in
             patch.setattr(statefile, "sync_directory", broken)
             write(path, value)
     monkeypatch.setattr(tiers, "atomic_json", synced_badly if after_replacement else broken)
-    intake_run.go()
-    assert dev_route(intake_run) == ("heavy", "gpt-6.2-sol", "high")
-    assert (tiers.stored(intake_run.session, "300") == stored) is not after_replacement
+    routed_intake.go()
+    assert requested(routed_intake, "dev") == [("gpt-6.2-sol", "high")]
+    assert (tiers.stored(routed_intake.session, "300") == stored) is not after_replacement
     monkeypatch.setattr(tiers, "atomic_json", write)
-    intake_run.runs.clear()
-    intake_run.go()
-    assert tiers.stored(intake_run.session, "300")["dev"]["tier"] == "heavy" and not intake_run.sent
+    routed_intake.requests.clear()
+    routed_intake.go()
+    assert tiers.stored(routed_intake.session, "300")["dev"]["tier"] == "heavy" and not routed_intake.sent
