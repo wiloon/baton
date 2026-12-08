@@ -433,23 +433,6 @@ def test_a_failed_blocker_read_defers_the_spec_run(loop):
     assert loop.runs == []
 
 
-def test_a_decision_read_that_keeps_failing_exhausts_its_own_budget_across_ticks(loop, monkeypatch):
-    clock = _spec_clock(monkeypatch)
-    decision_blockers(loop)
-    loop.gh.labels = {"needs-triage"}
-    loop.gh.fails.add("closers")   # the issue and its comments read fine on every tick
-    with pytest.raises(Deferred, match="spec_decisions_read_failed"):
-        loop.run()
-    with pytest.raises(Deferred):   # a fresh tick: reading the comments again must not reset the budget
-        loop.run()
-    clock["now"] = 1_060
-    with pytest.raises(Deferred):
-        loop.run()
-    clock["now"] = 1_360
-    assert loop.run() is False
-    assert "ready-for-human" in loop.gh.labels and loop.runs == []
-
-
 def test_a_closing_pr_on_a_later_page_is_still_named(loop):
     decision_blockers(loop)
     loop.gh.blockers = [(40, "Where is the retry kept?", "CLOSED", ["decision"],
@@ -2323,11 +2306,14 @@ def test_an_unclassified_spec_read_failure_hands_off_without_a_retry(loop, stder
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
 
 
-def test_a_spec_read_that_keeps_failing_replays_twice_then_hands_off_once(loop, monkeypatch):
+@pytest.mark.parametrize("failing,reason", [("issue view", "spec_comments_read_failed"),
+                                            ("closers", "spec_decisions_read_failed")])   # each with its own budget
+def test_a_spec_read_that_keeps_failing_replays_twice_then_hands_off_once(loop, monkeypatch, failing, reason):
     clock = _spec_clock(monkeypatch)
+    decision_blockers(loop)
     loop.gh.labels = {"needs-triage"}
-    loop.gh.fails.add("issue view")
-    with pytest.raises(Deferred, match="spec_comments_read_failed"):
+    loop.gh.fails.add(failing)   # every other read, the issue and its comments included, works on each tick
+    with pytest.raises(Deferred, match=reason):
         loop.run()
     with pytest.raises(Deferred):   # no early attempt
         loop.run()
