@@ -16,8 +16,9 @@ Decision:
    blocking point is allowed only when the revision introduced it, or when the plan as written would
    build something wrong.
 2. A blocking point names a failure normal operation can hit. Rare races, crash windows and hostile
-   states are follow-ups: the review lists them without blocking, the issue carries them under
-   `## Follow-ups`, and the runner files them when the PR opens.
+   states are follow-ups: the review lists them without blocking, the issue carries them (under
+   `## Follow-ups` in its body after a revision, or in the accepting review's verdict comment, with
+   no body edit on accept), and the runner files them when the PR opens.
 3. A revision never takes an issue past the planning threshold of ADR 0043 (one behaviour, at most
    three modules, about 400 changed lines). When resolving the points would, the reviewer answers
    `SPEC: too-large` and the owner cuts the issue.
