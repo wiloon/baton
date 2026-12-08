@@ -40,13 +40,18 @@ audit metadata for readers; authorization stays with the owner's login
 
 - **Owner session**: the `baton-author` line above.
 - **Pipeline role markers** keep their name, their vendor field and the field order, and end with
-  a `model` field before the closing `-->`: the vendor field `claude` and the model field
-  `claude-opus-5-5` read as `... claude model=claude-opus-5-5 -->`. The model is the one the run
-  reported; a missing or malformed value is written as `unknown`. Markers written before this field
-  existed have no model field and are read as before.
-- **Agent output** carries it. Today that is the code review and screenshot review comments; the
-  other agent posts (spec reviews and replies, fix replies, advisor comments, closing summaries and
-  the issues the runner files from them) follow as they are converted.
+  a `model` field before the closing `-->`, for example
+  `<!-- baton-review round=1 by=claude model=claude-opus-5-5 -->`. The model is the one the run
+  reported: dispatch reports the model a Claude log shows unambiguously, and Cursor reports its
+  pinned model. A run that reports none, or a malformed value, is written as `unknown`; the
+  configured route is never substituted. Markers written before this field existed have no model
+  field and are read as before.
+- **Agent output** carries it. Today that is the code review and screenshot review comments, and
+  the issues the runner files from them (side bugs, nits and follow-ups): such an issue starts with
+  a `baton-author` line naming the vendor and, when every review it came from agrees on one known
+  model, that model, else `unknown`. A header that does not match the marker grammar gives
+  `unknown`. The other agent posts (spec reviews and replies, fix replies, advisor comments, closing
+  summaries) follow as they are converted.
 - **Runner notices** (E2E gate result, local verification failures, owner actions, filed-bug links,
   handoffs, the split completion comment) keep their operational markers with no authorship field.
 

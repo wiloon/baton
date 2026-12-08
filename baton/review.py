@@ -1056,7 +1056,7 @@ class Review:
             body = defang_markers(review_file.read_text()).rstrip("\n")
         else:
             return self.failed("review_run_failed", "RESULT: failed no review artifact")
-        posted_body = f"<!-- baton-review round={round} by={reviewer}{model_suffix(model or expected)} -->\n{review_note}{body}"
+        posted_body = f"<!-- baton-review round={round} by={reviewer}{model_suffix(model)} -->\n{review_note}{body}"
         self.save_binding(findings_by=reviewer, findings_model=model or expected)
         binding = self.comment_post_binding(posted_body, round, outcome, reviewer, head, data)
         return self.post_review_comment(round, reviewer, binding)
