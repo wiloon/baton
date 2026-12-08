@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tempfile
@@ -71,6 +72,11 @@ for _key in [k for k in os.environ if k in INHERITED or k.startswith(INHERITED_P
     del os.environ[_key]
 
 
+def with_codex_probe_line(text, line):
+    """TEXT with LINE (newline-terminated) inserted at the top of its [vendors.codex] table."""
+    return text.replace("[vendors.codex]\n", f"[vendors.codex]\n{line}", 1)
+
+
 def full_text(baseline=None, equal_caps=True):
     """The baseline config.example.toml with tests/fixtures/repo.toml as its one repository, so a test sees
     every [[repos]] feature; the baseline's own entry is only an example.
@@ -84,6 +90,11 @@ def full_text(baseline=None, equal_caps=True):
     tail = rest[rest.index('\n[models]\n') + 1:]
     entry = (ROOT / 'tests/fixtures/repo.toml').read_text().split('[[repos]]\n', 1)[1]
     return head + '[[repos]]\n' + entry + '\n' + tail
+
+
+def without_tier_tables(text):
+    """TEXT without the baseline's `[models.routes.<role>_light|heavy]` tables, for a test that adds its own."""
+    return re.sub(r'\[models\.routes\.\w+_(?:light|heavy)\]\n(?:(?!\[|\n#).*\n)*\n?', '', text)
 
 
 # Hooks in it are relative to its own directory, like a deployed config's.
@@ -625,3 +636,19 @@ def watch_retirement(monkeypatch, state, pr):
         return real(path, *args, **kwargs)
     monkeypatch.setattr(Path, "unlink", unlink)
     return seen
+
+
+def quoted_request(header_issue, completion):
+    """A description request that copies the live task header and quotes another task marker inline."""
+    from baton.common import MARKER_PREFIX
+    quote = f"the page shows `{MARKER_PREFIX}task issue=7 completion=complete -->` verbatim"
+    header = f"{MARKER_PREFIX}task issue={header_issue} completion={completion} -->"
+    return f"{header}\n\n## What changed\nCorrected text; {quote}.\n", quote
+
+
+def assert_one_header_and_defanged_quote(body, quote, issue=419):
+    """The canonical partial header for ISSUE is the only marker; the quote stays as defanged text."""
+    from baton.common import MARKER_PREFIX, defang_markers
+    assert body.count(MARKER_PREFIX) == 1
+    assert body.startswith(f"{MARKER_PREFIX}task issue={issue} completion=partial -->\n\nRefs #{issue}\n")
+    assert defang_markers(quote) in body and "issue=7" in body

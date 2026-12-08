@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from baton import config
-from conftest import full_text
+from conftest import full_text, with_codex_probe_line
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,7 +77,7 @@ def test_unsupported_role_grant_raises(tmp_path):
 
 def test_missing_required_role_coverage_raises(tmp_path):
     text = three_vendor_text().replace('roles = ["dev", ', 'roles = [')
-    text = re.sub(r"(?ms)^\[models\.routes\.dev(?:_followup)?\]\n.*?(?=^\[|\Z)", "", text)
+    text = re.sub(r"(?ms)^\[models\.routes\.dev(?:_followup|_light|_heavy)?\]\n.*?(?=^\[|\Z)", "", text)
     text = text.replace('dev = ["cursor", "codex", "claude"]\n', "")
     with pytest.raises(config.ConfigError, match="no eligible vendor for role dev"):
         config.load(write(tmp_path, text), home=tmp_path)
@@ -143,6 +143,23 @@ def test_claude_probe_model_is_required(tmp_path, replacement):
     text = three_vendor_text().replace('quota_probe_model = "claude_probe"', replacement)
     with pytest.raises(config.ConfigError, match=r"vendors\.claude\.quota_probe_model"):
         config.load(write(tmp_path, text), home=tmp_path)
+
+
+def codex_probe_text(line):
+    return with_codex_probe_line(three_vendor_text(), line)
+
+
+def test_codex_probe_model_is_optional_and_resolves_its_alias(tmp_path):
+    omitted = config.load(write(tmp_path, three_vendor_text()), home=tmp_path)
+    assert omitted.vendor("codex").quota_probe_model == ""
+    chosen = config.load(write(tmp_path, codex_probe_text('quota_probe_model = "codex_terra"\n')), home=tmp_path)
+    assert chosen.vendor("codex").quota_probe_model == "gpt-6.1-terra"
+
+
+@pytest.mark.parametrize("value", ['"missing"', '""', "false", "0", "[]"])
+def test_a_supplied_codex_probe_model_must_be_a_known_alias(tmp_path, value):
+    with pytest.raises(config.ConfigError, match=r"vendors\.codex\.quota_probe_model"):
+        config.load(write(tmp_path, codex_probe_text(f"quota_probe_model = {value}\n")), home=tmp_path)
 
 
 def test_nested_preference_has_a_validation_diagnostic(tmp_path, capsys):

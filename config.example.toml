@@ -221,6 +221,14 @@ budget_spec = 3
 budget_scan = 3
 # How long a vendor rests when its fallback model is full too.
 busy_minutes = 30
+# Profile-driven routing (ADR 0009), one switch for every repository. "observe": every step runs its
+# standard route, whatever the task profile or an earlier tier record says; the profile is still
+# recorded and posted. "live": each step runs the tier its task profile requests (floors, follow-up
+# rounds and missing tier entries can change the route); code review stays standard until the per-head
+# PR-path floor is implemented. Switching back is editing this to "observe":
+# the next tick runs standard. A tier the code sets itself (the parent closing check's light
+# spec_review) applies in both modes.
+tier_mode = "observe"
 
 [models.aliases]
 claude_strong = "opus"
@@ -250,8 +258,8 @@ codex = { model = "codex_fast", effort = "medium" }
 cursor = { model = "cursor_auto" }
 
 [models.routes.review]
-claude = { model = "claude_strong", subagent_model = "claude_fast", effort = "high" }
-codex = { model = "codex_strong", effort = "high" }
+claude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }
+codex = { model = "codex_strong", effort = "medium" }
 cursor = { model = "cursor_auto" }
 
 [models.routes.screenshot_review]
@@ -261,8 +269,8 @@ codex = { model = "codex_terra", effort = "low" }
 cursor = { model = "cursor_review" }
 
 [models.routes.spec_review]
-claude = { model = "claude_strong", effort = "high" }
-codex = { model = "codex_strong", effort = "high" }
+claude = { model = "claude_strong", effort = "medium" }
+codex = { model = "codex_strong", effort = "medium" }
 cursor = { model = "cursor_auto" }
 
 [models.routes.spec]
@@ -287,16 +295,49 @@ claude = { model = "claude_fast", effort = "low" }
 # tier, <role>_light and <role>_heavy replace a vendor's whole base entry for a step of that tier.
 # Omitted vendors inherit the base. Follow-up runs ignore the tier. Same-vendor eligibility is
 # judged from the tier's model (a code review of the vendor's own work may swap in another of its
-# models), and agy review models must differ from its write models in every tier. The closing check of a parent whose sub-issues are all closed runs as spec_review at the light tier. Examples:
-# [models.routes.spec_review_light]
-# claude = { model = "claude_fast", effort = "low" }
-# codex = { model = "codex_fast", effort = "low" }
-#
-# [models.routes.dev_light]
-# claude = { model = "claude_fast", effort = "low" }
-#
-# [models.routes.fix_heavy]
-# claude = { model = "claude_strong", effort = "high" }
+# models), and agy review models must differ from its write models in every tier. The closing check of a parent whose sub-issues are all closed runs as spec_review at the light tier.
+# Baseline: effort follows the tier (light low, standard medium, heavy high; never xhigh). Heavy moves
+# Claude's dev and fix from claude_fast up to claude_strong; where the standard entry is already strong
+# (review, spec_review, spec) only the effort changes. Cursor model IDs carry their effort: no entries.
+[models.routes.dev_light]
+claude = { model = "claude_fast", effort = "low" }
+codex = { model = "codex_fast", effort = "low" }
+
+[models.routes.dev_heavy]
+claude = { model = "claude_strong", effort = "high" }
+codex = { model = "codex_fast", effort = "high" }
+
+[models.routes.fix_light]
+claude = { model = "claude_fast", effort = "low" }
+codex = { model = "codex_fast", effort = "low" }
+
+[models.routes.fix_heavy]
+claude = { model = "claude_strong", effort = "high" }
+codex = { model = "codex_fast", effort = "high" }
+
+[models.routes.review_light]
+claude = { model = "claude_strong", subagent_model = "claude_fast", effort = "low" }
+codex = { model = "codex_strong", effort = "low" }
+
+[models.routes.review_heavy]
+claude = { model = "claude_strong", subagent_model = "claude_fast", effort = "high" }
+codex = { model = "codex_strong", effort = "high" }
+
+[models.routes.spec_review_light]
+claude = { model = "claude_strong", effort = "low" }
+codex = { model = "codex_strong", effort = "low" }
+
+[models.routes.spec_review_heavy]
+claude = { model = "claude_strong", effort = "high" }
+codex = { model = "codex_strong", effort = "high" }
+
+[models.routes.spec_light]
+claude = { model = "claude_strong", effort = "low" }
+codex = { model = "codex_fast", effort = "low" }
+
+[models.routes.spec_heavy]
+claude = { model = "claude_strong", effort = "high" }
+codex = { model = "codex_fast", effort = "high" }
 
 # reviser is open to any declared vendor (pool or extra) whose roles include it; a grant still
 # needs a base [models.routes.spec] entry for that vendor. The baseline leaves cursor without
@@ -327,6 +368,8 @@ fallback_models = ["codex_prev", "codex_strong"]
 cache_dirs = ["~/.local/share/pnpm", "~/.local/state/pnpm", "~/.cache/pnpm", "~/.cache/node/corepack", "~/.cache/node-compile-cache", "~/.cache/ms-playwright", "~/.cache/go-build", "~/go/pkg/mod", "~/.cache/go-tmp", "~/.cache/uv"]
 # Optional: same fraction rules as cap; falls back to [quota] quota_five_hour_max when omitted.
 # five_hour_max = 1.0
+# Optional: a cheaper model alias for the quota probe (run at low effort); omitted, the probe uses Codex's default.
+# quota_probe_model = "codex_terra"
 
 [vendors.cursor]
 adapter = "cursor"

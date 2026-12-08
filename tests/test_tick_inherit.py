@@ -1,12 +1,13 @@
 """The tick's use of inherited authorization for native sub-issues (#482): assignment, fresh-start
 recheck, manual entry and dev recovery."""
 import pytest
+from test_inherit import child_body, leftover, leftover_plan
 from test_tick import ctx, env, issue, issues, label_event, label_history  # noqa: F401  (fixtures)
 
 from baton import dev, spec, tick
 
 
-def inherited_world(ctx, monkeypatch, author="owner", attached_by="owner", parent_by="owner"):
+def inherited_world(ctx, monkeypatch, author="owner", attached_by="owner", parent_by="owner", body="scope"):
     """Parent 7 (labelled by PARENT_BY) with the open sub-issue 11."""
     issues(ctx, ready=[issue(7, labels=["ready-for-agent"])])
     label_history(ctx, 7, [label_event(1, parent_by)])
@@ -16,7 +17,7 @@ def inherited_world(ctx, monkeypatch, author="owner", attached_by="owner", paren
     ctx.gh.answers[f"{base}/11/timeline?per_page=100"] = [[
         {"event": "parent_issue_added", "actor": {"login": attached_by}}]]
     ctx.gh.answers["issue view"] = lambda args: {
-        "number": 11, "author": {"login": author}, "body": "scope", "labels": [], "state": "OPEN",
+        "number": 11, "author": {"login": author}, "body": body, "labels": [], "state": "OPEN",
         "blockedBy": {"nodes": [], "totalCount": 0}}
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "plan")
 
@@ -53,15 +54,22 @@ def test_a_forced_run_takes_an_inherited_child_and_refuses_a_foreign_one(ctx, mo
     assert "needs the ready-for-agent label" in capsys.readouterr().err
 
 
-def test_every_tick_resumes_incomplete_split_plans_before_admission(ctx, monkeypatch):
-    from baton import split, subissues
-
+def test_a_tick_with_an_incomplete_split_plan_on_disk_creates_no_issue_and_attaches_no_sub_issue(ctx):
     t = ctx.make()
-    split.save(t.state, 7, {"parent": 7, "pieces": [], "created": []})
-    resumed = []
-    monkeypatch.setattr(subissues, "resume", lambda api, repo, state, **kw: resumed.append((repo, state)))
+    ctx.gh.answers["api repos/owner/app/issues/7"] = {"number": 7, "state": "open", "user": {"login": "owner"}}
+    ctx.gh.answers["api user"] = {"login": "owner"}
+    # a creation would succeed, so only the policy stops it
+    ctx.gh.answers["api repos/owner/app/issues"] = {"number": 11, "id": 1011}
+    ctx.gh.answers["issue create"] = "https://github.com/owner/app/issues/11"
+    leftover_plan(t.state, parent=7, complete=False, created=[], pieces=[
+        {"id": "a", "title": "A", "scope": "do a", "acceptance": ["- [ ] one"], "touches": ["x.py"], "depends_on": []}])
     t.pick_issue()
-    assert resumed == [(t.gh_repo, t.state)]
+    write_endpoints = {"repos/owner/app/issues", "repos/owner/app/issues/7/sub_issues"}
+    assert not [
+        call for call in ctx.gh.calls
+        if call[:2] == ["issue", "create"]
+        or (call[:1] == ["api"] and call[1] in write_endpoints and call[2:4] == ["-X", "POST"])
+    ]
 
 
 @pytest.mark.parametrize("attached_by, bound", [("owner", True), ("stranger", False)])
@@ -73,41 +81,48 @@ def test_dev_recovery_binds_an_inherited_child_without_its_own_label(ctx, monkey
     assert dev.live_issue_binding(t, t.env, "/wt", "11", "agent/issue-11") == ("binding" if bound else None)
 
 
-def runner_world(ctx, monkeypatch, plan_parent="7"):
-    """Parent 7 owner-authorized, with the runner-created sub-issue 11 recorded in a complete plan whose
-    parent is saved as Spec saves it: a string."""
-    from baton import split
-
-    inherited_world(ctx, monkeypatch, author="runner", attached_by="runner")
-    body = f"{split.child_marker('owner/app', 7, 'a')}\nscope"
-    ctx.gh.answers["issue view"] = lambda args: {
-        "number": 11, "author": {"login": "runner"}, "body": body, "labels": [], "state": "OPEN",
-        "blockedBy": {"nodes": [], "totalCount": 0}}
+def marked_world(ctx, monkeypatch):
+    """Parent 7 owner-authorized, with the open sub-issue 11 whose body carries a `baton-split-child` marker
+    and with a matching complete plan and child file left in the state directory."""
+    inherited_world(ctx, monkeypatch, body=child_body(repo="owner/app"))
     t = ctx.make()
-    split.save(t.state, 7, {"parent": plan_parent, "pieces": [], "created": {"a": 11}, "complete": True})
+    leftover_plan(t.state, parent="7")
+    leftover(t.state, "split-child-11", {"repo": "owner/app", "parent": 7, "piece": "a"})
     return t
 
 
-def test_a_runner_created_child_with_a_string_parent_record_is_admitted_everywhere(ctx, monkeypatch):
-    t = runner_world(ctx, monkeypatch)
-    assert t.child_authorized("11") and t.child_authorized(11)
-    assert t.assigned_ready("11")                     # eligible_candidates reads the plan records
-    assert t.candidates() == [11]
+def test_a_marked_child_with_leftover_records_is_admitted_nowhere(ctx, monkeypatch):
+    t = marked_world(ctx, monkeypatch)
+    assert not t.child_authorized("11") and not t.child_authorized(11)
+    assert not t.assigned_ready("11")
+    assert t.candidates() == []
     ctx.gh.answers["pr list"] = ""
-    assert ctx.make("11").forced_issue() == "11"
+    with pytest.raises(tick.Stop):
+        ctx.make("11").forced_issue()
     monkeypatch.setattr(dev.spec, "read_issue", lambda env, issue, **kw: ({"labels": []}, False))
     monkeypatch.setattr(dev, "issue_binding", lambda wt, issue, branch, fresh: "binding")
-    assert dev.live_issue_binding(t, t.env, "/wt", "11", "agent/issue-11") == "binding"
+    assert dev.live_issue_binding(t, t.env, "/wt", "11", "agent/issue-11") is None
 
 
-def test_a_saved_run_of_an_inherited_child_resumes_after_its_parent_lost_the_label(ctx, monkeypatch):
-    t = runner_world(ctx, monkeypatch)
+@pytest.fixture
+def interrupted(ctx, monkeypatch):
+    """The started issue numbers, with a dev runner stub and a saved interrupted run of issue 11."""
     started = []
     monkeypatch.setattr(dev, "run", lambda tick, n: started.append(n) or 80)
-    label_history(ctx, 7, [label_event(1, "owner"), label_event(2, "owner", "unlabeled")])
-    t.pick_issue()
-    assert started == []                              # a fresh dispatch is refused
-    (t.state / "dev-interrupted-11.json").write_text("{}")
     monkeypatch.setattr(tick.Tick, "has_saved_runs", lambda self, issue: str(issue) == "11")
+    (ctx.make().state / "dev-interrupted-11.json").write_text("{}")
+    return started
+
+
+def test_a_saved_run_of_an_inherited_child_resumes_after_its_parent_lost_the_label(ctx, monkeypatch, interrupted):
+    inherited_world(ctx, monkeypatch)
+    label_history(ctx, 7, [label_event(1, "owner"), label_event(2, "owner", "unlabeled")])
+    ctx.make().pick_issue()
+    assert interrupted == ["11"]
+
+
+def test_a_marked_child_with_a_saved_run_is_not_resumed_through_pick_issue(ctx, monkeypatch, interrupted):
+    t = marked_world(ctx, monkeypatch)
+    assert not t.resumable_child("11") and t.saved_child_runs() == []
     t.pick_issue()
-    assert started == ["11"]
+    assert interrupted == []

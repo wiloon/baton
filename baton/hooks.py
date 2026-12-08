@@ -70,13 +70,14 @@ class Telemetry:
                 pass
 
     # --- hooks ---
-    def begin(self, vendor, role, minutes, requested_model="", tier="", retry=""):
+    def begin(self, vendor, role, minutes, requested_model="", tier="", retry="", requested_effort=""):
         """Open a run record owned by this process; None when disabled or refused."""
         if not self.enabled:
             return None
         extra = ("--retry", retry) if retry else ()
         out = self._call("begin", vendor, role, os.getpid(), minutes, self.issue, self.pr, self.round,
                          "--requested-model", requested_model, "--tier", tier,
+                         "--requested-effort", requested_effort,
                          "--repo", self.repo, *extra)
         fields = (out or "").split()
         if len(fields) < 3:

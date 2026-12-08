@@ -193,11 +193,12 @@ class ModelSettings:
     budget_spec: float
     budget_scan: float
     busy_minutes: int
+    tier_mode: str = "observe"   # observe: profile-driven steps run standard; live: the profile's tier
 
 
 @dataclass(frozen=True)
 class Models(ModelSettings):
-    routes: tuple[tuple[str, str, ModelRoute], ...]
+    routes: tuple[tuple[str, str, ModelRoute], ...] = ()
 
     def route(self, role, vendor, *, followup=False, tier="standard"):
         """A follow-up run ignores the tier (ADR 0004); a missing entry inherits the base one."""
@@ -601,9 +602,9 @@ def _load_vendors(raw, directory, home, aliases):
         if not isinstance(cache, list) or any(type(v) is not str or not v.strip() for v in cache):
             raise ConfigError(f"{label}.cache_dirs: expected an array of strings")
         cache = tuple(_path(v, directory, home) for v in cache)
-        probe = entry.get("quota_probe_model", "")
-        if cli.PROBE_SENDS_MODEL or probe:
-            probe = _model_alias(probe, aliases, f"{label}.quota_probe_model")
+        probe = ""
+        if "quota_probe_model" in entry or (cli.PROBE_SENDS_MODEL and not cli.EMPTY_MODEL_OK):
+            probe = _model_alias(entry.get("quota_probe_model", ""), aliases, f"{label}.quota_probe_model")
         env_file = entry.get("env_file")
         if env_file is not None:
             if type(env_file) is not str or not env_file.strip():
@@ -846,6 +847,8 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
         raise ConfigError('advisor.backend_order: expected distinct entries from "claude" and "deepseek"')
     if adv.mode not in ('off', 'observe', 'live'):
         raise ConfigError('advisor.mode: expected "off", "observe" or "live"')
+    if config.models.tier_mode not in ('observe', 'live'):
+        raise ConfigError('models.tier_mode: expected "observe" or "live"')
     if not adv.base_url.startswith('https://'):
         raise ConfigError('advisor.base_url: expected an https:// URL')
     if not adv.model.strip() or any(c.isspace() for c in adv.model):

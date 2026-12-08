@@ -327,8 +327,10 @@ class RunnerAlloyTests(unittest.TestCase):
             trace_id='1234567890abcdef1234567890abcdef', span_id='1234567890abcdef',
             agent='codex', role='review', status='success', usage_state='complete',
             issue=142, pr=168, round=1, started=1700000000, ended=1700000001,
-            input_tokens=12, output_tokens=3)
+            input_tokens=12, output_tokens=3, requested_effort='medium')
         logs, traces = t.summary_payload(record), t.run_span_payload(record)
+        bad = dict(record, run_id='12345678-1234-1234-1234-123456789abd', requested_effort='minimal')
+        bad_logs, bad_traces = t.summary_payload(bad), t.run_span_payload(bad)
         for data, group, scope, rows in ((logs, 'resourceLogs', 'scopeLogs', 'logRecords'),
                                           (traces, 'resourceSpans', 'scopeSpans', 'spans')):
             resource = data[group][0]
@@ -342,9 +344,11 @@ class RunnerAlloyTests(unittest.TestCase):
         with AlloyHarness('runner') as harness:
             harness.send('logs', logs)
             harness.send('traces', traces)
+            harness.send('logs', bad_logs)
+            harness.send('traces', bad_traces)
             import time
             deadline = time.monotonic() + 8
-            while len(harness.received) < 2 and time.monotonic() < deadline:
+            while len(harness.received) < 4 and time.monotonic() < deadline:
                 time.sleep(.05)
             output = json.dumps(harness.received)
             self.assertNotIn(MARKER, output)
@@ -352,7 +356,10 @@ class RunnerAlloyTests(unittest.TestCase):
             self.assertIn('baton.run_summary', output)
             self.assertIn('baton.run', output)
             self.assertNotIn(MARKER, ''.join(harness.diagnostics))
-            self.assertEqual(len(harness.received), 2)
+            self.assertEqual(len(harness.received), 4)
+            self.assertEqual(output.count('"requested_effort"'), 2)   # the summary and the span of the valid run
+            self.assertEqual(output.count(json.dumps(av('requested_effort', 'medium'))), 2)
+            self.assertNotIn('minimal', output)
             self.assertIn(json.dumps(av('host.name', HOST)), output)
 
 
