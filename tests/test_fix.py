@@ -3879,10 +3879,12 @@ def test_a_git_status_that_cannot_start_fails_the_no_commit_fix(run, fixer):
         if "status" in cmd and "--porcelain" in cmd:
             raise FileNotFoundError("git vanished")
         return real(cmd, *args, **kwargs)
-    run.agent(cursor_plan("RESULT: fixed", commit=False) if fixer == "cursor" else {"commit": False, "outcome": "RESULT: fixed"})
+    run.agent(recheck_plan(fixer))
     from unittest import mock
     with mock.patch("baton.common.subprocess.run", run_git):
-        assert run.fix(fixer)["rc"] not in (0, 75)
+        rc = run.fix(fixer)["rc"]
+    assert section(run.body(), "Checks to verify") == "none"
+    assert rc not in (0, 75)
     assert any("git vanished" in line for line in run.runner_log()), run.runner_log()
 
 
