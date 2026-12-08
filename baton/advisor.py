@@ -33,6 +33,7 @@ CLAUDE_OUTPUT_BYTES = 512 * 1024
 PROMPT_VERSION = "8"
 OBSERVATION_PROMPT_VERSION = "4"
 QUESTIONS_PROMPT_VERSION = "6"
+LOOP_FACTS_VERSION_SUFFIX = "+loop-facts"
 KEY = "DEEPSEEK_API_KEY"
 HANDOFF = "handoff"
 ADOPT = "adopt_review_points"   # an extra round the advisor takes on the owner's behalf (ADR 0018)
@@ -860,6 +861,8 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     answering = "answer_spec_questions" in actions
     version = (task.version if task else QUESTIONS_PROMPT_VERSION if answering
                else OBSERVATION_PROMPT_VERSION if category else PROMPT_VERSION)
+    if loop_facts and not task:
+        version += LOOP_FACTS_VERSION_SUFFIX   # the instructions differ, so the audit record must say so
     record = {"kind": "decision", "ts": int(time.time()), "point": point, "repo": env.repo.gh_repo, "item": str(item),
               "task_kind": task_kind, "episode": pending[0]["episode"] if pending else decision_id,
               "decision_id": decision_id, "snapshot_sha": digest, "actions": list(actions),

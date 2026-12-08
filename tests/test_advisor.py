@@ -283,23 +283,9 @@ def test_the_digest_counts_a_stale_recommendation_as_recommended(adv):
     (None, "", advisor.PROMPT_VERSION),
 ])
 def test_the_request_and_recorded_version_follow_the_category(adv, monkeypatch, category, needle, version):
-    import io
-    import json
-    sent = []
-
-    class Response(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    def urlopen(request, timeout=0):
-        sent.append(json.loads(request.data))
-        reply = {"action": "handoff", "reason": "r", "evidence": []}
-        return Response(json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode())
+    from conftest import deepseek_requests
     monkeypatch.setattr(advisor, "call_deepseek", REAL_CALL)
-    monkeypatch.setattr(advisor.urllib.request, "urlopen", urlopen)
+    sent = deepseek_requests(monkeypatch)
     advisor.advise(adv.env, "merge_failed", 6, "snap", ("retry_step",), category=category, mode="observe")
     system = sent[0]["messages"][0]["content"]
     # advise() accepts only substrings of the snapshot, so every category must ask for exactly that.
@@ -918,3 +904,5 @@ def test_only_the_call_that_inserted_the_loop_facts_carries_the_rule(adv, monkey
     assert advisor.LOOP_FACTS_SYSTEM not in sent[0]["messages"][0]["content"]
     assert advisor.LOOP_FACTS_SYSTEM in sent[1]["messages"][0]["content"]
     assert advisor.ROUNDS_SYSTEM in sent[0]["messages"][0]["content"]
+    versions = [record["prompt_version"] for record in adv.records()]
+    assert versions == [advisor.PROMPT_VERSION, advisor.PROMPT_VERSION + advisor.LOOP_FACTS_VERSION_SUFFIX]

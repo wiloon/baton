@@ -81,18 +81,13 @@ ADOPTION_MARKER = re.compile(r"<!-- baton-advisor-adoption round=\d+ by=(claude|
 
 def load_fix_rounds(text):
     """The checkpoint's `fix_rounds`; an empty list when absent or unreadable."""
-    try:
-        rounds = json.loads(text) if text else []
-    except ValueError:
-        return []
-    return [item for item in rounds if isinstance(item, dict)] if isinstance(rounds, list) else []
+    return [item for item in design_findings.load(text) if isinstance(item, dict)]
 
 
 def saved_push_commit(runner, pr):
     """The commit of the saved push operation, read without handing off; "" when unreadable."""
     try:
-        found = owner_handoff.load_retry(runner.env, runner.push_episode(pr), owner_handoff.FIX_PUSH, str(pr))
-        commit = found["continuation"]["commit"]
+        commit = runner.read_push(pr)["continuation"]["commit"]
     except (owner_handoff.RetryUnreadable, KeyError, TypeError):
         return ""
     return commit if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit) else ""
@@ -1278,13 +1273,10 @@ class Review:
         """The `Loop facts` block of the review-limit snapshot: this PR's head against the local
         one, and the loop's own record of each fix round, newest first. Whole lines, within a
         cap that keeps the block from crowding out the round excerpts."""
-        try:
-            data = pr_helpers.view(self.pr, "headRefOid,state")
-        except ValueError:
-            data = None
-        remote = data.get("headRefOid") if isinstance(data, dict) else None
+        data = pr_helpers.view_head(self.pr, "headRefOid,state")
+        remote = data["headRefOid"] if data else None
         short = lambda sha: str(sha)[:7]
-        if not isinstance(remote, str) or not re.fullmatch(r"[0-9a-f]{40}", remote):
+        if not remote:
             status = f"PR head unreadable / local HEAD {short(head)}: PR head unreadable"
         else:
             status = (f"PR head {short(remote)} / local HEAD {short(head)}: "
