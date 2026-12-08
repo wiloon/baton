@@ -272,9 +272,9 @@ def test_independent_quota_worker_only_probes_stale_data_and_rechecks_under_lock
 def test_the_quota_worker_probes_codex_on_the_configured_model_and_records_both_windows(gh, tmp_path, probe_cli, monkeypatch):
     from dataclasses import replace
     from baton import config, quota, quota_worker
-    from conftest import full_text
+    from conftest import full_text, with_codex_probe_line
     path = tmp_path / "probe-config.toml"
-    path.write_text(full_text().replace("[vendors.codex]\n", '[vendors.codex]\nquota_probe_model = "codex_terra"\n', 1))
+    path.write_text(with_codex_probe_line(full_text(), 'quota_probe_model = "codex_terra"\n'))
     loaded = config.load(path, home=tmp_path)
     c = replace(loaded, quota=replace(loaded.quota, vendor_pool=('codex',), vendor_extra=()))
     _codex_out(monkeypatch, int(time.time()), limit_id='codex')

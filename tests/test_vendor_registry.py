@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from baton import config
-from conftest import full_text
+from conftest import full_text, with_codex_probe_line
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -146,7 +146,7 @@ def test_claude_probe_model_is_required(tmp_path, replacement):
 
 
 def codex_probe_text(line):
-    return three_vendor_text().replace("[vendors.codex]\n", f"[vendors.codex]\n{line}", 1)
+    return with_codex_probe_line(three_vendor_text(), line)
 
 
 def test_codex_probe_model_is_optional_and_resolves_its_alias(tmp_path):
