@@ -25,13 +25,14 @@ def locked(state):
 def append_line(path, data):
     """Append the bytes DATA (one line, newline-ended) to PATH in one write. A torn last record without its
     newline must not swallow it, so a newline goes first. The caller holds whichever lock its readers use."""
-    with open(path, 'a+b') as file:
-        file.seek(0, 2)
-        if file.tell():
-            file.seek(-1, 2)
-            if file.read(1) != b'\n':
-                data = b'\n' + data
-        file.write(data)   # O_APPEND: one write at the end
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o666)
+    try:
+        if os.fstat(fd).st_size and os.pread(fd, 1, os.fstat(fd).st_size - 1) != b'\n':
+            data = b'\n' + data
+        if os.write(fd, data) != len(data):   # O_APPEND: one write at the end, never a buffered retry
+            raise OSError('short write appending a record')
+    finally:
+        os.close(fd)
 
 
 def unlink_unless_directory(path):

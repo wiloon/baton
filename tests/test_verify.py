@@ -185,9 +185,11 @@ def test_the_record_describes_the_start_even_when_the_checks_move_head_and_leave
     wt = world.calls.parent / "wt"
     head = init_empty_repo(wt)
     tree = git_with_identity(wt, "rev-parse", "HEAD^{tree}")
-    world.verify(verify_hook=False, ci='git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved && touch junk.txt')
+    world.verify(verify_hook=False, ci='echo x > moved.txt && git add moved.txt && '
+                                       'git -c user.name=t -c user.email=t@example.invalid commit -q -m moved && touch junk.txt')
     (record,) = world.records()
     assert git_with_identity(wt, "rev-parse", "HEAD") != head and (wt / "junk.txt").exists()
+    assert git_with_identity(wt, "rev-parse", "HEAD^{tree}") != tree
     assert (record["commit"], record["tree"], record["dirty"]) == (head, tree, "no")
 
 
@@ -245,6 +247,15 @@ def test_a_failed_tail_read_skips_the_record_without_changing_the_run(world, tmp
     path.parent.mkdir()
     path.write_text('{"type": "run", "id": "to')
     done = world.verify(path=shim(tmp_path, "tail", "exit 1\n"))
+    assert done.returncode == 0 and done.stderr == ""
+    assert path.read_text() == '{"type": "run", "id": "to'
+
+
+def test_a_failed_byte_conversion_skips_the_record_without_changing_the_run(world, tmp_path):
+    path = world.calls.parent / "logs" / "verify-records.jsonl"
+    path.parent.mkdir()
+    path.write_text('{"type": "run", "id": "to')
+    done = world.verify(path=shim(tmp_path, "od", "exit 1\n"))
     assert done.returncode == 0 and done.stderr == ""
     assert path.read_text() == '{"type": "run", "id": "to'
 

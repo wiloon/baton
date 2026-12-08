@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from baton import agents, prompts
-from conftest import init_empty_repo, read_verify_records
+from conftest import git_with_identity as git, init_empty_repo, read_verify_records
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 LAUNCHER = "agent-verify.sh"
@@ -18,11 +18,6 @@ def hook(path, body):
     path.write_text("#!/bin/sh\n" + body)
     path.chmod(0o755)
     return path
-
-
-def git(wt, *args):
-    return subprocess.run(["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                          check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture
