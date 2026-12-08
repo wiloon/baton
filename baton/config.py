@@ -193,11 +193,12 @@ class ModelSettings:
     budget_spec: float
     budget_scan: float
     busy_minutes: int
+    tier_mode: str = "observe"   # observe: profile-driven steps run standard; live: the profile's tier
 
 
 @dataclass(frozen=True)
 class Models(ModelSettings):
-    routes: tuple[tuple[str, str, ModelRoute], ...]
+    routes: tuple[tuple[str, str, ModelRoute], ...] = ()
 
     def route(self, role, vendor, *, followup=False, tier="standard"):
         """A follow-up run ignores the tier (ADR 0004); a missing entry inherits the base one."""
@@ -846,6 +847,8 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
         raise ConfigError('advisor.backend_order: expected distinct entries from "claude" and "deepseek"')
     if adv.mode not in ('off', 'observe', 'live'):
         raise ConfigError('advisor.mode: expected "off", "observe" or "live"')
+    if config.models.tier_mode not in ('observe', 'live'):
+        raise ConfigError('models.tier_mode: expected "observe" or "live"')
     if not adv.base_url.startswith('https://'):
         raise ConfigError('advisor.base_url: expected an https:// URL')
     if not adv.model.strip() or any(c.isspace() for c in adv.model):

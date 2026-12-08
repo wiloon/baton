@@ -20,7 +20,7 @@ from baton.dispatch import dispatch as dispatch_run
 from baton.fix import fix_pr as fix_pr_run
 from baton.common import Deferred, MARKER_PREFIX, changed, defang_markers
 import conftest
-from conftest import full_text, sh, watch_retirement
+from conftest import full_text, sh, watch_retirement, without_tier_tables
 from test_adapter_capabilities import with_stub
 from test_agy import with_agy
 
@@ -343,8 +343,8 @@ def test_reloading_one_alias_changes_review_and_fix_cli_models(loop, monkeypatch
     env = session.resolve(loop.env)
     source = Path(loop.env["CTX"], "shared-route.toml")
     baseline = env.config.source.read_text().replace(
-        'claude = { model = "claude_strong", subagent_model = "claude_fast", effort = "high" }',
-        'claude = { model = "claude_fast", subagent_model = "claude_fast", effort = "high" }')
+        'claude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }',
+        'claude = { model = "claude_fast", subagent_model = "claude_fast", effort = "high" }', 1)
     calls = []
 
     def cli(args, log, minutes, child, **kwargs):
@@ -1528,11 +1528,11 @@ def test_review_round_routes_reach_cli(loop, monkeypatch, vendor, models):
     flag = "-m" if vendor == "codex" else "--model"
     assert [args[args.index(flag) + 1] for args, _ in calls] == list(models)
     if vendor == "codex":
-        assert 'model_reasoning_effort="high"' in calls[0][0]
+        assert 'model_reasoning_effort="medium"' in calls[0][0]
         assert 'model_reasoning_effort="low"' in calls[1][0]
     if vendor == "claude":
         for args, child in calls:
-            assert args[args.index("--effort") + 1] == "high"
+            assert args[args.index("--effort") + 1] == "medium"
             assert child["CLAUDE_CODE_SUBAGENT_MODEL"] == "sonnet"
 
 
@@ -3558,9 +3558,10 @@ def test_run_review_judges_the_review_tiers_model(loop, monkeypatch, tmp_path, t
     from baton import config, tiers
     env = session.resolve(loop.env)
     path = tmp_path / "tiered.toml"
-    path.write_text(env.config.source.read_text()
+    path.write_text(without_tier_tables(env.config.source.read_text())
                     + '\n[models.routes.review_light]\nclaude = { model = "claude_fast" }\n')
-    env.config = replace(env.config, models=config.load(path, home=tmp_path / "home").models)
+    env.config = replace(env.config, models=replace(config.load(path, home=tmp_path / "home").models,
+                                                    tier_mode="live"))
     vendors.record_author(loop.env["STATE"], PR, "claude")
     vendors.record_author_model(loop.env["STATE"], PR, "claude", "claude-sonnet-5-5")
     tiers.write(env, "297", {"review": tier})
@@ -3574,7 +3575,7 @@ def test_run_review_judges_the_review_tiers_model(loop, monkeypatch, tmp_path, t
     monkeypatch.setattr(review.dispatch, "dispatch", agent)
     rv = review.Review(env, review.telemetry.from_env(env, issue="297", pr=PR), PR, loop.wt, "297", "")
     rv.run_review(1, "", "claude")
-    assert ran and set(ran) == {(tier, "opus")}   # dispatch gets the tier and model that were checked
+    assert ran and set(ran) == {("standard", "opus")}   # code review is held at standard whatever the record says
 
 
 def test_stub_dirty_reply_review_restores_and_posts_no_verdict(loop, monkeypatch):
@@ -3820,7 +3821,7 @@ def test_claude_reviews_its_own_pr_on_the_resolved_model_in_every_round(loop, mo
     assert len(calls) == 2
     for call in calls:
         assert dispatched(call) == requested
-        assert dispatched(call, "--effort") == "high"
+        assert dispatched(call, "--effort") == "medium"
         assert call[1]["CLAUDE_CODE_SUBAGENT_MODEL"] == "sonnet"
     assert review_modes(loop) == [f"Review mode: {mode} (claude/{ran_on})."] * 2
     assert not loop.labelled("ready-for-human")

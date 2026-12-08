@@ -583,6 +583,7 @@ def test_an_agent_fix_review_excludes_every_attempt_author(ctx, worktree, monkey
 
 
 def test_an_agent_fix_picks_and_fixes_on_one_read_of_the_tier(ctx, worktree, monkeypatch):
+    from dataclasses import replace
     from baton import tiers
     real_fix_pr, seen = tick.Tick.fix_pr, []
     fix_ctx(ctx, worktree, monkeypatch)
@@ -597,6 +598,7 @@ def test_an_agent_fix_picks_and_fixes_on_one_read_of_the_tier(ctx, worktree, mon
     monkeypatch.setattr(tick.fix, "fix_pr",
                         lambda runner, *a, **k: seen.append(tiers.step(runner.env, "fix", "297", "20")) or 1)
     t = ctx.make()
+    t.env = replace(t.env, config=replace(t.env.config, models=replace(t.env.config.models, tier_mode="live")))
     tiers.write(t.env, "297", {"fix": "heavy"})
     assert t.pick_fix() == 0
     assert seen == ["heavy", "heavy"]
@@ -2205,7 +2207,7 @@ def test_the_dev_run_after_a_spec_loop_is_told_of_the_fetch_just_made(devrun, mo
     plans, mains = [""], []
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: plans[0])
 
-    def spec_loop(self, issue):
+    def spec_loop(self, issue, session=None):
         plans[0] = "the agreed plan"
         mains.append(advance_main(devrun))   # only the fetch after the spec loop sees it
         return True
@@ -2483,14 +2485,14 @@ def test_the_spec_runs_first_when_there_is_no_plan(devrun, monkeypatch):
     plans = iter(["", "the plan"])
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: next(plans))
     called = []
-    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n: called.append(n) or False)
+    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n, session=None: called.append(n) or False)
     t, rc = devrun.go()
     assert rc == 80 and called == ["300"] and not devrun.runs   # the owner took over
 
 
 def test_an_accepted_spec_without_a_plan_comment_is_an_error(devrun, monkeypatch):
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "")
-    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n: True)
+    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n, session=None: True)
     t, rc = devrun.go()
     assert rc == 1 and "spec accepted but no plan comment found" in devrun.log()
 
@@ -3200,7 +3202,7 @@ def test_dev_run_does_not_dispatch_while_pending_accept_leaves_no_plan(devrun, m
     """While acceptance is pending, verdict_plan is empty so the tick resumes via spec_loop (#122)."""
     called = []
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "")
-    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n: called.append(n) or False)
+    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n, session=None: called.append(n) or False)
     monkeypatch.setattr(tick.Tick, "pick_vendor", lambda *a, **k: pytest.fail("implementation vendor picked"))
     t = devrun.make()
     assert t.item(lambda: dev.run(t, devrun.issue)) == 80
@@ -3216,7 +3218,7 @@ def test_dev_implements_the_saved_verdict_once_the_pending_accept_resumes(devrun
     assert spec.verdict_plan(devrun.make().env, "300") == ""   # pending: no plan yet
     called = []
 
-    def resume(self, n):
+    def resume(self, n, session=None):
         called.append(n)
         listed.append({"author": {"login": "owner"}, "body": verdict})
         return True
@@ -4740,7 +4742,7 @@ def test_a_spec_accepted_during_maintenance_starts_dev_after_it_ends_without_a_r
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: plans[0])
     monkeypatch.setattr(tick.Tick, "notify", lambda self, title, *a: notices.append(title))
 
-    def spec_loop(self, issue):
+    def spec_loop(self, issue, session=None):
         specs.append(issue)
         plans[0] = "the agreed plan"
         set_maintenance(devrun, "reboot")

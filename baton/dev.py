@@ -823,7 +823,7 @@ def run(tick, issue):
     if held := opening_records(tick, issue):
         tick.log(f"#{issue}: not started, the PR-opening record {held[0].name} exists (#502)")
         return 0
-    env, repo =tiers.carry(tick.env.with_runtime(issue=str(issue)), "dev", issue), tick.gh_repo
+    env, repo = tick.env.with_runtime(issue=str(issue)), tick.gh_repo   # dev carries its tier after the intake
     branch, wt = names.for_issue(tick.wt_root, issue)
     body = str(scratch.path(env.dirs, "dev", issue))
     shots = str(tick.ctx / f"issue-{issue}-shots")
@@ -899,9 +899,10 @@ def run(tick, issue):
     # The intake profile (#238, observation only): before the spec loop, and again once accepted.
     if not accepted(plan) and not spec.accept_pending(env, issue, listed=payload["comments"]):
         intake.run(env, issue, payload, "pickup")
+    spec_env = intake.reconcile(env, issue)   # the spec loop reads spec and spec_review from this record; dev reads its own below
     if not plan:
         tick.recovered_issues[str(issue)] = payload
-        if not tick.spec_loop(issue):
+        if not tick.spec_loop(issue, session=spec_env):
             return 80
         if tick.parent_waits(issue):   # a child may have opened while the spec ran
             return 80
@@ -920,6 +921,7 @@ def run(tick, issue):
         raise Deferred("maintenance", f"{MAINTENANCE_PREFIX}{reason}")
     if accepted(plan):
         intake.run(env, issue, payload, "accept")
+    env = tiers.carry(intake.reconcile(env, issue), "dev", issue)   # the accept profile wins over pickup
     resume_note, ok = setup_worktree(tick, wt, branch, issue)
     if not ok:
         return 1
