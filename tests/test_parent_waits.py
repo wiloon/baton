@@ -41,7 +41,8 @@ def test_an_unreadable_sub_issue_read_starts_nothing(ctx, monkeypatch):
 def forced_refusal(ctx, capsys):
     """What a manual run of issue 7 prints on stderr when it is refused (it must stop)."""
     ctx.gh.answers["pr list"] = ""
-    ctx.gh.answers["issue view"] = {"labels": [{"name": "claude-found"}], "author": {"login": "owner"}}
+    ctx.gh.answers["issue view"] = {"labels": [{"name": "claude-found"}], "author": {"login": "owner"},
+                                    "blockedBy": {"nodes": [], "totalCount": 0}}
     with pytest.raises(tick.Stop):
         ctx.make("7").forced_issue()
     return capsys.readouterr().err

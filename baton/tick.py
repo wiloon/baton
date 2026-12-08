@@ -1393,7 +1393,9 @@ class Tick:
             print(f"#{self.force_issue} not started: {reason} (ADR 0032)", file=sys.stderr)
             raise Stop(2)
         labels = self.gh_json("issue", "view", self.force_issue, "-R", self.gh_repo, "--json", "labels,author,blockedBy")
-        if not isinstance(labels, dict) or not isinstance(labels.get("labels"), list):
+        if (not isinstance(labels, dict) or not isinstance(labels.get("labels"), list)
+                or not isinstance(labels.get("blockedBy"), dict)
+                or not isinstance(labels["blockedBy"].get("nodes"), list)):
             # Without its labels and blockers a run cannot tell a decision issue or an open blocker: not guessed (#631).
             print(f"#{self.force_issue} not started: its labels and blockers cannot be read", file=sys.stderr)
             raise Stop(2)

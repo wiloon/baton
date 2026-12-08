@@ -185,7 +185,8 @@ class FakeGH:
                               "labels": [{"name": name} for name in sorted(self.labels)]})
         elif head == "issue view" and "labels,author,blockedBy" in args:
             out = json.dumps({"labels": [{"name": name} for name in sorted(self.labels)],
-                              "author": {"login": self.owner}})
+                              "author": {"login": self.owner},
+                              "blockedBy": {"nodes": [], "totalCount": 0}})
         elif head == "issue view":
             out = self.body + "\n"
         elif head == "issue edit":
@@ -455,6 +456,18 @@ def test_a_blocker_in_another_repository_is_looked_up_and_named_there(loop):
     assert "other/lib#40" in context and "PR other/lib#41" in context
     assert "owner/app#45" in context   # a same-repository blocker keeps the task's repository
     assert loop.gh.pr_view_repos == ["other/lib"]
+
+
+def test_a_closing_pr_in_a_third_repository_is_looked_up_and_named_there(loop):
+    decision_blockers(loop)
+    loop.gh.blocker_repos = {40: "other/lib"}
+    loop.gh.closer_repos = {40: "third/repo"}
+    loop.gh.comments = []
+    loop.script = [ACCEPT]
+    assert loop.run() is True
+    context = next(Path(loop.env["CTX"]).glob(f"issue-{N}-spec-1-review-*.md")).read_text()
+    assert "PR third/repo#41" in context and "PR other/lib#41" not in context
+    assert loop.gh.pr_view_repos == ["third/repo"]
 
 
 TLS ='Post "https://api.github.com/graphql": net/http: TLS handshake timeout'

@@ -98,7 +98,8 @@ def queue(devrun, mode="released"):
     """Issue 300 reaches dev.run through Tick.run: still agent-wip (released by the tick), WIP
     already removed, or forced by hand. Returns the tick's argv."""
     devrun.gh.answers["issue view"] = {"title": "A title", "body": "A body", "comments": [], "state": "OPEN",
-                                       "labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"}}
+                                       "labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"},
+                                       "blockedBy": {"nodes": [], "totalCount": 0}}
     label_history(devrun, 300, [label_event(1, "owner")])
     devrun.gh.answers["pr list"] = lambda args: "" if "--jq" in args else []
     if mode == "forced":
