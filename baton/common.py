@@ -339,10 +339,20 @@ def run_cli(cmd, log, minutes, env, cwd=None):
             return 127
 
 
+def git_result(cwd, *args):
+    """Run git -C CWD ARGS and return the CompletedProcess, stderr kept. A git that cannot start gives
+    returncode 127 with the start error as stderr, so callers see one failure shape."""
+    from . import git_retry
+    try:
+        return git_retry.run(["git", "-C", str(cwd), *args], runner=subprocess.run, capture_output=True, text=True,
+                             env=child_env())
+    except OSError as exc:
+        return subprocess.CompletedProcess(["git", *args], 127, "", str(exc))
+
+
 def git(cwd, *args):
     """Run git -C CWD ARGS; return stdout without the trailing newline, None on failure."""
-    from . import git_retry
-    r = git_retry.run(["git", "-C", str(cwd), *args], runner=subprocess.run, capture_output=True, text=True, env=child_env())
+    r = git_result(cwd, *args)
     return r.stdout.rstrip("\n") if r.returncode == 0 else None
 
 

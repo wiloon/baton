@@ -91,12 +91,10 @@ def check_result(tick, dev, outcome, wt, base, body):
         Path(body).write_text(md.strip_wrapping_fence(Path(body).read_text()))
         if not re.search(r"[^\s]", Path(body).read_text().split("\n", 1)[0]):
             return f"{dev}'s PR description has no title on its first line ({body})"
-        try:
-            paths = restart.pathspecs(restart.provisioned_excludes(wt, require_untracked=True))
-        except restart.Failed as exc:
-            return str(exc)
-        fix.sync_executable_bits(wt)
-        if git(wt, "status", "--porcelain", *paths):
+        status, unreadable = fix.uncommitted(wt)
+        if unreadable:
+            return unreadable
+        if status:
             return f"{dev} left uncommitted or untracked files"
         return ""
     if outcome.startswith(("RESULT: blocked", "RESULT: too-large ")):
