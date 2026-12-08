@@ -243,7 +243,8 @@ def too_large_reply_valid(raw):
     text = strip_markers(raw or "")
     if last_line(text) != TOO_LARGE_VERDICT:
         return False
-    lines = design_findings.section(reply_text(text), TOO_LARGE_HEADING)
+    explanation = text.rstrip().rpartition("\n")[0]
+    lines = design_findings.section(reply_text(explanation), TOO_LARGE_HEADING)
     return any(line.strip() for line in lines or ())
 
 

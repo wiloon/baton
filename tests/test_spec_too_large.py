@@ -148,6 +148,7 @@ WELL_FORMED = [REPLY, REPLY + "   ", REPLY + "\n   \n", f"{SECTION}SPEC: too-lar
 MALFORMED = {
     "verdict-only": "SPEC: too-large",
     "empty-section": "### Too large\n\nSPEC: too-large",
+    "indented-verdict-only": "### Too large\n SPEC: too-large",
     "section-then-heading": "### Too large\n### Points\n1. x\n\nSPEC: too-large",
     "missing-section": "**Verdict:** too-large\n\nSPEC: too-large",
     "verdict-lines-only": "### Too large\nSPEC: too-large\nSPEC: too-large",
