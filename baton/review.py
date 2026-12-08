@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, scratch, tiers, vendors
-from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, defang_markers, model_suffix, strip_markers
+from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, defang_markers, model_suffix
 from . import recovery as task_recovery
 
 REPLY_CAP = 60000
@@ -1126,7 +1126,7 @@ class Review:
                                "RESULT: failed actual screenshot reviewer model may be a PR author")
         if outcome.startswith(REVIEWED):
             if review_file.is_file() and review_file.stat().st_size:
-                body = strip_markers(review_file.read_text()).rstrip("\n")
+                body = defang_markers(review_file.read_text()).rstrip("\n")
                 mode = (vendors.same_vendor_review_mode(self.state, pr, vendor, model)
                         if vendor in vendors.review_excluded(self.state, pr, self.fixed_by) else "")
                 review_note = f"Review mode: {mode} ({vendor}/{model}).\n\n" if mode else ""

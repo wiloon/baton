@@ -328,7 +328,7 @@ def run(req):
                   "-s", sandbox, "-C", str(cwd), *args, *otel,
                   *resume, "--json", "--output-last-message", str(last), prompt],
                  req.log, req.minutes, env, **({"cwd": cwd} if req.resume else {}))
-    scrub = defang_markers if req.role in ("spec_review", "review") else strip_markers
+    scrub = defang_markers if req.role in ("spec_review", "review", "screenshot_review") else strip_markers
     final = scrub(read(last)).rstrip("\n") if last.is_file() and last.stat().st_size else ""
     if rc == 0 and final.strip():
         outcome = final.split("\n")[-1]
