@@ -45,7 +45,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, inherit, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, inherit, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -315,10 +315,11 @@ class Tick:
         self.fix_runner = runner
         return fix.fix_pr(runner, pr, wt, fixer, source, feedback, head, owner_triggered=owner_triggered)
 
-    def spec_loop(self, issue):
+    def spec_loop(self, issue, session=None):
+        """Run the spec step; SESSION holds the issue's reconciled tiers, else the tick's own."""
         self.active["spec"] = self.active["issue"] = str(issue)
         payload = (getattr(self, "recovered_issues", {}) or {}).pop(str(issue), None)
-        return spec.Spec(self.env.with_runtime(issue=str(issue)), self.hooks(issue), str(issue)).loop(
+        return spec.Spec((session or self.env).with_runtime(issue=str(issue)), self.hooks(issue), str(issue)).loop(
             issue_payload=payload)
 
     def pick_vendor(self, role, mode, candidates, pr="", issue="", exclude="", current="agent", env=None,
@@ -1104,7 +1105,9 @@ class Tick:
             return 1
         for commit in vendors.seed_contrib(str(self.state), pr, wt):
             self.log(f"PR #{pr}: commit {commit} has no known vendor; not counted")
-        step = tiers.carry(self.env.with_runtime(issue=issue), "fix", issue, pr)   # one read: pick and fix
+        tier_issue = issue or self.linked_issue(pr)
+        reconciled = intake.reconcile(self.env.with_runtime(issue=tier_issue), tier_issue)
+        step = tiers.carry(reconciled, "fix", tier_issue, pr)   # one read: pick and fix
         fixer = recovery.pending_fix(self.env, episode, pr) or self.pick_vendor(
             "fixer", "contrib", self.all_vendors(), pr=pr, issue=issue, env=step)
         self.notify(f"PR #{pr}: {fixer} is addressing your review", url)
@@ -1119,6 +1122,13 @@ class Tick:
         rc = self.fix_pr(pr, wt, fixer, f"{self.owner} (the repository owner)", feedback, issue,
                          owner_triggered=True, env=step)
         return self.finish_standalone_fix(pr, wt, fixer, feedback, issue, rc)
+
+    def linked_issue(self, pr):
+        """The issue PR's body or GitHub's closing references link, else "" (an unreadable PR too)."""
+        try:
+            return pr_helpers.details(pr, self.owner, self.cursor_login)["issue"] or ""
+        except ValueError:
+            return ""
 
     @staticmethod
     def cached_owner_feedback(feedback_file):
@@ -1216,7 +1226,7 @@ class Tick:
             return 80
         if admitted.closing:
             return closing_check.run(self, issue)
-        if self.spec_loop(issue):
+        if self.spec_loop(issue, session=intake.reconcile(self.env, issue)):   # this path skips dev's pickup intake
             if self.parent_waits(issue):   # a child may have opened while the spec ran
                 return 80
             return dev.run(self, issue)   # an accept after a resumed post goes straight to dev

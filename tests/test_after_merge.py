@@ -595,14 +595,12 @@ def test_follow_ups_author_markers_for_side_bugs_nits_and_owner_actions(gh, tmp_
         title="feat: example",
         body="## Follow-ups\n- [nit] tidy helper\n\n## Before release\n- rotate secret",
         comments=comments(
-            "<!-- baton-review round=1 by=codex -->\n## Follow-ups\n- [bug] Race in cache — c.py:9\n## Nits\n- rename var",
+            "<!-- baton-review round=1 by=codex -->\n## Nits\n- rename var",
         ),
     )
     after_merge.follow_ups("20", "7")
     after_merge.owner_actions("20", "7")
     created = gh.created()
-    bug_issue = next(c for c in created if c["title"] == "Race in cache")
-    assert bug_issue["body"].startswith("<!-- baton-author: vendor=codex model=unknown -->\n")
     # Combined follow-up has items from both claude (PR body) and codex (review nits) -> no marker
     fu_issue = next(c for c in created if c["title"].startswith("Follow-ups from #20:"))
     assert "<!-- baton-author:" not in fu_issue["body"]
@@ -610,15 +608,42 @@ def test_follow_ups_author_markers_for_side_bugs_nits_and_owner_actions(gh, tmp_
     owner_issue = next(c for c in created if c["title"].startswith("Before the next release:"))
     assert "<!-- baton-author:" not in owner_issue["body"]
 
-    # Single-vendor follow-up issue (only codex review + screenshot review nits) -> carries codex marker
-    gh.set(
-        title="feat: single",
-        body="## Follow-ups\nnone",
-        comments=comments(
-            "<!-- baton-review round=1 by=codex -->\n## Nits\n- nit one",
-            "<!-- baton-screenshot-review round=1 by=codex -->\n## Nits\n- nit two",
-        ),
-    )
-    after_merge.follow_ups("21", "8")
-    single_fu = next(c for c in gh.created() if c["title"].startswith("Follow-ups from #21:"))
-    assert single_fu["body"].startswith("<!-- baton-author: vendor=codex model=unknown -->\n")
+
+def role_marker(kind, model=None):
+    """A code review ('review') or screenshot review ('screenshot-review') marker header by codex."""
+    return f"<!-- baton-{kind} round=1 by=codex{'' if model is None else ' model=' + model} -->"
+
+
+def filed_author(gh, *markers):
+    """The baton-author line of the issue filed from the bug each marker's comment lists."""
+    gh.set(title="feat: example", body="## Follow-ups\nnone", comments=comments(
+        *(f"{m}\n## Follow-ups\n- [bug] Race in cache — c.py:9" for m in markers)))
+    after_merge.follow_ups("22", "9")
+    return next(c for c in gh.created() if c["title"] == "Race in cache")["body"].split("\n")[0]
+
+
+@pytest.mark.parametrize("markers, model", [
+    ([role_marker("review", "gpt-6.2-sol")], "gpt-6.2-sol"),
+    ([role_marker("review", "bad model")], "unknown"),
+    ([role_marker("review", "bad model=gpt-6.2-sol")], "unknown"),
+    ([role_marker("review", "unknown")], "unknown"),
+    ([role_marker("review")], "unknown"),
+    ([role_marker("review", "gpt-6.2-sol") + " "], "unknown"),   # not the exact header the runner posts
+])
+def test_a_follow_up_issue_names_the_model_of_the_reviews_it_came_from(gh, markers, model):
+    assert filed_author(gh, *markers) == f"<!-- baton-author: vendor=codex model={model} -->"
+
+
+@pytest.mark.parametrize("review_model, screenshot_model, model", [
+    ("gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.2-sol"),
+    ("gpt-6.2-sol", "gpt-6.1-luna", "unknown"),
+    (None, None, "unknown"),
+])
+def test_the_combined_follow_up_issue_keeps_a_model_the_code_and_screenshot_reviews_agree_on(
+        gh, review_model, screenshot_model, model):
+    gh.set(title="feat: example", body="## Follow-ups\nnone", comments=comments(
+        f"{role_marker('review', review_model)}\n## Nits\n- nit one",
+        f"{role_marker('screenshot-review', screenshot_model)}\n## Nits\n- nit two"))
+    after_merge.follow_ups("23", "9")
+    issue = next(c for c in gh.created() if c["title"].startswith("Follow-ups from #23:"))
+    assert issue["body"].startswith(f"<!-- baton-author: vendor=codex model={model} -->\n")

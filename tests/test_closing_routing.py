@@ -142,7 +142,7 @@ def test_a_pending_spec_step_of_a_closed_out_parent_runs_the_closing_check_not_t
 
 def test_resume_spec_never_continues_the_spec_of_a_closed_out_parent(ctx, ran, monkeypatch):
     loops = []
-    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n: loops.append(n) or True)
+    monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n, session=None: loops.append(n) or True)
     assert ctx.make().resume_spec("7") == 80
     assert ran == ["7"] and loops == []
 

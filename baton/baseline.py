@@ -7,6 +7,7 @@ target per test file. The structured results the hook writes to the runner's res
 """
 from dataclasses import dataclass, field
 import hashlib
+import json
 import shutil
 import subprocess
 import tempfile
@@ -14,7 +15,9 @@ from pathlib import Path
 
 from . import e2e_gate, session, verify_report
 from .common import child_env, git
+from .quota import atomic_json
 
+NIGHTLY_MAX_AGE = 24 * 3600   # seconds a nightly record may answer a comparison
 ERROR_CAP = 400           # characters of an error shown in a diagnostic; equality always uses the whole error
 RUNS = 2
 TIMEOUT = 3600            # seconds for one targeted run
@@ -34,6 +37,67 @@ class Comparison:
     def to_repair(self):
         """What still needs a repair: base passes and anything unresolved."""
         return self.of(PASSED, UNRESOLVED)
+
+
+def nightly_path(repo_state):
+    """The latest nightly record, in the repository's state directory (RepoDirs.state)."""
+    return Path(repo_state) / "nightly-result.json"
+
+
+def nightly_record(sha, completed_at, rc, results_text, *roots):
+    """What a completed nightly hook run leaves for the targeted comparison: the worktree's actual
+    HEAD, when and how it ended, and the structured results (every execution, in order) with
+    the suite/project coverage and whether the hook proved completion."""
+    observed, invalid = verify_report.parse_observations(results_text, *roots)
+    coverage = []
+    for r in observed:
+        pair = list(r["identity"][:2])
+        if pair not in coverage:
+            coverage.append(pair)
+    return {"sha": sha, "completed_at": completed_at, "rc": rc, "complete": verify_report.checks_complete(results_text),
+            "invalid": invalid, "coverage": coverage,
+            "observations": [{**r, "identity": list(r["identity"])} for r in observed]}
+
+
+def write_nightly(repo_state, record):
+    """Atomically replace the repository's latest nightly record."""
+    path = nightly_path(repo_state)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(path, record)
+
+
+def load_nightly(repo_state):
+    """The latest nightly record, or None when missing or unreadable."""
+    try:
+        record = json.loads(nightly_path(repo_state).read_text())
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _observation(o):
+    """O when it is valid evidence (as verify_report accepts it), else ValueError."""
+    if not verify_report.valid_observation(o["identity"], o["status"], o.get("error")):
+        raise ValueError("a malformed observation")
+    return o
+
+
+def nightly_observations(record, sha, now, identity):
+    """Two completed observations of IDENTITY on SHA from a usable nightly RECORD, or None: the
+    record must be younger than a day (and not from the future), name exactly SHA, be complete
+    with no invalid record, and cover the test's suite and project."""
+    try:
+        done = record["completed_at"]
+        age = now - done if isinstance(done, (int, float)) and not isinstance(done, bool) else -1
+        if record["complete"] is not True or record["invalid"] != 0 or record["sha"] != sha:
+            return None
+        if not (0 <= age < NIGHTLY_MAX_AGE) or list(identity[:2]) not in record["coverage"]:
+            return None
+        seen = [_observation(o) for o in record["observations"] if tuple(o["identity"]) == tuple(identity)
+                and o["status"] in ("passed", "failed")]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    return seen[:RUNS] if len(seen) >= RUNS else None
 
 
 def label(identity):
@@ -111,10 +175,11 @@ def classify(task_error, observations):
     return FLAKY
 
 
-def compare(wt, sha, results_text, *, repo, setup, run=session.run_process, seen=None):
+def compare(wt, sha, results_text, *, repo, setup, run=session.run_process, seen=None, nightly=lambda identity: None):
     """The Comparison of the failing tests in RESULTS_TEXT (the task's verify results channel) with
     base SHA, or None when it has no structured failure to compare. SEEN keeps the base runs of an
-    identity for this SHA, so a later red check of the same task reuses them."""
+    identity for this SHA, so a later red check of the same task reuses them. NIGHTLY(identity) gives
+    two observations from a usable nightly record, else None and the test gets a targeted run."""
     seen = {} if seen is None else seen
     task = verify_report.parse_results(results_text, wt)
     failed = [r for r in task.values() if r["status"] == "failed"]
@@ -126,6 +191,9 @@ def compare(wt, sha, results_text, *, repo, setup, run=session.run_process, seen
     for r in task.values():
         if r["status"] in ("failed", verify_report.INVALID):
             result.outcomes[r["identity"]] = (UNRESOLVED, r["error"])   # an invalid record stays unresolved
+    for r in eligible:
+        if r["identity"] not in seen and (known := nightly(r["identity"])):
+            seen[r["identity"]] = known
     fresh = [r for r in eligible if r["identity"] not in seen]
     if fresh:
         runs = observe(wt, sha, sorted({r["identity"][2] for r in fresh}), repo=repo, run=run, setup=setup)

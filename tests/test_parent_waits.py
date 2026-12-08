@@ -101,7 +101,7 @@ def test_a_damaged_leftover_plan_changes_nothing_about_why_a_parent_waits(ctx, m
 
 def open_child_during_spec(ctx):
     """A spec_loop stub that succeeds only after a sub-issue of 7 has opened."""
-    def spec_loop(self, n):
+    def spec_loop(self, n, session=None):
         ctx.gh.answers[SUBS] = [[{"number": 11, "state": "open"}]]
         return True
     return spec_loop

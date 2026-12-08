@@ -91,12 +91,10 @@ def check_result(tick, dev, outcome, wt, base, body):
         Path(body).write_text(md.strip_wrapping_fence(Path(body).read_text()))
         if not re.search(r"[^\s]", Path(body).read_text().split("\n", 1)[0]):
             return f"{dev}'s PR description has no title on its first line ({body})"
-        try:
-            paths = restart.pathspecs(restart.provisioned_excludes(wt, require_untracked=True))
-        except restart.Failed as exc:
-            return str(exc)
-        fix.sync_executable_bits(wt)
-        if git(wt, "status", "--porcelain", *paths):
+        status, unreadable = fix.uncommitted(wt)
+        if unreadable:
+            return unreadable
+        if status:
             return f"{dev} left uncommitted or untracked files"
         return ""
     if outcome.startswith(("RESULT: blocked", "RESULT: too-large ")):
@@ -825,7 +823,7 @@ def run(tick, issue):
     if held := opening_records(tick, issue):
         tick.log(f"#{issue}: not started, the PR-opening record {held[0].name} exists (#502)")
         return 0
-    env, repo =tiers.carry(tick.env.with_runtime(issue=str(issue)), "dev", issue), tick.gh_repo
+    env, repo = tick.env.with_runtime(issue=str(issue)), tick.gh_repo   # dev carries its tier after the intake
     branch, wt = names.for_issue(tick.wt_root, issue)
     body = str(scratch.path(env.dirs, "dev", issue))
     shots = str(tick.ctx / f"issue-{issue}-shots")
@@ -901,9 +899,10 @@ def run(tick, issue):
     # The intake profile (#238, observation only): before the spec loop, and again once accepted.
     if not accepted(plan) and not spec.accept_pending(env, issue, listed=payload["comments"]):
         intake.run(env, issue, payload, "pickup")
+    spec_env = intake.reconcile(env, issue)   # the spec loop reads spec and spec_review from this record; dev reads its own below
     if not plan:
         tick.recovered_issues[str(issue)] = payload
-        if not tick.spec_loop(issue):
+        if not tick.spec_loop(issue, session=spec_env):
             return 80
         if tick.parent_waits(issue):   # a child may have opened while the spec ran
             return 80
@@ -922,6 +921,7 @@ def run(tick, issue):
         raise Deferred("maintenance", f"{MAINTENANCE_PREFIX}{reason}")
     if accepted(plan):
         intake.run(env, issue, payload, "accept")
+    env = tiers.carry(intake.reconcile(env, issue), "dev", issue)   # the accept profile wins over pickup
     resume_note, ok = setup_worktree(tick, wt, branch, issue)
     if not ok:
         return 1
