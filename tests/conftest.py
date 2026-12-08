@@ -72,6 +72,11 @@ for _key in [k for k in os.environ if k in INHERITED or k.startswith(INHERITED_P
     del os.environ[_key]
 
 
+def with_codex_probe_line(text, line):
+    """TEXT with LINE (newline-terminated) inserted at the top of its [vendors.codex] table."""
+    return text.replace("[vendors.codex]\n", f"[vendors.codex]\n{line}", 1)
+
+
 def full_text(baseline=None, equal_caps=True):
     """The baseline config.example.toml with tests/fixtures/repo.toml as its one repository, so a test sees
     every [[repos]] feature; the baseline's own entry is only an example.
