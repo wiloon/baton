@@ -24,7 +24,7 @@ query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       closedByPullRequestsReferences(first: 100, after: $endCursor) {
-        nodes { number title url repository { nameWithOwner } }
+        nodes { number title url merged repository { nameWithOwner } }
         pageInfo { hasNextPage endCursor }
       }
     }
@@ -67,9 +67,15 @@ def parent_context(env, issue):
 
 
 def closing_prs(repo, number):
-    """The pull requests that closed ISSUE (REPO's issue NUMBER) as [{"number", "title", "url", "repo"}],
-    every page followed, or None when any page fails, carries a GraphQL error, lacks the issue, or says
-    there is another page without a cursor."""
+    """The pull requests that closed ISSUE (REPO's issue NUMBER) as [{"number", "title", "url", "repo",
+    "merged"}], every page followed, or None when any page fails, carries a GraphQL error, lacks the
+    issue, or says there is another page without a cursor."""
+    return read_closing_prs(repo, number)[0]
+
+
+def read_closing_prs(repo, number):
+    """(prs, transient): closing_prs() with whether a failed read is a `gh` failure worth retrying;
+    a malformed answer is not."""
     owner, name = repo.split("/", 1)
     found, cursor = [], None
     while True:
@@ -77,25 +83,25 @@ def closing_prs(repo, number):
                 "-F", f"number={number}"]
         result = pr_helpers.gh(*args, *(["-f", f"endCursor={cursor}"] if cursor else []))
         if result.returncode != 0:
-            return None
+            return None, pr_helpers.transient(result)
         try:
             page = json.loads(result.stdout)
             if not isinstance(page, dict) or page.get("errors"):
-                return None
+                return None, False
             refs = page["data"]["repository"]["issue"]["closedByPullRequestsReferences"]
             nodes, info = refs["nodes"], refs["pageInfo"]
             if not isinstance(nodes, list) or not isinstance(info["hasNextPage"], bool):
-                return None
+                return None, False
             for node in nodes:
                 found.append({"number": node["number"], "title": str(node["title"]), "url": str(node["url"]),
-                              "repo": node["repository"]["nameWithOwner"]})
+                              "repo": node["repository"]["nameWithOwner"], "merged": node.get("merged") is True})
         except (KeyError, TypeError, ValueError):
-            return None
+            return None, False
         if not info["hasNextPage"]:
-            return found
+            return found, False
         cursor = info.get("endCursor")
         if not isinstance(cursor, str) or not cursor:
-            return None
+            return None, False
 
 
 def evidence(gh_json, repo, issue):

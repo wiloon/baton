@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
+from . import advisor, agents, checks as check_section, closing_check, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, split, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, changed, child_env, format_author_marker, git,
                      last_line, parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      restore, defang_markers, defang_value, strip_markers)
@@ -104,21 +104,10 @@ query($owner: String!, $repo: String!, $issue: Int!, $endCursor: String) {
 """
 
 
-DECISION_CLOSERS = """
-query($owner: String!, $repo: String!, $issue: Int!) {
-  repository(owner: $owner, name: $repo) {
-    issue(number: $issue) {
-      closedByPullRequestsReferences(first: 10) { nodes { number title merged } }
-    }
-  }
-}
-"""
-
-
 def read_decisions(env, issue):
     """(text, transient): the section naming where the owner's decisions for ISSUE were recorded, built
-    from its closed blockers labelled `decision` (ADR 0038, #631); "" without any; text None when a read failed."""
-    owner, repo = env.repo.gh_repo.split("/", 1)
+    from its closed blockers labelled `decision` (ADR 0038, #631); "" without any; text None when a read failed.
+    A blocker and its closing PR are named with their own repository, which may not be the task's."""
     result = pr_helpers.gh("api", f"repos/{env.repo.gh_repo}/issues/{issue}/dependencies/blocked_by?per_page=100",
                            "--paginate", "--slurp")
     if result.returncode != 0:
@@ -129,19 +118,18 @@ def read_decisions(env, issue):
         for node in blockers:
             if (node["state"] or "").upper() != "CLOSED" or "decision" not in {x["name"] for x in node["labels"]}:
                 continue
-            line = f'- #{node["number"]} "{defang_markers(node["title"])}"'
-            found = pr_helpers.gh("api", "graphql", "-f", f"query={DECISION_CLOSERS}", "-f", f"owner={owner}",
-                                  "-f", f"repo={repo}", "-F", f"issue={node['number']}")
-            if found.returncode != 0:
-                return None, pr_helpers.transient(found)
-            closers = json.loads(found.stdout)["data"]["repository"]["issue"]["closedByPullRequestsReferences"]["nodes"]
-            closing = next((p for p in closers if p.get("merged")), None)
+            blocker_repo = node["repository_url"].split("/repos/", 1)[1]
+            line = f'- {blocker_repo}#{node["number"]} "{defang_markers(node["title"])}"'
+            closers, transient = closing_check.read_closing_prs(blocker_repo, node["number"])
+            if closers is None:
+                return None, transient
+            closing = next((p for p in closers if p["merged"]), None)
             if closing:
-                shown = pr_helpers.gh("pr", "view", str(closing["number"]), "-R", env.repo.gh_repo, "--json", "files")
+                shown = pr_helpers.gh("pr", "view", str(closing["number"]), "-R", closing["repo"], "--json", "files")
                 if shown.returncode != 0:
                     return None, pr_helpers.transient(shown)
                 paths = [f["path"] for f in json.loads(shown.stdout)["files"] if f["path"].startswith("docs/adr/")]
-                line += (f' was closed by PR #{closing["number"]} "{defang_markers(closing["title"])}"'
+                line += (f' was closed by PR {closing["repo"]}#{closing["number"]} "{defang_markers(closing["title"])}"'
                          + (f"; ADR files: {', '.join(paths)}" if paths else "; it changed no file under docs/adr/"))
             lines.append(line)
     except (ValueError, KeyError, TypeError):
@@ -3238,7 +3226,7 @@ class Spec:
             context = Path(self.ctx, f"issue-{n}-spec-{round}-{step}-{time.strftime('%Y%m%d-%H%M%S')}.md")
             decisions = self.retry_read(lambda: read_decisions(env, n),
                                         "Could not read the decision issues that block this issue.",
-                                        "spec_comments_read_failed")
+                                        "spec_decisions_read_failed")
             if decisions is None:
                 return False
             context.write_text(review.issue_context(env, n, data=issue_payload) + decisions)
