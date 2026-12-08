@@ -1,7 +1,7 @@
 """baton.fix: fix runs against a real git worktree with a bare origin, the fake `gh`
 of conftest, and a stub for the agent run. Ported from tests/manual-checks.sh,
 tests/completion.sh and the fix half of tests/verify.sh."""
-from conftest import DAILY, FULL
+from conftest import DAILY, FULL, assert_one_header_and_defanged_quote, quoted_request
 from dataclasses import replace
 import json
 import os
@@ -1073,6 +1073,13 @@ def test_a_description_request_is_applied_with_the_runners_relation_and_the_fixe
     assert "Corrected text." in run.body() and "Disabled buttons." not in run.body()
     assert "<!-- baton-task issue=419 completion=partial -->" in run.body() and "Refs #419" in run.body()
     assert section(run.body(), "Checks to verify") == "- /billing: colour"
+
+
+def test_a_description_request_with_a_copied_header_and_a_quoted_marker_lands(run):
+    request, quote = quoted_request(419, "partial")
+    run.agent({**CHECKED, "description": request})
+    assert run.fix("codex")["rc"] == 0 and run.pushed()
+    assert_one_header_and_defanged_quote(run.body(), quote)
 
 
 def test_a_description_only_fix_needs_no_commit(run):

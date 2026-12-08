@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, changed, child_env, events, git,
                      TOO_LARGE_VERDICT, defang_markers, has_result_line, last_line, read, restore, resumable,
-                     run_cli, strip_markers)
+                     run_cli)
 
 ID = "codex"
 DISPLAY_NAME = "Codex"
@@ -253,20 +253,16 @@ def model(text):
 
 
 def defanger(role, suffix, dest):
-    """How an artifact copy keeps a quoted marker: spec copies quietly, the fix reply logs its drops."""
+    """How an artifact copy keeps a quoted marker as text: the fix reply logs its drops, every other copy is quiet."""
     if role == "fix" and not suffix:
         from . import notify   # imported late: notify reads the session, which adapters do not need at import
         return lambda text: notify.defang_logged(text, f"Codex artifact {Path(dest).name}")
-    return defang_markers if role == "spec" else None
+    return defang_markers
 
 
-def copy_stripped(src, dest, defang=None):
-    """Copy SRC to DEST without marker lines; DEFANG (a text -> text function) keeps quoted markers as text instead."""
-    if defang:
-        Path(dest).write_text(defang(read(src)))
-        return
-    Path(dest).write_text("".join(line for line in read(src).splitlines(keepends=True)
-                                  if "<!-- baton-" not in line))
+def copy_defanged(src, dest, defang):
+    """Copy SRC to DEST through DEFANG (a text -> text function): standalone marker lines drop, quoted ones stay as text."""
+    Path(dest).write_text(defang(read(src)))
 
 
 def skill_paths(skills_dir):
@@ -328,8 +324,7 @@ def run(req):
                   "-s", sandbox, "-C", str(cwd), *args, *otel,
                   *resume, "--json", "--output-last-message", str(last), prompt],
                  req.log, req.minutes, env, **({"cwd": cwd} if req.resume else {}))
-    scrub = defang_markers if req.role in ("spec_review", "review") else strip_markers
-    final = scrub(read(last)).rstrip("\n") if last.is_file() and last.stat().st_size else ""
+    final = defang_markers(read(last)).rstrip("\n") if last.is_file() and last.stat().st_size else ""
     if rc == 0 and final.strip():
         outcome = final.split("\n")[-1]
         if req.role == "spec_review" and last_line(final) == TOO_LARGE_VERDICT:
@@ -359,7 +354,7 @@ def run(req):
                 src = artifacts / f"{base}{suffix}"
                 if src.is_file():
                     try:
-                        copy_stripped(src, f"{output}{suffix}", defang=defanger(req.role, suffix, f"{output}{suffix}"))
+                        copy_defanged(src, f"{output}{suffix}", defang=defanger(req.role, suffix, f"{output}{suffix}"))
                     except OSError:
                         outcome = "RESULT: failed copying Codex artifact"
     text = read(req.log)

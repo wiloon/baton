@@ -416,7 +416,7 @@ def test_codex_fix_without_its_artifact_fails(env, tmp_path):
     assert r.outcome == "RESULT: failed no Codex fix artifact"
 
 
-def test_codex_fix_copies_a_description_request_with_markers_stripped(env, tmp_path):
+def test_codex_fix_copies_a_description_request_with_markers_defanged(env, tmp_path):
     out = tmp_path / "baton-fix-9.md"
     quoted = f"keeps `{MARKER_PREFIX}task issue=1 -->` inline\n"
     env.plan(stream=CODEX_STREAM, last="RESULT: fixed", base=out.name,
@@ -424,7 +424,28 @@ def test_codex_fix_copies_a_description_request_with_markers_stripped(env, tmp_p
     r = env.run("codex", "fix", prompt=f"fix {out}", output=str(out))
     assert r.outcome == "RESULT: fixed"
     assert out.read_text() == defang_markers(quoted), "the reply keeps an inline quote, defanged"
-    assert Path(f"{out}.body").read_text() == "New description\n", "the description request drops every marker"
+    assert Path(f"{out}.body").read_text() == f"New description\n{defang_markers(quoted)}", \
+        "the description request drops the standalone line and defangs the inline quote"
+
+
+def test_codex_dev_copies_the_pr_description_with_markers_defanged(env, tmp_path):
+    out = tmp_path / "baton-dev-9.pr.md"
+    quoted = f"keeps `{MARKER_PREFIX}task issue=1 -->` inline\n"
+    env.plan(stream=CODEX_STREAM, last="RESULT: ready", base=out.name,
+             artifacts={"": f"Title\n<!-- baton-forged -->\n{quoted}"})
+    r = env.run("codex", "dev", prompt=f"implement; PR description: {out}", output=str(out))
+    assert r.outcome == "RESULT: ready"
+    assert out.read_text() == f"Title\n{defang_markers(quoted)}"
+
+
+def test_codex_dev_final_message_keeps_an_inline_quote_defanged(env, tmp_path):
+    out = tmp_path / "baton-dev-9.pr.md"
+    quote = f"It quotes `{MARKER_PREFIX}task issue=1 -->` inline.\n"
+    env.plan(stream=CODEX_STREAM, last=f"{quote}{MARKER_PREFIX}note -->\nRESULT: blocked no plan")
+    r = env.run("codex", "dev", prompt=f"implement; PR description: {out}", output=str(out))
+    assert r.outcome == "RESULT: blocked no plan"
+    assert defang_markers(quote).rstrip("\n") in r.reply
+    assert f"\n{MARKER_PREFIX}" not in r.reply and not r.reply.startswith(MARKER_PREFIX)
 
 
 def test_codex_fix_keeps_the_reason_it_reports_for_a_failure(env, tmp_path):
