@@ -505,35 +505,26 @@ def failing_first_write(monkeypatch, failures=1):
     monkeypatch.setattr(tiers, "atomic_json", flaky)
 
 
-def test_live_a_spec_resume_uses_the_saved_profile_when_the_record_cannot_be_written(routed_intake, monkeypatch):
-    routed_intake.tier_mode, routed_intake.reply = "live", by_stage("heavy", "light")
-    routed_intake.go()
-    tiers.path(routed_intake.session, "300").unlink()
-    routed_intake.requests.clear()
-    admit(monkeypatch)
-    failing_first_write(monkeypatch)
-    made = live_tick(routed_intake)
-    made.item(lambda: made.resume_spec("300"))
-    assert requested(routed_intake, "spec_review") == [("opus", "high")]
-    assert tiers.stored(routed_intake.session, "300") is None   # nothing was written; the step still used the profile
-
-
-@pytest.mark.parametrize("mode, tier", [("live", "heavy"), ("observe", "standard")])
-def test_a_failed_record_write_still_reports_the_saved_profile_in_both_modes(routed_intake, monkeypatch, mode, tier):
+@pytest.mark.parametrize("mode, tier, model", [("live", "heavy", ("opus", "high")), ("observe", "standard", None)])
+def test_a_spec_resume_uses_the_saved_profile_when_the_record_cannot_be_written(routed_intake, monkeypatch, mode, tier,
+                                                                                model):
     routed_intake.tier_mode, routed_intake.reply = mode, by_stage("heavy", "light")
     routed_intake.go()
     saved = tiers.stored(routed_intake.session, "300")["spec_review"]
     tiers.path(routed_intake.session, "300").unlink()
+    routed_intake.requests.clear()
     admit(monkeypatch)
     failing_first_write(monkeypatch)
-    plans = []
-    real_plan = dispatch.plan
-    monkeypatch.setattr(dispatch, "plan", lambda *args: plans.append((args[1], real_plan(*args))) or plans[-1][1])
+    (Path(routed_intake.session.config.paths.state) / "telemetry-enabled").touch()
     made = live_tick(routed_intake, mode)
     made.item(lambda: made.resume_spec("300"))
-    assert tiers.stored(routed_intake.session, "300") is None   # the cache write failed
-    chosen = [plan.choice for role, plan in plans if role == "spec_review"]
-    assert chosen == [tiers.Choice("profile", saved["advised"], saved["tier"], tier)]
+    if model:
+        assert requested(routed_intake, "spec_review") == [model]
+    assert tiers.stored(routed_intake.session, "300") is None   # nothing was written; the step still used the profile
+    rows = [json.loads(p.read_text()) for p in (Path(routed_intake.session.config.paths.state) / "telemetry" / "runs").glob("*.json")]
+    [row] = [r for r in rows if r["role"] == "spec_review"]
+    assert (row["tier_source"], row["tier_advised"], row["tier_floored"], row["tier"]) == (
+        "profile", saved["advised"], saved["tier"], tier)
 
 
 def test_live_a_failed_pickup_write_serves_the_spec_step_only(routed_intake, monkeypatch):
