@@ -3568,7 +3568,7 @@ def test_run_review_judges_the_review_tiers_model(loop, monkeypatch, tmp_path, t
     ran = []
 
     def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None):
-        ran.append((env.runtime.tiers.get("review"), env.runtime.review_model))
+        ran.append((env.runtime.tiers.get("review").tier, env.runtime.review_model))
         return {"rc": 1, "status": "failure", "outcome": "RESULT: failed stopped here", "reply": "",
                 "model": "", "defer": ""}
 
