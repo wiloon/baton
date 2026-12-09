@@ -441,13 +441,8 @@ def reserve(env, point, item, task_kind, decision_id, round_key):
 def append(env, record):
     path = records_path(env)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with statefile.locked(env.config.paths.state), open(path, "a+b") as file:   # closed before unlocked
-        file.seek(0, 2)
-        if file.tell():   # a torn last record without its newline must not swallow this one
-            file.seek(-1, 2)
-            if file.read(1) != b"\n":
-                file.write(b"\n")
-        file.write((json.dumps(record, ensure_ascii=False) + "\n").encode())
+    with statefile.locked(env.config.paths.state):
+        statefile.append_line(path, (json.dumps(record, ensure_ascii=False) + "\n").encode())
 
 
 def read_records(env, *, strict=False):

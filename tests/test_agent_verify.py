@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from baton import agents, prompts
+from conftest import git_with_identity as git, init_empty_repo, read_verify_records
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 LAUNCHER = "agent-verify.sh"
@@ -19,11 +20,6 @@ def hook(path, body):
     return path
 
 
-def git(wt, *args):
-    return subprocess.run(["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                          check=True, capture_output=True, text=True).stdout.strip()
-
-
 @pytest.fixture
 def world(tmp_path):
     """A pinned bin/ (launcher and verify.sh), a worktree, and a request the launcher reads."""
@@ -33,8 +29,7 @@ def world(tmp_path):
     for name in ("verify.sh", LAUNCHER):
         if (BIN / name).exists():
             shutil.copy(BIN / name, bin_dir)
-    git(wt, "init", "-q")
-    git(wt, "commit", "-q", "--allow-empty", "-m", "base")
+    init_empty_repo(wt)
 
     class World:
         launcher, worktree, logs_dir, marker = bin_dir / LAUNCHER, wt, logs, tmp_path / "marker"
@@ -103,6 +98,19 @@ def test_each_call_leaves_its_own_log_and_a_tagged_runner_log_line(world):
     line = next(Path(world.runner_logs).glob("runner-*.log")).read_text().splitlines()[0]
     assert "[o/r] verify tag=pr-1-agent-verify-" in line
     assert git(world.worktree, "status", "--porcelain") == ""
+
+
+def test_the_record_comes_from_the_request_and_ignores_an_inherited_id_and_skip_flag(world):
+    world.request(issue="7", pr="12", ci_command=f'echo ran >> "{world.marker}"')
+    first = world.run(VERIFY_RUN_ID="inherited", VERIFY_SKIP_CHECKS="1", VERIFY_BY="runner", VERIFY_ISSUE="99")
+    second = world.run(VERIFY_RUN_ID="inherited", VERIFY_SKIP_CHECKS="1")
+    assert first.returncode == second.returncode == 0
+    assert world.marker.read_text() == "ran\nran\n"   # the checks ran both times
+    rows = read_verify_records(world.logs_dir / "verify-records.jsonl")
+    assert len(rows) == 2 and rows[0]["id"] != rows[1]["id"] != "inherited" and rows[0]["id"] != "inherited"
+    for row in rows:
+        assert (row["type"], row["by"], row["issue"], row["pr"], row["scope"], row["rc"]) == ("run", "agent", "7", "12", "checks", 0)
+        assert row["commit"] == world.base and row["dirty"] == "no"
 
 
 def test_no_e2e_gate_runs(world):

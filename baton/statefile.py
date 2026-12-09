@@ -22,6 +22,19 @@ def locked(state):
         yield
 
 
+def append_line(path, data):
+    """Append the bytes DATA (one line, newline-ended) to PATH in one write. A torn last record without its
+    newline must not swallow it, so a newline goes first. The caller holds whichever lock its readers use."""
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o666)
+    try:
+        if os.fstat(fd).st_size and os.pread(fd, 1, os.fstat(fd).st_size - 1) != b'\n':
+            data = b'\n' + data
+        if os.write(fd, data) != len(data):   # O_APPEND: one write at the end, never a buffered retry
+            raise OSError('short write appending a record')
+    finally:
+        os.close(fd)
+
+
 def unlink_unless_directory(path):
     """Unlink PATH if it exists, a symlink as a link. True: a real directory is there, left to the
     caller. Linux refuses that unlink with EISDIR, macOS with EPERM (#281)."""

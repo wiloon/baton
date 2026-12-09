@@ -12,8 +12,9 @@ Prints JSON for the bash caller, which keeps `defer_vendor` (it exits the item's
     failure, rounds   (verify) the last check's output and the repair runs made
 """
 
-from . import git_retry, session
+from . import git_retry, session, statefile
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 from . import agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
 from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, git_result, outcome_line, push
@@ -36,6 +38,25 @@ UNCONFIRMED_DESCRIPTION = "The runner could not confirm whether the description 
 # then the end of the tail, where the errors are (failure_excerpt). The whole
 # output stays in the failure file (#38: a Claude agent could not read the ctx dir with the shell).
 FAILURE_PROMPT_CAP = 20000
+
+
+def append_verify_record(logs, record):
+    """One JSON line in LOGS/verify-records.jsonl, by the protocol bin/verify.sh follows (#724): an exclusive flock
+    on the shared lock file across the torn-tail check and the append, a leading newline after a fragment, one
+    O_APPEND write. Best effort: a failure is reported, never raised."""
+    try:
+        data = (json.dumps(record) + "\n").encode()
+        lock = os.open(Path(str(logs), ".verify-records.lock"), os.O_WRONLY | os.O_CREAT, 0o666)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            statefile.append_line(Path(str(logs), "verify-records.jsonl"), data)
+        finally:
+            os.close(lock)   # releases the lock
+    except OSError as error:
+        try:
+            notify.log(f"the verify record was not written: {error}")
+        except OSError:
+            pass
 
 
 def failure_excerpt(failure):
@@ -660,7 +681,18 @@ class Runner:
             self.comment(number, f"<!-- baton-e2e-gate -->\n{line}, on {git(wt, 'rev-parse', '--short', 'HEAD')}. "
                          "The runner ran this.", f"PR #{number}: posting the E2E gate result failed")
 
-    def run_script(self, wt, base, tag, gate, results=None, *, gate_only=False):
+    def verify_numbers(self, kind, number):
+        """{issue, pr} a verify run belongs to, "" where the caller has none (#724)."""
+        runtime = self.env.runtime
+        issue = number if kind == "issue" else runtime.issue
+        pr = number if kind == "pr" else (runtime.pr or self.pr)
+        return {"issue": str(issue or ""), "pr": str(pr or "")}
+
+    def record_disposition(self, run_id, disposition):
+        record = {"type": "disposition", "id": run_id, "disposition": disposition, "at": time.strftime("%FT%TZ", time.gmtime())}
+        append_verify_record(self.env.dirs.logs, record)
+
+    def run_script(self, wt, base, tag, gate, results=None, *, gate_only=False, run_id="", issue="", pr=""):
         """One production verify.sh run (the hooks, VERIFY_ARTIFACTS and the report lines);
         GATE_ONLY skips the ordinary checks and runs the E2E gate alone. The verify hook writes its
         structured evidence to the RESULTS file the runner made."""
@@ -671,7 +703,8 @@ class Runner:
                           RUNNER_LOG_LABEL=notify.label(self.env), E2E_GATE=gate, CI_COMMAND=repo.ci_command.replace("{base}", base),
                           VERIFY_HOOK=str(repo.verify_hook or ""), GATE_HOOK=str(repo.gate_hook or ""),
                           VERIFY_RESULTS=str(results) if repo.verify_hook and results is not None else "",
-                          VERIFY_SKIP_CHECKS="1" if gate_only else ""))
+                          VERIFY_SKIP_CHECKS="1" if gate_only else "", VERIFY_BY="runner", VERIFY_RUN_ID=run_id,
+                          VERIFY_ISSUE=issue, VERIFY_PR=pr))
 
     def compare_with_base(self, wt, base, results_text, gate, kind, number, *, checked, tag):
         """Compare the failing tests of this verify (RESULTS_TEXT, the hook's results channel) with
@@ -716,13 +749,17 @@ class Runner:
             verdict["failure"] = "The checks left uncommitted or untracked files, or moved HEAD."
             return verdict
         if gate:   # verify.sh skips the gate after a red check: run it alone, through the same script
-            done = self.run_script(wt, base, f"{tag}-gate", gate, gate_only=True)
+            gate_id = uuid.uuid4().hex
+            done = self.run_script(wt, base, f"{tag}-gate", gate, gate_only=True, run_id=gate_id, **self.verify_numbers(kind, number))
             if done.returncode:
+                self.record_disposition(gate_id, "gate_failed")
                 verdict["failure"] = (done.stdout + done.stderr).rstrip("\n")
                 return verdict
             if changed(wt, checked):
+                self.record_disposition(gate_id, "dirty")
                 verdict["failure"] = "The E2E gate left uncommitted or untracked files, or moved HEAD."
                 return verdict
+            self.record_disposition(gate_id, "gate_passed")
             line = next((text for text in done.stdout.splitlines() if text.startswith("E2E gate passed:")), "")
             self.record_gate(wt, kind, number, line)
         self.verify_outcome["disposition"] = verdict["disposition"] = "continued"
@@ -768,8 +805,9 @@ class Runner:
             tag = f"{kind}-{number}-verify-{tag_round}"
             checked = git(wt, "rev-parse", "HEAD")
             results = Path(tempfile.mkdtemp(prefix="baton-results-")) / "results"   # the hook's evidence, not the log
+            run_id, judged = uuid.uuid4().hex, "failed"
             try:
-                done = self.run_script(wt, base, tag, gate, results)
+                done = self.run_script(wt, base, tag, gate, results, run_id=run_id, **self.verify_numbers(kind, number))
                 results_text = results.read_text(errors="replace") if self.env.repo.verify_hook and results.is_file() else ""
             finally:
                 shutil.rmtree(results.parent, ignore_errors=True)
@@ -780,9 +818,10 @@ class Runner:
                     verify_report.clear(self.ctx, kind, number)
                     event("pass", started)
                     self.verify_outcome = {"disposition": "passed", "comparison": None}
+                    self.record_disposition(run_id, "passed")
                     self.record_gate(wt, kind, number, next((line for line in done.stdout.splitlines() if line.startswith("E2E gate passed:")), ""))
                     return 0, failure, total_rounds + local_repairs
-                failure = "CI checks passed but left uncommitted or untracked files."
+                failure, judged = "CI checks passed but left uncommitted or untracked files.", "dirty"
             elif "full log: " in failure:
                 base_evidence = ""
                 if self.compare_base and self.env.repo.verify_hook:
@@ -791,6 +830,8 @@ class Runner:
                     base_evidence = verdict["evidence"]
                     if verdict["failure"]:
                         failure = verdict["failure"]
+                    if verdict["disposition"] != "failed":   # continued or main_broken
+                        self.record_disposition(run_id, verdict["disposition"])
                     if verdict["disposition"] == "continued":
                         failure_file.unlink(missing_ok=True)
                         verify_report.clear(self.ctx, kind, number)
@@ -807,6 +848,7 @@ class Runner:
                     notify.log(f"{kind} #{number}: verify stopped, main is broken (no repair spent)")
                     event("failure", started)
                     return 1, failure, total_rounds + local_repairs
+            self.record_disposition(run_id, judged)
             failure_file.write_text(failure + "\n")
             notify.log(f"{kind} #{number}: verify failed (repair {local_repairs} of {budget} in this call)")
             event("failure", started)
