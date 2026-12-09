@@ -151,6 +151,11 @@ ROUTE_ROLE = {route: role for role, route in ROLE_ROUTE.items()}
 # Route tiers (ADR 0009): a tiered route's own table is `standard`, `<route>_<tier>` the other tiers.
 TIERS = ("light", "standard", "heavy")
 TIERED_ROUTES = ("dev", "fix", "review", "spec_review", "spec")
+# The `[models]` table names the loader accepts, each mapped to the route it belongs to (#747).
+ROUTE_TABLES = {route: route for route in ROUTE_ROLES}
+ROUTE_TABLES |= {f"{route}_followup": route for route in ROUTE_ROLES if route != "screenshot_review"}
+ROUTE_TABLES |= {f"{route}_{tier}": route for route in TIERED_ROUTES for tier in TIERS if tier != "standard"}
+ROUTE_KEYS = frozenset(ROUTE_TABLES)
 COVERAGE_ROLES = ("dev", "fixer", "reviewer", "spec_reviewer", "reviser")
 ADVISOR_BACKENDS = ("claude", "deepseek")
 EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
@@ -200,13 +205,17 @@ class ModelSettings:
 class Models(ModelSettings):
     routes: tuple[tuple[str, str, ModelRoute], ...] = ()
 
-    def route(self, role, vendor, *, followup=False, tier="standard"):
-        """A follow-up run ignores the tier (ADR 0004); a missing entry inherits the base one."""
+    def resolve(self, role, vendor, *, followup=False, tier="standard"):
+        """(key, entry): the `[models]` table that answers, from one lookup. A follow-up run ignores the
+        tier (ADR 0004); a missing entry inherits the base one."""
         wanted = f"{role}_followup" if followup else f"{role}_{tier}"
         for name, provider, route in self.routes:
             if (name, provider) == (wanted, vendor):
-                return route
-        return next(route for name, provider, route in self.routes if (name, provider) == (role, vendor))
+                return name, route
+        return next((name, route) for name, provider, route in self.routes if (name, provider) == (role, vendor))
+
+    def route(self, role, vendor, *, followup=False, tier="standard"):
+        return self.resolve(role, vendor, followup=followup, tier=tier)[1]
 
 
 @dataclass(frozen=True)
@@ -602,9 +611,9 @@ def _load_vendors(raw, directory, home, aliases):
         if not isinstance(cache, list) or any(type(v) is not str or not v.strip() for v in cache):
             raise ConfigError(f"{label}.cache_dirs: expected an array of strings")
         cache = tuple(_path(v, directory, home) for v in cache)
-        probe = entry.get("quota_probe_model", "")
-        if cli.PROBE_SENDS_MODEL or probe:
-            probe = _model_alias(probe, aliases, f"{label}.quota_probe_model")
+        probe = ""
+        if "quota_probe_model" in entry or (cli.PROBE_SENDS_MODEL and not cli.EMPTY_MODEL_OK):
+            probe = _model_alias(entry.get("quota_probe_model", ""), aliases, f"{label}.quota_probe_model")
         env_file = entry.get("env_file")
         if env_file is not None:
             if type(env_file) is not str or not env_file.strip():
@@ -620,9 +629,7 @@ def _load_vendors(raw, directory, home, aliases):
 def _model_routes(raw, aliases, vendors):
     by_id = {v.id: v for v in vendors}
     declared = set(by_id)
-    names = {route: route for route in ROUTE_ROLES}   # table name -> the route it belongs to
-    names |= {f"{route}_followup": route for route in ROUTE_ROLES if route != "screenshot_review"}
-    names |= {f"{route}_{tier}": route for route in TIERED_ROUTES for tier in TIERS if tier != "standard"}
+    names = ROUTE_TABLES
     if not isinstance(raw, dict) or raw.keys() - names.keys():
         raise ConfigError("models.routes: expected tables for known roles")
     routes = []

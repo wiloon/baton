@@ -33,6 +33,7 @@ CLAUDE_OUTPUT_BYTES = 512 * 1024
 PROMPT_VERSION = "8"
 OBSERVATION_PROMPT_VERSION = "4"
 QUESTIONS_PROMPT_VERSION = "6"
+LOOP_FACTS_VERSION_SUFFIX = "+loop-facts"
 KEY = "DEEPSEEK_API_KEY"
 HANDOFF = "handoff"
 ADOPT = "adopt_review_points"   # an extra round the advisor takes on the owner's behalf (ADR 0018)
@@ -71,6 +72,11 @@ ROUNDS_SYSTEM = """At a round limit the snapshot lists each round's open points,
 current open points repeat an earlier disagreement, need an owner decision, or are no narrower than
 the previous round's. Also choose handoff when the snapshot does not show enough of both the current
 and the previous round to compare them."""
+
+LOOP_FACTS_SYSTEM = """The snapshot has a Loop facts block: the runner's own record of this PR's fix rounds and head. Comments are
+dated history: use a comment's time to order it among other comments, never to place it after the loop facts or to
+tie it to a commit. Make claims about the current head or a fix round of this PR (a verify failed, nothing was
+pushed) only from the loop facts, and do not repeat such a claim from a comment."""
 
 ADOPT_SYSTEM = """adopt_review_points means you adopt every listed point as the review states. Choose it only when
 every point is decidable and adopting it changes no decision in the owner's body, the owner's comments or an
@@ -521,9 +527,12 @@ def enabled(env):
     return cfg.mode in ("observe", "live") and getattr(env.repo, "advisor", True)
 
 
-def instructions(actions, category=None):
-    """The system text, the same for both backends."""
+def instructions(actions, category=None, loop_facts=False):
+    """The system text, the same for both backends. LOOP_FACTS is runner-owned: only the call
+    that inserted a Loop facts block sets it, never the snapshot text."""
     system = SYSTEM
+    if loop_facts:
+        system += "\n" + LOOP_FACTS_SYSTEM
     if any(action in actions for action in GRANTING):
         system += "\n" + ROUNDS_SYSTEM
     if ADOPT in actions:
@@ -549,13 +558,13 @@ def user_message(snapshot, actions):
     return f"Allowed actions: {json.dumps(list(actions))}\n\n<snapshot>\n{snapshot}\n</snapshot>"
 
 
-def call_deepseek(cfg, key, snapshot, actions, *, category=None, system=None):
+def call_deepseek(cfg, key, snapshot, actions, *, category=None, system=None, loop_facts=False):
     """(parsed reply dict, usage dict); raises on transport, HTTP or format failure."""
     body = json.dumps({
         "model": cfg.model,
         "temperature": 0,
         "response_format": {"type": "json_object"},
-        "messages": [{"role": "system", "content": system or instructions(actions, category)},
+        "messages": [{"role": "system", "content": system or instructions(actions, category, loop_facts)},
                      {"role": "user", "content": user_message(snapshot, actions)}],
     }).encode()
     request = urllib.request.Request(cfg.base_url.rstrip("/") + "/chat/completions", data=body, method="POST",
@@ -643,10 +652,10 @@ def claude_usage(spent):
     return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
 
 
-def call_claude(cfg, env, snapshot, actions, *, category=None, system=None):
+def call_claude(cfg, env, snapshot, actions, *, category=None, system=None, loop_facts=False):
     """(parsed reply, usage dict) from one tool-less, isolated Claude Code call. No vendor run marker."""
     command = claude_cli.advisor_command(cfg.claude.model, cfg.claude.effort,
-                                         system or instructions(actions, category))
+                                         system or instructions(actions, category, loop_facts))
     try:
         child = retrospective_analyst.environment(env.config, env.config.vendor("claude"))
     except credentials.CredentialError as error:
@@ -699,7 +708,7 @@ class Attempt:
 
 
 def attempt_backend(env, cfg, backend, key, key_failure, text, actions, *, category, values, sources, cut_rows,
-                    recordable, task=None):
+                    recordable, task=None, loop_facts=False):
     """One call to BACKEND and the validation every reply gets. Never raises."""
     claude = backend == "claude"
     result = Attempt(backend, cfg.claude.model if claude else cfg.model)
@@ -719,6 +728,8 @@ def attempt_backend(env, cfg, backend, key, key_failure, text, actions, *, categ
             result.actual_model = metadata.get("actual_model", "") if claude else ""
     try:
         options = {"category": category} if category else {}
+        if loop_facts and not task:
+            options["loop_facts"] = True
         if task:
             options["system"] = task.system
             values = values | set(task.withheld)
@@ -796,7 +807,7 @@ class Unrevalidated(str):
 
 
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
-           category=None, task=None, grant_round="", fields=None):
+           category=None, task=None, grant_round="", fields=None, loop_facts=False):
     """The action to execute at POINT for ITEM (a PR or issue number). ACTIONS always contains
     HANDOFF. REVALIDATE() is called before a non-handoff action executes and must return True when
     the state still matches the snapshot, or else False or an Unrevalidated reason. MODE overrides the configured global mode when the
@@ -850,6 +861,8 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     answering = "answer_spec_questions" in actions
     version = (task.version if task else QUESTIONS_PROMPT_VERSION if answering
                else OBSERVATION_PROMPT_VERSION if category else PROMPT_VERSION)
+    if loop_facts and not task:
+        version += LOOP_FACTS_VERSION_SUFFIX   # the instructions differ, so the audit record must say so
     record = {"kind": "decision", "ts": int(time.time()), "point": point, "repo": env.repo.gh_repo, "item": str(item),
               "task_kind": task_kind, "episode": pending[0]["episode"] if pending else decision_id,
               "decision_id": decision_id, "snapshot_sha": digest, "actions": list(actions),
@@ -859,7 +872,7 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     for backend in cfg.backend_order:
         tries.append(attempt_backend(env, cfg, backend, key, key_failure, text, actions, category=category,
                                      values=values, sources=sources, cut_rows=cut_rows, recordable=recordable,
-                                     task=task))
+                                     task=task, loop_facts=loop_facts))
         if not tries[-1].failure:
             break
     # The backend that answered; else the last one actually called; else the first in order.

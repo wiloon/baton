@@ -13,7 +13,7 @@ import re
 import time
 from typing import NamedTuple
 
-from . import checkpoint, handoff, inherit, names, split
+from . import checkpoint, handoff, inherit, names
 
 CALL_LIMIT = 20          # seconds per GitHub call
 PASS_BUDGET = 60         # seconds for one listing pass
@@ -203,20 +203,12 @@ def read_sub_issues(gh_json, repo, parent):
     return found
 
 
-def wait_reasons(children, state, issue):
-    """Why ISSUE waits instead of starting, from its open sub-issues CHILDREN (SubIssues.open) and its
-    saved split plan in STATE: every reason that holds it, [] when nothing does (ADR 0021)."""
-    status = split.plan_status(state, issue) if state is not None else "none"
-    reasons = []
-    if status == "damaged":   # reported on every tick, whatever the sub-issues say
-        reasons.append("its split plan cannot be read")
+def wait_reasons(children):
+    """Why an issue waits instead of starting, from its open sub-issues CHILDREN (SubIssues.open): every
+    reason that holds it, [] when nothing does (ADR 0021)."""
     if children is None:    # unreadable: it may be a parent, so neither it nor any child is admitted
-        reasons.append("its sub-issues cannot be read")
-    elif children:
-        reasons.append("has open sub-issues")
-    elif status == "incomplete":
-        reasons.append("its split plan is not complete")
-    return reasons
+        return ["its sub-issues cannot be read"]
+    return ["has open sub-issues"] if children else []
 
 
 class Admission(NamedTuple):
@@ -238,10 +230,10 @@ def closing_authorized(gh_json, repo, issue, owner, labels=None, *, cache=None, 
                             after_close=True))
 
 
-def admission(gh_json, repo, state, issue, owner, *, labels=None, cache=None, updated_at=None):
+def admission(gh_json, repo, issue, owner, *, labels=None, cache=None, updated_at=None):
     """Whether ISSUE may start, reading its sub-issues now: the guard before any vendor is launched."""
     read = read_sub_issues(gh_json, repo, issue)
-    reasons = wait_reasons(None if read is None else read.open, state, issue)
+    reasons = wait_reasons(None if read is None else read.open)
     closing = False
     if not reasons and read and read.closed:   # a parent, every sub-issue closed
         closing = closing_authorized(gh_json, repo, issue, owner, labels, cache=cache, updated_at=updated_at)
@@ -262,15 +254,15 @@ def child_data(gh_json, repo, child):
     return data if isinstance(data, dict) and data.get("state") == "OPEN" else None
 
 
-def child_origin(gh_json, repo, state, child, owner, *, cache=None):
-    """How CHILD runs on its parent's authorization right now ("runner", "owner"), or None: it has no
+def child_origin(gh_json, repo, child, owner, *, cache=None):
+    """How CHILD runs on its parent's authorization right now ("owner"), or None: it has no
     readable parent, or inherit.decide waits. Reads fresh."""
     child = int(child)
     parent = inherit.parent_of(gh_json, repo, child)
     data = child_data(gh_json, repo, child) if parent is not None else None
     if data is None:
         return None
-    return inherit.decide(gh_json, repo, state, parent, child, owner,
+    return inherit.decide(gh_json, repo, parent, child, owner,
                           author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
                           parent_ready=owner_ready(gh_json, repo, parent, owner, cache=cache))
 
@@ -287,7 +279,8 @@ def inherited_now(repo, issue, owner, state=None):
     True: leave it off. False: the issue confirmably has no parent (HTTP 404) and is no runner-created
     sub-issue, or has its own owner label event. None: the parent link cannot be read or is not a
     same-repo parent, so the caller must retry rather than grant. A runner-created sub-issue (STATE
-    holds its `split-child-N`) never gets ready-for-agent, even when it was detached."""
+    holds its `split-child-N`) never gets ready-for-agent, even when it was detached. That record is
+    legacy: nothing writes it any more, and this check is its only reader."""
     if state is not None and Path(state, f"split-child-{issue}").exists():
         return True
     from . import pr as pr_helpers
@@ -304,7 +297,7 @@ def inherited_now(repo, issue, owner, state=None):
     return not owner_ready(lambda *args: default_gh_json(*args, quiet=True), repo, issue, owner)
 
 
-def inherited_children(gh_json, repo, state, parent, children, owner, *, log=None):
+def inherited_children(gh_json, repo, parent, children, owner, *, log=None):
     """{child: priority} of CHILDREN that inherit PARENT's authorization and pass the ordinary filters."""
     found = {}
     for child in children:
@@ -319,10 +312,10 @@ def inherited_children(gh_json, repo, state, parent, children, owner, *, log=Non
                 log(f"#{child}: skipped; blocked by {' '.join(f'#{n}' for n in blockers)}")
             continue
         # A sub-parent waits for its own children; with all of them closed it needs its own owner label.
-        if (admitted := admission(gh_json, repo, state, child, owner, labels=label_names)).reasons or admitted.closing:
+        if (admitted := admission(gh_json, repo, child, owner, labels=label_names)).reasons or admitted.closing:
             log_wait_reasons(child, admitted.reasons, log)
             continue
-        origin = inherit.decide(gh_json, repo, state, parent, child, owner,
+        origin = inherit.decide(gh_json, repo, parent, child, owner,
                                 author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
                                 parent_ready=True)
         if origin is None:
@@ -333,9 +326,9 @@ def inherited_children(gh_json, repo, state, parent, children, owner, *, log=Non
     return found
 
 
-def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, state=None):
+def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
     """Ready-for-agent issues the child would accept, plus the sub-issues that inherit an owner-authorized
-    parent (STATE holds the runner's plan records), ordered by (priority, number). ONLY keeps these
+    parent, ordered by (priority, number). ONLY keeps these
     numbers of the expanded set; a listed issue outside it is still walked for its sub-issues."""
     listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--label", "ready-for-agent",
                      "--limit", "1000", "--json", "number,author,labels,blockedBy,updatedAt")
@@ -356,13 +349,13 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, s
             if log:
                 log(f"#{number}: skipped; cannot verify ready-for-agent was applied by {owner}")
             continue
-        admitted = admission(gh_json, repo, state, number, owner, labels=label_names, cache=cache,
+        admitted = admission(gh_json, repo, number, owner, labels=label_names, cache=cache,
                              updated_at=item.get("updatedAt"))
         children, reasons = admitted.open, admitted.reasons
         log_wait_reasons(number, reasons, log)
         if children:    # a parent with an open sub-issue is no candidate itself; its sub-issues may be
             local = [child for child in children if child is not None]
-            for child, priority in inherited_children(gh_json, repo, state, number, local, owner, log=log).items():
+            for child, priority in inherited_children(gh_json, repo, number, local, owner, log=log).items():
                 found.setdefault(child, priority)
                 parents.setdefault(child, number)
         if reasons:
@@ -515,7 +508,7 @@ def in_flight_items(gh_json, repo, state: Path, prs):
 
 def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None):
     """Candidates that may start now (no open agent PR, no pending spec, under the cap; P0 uncapped)."""
-    ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log, state=state)
+    ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log)
     if ready is None:
         return None
     prs = list_open_prs(gh_json, repo)

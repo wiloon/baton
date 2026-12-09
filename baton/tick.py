@@ -45,7 +45,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, split, statefile, subissues, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, inherit, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -517,10 +517,10 @@ class Tick:
         return None
 
     def guard(self, issue):
-        """Read and log the reasons ISSUE waits for its sub-issues, split plan or closing-check
+        """Read and log the reasons ISSUE waits for its sub-issues or closing-check
         authorization, and whether it goes to the closing check instead. The one guard before any
         vendor is launched (ADR 0021)."""
-        admitted = eligibility.admission(self.gh_json, self.gh_repo, self.state, issue, self.owner)
+        admitted = eligibility.admission(self.gh_json, self.gh_repo, issue, self.owner)
         eligibility.log_wait_reasons(issue, admitted.reasons, self.log)
         return admitted
 
@@ -1242,8 +1242,6 @@ class Tick:
         if (stopped := self.stop_if_draining()) is not None:
             return stopped
         pending = self.pending_specs()
-        subissues.resume(subissues.client(), self.gh_repo, self.state, now=subissues.utc_now,
-                         notify=subissues.hand_off(self.env))
         done = self.resume_specs()
         if done is not None:
             return done
@@ -1456,6 +1454,8 @@ class Tick:
         if data is None:
             return False
         held = {label["name"] for label in data.get("labels") or []} & (set(eligibility.HOLD_LABELS) - {"agent-wip"})
+        if inherit.legacy_marked(data.get("body")):   # legacy runner-created: never resumes
+            return False
         return not held and eligibility.inherited(self.gh_json, self.gh_repo, int(issue), self.owner)
 
     def saved_child_runs(self):
@@ -1469,7 +1469,7 @@ class Tick:
 
     def child_authorized(self, issue):
         """Whether ISSUE is authorized now by its parent's authorization (inherit.py), without a label of its own."""
-        return eligibility.child_origin(self.gh_json, self.gh_repo, self.state, issue, self.owner) is not None
+        return eligibility.child_origin(self.gh_json, self.gh_repo, issue, self.owner) is not None
 
     def owner_ready(self, issue):
         """Only the owner's latest ready-for-agent label event authorizes work. Missing or
@@ -1564,8 +1564,6 @@ class Tick:
             if ("issue", issue) in self.tried:
                 continue
             self.tried.add(("issue", issue))
-            if split.waiting(self.state, issue):
-                continue   # a split plan not yet complete: the parent waits for its sub-issues (#481)
             if issue in self.closing:   # a closing check needs a reviewer, not a spec role
                 try:
                     self.pick_vendor("spec_reviewer", "contrib", self.all_vendors(), issue=issue)
@@ -1641,7 +1639,7 @@ class Tick:
         Priority labels only order the candidates (ADR 0010). ONLY restricts them to these issue
         numbers. Shared with the serve supervisor (eligibility.ready_candidates)."""
         ready = eligibility.ready_candidates(
-            self.gh_json, self.gh_repo, owner=self.owner, only=only, log=self.log, state=self.state)
+            self.gh_json, self.gh_repo, owner=self.owner, only=only, log=self.log)
         if ready is None:
             return []
         for candidate in ready:

@@ -1,12 +1,12 @@
 """A parent waits for its sub-issues (#483, ADR 0021): one guard at every entry point that would start
 an issue, on the fake GitHub client."""
 import pytest
-from test_inherit import REPO, api, plan, world
+from test_inherit import REPO, api, leftover, world
 from test_tick import (  # noqa: F401  (fixtures)
     ctx, env, issue, issues, label_event, label_history, numbered, queue,
 )
 
-from baton import dev, eligibility, handoff, spec, split, tick
+from baton import dev, eligibility, handoff, spec, tick
 
 BASE = "api repos/owner/app/issues"
 SUBS = f"{BASE}/7/sub_issues?per_page=100"
@@ -75,22 +75,6 @@ def test_a_supervisor_assignment_of_a_waiting_parent_does_not_start(ctx, monkeyp
     assert not ctx.make().assigned_ready("7")
 
 
-@pytest.mark.parametrize("state, line", [
-    ("incomplete", "#7: skipped; its split plan is not complete"),
-    ("damaged", "#7: skipped; its split plan cannot be read"),
-])
-def test_a_present_incomplete_or_damaged_split_plan_makes_the_parent_wait(ctx, monkeypatch, state, line):
-    started = parent_world(ctx, monkeypatch, children=[(11, "closed")])
-    t = ctx.make()
-    if state == "incomplete":
-        split.save(t.state, 7, {"parent": 7, "pieces": [], "created": {}, "complete": False})
-    else:
-        split.plan_path(t.state, 7).write_text("{not json")
-    assert t.start("7") is None
-    assert started == []
-    assert line in ctx.log()
-
-
 def test_a_sub_issue_with_an_unknown_state_is_an_unreadable_response(ctx, monkeypatch):
     started = parent_world(ctx, monkeypatch)
     ctx.gh.answers[SUBS] = [[{"number": 11}]]
@@ -102,26 +86,18 @@ def test_a_sub_issue_with_an_unknown_state_is_an_unreadable_response(ctx, monkey
     assert started == []
 
 
-@pytest.mark.parametrize("children", [[(11, "open")], [(11, "closed")], None])
-def test_a_damaged_split_plan_is_reported_whatever_the_sub_issues_say(ctx, monkeypatch, children):
+@pytest.mark.parametrize("children, line", [
+    ([(11, "open")], "has open sub-issues"), (None, "its sub-issues cannot be read")])
+def test_a_damaged_leftover_plan_changes_nothing_about_why_a_parent_waits(ctx, monkeypatch, children, line):
     started = parent_world(ctx, monkeypatch, children=children or ())
     if children is None:
         ctx.gh.answers[SUBS] = lambda args: None
     t = ctx.make()
-    split.plan_path(t.state, 7).write_text("{not json")
+    leftover(t.state, "split-plan-7", "{not json")
     assert t.start("7") is None
     assert started == []
-    assert "#7: skipped; its split plan cannot be read" in ctx.log()
-    if children == [(11, "open")]:
-        assert "#7: skipped; has open sub-issues" in ctx.log()
-    if children is None:
-        assert "#7: skipped; its sub-issues cannot be read" in ctx.log()
-
-
-def test_the_loader_tells_a_missing_plan_from_a_damaged_one(tmp_path):
-    assert split.load(tmp_path, 7) is None
-    split.plan_path(tmp_path, 7).write_text("{")
-    assert split.load(tmp_path, 7) is split.DAMAGED
+    assert f"#7: skipped; {line}" in ctx.log()
+    assert "split plan" not in ctx.log()
 
 
 def open_child_during_spec(ctx):
@@ -168,23 +144,13 @@ def test_the_scheduler_skips_a_waiting_parent_and_starts_its_sub_issue(ctx, queu
     assert "#7: skipped; has open sub-issues" in ctx.log()
 
 
-def test_split_plan_states(tmp_path):
-    assert split.plan_status(tmp_path, 7) == "none"
-    split.save(tmp_path, 7, {"pieces": [], "complete": True})
-    assert split.plan_status(tmp_path, 7) == "complete"
-    split.save(tmp_path, 7, {"pieces": []})
-    assert split.plan_status(tmp_path, 7) == "incomplete"
-    split.plan_path(tmp_path, 7).write_text("[]")
-    assert split.plan_status(tmp_path, 7) == "damaged"
-
-
 def test_an_inherited_sub_parent_with_an_open_sub_issue_is_not_admitted(tmp_path):
     state = tmp_path / "s"
     gh = world(state, children={11: {}, 12: {}})
     gh.answers[api("issues/11/sub_issues?per_page=100")] = [[{"number": 21, "state": "open"}]]
     gh.answers[api("issues/12/sub_issues?per_page=100")] = [[{"number": 22, "state": "closed"}]]
     lines = []
-    found = [c.number for c in eligibility.ready_candidates(gh, REPO, owner="alice", state=state, log=lines.append)]
+    found = [c.number for c in eligibility.ready_candidates(gh, REPO, owner="alice", log=lines.append)]
     assert found == []   # a closed-out sub-parent needs its own owner label for its closing check
     assert "#11: skipped; has open sub-issues" in lines
 
@@ -193,16 +159,14 @@ def test_an_unreadable_sub_parent_read_admits_no_child(tmp_path):
     gh = world(tmp_path / "s", children={11: {}})
     gh.answers[api("issues/11/sub_issues?per_page=100")] = lambda args: None
     lines = []
-    assert eligibility.ready_candidates(gh, REPO, owner="alice", state=tmp_path / "s", log=lines.append) == []
+    assert eligibility.ready_candidates(gh, REPO, owner="alice", log=lines.append) == []
     assert "#11: skipped; its sub-issues cannot be read" in lines
 
 
-def test_a_listed_issue_with_a_damaged_split_plan_is_not_admitted(tmp_path):
+def test_a_listed_issue_with_a_damaged_split_plan_is_admitted_as_without_it(tmp_path):
     state = tmp_path / "s"
     gh = world(state)
-    gh.answers[api("issues/7/sub_issues?per_page=100")] = [[{"number": 3, "state": "closed"}]]
-    state.mkdir(exist_ok=True)
-    split.plan_path(state, 7).write_text("{")
+    leftover(state, "split-plan-7", "{")
     lines = []
-    assert eligibility.ready_candidates(gh, REPO, owner="alice", state=state, log=lines.append) == []
-    assert "#7: skipped; its split plan cannot be read" in lines
+    assert [c.number for c in eligibility.ready_candidates(gh, REPO, owner="alice", log=lines.append)] == [7]
+    assert not [line for line in lines if "split plan" in line]

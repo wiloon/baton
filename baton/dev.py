@@ -16,7 +16,7 @@ import time
 
 from . import advisor, after_merge, agents, base_note, baseline, checks as check_section, discard, dispatch, fix, handoff as owner_handoff, md, names, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, spec, tiers, vendors
 from . import intake, recovery_step
-from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, RestoreFailed, Resume, child_env, git, push, strip_markers
+from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, RestoreFailed, Resume, child_env, defang_markers, git, push
 
 REPLY_CAP = 60000
 INTERRUPTED_RESUME_NOTE = ("Continue the interrupted turn under the instructions already given. Finish the task, "
@@ -29,8 +29,8 @@ REVIEW_NOTE = ("This PR was written by the {dev} agent. Besides the usual review
 
 
 def clean_file(path):
-    """Drop every marker line of the file (an agent can forge them) and end it with one newline."""
-    text = strip_markers(Path(path).read_text()).rstrip("\n")
+    """Drop every standalone marker line of the file (an agent can forge them), defang quoted ones and end it with one newline."""
+    text = defang_markers(Path(path).read_text()).rstrip("\n")
     Path(path).write_text(text + "\n")
 
 
@@ -103,12 +103,11 @@ def check_result(tick, dev, outcome, wt, base, body):
 
 
 def pr_body(text, issue):
-    """The PR description: everything after the title line, markers stripped, the task relation
+    """The PR description: everything after the title line, the task relation
     prepared for ISSUE (Refs for a partial slice, Closes for a complete one). ValueError when
     the relation is invalid."""
     body = "\n".join(text.split("\n")[1:]).lstrip("\n")
-    body = strip_markers(body.rstrip("\n") + "\n").rstrip("\n")
-    return pr_contract.prepare(body + "\n", issue).rstrip("\n")
+    return pr_contract.prepare(body.rstrip("\n") + "\n", issue).rstrip("\n")
 
 
 def complete_pr_body(text, issue):
@@ -533,7 +532,7 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
         return "interrupted", outcome, out
     fail = check_result(tick, dev_vendor, outcome, str(wt), base, body)
     if fail:
-        reply = "\n".join(line for line in strip_markers(out.get("reply") or "").split("\n") if not line.startswith("RESULT: "))
+        reply = "\n".join(line for line in defang_markers(out.get("reply") or "").split("\n") if not line.startswith("RESULT: "))
         pr_helpers.gh("issue", "comment", issue, "-R", tick.gh_repo, "--body",
                       f"<!-- baton-note by={dev_vendor} -->\n{dev_vendor} stopped: {fail}\n\n{reply[:REPLY_CAP]}")
     return fail, outcome, out

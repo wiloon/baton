@@ -79,6 +79,25 @@ def paginated(args):
 ADOPTION_MARKER = re.compile(r"<!-- baton-advisor-adoption round=\d+ by=(claude|deepseek) -->")
 
 
+def load_fix_rounds(text):
+    """The checkpoint's `fix_rounds`; an empty list when absent or unreadable."""
+    return [item for item in design_findings.load(text) if isinstance(item, dict)]
+
+
+def saved_push_commit(runner, pr):
+    """The commit of the saved push operation, read without handing off; "" when unreadable."""
+    try:
+        commit = runner.read_push(pr)["continuation"]["commit"]
+    except (owner_handoff.RetryUnreadable, KeyError, TypeError):
+        return ""
+    return commit if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit) else ""
+
+
+def created(value):
+    """` created="…"` for a comment time, nothing when the payload lacks it."""
+    return f' created="{jq_str(value)}"' if value else ""
+
+
 def issue_context_from(issue, data, owner, login_re, limit):
     """Format an already-fetched issue payload; empty when DATA is missing."""
     if not data:
@@ -103,7 +122,7 @@ def issue_context_from(issue, data, owner, login_re, limit):
             lines.append(f'<advisor-adoption author="{author}">\n{safe}\n</advisor-adoption>')
             continue
         if login == owner or re.search(login_re, login):
-            lines.append(f'<issue-comment author="{login}">\n{cut(body, limit)}\n</issue-comment>')
+            lines.append(f'<issue-comment author="{login}"{created(comment.get("createdAt"))}>\n{cut(body, limit)}\n</issue-comment>')
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -148,18 +167,18 @@ def review_context(env, pr, issue, data=None):
         for review in data.get("reviews") or ():
             login = (review.get("author") or {}).get("login") or ""
             if review.get("body") != "" and kept(login):
-                lines.append(f'<pr-review author="{login}" state="{jq_str(review.get("state"))}">\n'
+                lines.append(f'<pr-review author="{login}" state="{jq_str(review.get("state"))}"{created(review.get("submittedAt"))}>\n'
                              f'{cut(review.get("body"), limit)}\n</pr-review>')
         for comment in data.get("comments") or ():
             login = (comment.get("author") or {}).get("login") or ""
             if kept(login):
-                lines.append(f'<pr-comment author="{login}">\n{cut(comment.get("body"), limit)}\n</pr-comment>')
+                lines.append(f'<pr-comment author="{login}"{created(comment.get("createdAt"))}>\n{cut(comment.get("body"), limit)}\n</pr-comment>')
     inline = data.get("inline") if data is not None else None
     for comment in inline if inline is not None else paginated(["api", f"repos/{repo}/pulls/{pr}/comments", "--paginate"]):
         login = (comment.get("user") or {}).get("login") or ""
         if kept(login):
             line = comment.get("line") if comment.get("line") is not None else comment.get("original_line")
-            lines.append(f'<inline-comment author="{login}" at="{jq_str(comment.get("path"))}:{jq_str(line)}">\n'
+            lines.append(f'<inline-comment author="{login}" at="{jq_str(comment.get("path"))}:{jq_str(line)}"{created(comment.get("created_at"))}>\n'
                          f'{cut(comment.get("body"), limit)}\n</inline-comment>')
     return text + "".join(f"{line}\n" for line in lines)
 
@@ -534,14 +553,15 @@ class Review:
         pr_helpers.gh("pr", "edit", str(self.pr), "-R", self.repo, *options)
 
     def handoff(self, reason, title, text, *, snapshot="", revalidate=None, transient=False,
-                continuation=None, resume=False, observed_actions=None, fallback=False, grant_round=""):
+                continuation=None, resume=False, observed_actions=None, fallback=False, grant_round="",
+                loop_facts=False):
         """Owner handoff or category-1 retry through the shared entry (#125, #151)."""
         return owner_handoff.perform(
             self.env, reason, kind="pr", number=self.pr,
             title=title, text=text, hooks=self.hooks, item=self.pr, episode=self.issue or self.pr,
             snapshot=snapshot, revalidate=revalidate, observed_actions=observed_actions,
             transient=transient, continuation=continuation, resume=resume, fallback=fallback,
-            grant_round=grant_round)
+            grant_round=grant_round, loop_facts=loop_facts)
 
     def retry_binding(self, role):
         evidence = None
@@ -1249,7 +1269,40 @@ class Review:
                 f"<remerge-diff>\n{diff}\n</remerge-diff>")
 
     # --- the round limit: the advisor may grant one more round (#17 / #125) ---
-    def limit_snapshot(self, round, reviewer, fixer):
+    def loop_facts(self, head, fix_rounds):
+        """The `Loop facts` block of the review-limit snapshot: this PR's head against the local
+        one, and the loop's own record of each fix round, newest first. Whole lines, within a
+        cap that keeps the block from crowding out the round excerpts."""
+        data = pr_helpers.view_head(self.pr, "headRefOid,state")
+        remote = data["headRefOid"] if data else None
+        short = lambda sha: str(sha)[:7]
+        if not remote:
+            status = f"PR head unreadable / local HEAD {short(head)}: PR head unreadable"
+        else:
+            status = (f"PR head {short(remote)} / local HEAD {short(head)}: "
+                      f"{'same commit' if remote == head else 'differ'}")
+        rounds = [(f"fix round {item['round']} ({item['fixer']}): push completed, commit {short(item['commit'])}"
+                   if item.get("pushed") else
+                   f"fix round {item['round']} ({item['fixer']}): no completed push recorded, "
+                   f"local HEAD {short(item['commit'])}") for item in reversed(fix_rounds)]
+        cap = min(600, max(int(advisor.settings(self.env).snapshot_chars) // 8, 200))
+        lines = ["Loop facts (runner record):", status]
+        used = sum(len(line) + 1 for line in lines)
+        omitted = lambda count: f"{count} older rounds omitted"
+        if used + sum(len(line) + 1 for line in rounds) > cap:
+            used += len(omitted(len(rounds))) + 1   # reserved before rounds are added
+            kept = 0
+            for line in rounds:
+                if used + len(line) + 1 > cap:
+                    break
+                used += len(line) + 1
+                kept += 1
+            lines += rounds[:kept] + [omitted(len(rounds) - kept)]
+        else:
+            lines += rounds
+        return "\n".join(lines)
+
+    def limit_snapshot(self, round, reviewer, fixer, fix_rounds=()):
         """(snapshot, revalidate) for the review_limit decision point."""
         pr, wt = self.pr, self.wt
         head = git(wt, "rev-parse", "HEAD") or ""
@@ -1273,8 +1326,10 @@ class Review:
                     "Actions: extra_round = one more fix by a fixer the vendor rules pick, then one more review; "
                     "handoff = the owner takes the PR.\n"
                     f"{advisor.grant_status(self.env, 'review_limit', pr)}\n\n"
+                    f"{self.loop_facts(head, fix_rounds)}\n\n"
+                    f"{advisor.round_excerpts(self.env, found)}\n\n"
                     f"{self.open_classes + chr(10) * 2 if self.open_classes else ''}"
-                    f"{advisor.round_excerpts(self.env, found)}\n\n{review_context(self.env, pr, self.issue)}")
+                    f"{review_context(self.env, pr, self.issue)}")
         diff_excerpt = ""
         if self.env.repo.advisor_diff_excerpts:
             diff_excerpt = (git(wt, "diff", "origin/main...HEAD") or "")[:4000]
@@ -1302,8 +1357,10 @@ class Review:
         conflict_head = conflict_merge = ""   # set for the round that reviews a conflict merge (#364)
         extra = 0   # extra rounds granted to this loop (ADR 0014), kept in its checkpoint
         fixer_round = ""   # the round whose findings the checkpointed fixer was selected for
+        fix_rounds = []   # one entry per fix round that returned 0, for the review-limit snapshot
         saved = checkpoint.read(self.checkpoint)
         if saved:
+            fix_rounds = load_fix_rounds(saved.get("fix_rounds", ""))
             note, fixer, reviewer = saved.get("note", ""), saved.get("fixer", ""), saved.get("reviewer", "")
             round = int(saved["round"]) if saved.get("round", "").isdecimal() else 1
             step, fix_head = saved.get("step") or "review", saved.get("fix_head", "")
@@ -1410,6 +1467,7 @@ class Review:
                                code_verdict=code_verdict, screenshot=screenshot, screenshot_checks=checks,
                                extra=str(extra) if extra else "", conflict_head=conflict_head,
                                conflict_merge=conflict_merge, fixer_round=fixer_round,
+                               fix_rounds=json.dumps(fix_rounds) if fix_rounds else "",
                                **self.design_fields(), **self.binding_fields)
             self.save()
             if step in ("review", "screenshot") or pending_post:
@@ -1560,12 +1618,13 @@ class Review:
                     if round >= self.max_rounds + extra:
                         break
                 if round >= self.max_rounds + extra:
-                    snap, check = self.limit_snapshot(round, reviewer, fixer)
+                    snap, check = self.limit_snapshot(round, reviewer, fixer, fix_rounds)
                     result = self.handoff(
                         "review_limit", f"PR #{pr} needs you",
                         f"Still has must-fix items after {round} review rounds. {self.url}"
                         + (f"\n\n{self.open_classes}" if self.open_classes else ""),
-                        snapshot=snap, revalidate=check, grant_round=f"{self.loop_id}:{round}")
+                        snapshot=snap, revalidate=check, grant_round=f"{self.loop_id}:{round}",
+                        loop_facts=True)
                     if result.action == "extra_round":
                         extra += 1
                         self.values["extra"] = str(extra)
@@ -1641,13 +1700,19 @@ class Review:
                 return 0
             fixer = runner.last_fixer or fixer
             self.fixed_by = " ".join(dict.fromkeys([*runner.attempt_authors, fixer]))
+            pushed = runner.push_flag(pr).exists()
+            fix_rounds.append({"round": round, "fixer": fixer, "pushed": pushed,
+                               "commit": (saved_push_commit(runner, pr) if pushed else "")
+                               or git(wt, "rev-parse", "HEAD") or ""})
             round, step = round + 1, "review"
             code_verdict = screenshot = checks = conflict_head = conflict_merge = ""
             self.values.update(conflict_head="", conflict_merge="")
-            if runner.push_flag(pr).exists():
-                self.values.update(round=round, step=step, code_verdict="", screenshot="",
-                                   screenshot_checks="", push_completed="1")
-                self.save()
+            # One save carries the next round's state with the round just recorded, whether or
+            # not a push is waiting, so an interruption here never repeats the fix.
+            self.values.update(round=round, step=step, code_verdict="", screenshot="", screenshot_checks="",
+                               fix_rounds=json.dumps(fix_rounds), **({"push_completed": "1"} if pushed else {}))
+            self.save()
+            if pushed:
                 runner.acknowledge_push(pr)
         # Keep the checkpoint through merge so a category-1 CI-repair push can resume (#151).
         step = "merge"

@@ -1023,7 +1023,7 @@ def run_restore_failed(env, failure, *, kind, number, hooks, episode=""):
 def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item="", episode="",
             snapshot="", revalidate=None, after_labels=None, observed_actions=None,
             transient=False, continuation=None, resume=False, fallback=False, before_labels=None, grant_round="",
-            fields=None):
+            fields=None, loop_facts=False):
     """Validate REASON, apply its rule or advisor action, and on handoff run labels/telemetry/notify.
 
     KIND is "pr" or "issue". REMOVE is labels to drop before adding ready-for-human. AFTER_LABELS
@@ -1078,7 +1078,8 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     typed = entry.mode == "observe" or any(action not in advisor.GRANTING for action in offered)
     decision = advisor.advise(env, reason, number, snapshot, offered, task_kind=kind,
                              revalidate=revalidate, rule=HANDOFF, mode=mode,
-                             category=entry.category if typed else None, grant_round=grant_round, fields=fields)
+                             category=entry.category if typed else None, grant_round=grant_round, fields=fields,
+                             loop_facts=loop_facts)
     if decision.action == HANDOFF:
         return finish(decision)
     return Result(decision.action, decision, False)

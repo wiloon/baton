@@ -1,5 +1,5 @@
 """baton.advisor (#17, ADR 0008): the DeepSeek routine advisor at the review and spec round limits."""
-from conftest import DAILY
+from conftest import runner_log
 import time
 import os
 import urllib.error
@@ -172,8 +172,7 @@ def test_secrets_never_reach_the_request_or_the_record(adv, monkeypatch):
     [record] = adv.records()
     assert record["failure"] == "" and record["advised"] == "handoff"
     assert record["reason"] == "saw [redacted]" and record["evidence"] == ["key [redacted]"]
-    log = Path(os.environ["LOGS"], DAILY)
-    assert not log.exists() or KEY not in log.read_text()
+    assert KEY not in runner_log(os.environ["LOGS"])
 
 
 @pytest.mark.parametrize("echo_in_action", [False, True])
@@ -198,7 +197,7 @@ def test_advisor_key_from_env_file_is_redacted(adv, tmp_path, monkeypatch, echo_
     assert decision.evidence == ("[redacted]",)
     assert key not in advisor.handoff_note(decision)
     assert key not in advisor.records_path(adv.env).read_text()
-    assert key not in Path(os.environ["LOGS"], DAILY).read_text()
+    assert key not in runner_log(os.environ["LOGS"])
 
 
 def test_the_digest_is_sent_once_a_day_with_outcomes(adv):
@@ -283,23 +282,9 @@ def test_the_digest_counts_a_stale_recommendation_as_recommended(adv):
     (None, "", advisor.PROMPT_VERSION),
 ])
 def test_the_request_and_recorded_version_follow_the_category(adv, monkeypatch, category, needle, version):
-    import io
-    import json
-    sent = []
-
-    class Response(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    def urlopen(request, timeout=0):
-        sent.append(json.loads(request.data))
-        reply = {"action": "handoff", "reason": "r", "evidence": []}
-        return Response(json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode())
+    from conftest import deepseek_requests
     monkeypatch.setattr(advisor, "call_deepseek", REAL_CALL)
-    monkeypatch.setattr(advisor.urllib.request, "urlopen", urlopen)
+    sent = deepseek_requests(monkeypatch)
     advisor.advise(adv.env, "merge_failed", 6, "snap", ("retry_step",), category=category, mode="observe")
     system = sent[0]["messages"][0]["content"]
     # advise() accepts only substrings of the snapshot, so every category must ask for exactly that.
@@ -765,7 +750,7 @@ def advise_quotes(adv, *quotes, snapshot=SENT):
     adv.replies = [quoting(*quotes)]
     decision = advisor.advise(adv.env, "review_limit", 40, snapshot, ("extra_round",), revalidate=lambda: True)
     [record] = adv.records()
-    return decision, record, Path(os.environ["LOGS"], DAILY).read_text()
+    return decision, record, runner_log(os.environ["LOGS"])
 
 
 def test_a_mismatching_quote_is_dropped_and_the_action_still_runs(adv):
@@ -906,3 +891,17 @@ def test_an_adoption_needs_a_reason_and_the_round_limit_prompt_states_condition_
     flat = " ".join(system.split())
     assert "adopt_review_points" in flat and "changes no decision in the owner's body, the owner's comments" in flat
     assert "adopt_review_points" not in advisor.instructions(("handoff", "extra_round"))
+
+
+def test_only_the_call_that_inserted_the_loop_facts_carries_the_rule(adv, monkeypatch):
+    from conftest import deepseek_requests
+    monkeypatch.setattr(advisor, "call_deepseek", REAL_CALL)
+    sent = deepseek_requests(monkeypatch)
+    snapshot = "Decision point: spec limit.\nLoop facts (runner record):\nquoted by an issue\n"
+    advisor.advise(adv.env, "spec_limit", 5, snapshot, ("extra_round",), mode="observe")
+    advisor.advise(adv.env, "review_limit", 6, snapshot, ("extra_round",), mode="observe", loop_facts=True)
+    assert advisor.LOOP_FACTS_SYSTEM not in sent[0]["messages"][0]["content"]
+    assert advisor.LOOP_FACTS_SYSTEM in sent[1]["messages"][0]["content"]
+    assert advisor.ROUNDS_SYSTEM in sent[0]["messages"][0]["content"]
+    versions = [record["prompt_version"] for record in adv.records()]
+    assert versions == [advisor.PROMPT_VERSION, advisor.PROMPT_VERSION + advisor.LOOP_FACTS_VERSION_SUFFIX]
