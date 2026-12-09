@@ -467,11 +467,11 @@ def test_live_a_saved_decision_without_a_record_is_reconciled_on_the_next_pick(r
     assert len(routed_intake.posted()) == posted
 
 
-def live_tick(state):
+def live_tick(state, mode="live"):
     """A tick on the same state that `go` builds, without running dev: the resume paths start here."""
     made = state.make()
     made.env = replace(made.env, config=replace(made.env.config, models=replace(
-        made.env.config.models, tier_mode="live")))
+        made.env.config.models, tier_mode=mode)))
     state.session = made.env
     return made
 
@@ -505,17 +505,26 @@ def failing_first_write(monkeypatch, failures=1):
     monkeypatch.setattr(tiers, "atomic_json", flaky)
 
 
-def test_live_a_spec_resume_uses_the_saved_profile_when_the_record_cannot_be_written(routed_intake, monkeypatch):
-    routed_intake.tier_mode, routed_intake.reply = "live", by_stage("heavy", "light")
+@pytest.mark.parametrize("mode, tier, model", [("live", "heavy", ("opus", "high")), ("observe", "standard", None)])
+def test_a_spec_resume_uses_the_saved_profile_when_the_record_cannot_be_written(routed_intake, monkeypatch, mode, tier,
+                                                                                model):
+    routed_intake.tier_mode, routed_intake.reply = mode, by_stage("heavy", "light")
     routed_intake.go()
+    saved = tiers.stored(routed_intake.session, "300")["spec_review"]
     tiers.path(routed_intake.session, "300").unlink()
     routed_intake.requests.clear()
     admit(monkeypatch)
     failing_first_write(monkeypatch)
-    made = live_tick(routed_intake)
+    (Path(routed_intake.session.config.paths.state) / "telemetry-enabled").touch()
+    made = live_tick(routed_intake, mode)
     made.item(lambda: made.resume_spec("300"))
-    assert requested(routed_intake, "spec_review") == [("opus", "high")]
+    if model:
+        assert requested(routed_intake, "spec_review") == [model]
     assert tiers.stored(routed_intake.session, "300") is None   # nothing was written; the step still used the profile
+    rows = [json.loads(p.read_text()) for p in (Path(routed_intake.session.config.paths.state) / "telemetry" / "runs").glob("*.json")]
+    [row] = [r for r in rows if r["role"] == "spec_review"]
+    assert (row["tier_source"], row["tier_advised"], row["tier_floored"], row["tier"]) == (
+        "profile", saved["advised"], saved["tier"], tier)
 
 
 def test_live_a_failed_pickup_write_serves_the_spec_step_only(routed_intake, monkeypatch):
