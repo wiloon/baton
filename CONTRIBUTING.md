@@ -13,9 +13,7 @@ Maintainers triage reports. Only the configured repository `owner` can authorize
 queue by applying `ready-for-agent`; baton checks the label event's actor. Another maintainer's
 label does not authorize a run. The owner must remove and reapply such a label. If the event
 history cannot be read, the issue waits. The handoff labels still apply.
-A new decision gets a decision issue (label `decision`, never `ready-for-agent`) that its ADR PR
-closes; an issue that rests on it is marked *blocked by* that decision issue and may get
-`ready-for-agent` before the ADR merges (ADR 0038). One design keeps one ADR. The spec loop revises the issue body and never adds an ADR or changes a
+One design keeps one ADR. The spec loop revises the issue body and never adds an ADR or changes a
 decision: it hands such a point to the owner under `### Decisions for the owner`.
 Opening an issue does not authorize a run. Agents use the issue body and trusted account feedback;
 maintainers relay any needed clarifications from contributors. Vulnerabilities follow
@@ -60,6 +58,28 @@ audit metadata for readers; authorization stays with the owner's login
 
 The vendor field of a spec marker still decides spec reviewer selection (a reviewer other than
 the drafting vendor is preferred); the model field does not.
+
+## Issues in a baton-run repo
+
+- **Parent and sub-issues.** The owner labels only the parent `ready-for-agent`. Sub-issues the
+  owner created inherit it and get no label of their own. The pipeline never creates sub-issues,
+  so no runner-created sub-issue inherits; a sub-issue created by anyone else needs the owner's
+  own label ([ADR 0021](docs/adr/0021-a-parent-waits-for-its-sub-issues-then-gets-a-closing-check.md),
+  [ADR 0035](docs/adr/0035-the-owners-login-proves-an-owner-created-sub-issue.md),
+  [ADR 0043](docs/adr/0043-the-owner-splits-issues-at-planning-time-and-the-pipeline-never-splits.md)).
+- **Closing check.** A parent is not dispatched while any sub-issue is open. Once all are closed,
+  an authorized parent gets a closing check, which writes no code and either closes the parent
+  with a summary or hands it to the owner with `ready-for-human`
+  ([ADR 0021](docs/adr/0021-a-parent-waits-for-its-sub-issues-then-gets-a-closing-check.md),
+  [ADR 0043](docs/adr/0043-the-owner-splits-issues-at-planning-time-and-the-pipeline-never-splits.md)).
+- **`tracking`.** baton gives this label no meaning: it dispatches only issues with the owner's
+  `ready-for-agent` (see `## Issues`). So `tracking` is only for a roadmap that is never
+  dispatched, and a parent to dispatch gets `ready-for-agent`.
+- **Decision issues.** A new decision gets a decision issue (label `decision`, never
+  `ready-for-agent`) that its ADR PR closes; an issue that rests on it is marked *blocked by* that
+  decision issue and may get `ready-for-agent` before the ADR merges, and runs once the decision
+  issue closes
+  ([ADR 0038](docs/adr/0038-a-decision-issue-blocks-implementation-until-its-adr-merges.md)).
 
 ## Pull requests
 
