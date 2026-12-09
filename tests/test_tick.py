@@ -1,7 +1,7 @@
 """baton.tick and baton.dev: the tick's order, the item boundary and the dev run, around
 a real git clone, a fake `gh` and stubs for the agent runs. Ported from tests/cooldown.sh (the
 production item boundary) and the control flow of python -m baton."""
-from conftest import DAILY
+from conftest import runner_log
 import contextlib
 import fcntl
 import hashlib
@@ -111,7 +111,7 @@ def make_ctx(env, worktree, monkeypatch):
         return t
     state.make = make
     state.path = lambda name: Path(env["STATE"], name)
-    state.log = lambda: Path(env["LOGS"], DAILY).read_text() if Path(env["LOGS"], DAILY).exists() else ""
+    state.log = lambda: runner_log(env["LOGS"])
     monkeypatch.setattr(tick.Tick, "review_loop", lambda self, *args, **kw: state.loops.append((args, kw)) or 0)
 
     def scanned(env, index, area):
@@ -4632,7 +4632,7 @@ def test_tick_resumes_a_saved_review_in_a_detached_worktree_and_pushes_to_head_b
 
     t = tick.Tick(env, (), run_sh="python -m baton")
     assert t.run() == 0
-    log = Path(env["LOGS"], DAILY).read_text() if Path(env["LOGS"], DAILY).exists() else ""
+    log = runner_log(env["LOGS"])
     new_head = sh(wt, "git", "rev-parse", "HEAD")
     assert new_head != base_head, log
     assert sh(origin, "git", "rev-parse", branch) == new_head, log

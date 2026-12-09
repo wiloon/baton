@@ -1,5 +1,5 @@
 """Route tiers (#237, ADR 0009): the tier record, and every route lookup that judges a step."""
-from conftest import DAILY
+from conftest import runner_log
 import json
 from pathlib import Path
 
@@ -42,8 +42,7 @@ def with_routes(env, tmp_path, monkeypatch, tables):
 
 
 def log(env):
-    path = env.dirs.logs / DAILY
-    return path.read_text() if path.exists() else ""
+    return runner_log(env.dirs.logs)
 
 
 # --- the record ------------------------------------------------------------------------------

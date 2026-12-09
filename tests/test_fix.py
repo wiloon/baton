@@ -1,7 +1,7 @@
 """baton.fix: fix runs against a real git worktree with a bare origin, the fake `gh`
 of conftest, and a stub for the agent run. Ported from tests/manual-checks.sh,
 tests/completion.sh and the fix half of tests/verify.sh."""
-from conftest import DAILY, FULL, assert_one_header_and_defanged_quote, quoted_request
+from conftest import FULL, assert_one_header_and_defanged_quote, quoted_request, runner_log
 from dataclasses import replace
 import json
 import os
@@ -112,8 +112,7 @@ def fix_worktree(gh, tmp_path, monkeypatch):
             return fix.run("verify", args, os.environ)
 
         def runner_log(self):
-            path = tmp_path / "logs" / DAILY
-            return [line.split(" ", 3)[3] for line in path.read_text().splitlines()] if path.exists() else []   # after time and [owner/name]
+            return [line.split(" ", 3)[3] for line in runner_log(tmp_path / "logs").splitlines()]   # after time and [owner/name]
 
         def labelled(self):
             return any(c[:2] == ["pr", "edit"] and "ready-for-human" in c for c in gh.calls())

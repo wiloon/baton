@@ -16,7 +16,7 @@ from baton import capacity, config, retrospectives as retro
 from baton import retrospective_analyst
 from baton.credentials import CredentialError
 from baton.retrospective_evidence import Ledger, digest, markdown, subject
-from conftest import DAILY, in_flight
+from conftest import after_midnight, in_flight, runner_log
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1070,7 +1070,16 @@ def test_a_failed_run_keeps_its_raw_output_and_names_it(host):
     assert re.fullmatch(r'\d{4}-\d\d-\d\d-\d{6}-retrospective-claude\.log', kept.name)
     assert 'authentication failed' in kept.read_text()
     assert host.report(pipe)['analysis_attempts'][0]['raw_log'] == str(kept)
-    assert f'retrospective claude: auth, raw output kept in {kept}' in (host.logs / DAILY).read_text()
+    assert f'retrospective claude: auth, raw output kept in {kept}' in runner_log(host.logs)
+
+
+def test_a_failed_run_after_midnight_is_logged_where_the_helper_finds_it(host, monkeypatch):
+    after_midnight(monkeypatch)
+    seed(host.state)
+    host.plan(stderr='authentication failed', rc=1)
+    assert host.run()[0]['reason'] == 'auth'
+    [kept] = kept_logs(host)
+    assert f'retrospective claude: auth, raw output kept in {kept}' in runner_log(host.logs)
 
 
 def test_a_timed_out_run_keeps_its_output_too(host):

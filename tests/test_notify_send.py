@@ -1,5 +1,5 @@
 """notify.send: an explicit config and repository name, no bound session (#468)."""
-from conftest import DAILY
+from conftest import runner_log
 from dataclasses import replace
 import urllib.parse
 
@@ -33,7 +33,7 @@ def explicit(tmp_path, monkeypatch, extra=""):
 
 
 def logged(tmp_path):
-    return [line.split(" ", 2)[2] for line in (tmp_path / "logs" / DAILY).read_text().splitlines()]
+    return [line.split(" ", 2)[2] for line in runner_log(tmp_path / "logs").splitlines()]
 
 
 def test_send_posts_for_the_named_repository_with_the_topic(tmp_path, monkeypatch):
