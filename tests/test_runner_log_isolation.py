@@ -2,7 +2,7 @@
 
 Every path here that stands for the real log is a stand-in under tmp_path.
 """
-from conftest import DAILY
+from conftest import runner_log, runner_log_files
 from dataclasses import replace
 from pathlib import Path
 
@@ -29,8 +29,8 @@ def test_log_without_logs_set_stays_in_the_tests_own_directory(monkeypatch, tmp_
 
     notify.log("probe")
 
-    assert not (real_logs(stand_in) / DAILY).exists()
-    [written] = tmp_path.rglob(DAILY)
+    assert not runner_log_files(real_logs(stand_in))
+    [written] = runner_log_files(tmp_path)
     assert written.read_text().endswith(" [acme/app] probe\n")
 
 
@@ -60,7 +60,7 @@ def test_append_outside_the_temp_root_raises_and_writes_nothing(narrowed, stand_
 
     assert not issubclass(conftest.OutsideTempLog, Exception)
     assert not logs.exists()
-    assert not (logs / DAILY).exists()
+    assert not runner_log_files(logs)
 
 
 def test_supervisor_log_cannot_swallow_the_refusal(narrowed, tmp_path, stand_in):
@@ -71,7 +71,7 @@ def test_supervisor_log_cannot_swallow_the_refusal(narrowed, tmp_path, stand_in)
     with pytest.raises(conftest.OutsideTempLog):
         supervisor.log("probe")
 
-    assert not (real_logs(stand_in) / DAILY).exists()
+    assert not runner_log_files(real_logs(stand_in))
 
 
 def test_append_under_the_temp_root_writes(narrowed, tmp_path):
@@ -80,4 +80,4 @@ def test_append_under_the_temp_root_writes(narrowed, tmp_path):
 
     notify.append(logs, "probe")
 
-    assert (logs / DAILY).read_text().endswith(" probe\n")
+    assert runner_log(logs).endswith(" probe\n")

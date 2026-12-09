@@ -1,6 +1,6 @@
 """Claude's setup-token (#255): CLAUDE_CODE_OAUTH_TOKEN from `[vendors.claude] env_file` reaches every
 `claude` baton starts, and nothing else. A fake `claude` on PATH records its environment."""
-from conftest import DAILY
+from conftest import runner_log as logged
 import json
 import os
 import subprocess
@@ -112,7 +112,7 @@ def test_every_dispatched_claude_role_gets_the_token(host, role):
     host.dispatch("claude", role)
     assert host.child_env()[KEY] == TOKEN
     args = (host.fake / "args.json").read_text()
-    runner_log = (host.logs / DAILY).read_text()
+    runner_log = logged(host.logs)
     assert "start t (claude" in runner_log
     assert TOKEN not in args and TOKEN not in runner_log
 

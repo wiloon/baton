@@ -297,7 +297,8 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         run_log = _run_log_path(logs, tag, suffix, retry=retry)
         mark = f" retry={retry}" if retry else ""
         notify.log(f"start {tag} ({vendor} {role}, {model or 'default'}) in {cwd} (log {run_log}){mark}")
-        run = hooks.begin(vendor, role, run_minutes, requested_model=model, tier=tier, retry=retry,
+        run = hooks.begin(vendor, role, run_minutes, requested_model=model, tier=tier,
+                          requested_effort=run_options.get("effort", ""), retry=retry,
                           tier_source=chosen.source, tier_advised=chosen.advised,
                           tier_floored=chosen.floored, route=route)
         child_overrides = hooks.child_env(vendor, role, run)

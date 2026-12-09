@@ -1,6 +1,6 @@
 """baton.notify with urlopen replaced: runner.log lines, Telegram messages and the
 manual-check screenshot albums. Ported from the payload half of tests/shots.sh."""
-from conftest import DAILY
+from conftest import after_midnight, runner_log, runner_log_files
 from email.parser import BytesParser
 from email.policy import HTTP
 import re
@@ -77,8 +77,7 @@ def telegram(gh, monkeypatch, tmp_path):
 
 
 def log(tmp_path):
-    path = tmp_path / "logs" / DAILY
-    return [unlabelled(line) for line in path.read_text().splitlines() if line] if path.exists() else []
+    return [unlabelled(line) for line in runner_log(tmp_path / "logs").splitlines() if line]
 
 
 def shot(tmp_path, name, data=PNG):
@@ -89,6 +88,16 @@ def shot(tmp_path, name, data=PNG):
 
 
 # --- notify ----------------------------------------------------------------------------
+
+def test_a_line_written_after_midnight_is_found_through_the_helper(tmp_path, monkeypatch):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    next_day = after_midnight(monkeypatch)
+    notify.append(logs, "probe line")
+    assert "probe line" in runner_log(logs)
+    [written] = runner_log_files(logs)
+    assert written.name == f"runner-{next_day}.log"
+
 
 def test_notify_logs_and_sends(telegram, tmp_path):
     notify.notify("PR #7 merged", "https://github.com/owner/app/pull/7")

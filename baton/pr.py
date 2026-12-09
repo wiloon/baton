@@ -284,6 +284,16 @@ def view(pr, fields, *, backoff=BACKOFF):
     return json.loads(result.stdout) if result.returncode == 0 else None
 
 
+def view_head(pr, fields="headRefOid"):
+    """`view` of FIELDS plus a validated headRefOid; None when unreadable or the SHA is malformed."""
+    try:
+        data = view(pr, fields if "headRefOid" in fields else f"headRefOid,{fields}")
+    except ValueError:
+        return None
+    head = data.get("headRefOid") if isinstance(data, dict) else None
+    return data if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) else None
+
+
 def body(pr, *, backoff=BACKOFF):
     """The PR description without trailing newlines, as `$(gh ... --jq .body)` gave it;
     None when gh fails."""

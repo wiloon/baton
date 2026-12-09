@@ -1,11 +1,8 @@
 """Whether an open native sub-issue inherits its parent's authorization (ADR 0021 as amended by
 ADR 0035). Part of the security boundary: the decision only, read-only, owner-reviewed.
 
-The facts come from GitHub (`gh_json`) and the runner's own plan record; a fact that cannot be read
-never authorizes. Listing sub-issues and creating them live elsewhere."""
-import json
-
-from . import split
+The facts come from GitHub (`gh_json`); a fact that cannot be read never authorizes. Listing sub-issues
+lives elsewhere. The runner creates no sub-issues: a `baton-split-child` marker in a body is a veto."""
 
 
 def _login(user):
@@ -45,38 +42,19 @@ def attached_by(gh_json, repo, child):
     return (_login(latest.get("actor")) or None) if latest else None
 
 
-def recorded(state, repo, parent, child, marker):
-    """Whether the runner's complete plan record for PARENT names CHILD as the piece MARKER says."""
-    if state is None or marker is None:
-        return False
-    try:
-        plan = json.loads(split.plan_path(state, parent).read_text())
-    except (OSError, ValueError):
-        return False
-    if not isinstance(plan, dict):
-        return False
-    created = plan.get("created")
-    mark_repo, mark_parent, piece = marker
-    try:
-        parent, child, mark_parent = int(parent), int(child), int(mark_parent)
-        recorded_parent = plan.get("parent")
-        recorded_parent = int(recorded_parent) if type(recorded_parent) in (int, str) else None
-    except ValueError:
-        return False
-    return (recorded_parent == parent and plan.get("complete") is True and isinstance(created, dict)
-            and mark_repo == repo and mark_parent == parent and type(created.get(piece)) is int
-            and created.get(piece) == child)
+def legacy_marked(body):
+    """Whether BODY carries a `baton-split-child` marker in any form: not owner-created (ADR 0035)."""
+    return "<!-- baton-split-child" in (body or "")
 
 
-def decide(gh_json, repo, state, parent, child, owner, *, author, body, parent_ready):
-    """How CHILD is authorized to run under PARENT: "runner", "owner", or None (it waits).
+def decide(gh_json, repo, parent, child, owner, *, author, body, parent_ready):
+    """How CHILD is authorized to run under PARENT: "owner", or None (it waits).
     AUTHOR is the child's author login and BODY its body (None when unread); PARENT_READY says the
     parent's latest ready-for-agent event is the owner's."""
     if not parent_ready or body is None or parent_of(gh_json, repo, child) != parent:
         return None
-    marker = split.marker_of(body)
-    if "<!-- baton-split-child" in body:   # a marker in any form: only a matching record vouches for it
-        return "runner" if recorded(state, repo, parent, child, marker) else None
+    if legacy_marked(body):   # inherits nothing
+        return None
     if not author or author.casefold() != owner.casefold():
         return None
     actor = attached_by(gh_json, repo, child)

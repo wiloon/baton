@@ -1,7 +1,7 @@
 """baton.settle: how a run ends (run count, cooldown file, quota, runner.log) and the
 quota probe, ported from the settle half of tests/cooldown.sh. Telegram has no
 credentials here, so a notification is a `title | text` line followed by `notify failed`."""
-from conftest import DAILY
+from conftest import runner_log
 import re
 import json
 import os
@@ -51,8 +51,7 @@ def probe_cli(gh, tmp_path, monkeypatch):
 
 
 def log(tmp_path):
-    path = tmp_path / "logs" / DAILY
-    return [unlabelled(line) for line in path.read_text().splitlines() if line] if path.exists() else []
+    return [unlabelled(line) for line in runner_log(tmp_path / "logs").splitlines() if line]
 
 
 def run(tmp_path, status, **kwargs):
@@ -195,11 +194,17 @@ def test_a_claude_probe_records_quota_and_a_working_login(gh, tmp_path, probe_cl
     assert log(tmp_path)[-1].startswith("quota probe claude: authenticated windows=five_hour duration=")
 
 
-def test_a_codex_probe_has_no_usable_credentials(gh, tmp_path, probe_cli):
-    settle.probe(str(tmp_path / "state"), str(tmp_path / "logs"), "codex", "")
+@pytest.mark.parametrize("model, extra", [
+    ("gpt-6.1-terra", ["-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="low"']), ("", [])])
+def test_a_codex_probe_has_no_usable_credentials_and_runs_the_chosen_model_at_low_effort(
+        gh, tmp_path, probe_cli, model, extra):
+    settle.probe(str(tmp_path / "state"), str(tmp_path / "logs"), "codex", model)
     env = json.loads((probe_cli / "env.json").read_text())
     assert (env["GH_TOKEN"], env["GITHUB_TOKEN"], env["GIT_SSH_COMMAND"]) == ("invalid", "invalid", "/bin/false")
-    assert "-s" in json.loads((probe_cli / "args.json").read_text())
+    args = json.loads((probe_cli / "args.json").read_text())
+    base = ["exec", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "--skip-git-repo-check",
+            "-C", args[args.index("-C") + 1], "--json"]
+    assert args == base + extra + ["Reply with the word ok."]
 
 
 @pytest.mark.parametrize("out, rc, result", [
@@ -218,7 +223,7 @@ def test_a_cursor_probe_refreshes_from_the_usage_api_without_running_an_agent(gh
     state = tmp_path / "state"
     monkeypatch.setattr(cursor_cli, "refresh_quota", lambda state, now: {"seven_day": {"used": 0.4, "resets_at": 1999999999}})
     settle.probe(str(state), str(tmp_path / "logs"), "cursor", "haiku")
-    assert "quota cursor: week 40%" in (tmp_path / "logs" / DAILY).read_text()
+    assert "quota cursor: week 40%" in runner_log(tmp_path / "logs")
     assert json.loads((state / "quota-cursor.json").read_text())["probed_at"] > 0
     assert not list((tmp_path / "logs").glob("*quota-probe*"))
 
@@ -263,6 +268,21 @@ def test_independent_quota_worker_only_probes_stale_data_and_rechecks_under_lock
     assert (probe_cli/'calls').read_text().splitlines() == ['call']
 
 
+def test_the_quota_worker_probes_codex_on_the_configured_model_and_records_both_windows(gh, tmp_path, probe_cli, monkeypatch):
+    from dataclasses import replace
+    from baton import config, quota, quota_worker
+    from conftest import full_text, with_codex_probe_line
+    path = tmp_path / "probe-config.toml"
+    path.write_text(with_codex_probe_line(full_text(), 'quota_probe_model = "codex_terra"\n'))
+    loaded = config.load(path, home=tmp_path)
+    c = replace(loaded, quota=replace(loaded.quota, vendor_pool=('codex',), vendor_extra=()))
+    _codex_out(monkeypatch, int(time.time()), limit_id='codex')
+    assert quota_worker.run(c)[0]['state'] == 'fresh'
+    args = json.loads((probe_cli / 'args.json').read_text())
+    assert args[args.index('-m') + 1] == 'gpt-6.1-terra'
+    assert set(quota.load(c.paths.state, 'codex')['windows']) == {'five_hour', 'seven_day'}
+
+
 def test_independent_quota_worker_backs_off_missing_data_without_faking_freshness(gh, tmp_path, probe_cli):
     from dataclasses import replace
     from baton import quota, quota_worker, session
@@ -294,8 +314,8 @@ def _good_windows(now, observed=None):
     return {n: dict(used=.2, resets_at=now + 10000, observed_at=observed) for n in ("five_hour", "seven_day")}
 
 
-def _codex_out(monkeypatch, now):
-    monkeypatch.setenv('FAKE_OUT', json.dumps({'rate_limits': {
+def _codex_out(monkeypatch, now, limit_id=None):
+    monkeypatch.setenv('FAKE_OUT', json.dumps({'rate_limits': {**({'limit_id': limit_id} if limit_id else {}),
         'primary': {'used_percent': 20, 'window_minutes': 300, 'resets_at': now + 10000},
         'secondary': {'used_percent': 20, 'window_minutes': 10080, 'resets_at': now + 10000}}}))
 

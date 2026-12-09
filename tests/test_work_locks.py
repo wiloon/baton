@@ -2,7 +2,7 @@
 
 Real Sessions over a two-repository config, real flock contention from independent descriptors
 and, for the overlap itself, two real `bootstrap.main` processes."""
-from conftest import DAILY
+from conftest import runner_log, runs_counter
 from contextlib import contextmanager
 import fcntl
 import json
@@ -43,9 +43,8 @@ def locked(config, name):
     return maintenance.held(config.paths.state / name)
 
 
-def runner_log(config):
-    path = config.paths.logs / DAILY
-    return path.read_text() if path.exists() else ""
+def logged(config):
+    return runner_log(config.paths.logs)
 
 
 def config_file(config):
@@ -58,7 +57,7 @@ def test_a_locked_repository_is_skipped_and_the_next_one_worked(two):
     busy.update({"acme/app", "acme/shop"})
     with held(c, APP):
         assert tick.run(ticks()) == 0
-    log = runner_log(c)
+    log = logged(c)
     assert handled == ["acme/shop"]
     assert f"[acme/app] {BUSY}" in log and "[acme/app] nothing here" not in log
 
@@ -68,7 +67,7 @@ def test_all_repositories_locked_is_a_quiet_success(two):
     busy.update({"acme/app", "acme/shop"})
     with held(c, APP, SHOP):
         assert tick.run(ticks()) == 0
-    log = runner_log(c)
+    log = logged(c)
     assert handled == [] and log.count(BUSY) == 2 and "no work in any repository" not in log
 
 
@@ -80,7 +79,7 @@ def test_a_failed_fetch_beside_a_locked_repository_still_fails(two, monkeypatch)
     monkeypatch.setattr(tick.Tick, "work", work)
     with held(c, APP):
         assert tick.run(ticks()) == 1
-    assert "no work in any repository" not in runner_log(c)
+    assert "no work in any repository" not in logged(c)
 
 
 def test_a_manual_command_for_a_locked_repository_says_busy(two, monkeypatch):
@@ -88,7 +87,7 @@ def test_a_manual_command_for_a_locked_repository_says_busy(two, monkeypatch):
     monkeypatch.setattr(tick.Tick, "work", lambda self: pytest.fail("worked a locked repository"))
     with held(c, APP):
         assert bootstrap.main(["--config", config_file(c), "--repo", "acme/app", "542"]) == 0
-    assert f"[acme/app] {BUSY}" in runner_log(c) and handled == []
+    assert f"[acme/app] {BUSY}" in logged(c) and handled == []
 
 
 def test_a_tick_holds_one_repository_lock_at_a_time_and_none_afterwards(two, monkeypatch):
@@ -113,8 +112,8 @@ def test_a_flag_set_mid_walk_stops_before_the_next_repository(two, monkeypatch):
         maintenance.write_flag(c.paths.state, time.time() + 600, "deploy", "token")
     monkeypatch.setattr(tick.Tick, "work", work)
     assert tick.run(ticks()) == 0
-    assert worked == ["acme/app"] and "maintenance (deploy)" in runner_log(c)
-    assert "no work in any repository" not in runner_log(c)
+    assert worked == ["acme/app"] and "maintenance (deploy)" in logged(c)
+    assert "no work in any repository" not in logged(c)
 
 
 # --- housekeeping and the scan -------------------------------------------------------------------
@@ -152,7 +151,7 @@ def test_with_the_scan_lock_held_nothing_is_scanned_but_repositories_are_worked(
     c, _, _, ticks = two
     with held(c, "scan.lock"):
         assert tick.run(ticks()) == 0
-    log = runner_log(c)
+    log = logged(c)
     assert scans == []
     assert log.count("nothing here") == 2   # both were worked (conftest's resolve labels them alike)
 
@@ -170,7 +169,7 @@ def test_one_repository_keeps_its_lock_into_the_scan(two, scans, busy_elsewhere)
     with held(c, *(["scan.lock"] if busy_elsewhere else [])):
         assert ticks()[0].run() == 0
     assert scans == ([] if busy_elsewhere else [("acme/app", True, True)])
-    assert "[acme/app] nothing here" in runner_log(c)
+    assert "[acme/app] nothing here" in logged(c)
 
 
 @pytest.mark.parametrize("name", ["scan.lock", APP])
@@ -182,7 +181,7 @@ def test_a_manual_scan_takes_both_locks(two, monkeypatch, name):
     command = ["--config", config_file(c), "--repo", "acme/app", "scan"]
     with held(c, name):
         assert bootstrap.main(command) == 0
-    assert seen == [] and f"[acme/app] {BUSY}" in runner_log(c)
+    assert seen == [] and f"[acme/app] {BUSY}" in logged(c)
     assert bootstrap.main(command) == 0
     assert seen == [(True, True)]
 
@@ -315,15 +314,15 @@ def test_two_ticks_run_items_in_different_repositories_at_the_same_time(tmp_path
         return sorted(path.name.split(".")[0] for path in sync.glob(f"*.{repo}.{state}"))
     first = start()
     try:
-        wait_for(lambda: marks("acme_app", "started"), first, lambda: runner_log(config))
+        wait_for(lambda: marks("acme_app", "started"), first, lambda: logged(config))
         (config.paths.state / "last-repo").unlink()   # the second tick's rotation then reaches A first
         second = start()
         output = second.communicate(timeout=60)[0]
-        assert second.returncode == 0, output + runner_log(config)
+        assert second.returncode == 0, output + logged(config)
         # B's whole run happened inside A's run.
-        assert marks("acme_shop", "ended"), output + runner_log(config)
+        assert marks("acme_shop", "ended"), output + logged(config)
         assert marks("acme_app", "ended") == []
-        assert f"[acme/app] {BUSY}" in runner_log(config)
+        assert f"[acme/app] {BUSY}" in logged(config)
     finally:
         (sync / "release").touch()
         output = first.communicate(timeout=60)[0]
@@ -395,13 +394,13 @@ def test_two_runs_of_one_vendor_in_different_repositories_overlap(tmp_path):
         return json.loads((sync / f"{repo}.out").read_text())
     first = start()
     try:
-        wait_for(lambda: (sync / "claude.acme_app.started").exists(), first, lambda: runner_log(config))
+        wait_for(lambda: (sync / "claude.acme_app.started").exists(), first, lambda: logged(config))
         (config.paths.state / "last-repo").unlink()
         second = start()
         output = second.communicate(timeout=60)[0]
-        assert second.returncode == 0, output + runner_log(config)
+        assert second.returncode == 0, output + logged(config)
         # The second run started, and ended, while the first was still in flight.
-        assert (sync / "claude.acme_shop.started").exists(), "the second run never started\n" + runner_log(config)
+        assert (sync / "claude.acme_shop.started").exists(), "the second run never started\n" + logged(config)
         assert not (sync / "claude.acme_app.ended").exists()
         assert result("acme_shop")["status"] == "quota"
     finally:
@@ -410,5 +409,5 @@ def test_two_runs_of_one_vendor_in_different_repositories_overlap(tmp_path):
     assert first.returncode == 0, output
     assert result("acme_app")["status"] == "quota"
     state = config.paths.state
-    assert (state / f"runs-{time.strftime('%F')}").read_text() == "2\n"
+    assert runs_counter(state) == "2\n"
     assert (state / "claude-cooldown-until").read_text() == f"{late}\n"

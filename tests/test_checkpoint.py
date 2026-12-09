@@ -84,6 +84,15 @@ def test_missing_and_malformed(tmp_path):
         checkpoint.parse("note='never closed\n")
 
 
+def test_fix_rounds_is_written_only_when_present_and_round_trips(tmp_path):
+    path = tmp_path / "review-pending-3"
+    checkpoint.write(path, {"pr": 3, "round": 2, "fix_rounds": ""})
+    assert "fix_rounds" not in checkpoint.read(path)
+    rounds = '[{"round": 1, "fixer": "codex", "pushed": true, "commit": "' + "a" * 40 + '"}]'
+    checkpoint.write(path, {"pr": 3, "round": 2, "fix_rounds": rounds})
+    assert checkpoint.read(path)["fix_rounds"] == rounds
+
+
 def test_write_replaces_whole_and_leaves_no_temp(tmp_path):
     path = tmp_path / "review-pending-3"
     checkpoint.write(path, {"pr": 3, "round": 2, "note": "n"})

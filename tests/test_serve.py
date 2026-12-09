@@ -1,6 +1,6 @@
 """`python -m baton serve`, the resident supervisor (#271, ADR 0011): which tick children it starts
 and when, on a fake clock, and its shutdown with real processes."""
-from conftest import DAILY
+from conftest import runner_log
 import json
 import os
 from pathlib import Path
@@ -103,7 +103,7 @@ class World:
         return self.starts
 
     def log(self):
-        return (self.config.paths.logs / DAILY).read_text()
+        return runner_log(self.config.paths.logs)
 
     def status(self):
         return json.loads((self.state / 'serve.json').read_text())
@@ -804,8 +804,8 @@ def test_sigterm_drains_without_signalling_the_child(tmp_path):
     try:
         wait_for(started.exists)
         os.kill(supervisor.pid, signal.SIGTERM)
-        log = tmp_path / 'home/.local/state/baton/logs' / DAILY
-        wait_for(lambda: log.exists() and 'serve: draining' in log.read_text())
+        logs = tmp_path / 'home/.local/state/baton/logs'
+        wait_for(lambda: 'serve: draining' in runner_log(logs))
         assert supervisor.poll() is None and not (tmp_path / 'finished-acme-app').exists()
         (tmp_path / 'release').touch()
         assert supervisor.wait(timeout=20) == 0
@@ -817,7 +817,7 @@ def test_sigterm_drains_without_signalling_the_child(tmp_path):
     assert (tmp_path / 'finished-acme-app').exists()
     assert not list(tmp_path.glob('signalled-*'))
     assert not (tmp_path / 'started-acme-shop').exists()
-    assert f'serve: {APP} exited 0' in log.read_text()
+    assert f'serve: {APP} exited 0' in runner_log(logs)
 
 
 def test_drain_never_sleeps_a_negative_time_when_the_clock_jumps_past_the_deadline(tmp_path):

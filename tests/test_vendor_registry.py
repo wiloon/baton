@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from baton import config
-from conftest import full_text
+from conftest import full_text, with_codex_probe_line
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -143,6 +143,23 @@ def test_claude_probe_model_is_required(tmp_path, replacement):
     text = three_vendor_text().replace('quota_probe_model = "claude_probe"', replacement)
     with pytest.raises(config.ConfigError, match=r"vendors\.claude\.quota_probe_model"):
         config.load(write(tmp_path, text), home=tmp_path)
+
+
+def codex_probe_text(line):
+    return with_codex_probe_line(three_vendor_text(), line)
+
+
+def test_codex_probe_model_is_optional_and_resolves_its_alias(tmp_path):
+    omitted = config.load(write(tmp_path, three_vendor_text()), home=tmp_path)
+    assert omitted.vendor("codex").quota_probe_model == ""
+    chosen = config.load(write(tmp_path, codex_probe_text('quota_probe_model = "codex_terra"\n')), home=tmp_path)
+    assert chosen.vendor("codex").quota_probe_model == "gpt-6.1-terra"
+
+
+@pytest.mark.parametrize("value", ['"missing"', '""', "false", "0", "[]"])
+def test_a_supplied_codex_probe_model_must_be_a_known_alias(tmp_path, value):
+    with pytest.raises(config.ConfigError, match=r"vendors\.codex\.quota_probe_model"):
+        config.load(write(tmp_path, codex_probe_text(f"quota_probe_model = {value}\n")), home=tmp_path)
 
 
 def test_nested_preference_has_a_validation_diagnostic(tmp_path, capsys):

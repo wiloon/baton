@@ -1,7 +1,7 @@
 """baton.dispatch and baton.hooks: one run from start to settled, with the telemetry
 record around it, against fake CLIs and a fake bin/telemetry.py. Ported from the telemetry
 and dispatch sections of tests/roles.sh and tests/cooldown.sh."""
-from conftest import DAILY
+from conftest import runner_log, runs_counter
 import json
 import os
 from pathlib import Path
@@ -79,8 +79,7 @@ def runner(tmp_path, monkeypatch):
                                      settings=options.pop("settings", REAL_SETTINGS), **options)
 
         def runner_log(self):
-            path = logs / DAILY
-            return [line.split(" ", 3)[3] for line in path.read_text().splitlines()] if path.exists() else []   # after time and [owner/name]
+            return [line.split(" ", 3)[3] for line in runner_log(logs).splitlines()]   # after time and [owner/name]
 
         def child_env(self):
             return json.loads((fake / "env.json").read_text())
@@ -102,7 +101,7 @@ def test_a_run_is_counted_logged_and_settled(runner):
     out = runner.run()
     assert (out["rc"], out["status"], out["outcome"], out["defer"]) == (0, "success", "REVIEW: pass", "")
     assert "fine" in out["reply"]
-    assert (runner.state_dir / f"runs-{__import__('time').strftime('%F')}").read_text() == "1\n"
+    assert runs_counter(runner.state_dir) == "1\n"
     log = runner.runner_log()
     assert log[0].startswith("start t (claude review, opus) in ") and log[1].startswith("end t rc=0 ")
     assert log[2] == "t: vendor=claude outcome=success rc=0"
@@ -442,37 +441,45 @@ LIGHT_DEV = '\n[models.routes.dev_light]\nclaude = { model = "claude_probe", eff
 HEAVY_FIX = '\n[models.routes.fix_heavy]\nclaude = { model = "claude_strong", effort = "high" }\n'
 
 
-def tiered(runner, tables):
-    """The runner's session, its config's routes extended by `tables`."""
+def tiered(runner, tables, stored=None, edits=()):
+    """The runner's session, its config's routes edited by `edits` (old, new pairs) and extended by
+    `tables`, with `stored` as the step's stored tiers."""
     from dataclasses import replace
-    from baton import config, session
+    from baton import config, session, tiers
     sess = session.resolve(runner.env)
     path = runner.root / "tiered.toml"
-    path.write_text(without_tier_tables(sess.config.source.read_text()) + tables)
+    text = without_tier_tables(sess.config.source.read_text())
+    for old, new in edits:
+        assert old in text
+        text = text.replace(old, new)
+    path.write_text(text + tables)
     sess.config = replace(sess.config, models=replace(config.load(path, home=runner.root / "home").models,
                                                       tier_mode="live"))
+    if stored:
+        tiers.write(sess, "142", stored)
     return sess
 
 
+def run_role(runner, sess, vendor, role):
+    if vendor == "claude":
+        runner.plan(stream=claude_stream("ok"))
+    dispatch.dispatch(vendor, role, "p", "t", str(runner.worktree), settings=REAL_SETTINGS, env=sess)
+
+
 def requested(runner, sess, role):
-    runner.plan(stream=claude_stream("ok"))
-    dispatch.dispatch("claude", role, "p", "t", str(runner.worktree), settings=REAL_SETTINGS, env=sess)
+    run_role(runner, sess, "claude", role)
     args = json.loads((runner.root / "fake" / "args.json").read_text())
     return args[args.index("--model") + 1], args[args.index("--effort") + 1]
 
 
 @pytest.mark.parametrize("tables, model", [(LIGHT_DEV, ("haiku", "low")), ("", ("sonnet", "medium"))])
 def test_a_stored_light_tier_runs_the_dev_step_on_its_route(runner, tables, model):
-    from baton import tiers
-    sess = tiered(runner, tables)
-    tiers.write(sess, "142", {"dev": "light"})
+    sess = tiered(runner, tables, {"dev": "light"})
     assert requested(runner, sess, "dev") == model
 
 
 def test_a_follow_up_run_ignores_the_stored_tier(runner):
-    from baton import tiers
-    sess = tiered(runner, HEAVY_FIX)
-    tiers.write(sess, "142", {"fix": "heavy"})
+    sess = tiered(runner, HEAVY_FIX, {"fix": "heavy"})
     assert requested(runner, sess, "fix") == ("opus", "high")
     assert requested(runner, sess.with_runtime(fix_followup=True), "fix") == ("sonnet", "medium")
     ends = [line for line in runner.runner_log() if line.startswith("end t ")]
@@ -480,14 +487,49 @@ def test_a_follow_up_run_ignores_the_stored_tier(runner):
 
 
 def test_the_end_line_and_the_run_record_name_the_tier(runner):
-    from baton import tiers
     runner.enable_telemetry()
-    sess = tiered(runner, LIGHT_DEV)
-    tiers.write(sess, "142", {"dev": "light"})
+    sess = tiered(runner, LIGHT_DEV, {"dev": "light"})
     requested(runner, sess, "dev")
     assert runner.runner_log()[1].startswith("end t rc=0 ") and runner.runner_log()[1].endswith(" tier=light")
     begin = runner.calls()[0]
     assert begin[begin.index("--tier") + 1] == "light"
+
+
+FIX_FOLLOWUP = '\n[models.routes.fix_followup]\nclaude = { model = "claude_probe", effort = "low" }\n'
+
+
+CODEX_REVIEW_NO_EFFORT = ('codex = { model = "codex_strong", effort = "medium" }\ncursor = { model = "cursor_auto" }\n\n'
+                          '[models.routes.screenshot_review]',
+                          'codex = { model = "codex_strong" }\ncursor = { model = "cursor_auto" }\n\n'
+                          '[models.routes.screenshot_review]')
+
+
+CODEX_REVIEW_HEAVY = '\n[models.routes.review_heavy]\ncodex = { model = "codex_strong", effort = "high" }\n'
+NO_REVIEW_FOLLOWUP = ('[models.routes.review_followup]\nclaude = { model = "claude_fast", subagent_model = "claude_fast", effort = "low" }\n'
+                      'codex = { model = "codex_fast", effort = "low" }\n', '')
+
+
+def requested_effort(runner, tables, vendor, role, tier=None, edits=(), **runtime):
+    runner.enable_telemetry()
+    sess = tiered(runner, tables, {role: tier} if tier else None, edits)
+    run_role(runner, sess.with_runtime(**runtime), vendor, role)
+    begin = runner.calls()[0]
+    return begin[begin.index("--requested-effort") + 1]
+
+
+@pytest.mark.parametrize("vendor, role, tables, tier, edits, runtime, effort", [
+    ("claude", "fix", HEAVY_FIX + FIX_FOLLOWUP, "heavy", (), {"fix_followup": True}, "low"),   # the follow-up entry
+    ("claude", "fix", HEAVY_FIX, "heavy", (), {"fix_followup": True}, "medium"),               # the base, not the tier's high
+    ("claude", "fix", HEAVY_FIX + FIX_FOLLOWUP, "heavy", (), {}, "high"),                      # a tier entry on a first run
+    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (), {"review_followup": True}, "low"),
+    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (NO_REVIEW_FOLLOWUP,),
+     {"review_followup": True}, "medium"),                                                     # no follow-up route: the base
+    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (), {}, "medium"),      # review is held standard (tiers.HELD)
+    ("codex", "review", "", None, (CODEX_REVIEW_NO_EFFORT,), {}, ""),                          # a route with no effort
+    ("cursor", "review", "", None, (), {}, ""),                                                # an adapter with no effort option
+])
+def test_the_run_record_carries_the_effort_of_the_selected_route(runner, vendor, role, tables, tier, edits, runtime, effort):
+    assert requested_effort(runner, tables, vendor, role, tier, edits, **runtime) == effort
 
 
 def test_an_adapter_error_still_names_the_tier(runner, monkeypatch):
@@ -525,7 +567,7 @@ def test_dispatch_continues_a_step_during_maintenance(runner):
     runner.plan(stream=claude_stream("fine\nREVIEW: pass"))
     out = runner.run(continues_step=True)
     assert (out["rc"], out["status"], out["outcome"]) == (0, "success", "REVIEW: pass")
-    assert (runner.state_dir / f"runs-{__import__('time').strftime('%F')}").read_text() == "1\n"
+    assert runs_counter(runner.state_dir) == "1\n"
 
 
 def test_an_expired_maintenance_flag_does_not_defer_dispatch(runner):
