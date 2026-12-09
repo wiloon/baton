@@ -53,6 +53,8 @@ class FakeGH:
             answer = "[[]]"   # an empty needs-verify queue, as `--paginate --slurp` returns it
         if args[0] == "api" and "/sub_issues?" in args[1] and head not in self.answers:
             answer = "[[]]"   # no sub-issues unless a test says otherwise
+        if args[0] == "api" and "/dependencies/blocked_by?" in args[1] and head not in self.answers:
+            answer = "[[]]"   # no blockers unless a test says otherwise
         if callable(answer):
             issue = next(arg.removeprefix("issue=") for arg in args if arg.startswith("issue=")) if graphql else None
             answer = answer(("issue", "view", issue, "--json", "title,body,comments") if graphql else args)
@@ -1435,13 +1437,82 @@ def test_blockers_github_did_not_list_count_as_open(ctx):
     assert "#12: skipped; blocked by #?" in ctx.log()
 
 
-def test_a_forced_blocked_issue_warns_and_runs(ctx, capsys):
+@pytest.mark.parametrize("labels", [("ready-for-agent",), ("ready-for-agent", "claude-found")])
+@pytest.mark.parametrize("nodes", [[(62, "OPEN")], [(62, "OPEN"), (63, "OPEN"), (64, "CLOSED")]])
+def test_a_forced_blocked_issue_is_refused(ctx, capsys, nodes, labels):
+    ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels], "author": {"login": "owner"},
+                                    "blockedBy": {"nodes": [{"number": n, "state": s} for n, s in nodes],
+                                                  "totalCount": len(nodes)}}
+    label_history(ctx, 7, [label_event(1, "owner")])
+    ctx.gh.answers["pr list"] = ""
+    names = " ".join(f"#{n}" for n, s in nodes if s == "OPEN")
+    line = f"#7 is blocked by {names}; it is not run until they close"
+    with pytest.raises(tick.Stop) as stop:
+        ctx.make("7").forced_issue()
+    assert stop.value.rc == 2
+    assert line in capsys.readouterr().err and line in ctx.log()
+
+
+def test_a_forced_issue_with_only_closed_blockers_runs(ctx):
     ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"},
-                                    "blockedBy": {"nodes": [{"number": 62, "state": "OPEN"}], "totalCount": 1}}
+                                    "blockedBy": {"nodes": [{"number": 62, "state": "CLOSED"}], "totalCount": 1}}
     label_history(ctx, 7, [label_event(1, "owner")])
     ctx.gh.answers["pr list"] = ""
     assert ctx.make("7").forced_issue() == "7"
-    assert "#7: still blocked by #62; running it as asked" in capsys.readouterr().err
+
+
+def blocked_view(ctx, blockers, labels=("ready-for-agent",)):
+    """A manual run's issue view: LABELS and BLOCKERS as (number, state, labels)."""
+    ctx.gh.answers["issue view"] = {
+        "labels": [{"name": n} for n in labels], "author": {"login": "owner"},
+        "blockedBy": {"nodes": [{"number": n, "state": s, "labels": [{"name": x} for x in names]}
+                                for n, s, names in blockers], "totalCount": len(blockers)}}
+    label_history(ctx, 7, [label_event(1, "owner")])
+    ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
+
+
+@pytest.mark.parametrize("blockers", [
+    [(62, "OPEN", [])],                                   # an ordinary open blocker
+    [(62, "OPEN", ["decision"])],                         # an open decision issue
+    [(61, "CLOSED", ["decision"]), (62, "OPEN", ["decision"])]])
+def test_the_positional_run_does_not_start_an_issue_with_an_open_blocker(ctx, queue, capsys, blockers):
+    blocked_view(ctx, blockers)
+    assert queue.run("7") == 2
+    assert queue.ran == [] and "#7 is blocked by #62" in capsys.readouterr().err
+
+
+def test_the_positional_run_starts_an_issue_whose_blockers_are_all_closed(ctx, queue):
+    blocked_view(ctx, [(61, "CLOSED", ["decision"]), (62, "CLOSED", [])])
+    queue.run("7")
+    assert queue.ran == ["dev 7"]
+
+
+def test_an_inherited_issue_with_an_open_blocker_is_not_started(ctx, queue, monkeypatch, capsys):
+    monkeypatch.setattr(tick.Tick, "child_authorized", lambda self, issue: True)   # its parent is authorized
+    blocked_view(ctx, [(62, "OPEN", ["decision"])], labels=())
+    assert queue.run("7") == 2
+    assert queue.ran == [] and "#7 is blocked by #62" in capsys.readouterr().err
+
+
+def test_an_unreadable_issue_view_does_not_admit_an_inherited_manual_run(ctx, queue, monkeypatch, capsys):
+    monkeypatch.setattr(tick.Tick, "child_authorized", lambda self, issue: True)   # the parent read still works
+    blocked_view(ctx, [(62, "OPEN", ["decision"])], labels=())
+    ctx.gh.fails.add("issue view")
+    assert queue.run("7") == 2
+    assert queue.ran == [] and "its labels and blockers cannot be read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("blocked_by", [None, "missing", {}, {"nodes": None}])
+def test_a_view_without_blocker_metadata_does_not_admit_an_inherited_manual_run(ctx, queue, monkeypatch, capsys,
+                                                                               blocked_by):
+    monkeypatch.setattr(tick.Tick, "child_authorized", lambda self, issue: True)
+    blocked_view(ctx, [], labels=())
+    if blocked_by == "missing":
+        del ctx.gh.answers["issue view"]["blockedBy"]
+    else:
+        ctx.gh.answers["issue view"]["blockedBy"] = blocked_by
+    assert queue.run("7") == 2
+    assert queue.ran == [] and "its labels and blockers cannot be read" in capsys.readouterr().err
 
 
 def test_a_spec_in_review_considers_all_vendors(ctx, monkeypatch):
@@ -1500,7 +1571,8 @@ def test_a_leftover_split_plan_no_longer_holds_the_parent(ctx, plan):
     (["ready-for-agent"], "", True), (["claude-found", "needs-triage"], "", True), (["claude-found"], "", True),
     (["needs-triage"], "", False), (["ready-for-agent"], "5", False)])
 def test_a_forced_issue_needs_a_label_and_no_pr(ctx, capsys, labels, pr, ok):
-    ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels], "author": {"login": "owner"}}
+    ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels], "author": {"login": "owner"},
+                                    "blockedBy": {"nodes": [], "totalCount": 0}}
     label_history(ctx, 7, [label_event(1, "owner")])
     ctx.gh.answers["pr list"] = pr
     t = ctx.make("7")
@@ -1512,19 +1584,23 @@ def test_a_forced_issue_needs_a_label_and_no_pr(ctx, capsys, labels, pr, ok):
         assert stop.value.rc == 2 and capsys.readouterr().err
 
 
-@pytest.mark.parametrize("labels", [("needs-verify", "ready-for-agent"), ("needs-verify", "claude-found")])
-def test_a_forced_needs_verify_issue_is_refused(ctx, capsys, labels):
-    ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels], "author": {"login": "owner"}}
+@pytest.mark.parametrize("labels, message", [
+    (("needs-verify", "ready-for-agent"), "needs-verify"), (("needs-verify", "claude-found"), "needs-verify"),
+    (("decision", "ready-for-agent"), "a decision issue is closed by its ADR PR and is never run")])
+def test_a_forced_held_issue_is_refused(ctx, capsys, labels, message):
+    ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels], "author": {"login": "owner"},
+                                    "blockedBy": {"nodes": [], "totalCount": 0}}
     label_history(ctx, 7, [label_event(1, "owner")])
     ctx.gh.answers["pr list"] = ""
     with pytest.raises(tick.Stop) as stop:
         ctx.make("7").forced_issue()
-    assert stop.value.rc == 2 and "needs-verify" in capsys.readouterr().err
+    assert stop.value.rc == 2 and message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("actor", ["collaborator", ""])
 def test_manual_issue_execution_requires_the_owner_label_too(ctx, actor, capsys):
-    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "contributor"}}
+    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "contributor"},
+                                    "blockedBy": {"nodes": [], "totalCount": 0}}
     label_history(ctx, 7, [label_event(1, actor)])
     with pytest.raises(tick.Stop) as stop:
         ctx.make("7").forced_issue()
@@ -1534,7 +1610,8 @@ def test_manual_issue_execution_requires_the_owner_label_too(ctx, actor, capsys)
 @pytest.mark.parametrize("labels", [("claude-found",), ("claude-found", "needs-triage")])
 def test_manual_execution_cannot_use_scanner_labels_for_external_issues(ctx, capsys, labels):
     ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels],
-                                    "author": {"login": "contributor"}}
+                                    "author": {"login": "contributor"},
+                                    "blockedBy": {"nodes": [], "totalCount": 0}}
     with pytest.raises(tick.Stop) as stop:
         ctx.make("7").forced_issue()
     assert stop.value.rc == 2 and "external issues" in capsys.readouterr().err
@@ -1879,7 +1956,7 @@ def test_dev_restore_failure_closes_the_launch_and_hands_off_once(devrun, failed
     candidate = {"number": 300, "author": {"login": "owner"}, "labels": labels, "blockedBy": []}
     devrun.gh.answers["issue list"] = lambda args: [candidate] if "ready-for-agent" in args else []
     devrun.gh.answers["pr list"] = lambda args: "" if "--jq" in args else []
-    devrun.gh.answers["issue view"].update(state="OPEN", labels=labels)
+    devrun.gh.answers["issue view"].update(state="OPEN", labels=labels, blockedBy={"nodes": [], "totalCount": 0})
     devrun.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
     monkeypatch.setattr(tick.Tick, "owner_ready", lambda self, issue: True)
     seen = _watch_handoffs(monkeypatch)
@@ -3336,7 +3413,7 @@ def test_tick_run_counts_comment_reads_across_both_delays(ctx, monkeypatch, forc
                  "body": "<!-- baton-spec-reply round=2 by=claude -->\nRecovered reply"}
             ]}
         return {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"},
-                "state": "OPEN", "body": "Recovered body"}
+                "state": "OPEN", "body": "Recovered body", "blockedBy": {"nodes": [], "totalCount": 0}}
 
     def worker(vendor, role, prompt, tag, *args, **kwargs):
         context, = Path(ctx.env["CTX"]).glob("issue-12-spec-3-review-*.md")
@@ -4409,10 +4486,11 @@ def test_open_p0_prs_count_toward_the_cap(ctx, queue):
 
 def test_a_forced_issue_has_no_p0_pass_and_logs_its_priority(ctx, queue):
     queue.setup(ready=numbered((20, "P0")), p0=[20])
-    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}, {"name": "p1"}],
-                                    "author": {"login": "owner"}}
+    no_blockers = {"nodes": [], "totalCount": 0}
+    ctx.gh.answers["issue view"] = {"blockedBy": no_blockers, "author": {"login": "owner"},
+                                    "labels": [{"name": n} for n in ("ready-for-agent", "p1")]}
     label_history(ctx, 7, [label_event(1, "owner")])
-    ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
+    ctx.gh.answers["pr list"] = lambda args: [] if "--head" not in args else ""
     queue.run("7")
     assert queue.ran == ["dev 7"]
     assert "#7: starting (P1)" in ctx.log()

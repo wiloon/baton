@@ -63,7 +63,7 @@ PUSH_REASONS = frozenset({FIX_PUSH, *ISSUE_PUSHES})
 # Description exhaustion discards rather than handing off (#151 section 5).
 FIX_META_WRITES = (FIX_DESCRIPTION, FIX_CHECKS, FIX_TASK)
 RETRY_REASONS = frozenset({
-    "review_comment_missing", "spec_comments_read_failed", "spec_pending_adr_read_failed",
+    "review_comment_missing", "spec_comments_read_failed", "spec_decisions_read_failed", "spec_pending_adr_read_failed",
     *COMMENT_POSTS, *SPEC_WRITE_POSTS, *PUSH_REASONS, *FIX_META_WRITES, SPEC_ADR_MERGE,
 })
 
@@ -119,6 +119,7 @@ REASONS = {
     "spec_review_comment_post_failed": Reason(1, "rule"),
     "spec_reply_post_failed": Reason(1, "rule"),
     "spec_comments_read_failed": Reason(1, "rule"),
+    "spec_decisions_read_failed": Reason(1, "rule"),
     "spec_pending_adr_read_failed": Reason(1, "rule"),
     "spec_pending_accept_post_failed": Reason(1, "rule"),
     "spec_accept_post_failed": Reason(1, "rule"),
@@ -551,7 +552,7 @@ def _push_recovery_valid(context):
 def _binding_valid(reason, item, binding):
     if not isinstance(binding, dict):
         return False
-    if reason == "spec_comments_read_failed":
+    if reason in ("spec_comments_read_failed", "spec_decisions_read_failed"):
         return binding == {}
     if reason == "spec_pending_adr_read_failed":
         if binding == {"step": "discovery"}:

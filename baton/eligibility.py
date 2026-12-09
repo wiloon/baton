@@ -20,7 +20,7 @@ PASS_BUDGET = 60         # seconds for one listing pass
 HOUR = 3600
 
 SPEC_PENDING = (
-    "spec_comments_read_failed", "spec_pending_adr_read_failed",
+    "spec_comments_read_failed", "spec_decisions_read_failed", "spec_pending_adr_read_failed",
     *handoff.SPEC_WRITE_POSTS, *handoff.ISSUE_PUSHES, handoff.SPEC_ADR_MERGE,
 )
 # Held PR writes: a PR with one of these is never preempted.
@@ -173,7 +173,7 @@ def cap_allows(priority, pending, deferred, cap):
     return len(pending) - len(deferred) < cap and len(pending) < cap + 1
 
 
-HOLD_LABELS = ("ready-for-human", "needs-info", "agent-wip", "needs-verify")
+HOLD_LABELS = ("ready-for-human", "needs-info", "agent-wip", "needs-verify", "decision")
 
 
 class SubIssues(NamedTuple):

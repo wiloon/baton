@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, tiers, vendors
+from . import advisor, agents, checks as check_section, closing_check, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, changed, child_env, format_author_marker, git,
                      last_line, parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      restore, defang_markers, defang_value, strip_markers)
@@ -102,6 +102,42 @@ query($owner: String!, $repo: String!, $issue: Int!, $endCursor: String) {
   }
 }
 """
+
+
+def read_decisions(env, issue):
+    """(text, transient): the section naming where the owner's decisions for ISSUE were recorded, built
+    from its closed blockers labelled `decision` (ADR 0038, #631); "" without any; text None when a read failed.
+    A blocker and its closing PR are named with their own repository, which may not be the task's."""
+    result = pr_helpers.gh("api", f"repos/{env.repo.gh_repo}/issues/{issue}/dependencies/blocked_by?per_page=100",
+                           "--paginate", "--slurp")
+    if result.returncode != 0:
+        return None, pr_helpers.transient(result)
+    try:
+        blockers = [row for page in json.loads(result.stdout) for row in page]
+        lines = []
+        for node in blockers:
+            if (node["state"] or "").upper() != "CLOSED" or "decision" not in {x["name"] for x in node["labels"]}:
+                continue
+            blocker_repo = node["repository_url"].split("/repos/", 1)[1]
+            line = f'- {blocker_repo}#{node["number"]} "{defang_markers(node["title"])}"'
+            closers, transient = closing_check.read_closing_prs(blocker_repo, node["number"])
+            if closers is None:
+                return None, transient
+            closing = next((p for p in closers if p["merged"]), None)
+            if closing:
+                shown = pr_helpers.gh("pr", "view", str(closing["number"]), "-R", closing["repo"], "--json", "files")
+                if shown.returncode != 0:
+                    return None, pr_helpers.transient(shown)
+                paths = [f["path"] for f in json.loads(shown.stdout)["files"] if f["path"].startswith("docs/adr/")]
+                line += (f' was closed by PR {closing["repo"]}#{closing["number"]} "{defang_markers(closing["title"])}"'
+                         + (f"; ADR files: {', '.join(paths)}" if paths else "; it changed no file under docs/adr/"))
+            lines.append(line)
+    except (ValueError, KeyError, TypeError):
+        return None, False
+    if not lines:
+        return "", False
+    return ("<decision-issues>\nThe owner's decisions for this issue were recorded in these closed decision issues "
+            "(its blockers):\n" + "\n".join(lines) + "\n</decision-issues>\n"), False
 
 
 def read_issue(env, issue, *, once=False, recovery=False):
@@ -1234,9 +1270,13 @@ class Spec:
                "Reply on the issue, then remove ready-for-human.")
         if DECISIONS_HEADING.search(binding.get("reply") or ""):
             # ADR 0008: owner-only decisions never reach the advisor (#458).
+            also_asks = ("This reply also asks questions: answer them in a reply on this issue first. "
+                         if advisor.QUESTIONS_HEADING.search(binding.get("reply") or "") else "")
             self.handoff(
-                f"{binding['reviewer']} needs your decision on a design question. Please record your decision in an ADR. "
-                "Merge the ADR separately, link it in a reply on the issue, then remove ready-for-human.",
+                f"{binding['reviewer']} needs your decision on a design question. For each decision: open a decision "
+                "issue (label `decision`), mark this issue *blocked by* it, and record the decision in an ADR whose PR "
+                f"says `Closes #<decision issue>`. {also_asks}Then remove ready-for-human. "
+                "This issue waits on its blockers and resumes by itself after the ADR PRs merge.",
                 "spec_questions")
             return "stop"
         questions = advisor.extract_questions(binding.get("reply") or "")
@@ -3182,7 +3222,12 @@ class Spec:
                 self.adr_head = adr["headRefOid"] if adr else ""
             adr = None
             context = Path(self.ctx, f"issue-{n}-spec-{round}-{step}-{time.strftime('%Y%m%d-%H%M%S')}.md")
-            context.write_text(review.issue_context(env, n, data=issue_payload))
+            decisions = self.retry_read(lambda: read_decisions(env, n),
+                                        "Could not read the decision issues that block this issue.",
+                                        "spec_decisions_read_failed")
+            if decisions is None:
+                return False
+            context.write_text(review.issue_context(env, n, data=issue_payload) + decisions)
             if step == "review":
                 result = self.review_round(round, max_rounds, context, issue_payload)
                 self.moved = None
