@@ -1,7 +1,7 @@
 """baton.spec: the spec review loop around a real git worktree, a fake `gh` held in
 memory and stubs for the agent runs. Ported from tests/spec-round.sh (the round note) and
 the spec_loop of run.sh."""
-from conftest import DAILY
+from conftest import runner_log as logged_text, runner_log_files
 import gzip
 import json
 import os
@@ -245,7 +245,7 @@ def loop(worktree, tmp_path, monkeypatch):
     monkeypatch.setattr(spec.dispatch, "dispatch", agent)
     state.run = lambda: spec.Spec(env, spec.telemetry.from_env(env, issue=N), N).loop()
     state.path = lambda name: Path(env["STATE"], f"{name}-{N}")
-    state.log = lambda: Path(env["LOGS"], DAILY).read_text() if Path(env["LOGS"], DAILY).exists() else ""
+    state.log = lambda: logged_text(env["LOGS"])
     return state
 
 
@@ -1675,7 +1675,7 @@ def test_a_revision_after_a_retried_review_runs_on_the_reviewers_other_model(loo
     monkeypatch.setattr(claude_cli, "run_cli", cli)
     assert s.review_round(1, 6, path, s.issue_payload()) == "changes"
     # What the log held on SER8: the first run of the round was agy's, the one that counted a retry.
-    log = Path(env.config.paths.logs, DAILY)
+    [log] = runner_log_files(env.config.paths.logs)
     tag = f"issue-{N}-spec-1"
     assert f" {tag} " in log.read_text()
     log.write_text(

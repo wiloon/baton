@@ -16,8 +16,36 @@ import time
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-# The file the runner's writers append to today (#599); the legacy `runner.log` is only read.
-DAILY = __import__("time").strftime("runner-%F.log")
+
+
+def runner_log(logs):
+    """The runner log's text as the code wrote it (#599), whatever day it named the file: every
+    daily file merged by timestamp. "" when nothing was logged."""
+    from baton import runner_log as reader
+    lines = reader.lines(logs)
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def after_midnight(monkeypatch):
+    """The runner log's clock reads 00:00:01 on the day after the test's own reading, as when a run
+    crosses midnight. Returns that day's `YYYY-MM-DD`."""
+    from types import SimpleNamespace
+    from baton import notify
+    today = time.localtime()
+    tomorrow = time.localtime(time.mktime((today.tm_year, today.tm_mon, today.tm_mday + 1, 0, 0, 1, 0, 0, -1)))
+    monkeypatch.setattr(notify, "time", SimpleNamespace(localtime=lambda: tomorrow, strftime=time.strftime))
+    return time.strftime("%F", tomorrow)
+
+
+def runs_counter(state, stem="runs"):
+    """The text of the one per-day runs counter `<stem>-YYYY-MM-DD` in `state`."""
+    [counter] = Path(str(state)).glob(f"{stem}-*")
+    return counter.read_text()
+
+
+def runner_log_files(root):
+    """The daily `runner-*.log` files under `root`, sorted."""
+    return sorted(Path(str(root)).rglob("runner-*.log"))
 
 
 def deepseek_requests(monkeypatch):

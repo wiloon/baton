@@ -5,7 +5,7 @@ events keyed by `event` (init, step_update, result), a denied tool still exits 0
 response, and the model appears in `cli.log` as a display label when `init` has none. The
 `cli.log` line shape and the usage keys are modelled on those notes, not copied from a real file.
 """
-from conftest import DAILY
+from conftest import runner_log_files, runs_counter
 import json
 import math
 import os
@@ -205,7 +205,7 @@ def agy_runner(tmp_path, monkeypatch):
             return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
         def runner_log(self):
-            return "".join(path.read_text() for path in logs.rglob(DAILY))
+            return "".join(path.read_text() for path in runner_log_files(logs))
 
         def run_logs(self):
             return sorted(p for p in logs.rglob("*.jsonl") if "-t" in p.name and p.name.endswith("-agy.jsonl"))
@@ -479,8 +479,7 @@ def test_a_denied_run_retries_once_and_the_second_prompt_quotes_the_denial(agy_r
     out = agy_runner.run("review")
     assert (out["rc"], out["status"], out["outcome"]) == (0, "success", "REVIEW: pass")
     assert agy_runner.calls() == ["agy", "agy"]
-    day = __import__("time").strftime("%F")
-    assert (agy_runner.state_dir / f"agy-runs-{day}").read_text() == "2\n"
+    assert runs_counter(agy_runner.state_dir, "agy-runs") == "2\n"
     logs = agy_runner.run_logs()
     assert len(logs) == 2 and logs[0] != logs[1]
     prompts = agy_runner.prompts()
@@ -578,7 +577,7 @@ def test_two_denied_runs_return_todays_outcome_with_no_third_run(agy_runner):
     assert out["status"] == "failure" and out["rc"] == 1
     assert "denied" in out["outcome"].lower()
     assert agy_runner.calls() == ["agy", "agy"]
-    assert (agy_runner.state_dir / f"agy-runs-{__import__('time').strftime('%F')}").read_text() == "2\n"
+    assert runs_counter(agy_runner.state_dir, "agy-runs") == "2\n"
 
 
 def test_no_retry_when_the_vendor_is_blocked_after_the_first_run(agy_runner, monkeypatch):

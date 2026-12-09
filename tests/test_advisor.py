@@ -1,5 +1,5 @@
 """baton.advisor (#17, ADR 0008): the DeepSeek routine advisor at the review and spec round limits."""
-from conftest import DAILY
+from conftest import runner_log
 import time
 import os
 import urllib.error
@@ -172,8 +172,7 @@ def test_secrets_never_reach_the_request_or_the_record(adv, monkeypatch):
     [record] = adv.records()
     assert record["failure"] == "" and record["advised"] == "handoff"
     assert record["reason"] == "saw [redacted]" and record["evidence"] == ["key [redacted]"]
-    log = Path(os.environ["LOGS"], DAILY)
-    assert not log.exists() or KEY not in log.read_text()
+    assert KEY not in runner_log(os.environ["LOGS"])
 
 
 @pytest.mark.parametrize("echo_in_action", [False, True])
@@ -198,7 +197,7 @@ def test_advisor_key_from_env_file_is_redacted(adv, tmp_path, monkeypatch, echo_
     assert decision.evidence == ("[redacted]",)
     assert key not in advisor.handoff_note(decision)
     assert key not in advisor.records_path(adv.env).read_text()
-    assert key not in Path(os.environ["LOGS"], DAILY).read_text()
+    assert key not in runner_log(os.environ["LOGS"])
 
 
 def test_the_digest_is_sent_once_a_day_with_outcomes(adv):
@@ -751,7 +750,7 @@ def advise_quotes(adv, *quotes, snapshot=SENT):
     adv.replies = [quoting(*quotes)]
     decision = advisor.advise(adv.env, "review_limit", 40, snapshot, ("extra_round",), revalidate=lambda: True)
     [record] = adv.records()
-    return decision, record, Path(os.environ["LOGS"], DAILY).read_text()
+    return decision, record, runner_log(os.environ["LOGS"])
 
 
 def test_a_mismatching_quote_is_dropped_and_the_action_still_runs(adv):
