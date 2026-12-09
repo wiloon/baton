@@ -20,6 +20,22 @@ ROOT = Path(__file__).resolve().parents[1]
 DAILY = __import__("time").strftime("runner-%F.log")
 
 
+def deepseek_requests(monkeypatch):
+    """Fake the HTTP call below `advisor.call_deepseek`: every request body is decoded into the
+    returned list, and each is answered with a handoff."""
+    import io
+    from baton import advisor
+    sent = []
+
+    def urlopen(request, timeout=0):
+        sent.append(json.loads(request.data))
+        reply = {"action": "handoff", "reason": "r", "evidence": []}
+        return contextmanager(lambda: (yield io.BytesIO(json.dumps(
+            {"choices": [{"message": {"content": json.dumps(reply)}}]}).encode())))()
+    monkeypatch.setattr(advisor.urllib.request, "urlopen", urlopen)
+    return sent
+
+
 @contextmanager
 def flocked(path, operation):
     """Hold a flock on PATH from an independent descriptor, as another process would."""
