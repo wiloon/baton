@@ -470,15 +470,20 @@ def telemetry_calls(tel):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-def test_a_denied_run_retries_once_and_the_second_prompt_quotes_the_denial(agy_runner, monkeypatch):
-    tel = enable_telemetry(agy_runner, monkeypatch)
-    denied = [{"tool": "read_file", "path": "/outside/x"}]
+def run_denied_then_passing_review(agy_runner, denied):
+    """A review whose first call is denied and whose retry passes; asserts both calls ran."""
     agy_runner.plans(
         dict(stream=stream("", model=REVIEW_MODEL, denied=denied)),
         dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
     out = agy_runner.run("review")
     assert (out["rc"], out["status"], out["outcome"]) == (0, "success", "REVIEW: pass")
     assert agy_runner.calls() == ["agy", "agy"]
+
+
+def test_a_denied_run_retries_once_and_the_second_prompt_quotes_the_denial(agy_runner, monkeypatch):
+    tel = enable_telemetry(agy_runner, monkeypatch)
+    denied = [{"tool": "read_file", "path": "/outside/x"}]
+    run_denied_then_passing_review(agy_runner, denied)
     assert runs_counter(agy_runner.state_dir, "agy-runs") == "2\n"
     logs = agy_runner.run_logs()
     assert len(logs) == 2 and logs[0] != logs[1]
@@ -511,12 +516,7 @@ def test_a_denied_run_still_retries_when_maintenance_turns_on_mid_call(agy_runne
         return result
 
     monkeypatch.setattr(agents, "run", run_then_arm)
-    agy_runner.plans(
-        dict(stream=stream("", model=REVIEW_MODEL, denied=denied)),
-        dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
-    out = agy_runner.run("review")
-    assert (out["rc"], out["status"], out["outcome"]) == (0, "success", "REVIEW: pass")
-    assert agy_runner.calls() == ["agy", "agy"]
+    run_denied_then_passing_review(agy_runner, denied)
     assert (agy_runner.state_dir / "maintenance").exists()
 
 
