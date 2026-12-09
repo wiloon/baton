@@ -10,7 +10,8 @@ import sys
 
 import pytest
 
-from baton import agents, dispatch, prompts
+from baton import agents, dispatch, hooks as telemetry, prompts
+from conftest import read_verify_records
 from test_agents import claude_stream
 from test_claude_oauth import host, TOKEN  # noqa: F401  (the fixture)
 
@@ -44,14 +45,15 @@ def agent(host):  # noqa: F811
     host.plan(stream=claude_stream("done\nRESULT: fixed"))
 
     class Agent:
-        def run(self, ci_command, role="dev", verify_base="", pr=""):
+        def run(self, ci_command, role="dev", verify_base="", pr="", hooks_pr=""):
             repo = replace(host.session.repo, ci_command=ci_command, verify_hook=None)
             base = verify_base or subprocess.run(["git", "-C", str(host.wt), "rev-parse", "HEAD"], capture_output=True,
                                                  text=True).stdout.strip()
             env = replace(host.session, repo=repo).with_runtime(issue="7", pr=pr, verify_base=base)
             adapter = agents.ADAPTERS["claude"]
             prompt = prompts.render(ROOT / "bin" / "dev-prompt.md", [("BASE", base)], env=env, adapter=adapter)
-            out = dispatch.dispatch("claude", role, prompt, "t", str(host.wt), str(SETTINGS), env=env)
+            hooks = telemetry.from_env(env, issue="7", pr=hooks_pr, round="") if hooks_pr else None
+            out = dispatch.dispatch("claude", role, prompt, "t", str(host.wt), str(SETTINGS), env=env, hooks=hooks)
             return out, json.loads((host.fake / "agent.json").read_text()), base
 
     return Agent()
@@ -75,6 +77,23 @@ def test_the_checks_do_not_see_the_agents_token(agent, host):  # noqa: F811
     assert seen["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == TOKEN and seen["rc"] == 0
     (log,) = host.session.dirs.logs.glob("*-issue-7-agent-verify-*.log")
     assert "token=[unset]" in log.read_text() and TOKEN not in log.read_text()
+
+
+@pytest.mark.parametrize("pr,hooks_pr,recorded", [("12", "", "12"), ("", "33", "33"), ("", "", "")])
+def test_the_request_names_the_issue_and_the_pr_the_hooks_know(agent, host, monkeypatch, pr, hooks_pr, recorded):  # noqa: F811
+    marker = host.fake / "ran"
+    monkeypatch.setenv("VERIFY_RUN_ID", "inherited-id")
+    monkeypatch.setenv("VERIFY_SKIP_CHECKS", "1")
+    host.configure(host.env_file)  # the session snapshots the child environment when it is created
+    _, seen, _ = agent.run(f'echo ran >> "{marker}"', role="fix", pr=pr, hooks_pr=hooks_pr)
+    # the agent inherited both, so the launcher is what cleared them
+    assert (seen["env"].get("VERIFY_RUN_ID"), seen["env"].get("VERIFY_SKIP_CHECKS")) == ("inherited-id", "1")
+    request = json.loads(Path(seen["env"]["BATON_AGENT_VERIFY_REQUEST"]).read_text())
+    assert (request["issue"], request["pr"]) == ("7", recorded)
+    # the launcher the fake agent ran, from this real request, wrote the run record
+    (record,) = read_verify_records(host.session.dirs.logs / "verify-records.jsonl")
+    assert (record["issue"], record["pr"], record["by"], record["scope"], record["rc"]) == ("7", recorded, "agent", "checks", 0)
+    assert record["id"] not in ("", "inherited-id") and marker.read_text() == "ran\n"
 
 
 @pytest.mark.parametrize("role,pr,tag", [("fix", "12", "pr-12"), ("fix", "", "issue-7")])
