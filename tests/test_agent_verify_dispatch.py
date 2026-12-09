@@ -84,7 +84,10 @@ def test_the_request_names_the_issue_and_the_pr_the_hooks_know(agent, host, monk
     marker = host.fake / "ran"
     monkeypatch.setenv("VERIFY_RUN_ID", "inherited-id")
     monkeypatch.setenv("VERIFY_SKIP_CHECKS", "1")
+    host.configure(host.env_file)  # the session snapshots the child environment when it is created
     _, seen, _ = agent.run(f'echo ran >> "{marker}"', role="fix", pr=pr, hooks_pr=hooks_pr)
+    # the agent inherited both, so the launcher is what cleared them
+    assert (seen["env"].get("VERIFY_RUN_ID"), seen["env"].get("VERIFY_SKIP_CHECKS")) == ("inherited-id", "1")
     request = json.loads(Path(seen["env"]["BATON_AGENT_VERIFY_REQUEST"]).read_text())
     assert (request["issue"], request["pr"]) == ("7", recorded)
     # the launcher the fake agent ran, from this real request, wrote the run record
