@@ -6,8 +6,10 @@ import os
 from pathlib import Path
 
 import pytest
+from conftest import assert_one_header_and_defanged_quote, quoted_request
 
-from baton import pr
+from baton import pr, pr_contract
+from baton.common import MARKER_PREFIX, defang_markers
 
 BODY = ("<!-- baton-task issue=242 completion=complete -->\n\nCloses #242\n\n"
         "## What changed\nDisabled buttons.\n\n## Checks to verify\nnone\n\n"
@@ -257,6 +259,37 @@ def test_body_request(gh, dirs, tmp_path):
     assert os.listdir(ctx) == []
 
 
+def test_body_request_with_a_copied_header_and_a_quoted_marker_lands(gh, dirs, tmp_path):
+    state, ctx = dirs
+    gh.set(headRefName="cursor/issue-419", body=PARTIAL)
+    text, quote = quoted_request(419, "partial")
+    request = tmp_path / "request.md"
+    request.write_text(text)
+    assert pr.apply_body(420, request, state, ctx) == (0, True, "", False)
+    assert_one_header_and_defanged_quote(gh.pr["body"], quote)
+
+
+def test_body_request_of_a_complete_pr_keeps_it_complete_without_a_link(gh, dirs, tmp_path):
+    state, ctx = dirs
+    gh.set(headRefName="cursor/issue-242", body=BODY)
+    request = tmp_path / "request.md"
+    request.write_text(f"{MARKER_PREFIX}task issue=242 completion=complete -->\n\nRevised prose.\n")
+    assert pr.apply_body(335, request, state, ctx) == (0, True, "", False)
+    assert gh.pr["body"] == f"{MARKER_PREFIX}task issue=242 completion=complete -->\n\nCloses #242\n\nRevised prose.\n"
+
+
+@pytest.mark.parametrize("text", ["Task completion: partial\n\nProse.\n", "Refs #242\n\nProse.\n"])
+def test_body_request_contradicting_the_live_relation_is_rejected(gh, dirs, tmp_path, text):
+    state, ctx = dirs
+    gh.set(headRefName="cursor/issue-242", body=BODY)
+    request = tmp_path / "request.md"
+    request.write_text(text)
+    rc, changed, reason, _ = pr.apply_body(335, request, state, ctx)
+    assert (rc, changed) == (2, False)
+    assert reason == "a body edit cannot change task completion; a fix needs a matching TASK: line"
+    assert edits(gh) == []
+
+
 def test_body_retry_recognizes_a_write_with_a_lost_response(gh, dirs, tmp_path):
     state, ctx = dirs
     gh.set(headRefName="cursor/issue-297", body="Refs #297\n\nOld description")
@@ -298,17 +331,6 @@ def test_task_change_allows_live_or_wanted_completion_in_one_edit(gh, dirs, tmp_
     assert "issue=419 completion=partial" in gh.pr["body"] and "Refs #419" in gh.pr["body"]
     assert "Fixed." in gh.pr["body"] and "Closes #419" not in gh.pr["body"]
     assert len(edits(gh)) == 1
-
-
-def test_body_without_task_still_requires_live_completion(gh, dirs, tmp_path):
-    state, ctx = dirs
-    gh.set(headRefName="cursor/issue-419", body=BODY.replace("242", "419"))
-    request = tmp_path / "request.md"
-    request.write_text("Task completion: partial\n\n## What changed\nFixed.\n")
-    rc, changed, reason, task_changed = pr.apply_body(420, request, state, ctx)
-    assert (rc, changed, task_changed) == (2, False, False)
-    assert reason == "a body edit cannot change task completion; a fix needs a matching TASK: line"
-    assert edits(gh) == []
 
 
 def test_cli_prints_json_and_keeps_exit_codes(gh, dirs, monkeypatch, capsys):
@@ -493,3 +515,46 @@ def test_removing_a_body_request_unlinks_a_symlink_to_a_directory_as_a_link(tmp_
     request.symlink_to(target)
     pr.remove_body_request(request)
     assert not request.is_symlink() and (target / "child").read_text() == "kept"
+
+
+# --- pr_contract.prepare: ADR 0045 before the relation is read -------------------------
+
+def header(issue, completion):
+    return f"{MARKER_PREFIX}task issue={issue} completion={completion} -->"
+
+
+@pytest.mark.parametrize("required, expected, keyword", [
+    ("complete", "complete", "Closes"), ("partial", "partial", "Refs"), (None, "partial", "Refs")])
+def test_prepare_takes_the_completion_without_evidence_from_the_required_one(required, expected, keyword):
+    out = pr_contract.prepare(f"{header(5, 'complete')}\n\nProse.\n", "5", required)
+    assert out == f"{header(5, expected)}\n\n{keyword} #5\n\nProse.\n"
+
+
+def test_prepare_keeps_a_quoted_marker_naming_another_issue_as_defanged_text():
+    quote = f"see `{header(9, 'complete')}` here"
+    out = pr_contract.prepare(f"Refs #5\n\n{quote}\n", "5", "partial")
+    assert out == f"{header(5, 'partial')}\n\nRefs #5\n\n{defang_markers(quote)}\n"
+
+
+@pytest.mark.parametrize("text, required, expected", [
+    ("Task completion: partial\n", None, "partial"),
+    ("Closes #5\n", None, "complete"),
+    ("Prose.\n", "complete", "complete"),
+])
+def test_prepare_ignores_a_quoted_marker_naming_another_completion(text, required, expected):
+    quote = f"quoting `{header(5, 'partial' if expected == 'complete' else 'complete')}` inline"
+    out = pr_contract.prepare(f"{text}\n{quote}\n", "5", required)
+    assert out.startswith(f"{header(5, expected)}\n\n") and defang_markers(quote) in out
+
+
+@pytest.mark.parametrize("text, required", [
+    ("Task completion: partial\nTask completion: complete\n", None),
+    ("Task completion: sometimes\n", None),
+    ("Task completion: partial\n", "complete"),
+    ("Closes #5\n", "partial"),
+    ("Task completion: partial\nCloses #5\n", None),
+    ("Closes #6\n", None),
+])
+def test_prepare_still_rejects_an_invalid_relation(text, required):
+    with pytest.raises(ValueError):
+        pr_contract.prepare(text, "5", required)

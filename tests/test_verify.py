@@ -5,7 +5,7 @@ A deployment's own hooks are tested where they live."""
 import json
 import os
 import re
-from conftest import DAILY, git_with_identity, init_empty_repo, read_verify_records
+from conftest import git_with_identity, init_empty_repo, read_verify_records, runner_log
 from pathlib import Path
 import shutil
 import subprocess
@@ -78,7 +78,7 @@ def test_a_red_check_fails_with_its_output_and_a_logged_duration(world):
     Path(f"{world.fail}-verify").touch()
     done = world.verify()
     assert done.returncode != 0 and "checks-output" in done.stderr
-    assert "duration=" in (world.calls.parent / "logs" / DAILY).read_text()
+    assert "duration=" in runner_log(world.calls.parent / "logs")
 
 
 def test_the_gate_runs_after_green_checks_and_reports_its_last_line(world):
@@ -221,7 +221,7 @@ def test_a_failed_append_changes_neither_the_exit_code_nor_the_daily_line(world)
     (logs / "verify-records.jsonl").mkdir()
     broken = world.verify()
     assert (broken.returncode, broken.stderr) == (clean.returncode, clean.stderr)
-    assert len((logs / DAILY).read_text().splitlines()) == 2
+    assert len(runner_log(logs).splitlines()) == 2
 
 
 def test_a_torn_tail_stays_on_its_own_line(world):
@@ -242,20 +242,12 @@ def test_a_tail_ending_in_a_nul_byte_counts_as_a_torn_tail(world):
     assert first == b'{"type": "run"\x00' and json.loads(second)["type"] == "run" and last == b""
 
 
-def test_a_failed_tail_read_skips_the_record_without_changing_the_run(world, tmp_path):
+@pytest.mark.parametrize("command", ["tail", "od"])
+def test_a_failed_tail_check_skips_the_record_without_changing_the_run(world, tmp_path, command):
     path = world.calls.parent / "logs" / "verify-records.jsonl"
     path.parent.mkdir()
     path.write_text('{"type": "run", "id": "to')
-    done = world.verify(path=shim(tmp_path, "tail", "exit 1\n"))
-    assert done.returncode == 0 and done.stderr == ""
-    assert path.read_text() == '{"type": "run", "id": "to'
-
-
-def test_a_failed_byte_conversion_skips_the_record_without_changing_the_run(world, tmp_path):
-    path = world.calls.parent / "logs" / "verify-records.jsonl"
-    path.parent.mkdir()
-    path.write_text('{"type": "run", "id": "to')
-    done = world.verify(path=shim(tmp_path, "od", "exit 1\n"))
+    done = world.verify(path=shim(tmp_path, command, "exit 1\n"))
     assert done.returncode == 0 and done.stderr == ""
     assert path.read_text() == '{"type": "run", "id": "to'
 
@@ -284,4 +276,4 @@ def test_without_flock_nothing_is_written_and_the_run_is_unchanged(world, tmp_pa
             (tools / name).symlink_to(found)
     done = world.verify(path=str(tools))
     assert done.returncode == 0 and "verify.sh: flock not found; verify record not written" in done.stderr
-    assert world.records() == [] and "verify tag=t rc=0" in (tmp_path / "logs" / DAILY).read_text()
+    assert world.records() == [] and "verify tag=t rc=0" in runner_log(tmp_path / "logs")

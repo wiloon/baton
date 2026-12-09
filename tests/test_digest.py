@@ -11,6 +11,8 @@ import urllib.parse
 
 import pytest
 
+from conftest import runner_log
+
 from baton import advisor, digest, initialization, notify, pr as pr_helpers, session, tick
 from test_notify import PNG, Telegram
 from test_repos import TWO, load
@@ -332,8 +334,7 @@ def test_a_failed_send_is_not_retried_and_leaves_no_spool_behind(host):
     host.housekeeping()
     tries = len(host.telegram.requests)
     assert tries and {host.telegram.method(i) for i in range(tries)} == {"sendMessage"}   # no album follows
-    # The fixture runs in UTC, so the file's date is UTC's, which DAILY (named in the machine's zone at import) may not be.
-    assert "digest: sendMessage failed" in (host.config.paths.logs / time.strftime("runner-%F.log")).read_text()
+    assert "digest: sendMessage failed" in runner_log(host.config.paths.logs)
     assert slot_value(host) == at(4, "09:00") and not list(host.spool(app).glob("pr-*"))
     host.telegram.fail = []
     host.housekeeping()

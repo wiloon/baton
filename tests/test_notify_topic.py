@@ -1,6 +1,6 @@
 """[telegram] message_thread_id (#447): config -> sender, validation, and a rejected topic send.
 The session is bound from a real config.toml through baton.config.load."""
-from conftest import DAILY
+from conftest import runner_log
 from dataclasses import replace
 import urllib.parse
 
@@ -62,7 +62,7 @@ def test_a_rejected_topic_is_retried_with_it_and_logged_once(telegram, tmp_path,
     assert len(telegram.requests) == 2
     for _, data, _, _ in telegram.requests:
         assert urllib.parse.parse_qs(data.decode())["message_thread_id"] == ["2"]
-    raw = (tmp_path / "logs" / DAILY).read_text()
+    raw = runner_log(tmp_path / "logs")
     assert log(tmp_path).count("Telegram sendMessage: HTTP 400 for message_thread_id 2") == 1
     assert "notify failed" not in log(tmp_path)
     assert "test-secret" not in raw and "api.telegram.org" not in raw

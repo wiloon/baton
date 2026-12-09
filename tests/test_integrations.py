@@ -1,6 +1,6 @@
 """Linear and Telegram are optional, and the runner's credentials come from its environment or a
 private env file (#328). Real Sessions on a minimal config, no legacy test adapter."""
-from conftest import DAILY
+from conftest import runner_log
 import json
 import re
 from pathlib import Path
@@ -143,17 +143,16 @@ def bound(tmp_path, monkeypatch):
         session._active.reset(token)
 
 
-def runner_log(c):
-    path = c.paths.logs / DAILY
-    return path.read_text() if path.exists() else ""
+def logged(c):
+    return runner_log(c.paths.logs)
 
 
 def test_without_telegram_a_notification_is_only_logged(bound, monkeypatch):
     c = bound()
     monkeypatch.setattr(notify.urllib.request, "urlopen", no_network)
     notify.notify("PR #7 merged", "https://github.com/acme/app/pull/7")
-    assert runner_log(c).endswith("[acme/app] PR #7 merged | https://github.com/acme/app/pull/7\n")
-    assert "notify failed" not in runner_log(c)
+    assert logged(c).endswith("[acme/app] PR #7 merged | https://github.com/acme/app/pull/7\n")
+    assert "notify failed" not in logged(c)
 
 
 def test_telegram_reads_its_credentials_from_the_environment(bound, monkeypatch):
@@ -170,7 +169,7 @@ def test_telegram_reads_its_credentials_from_the_environment(bound, monkeypatch)
             return False
     monkeypatch.setattr(notify.urllib.request, "urlopen", lambda request, timeout: sent.append(request.full_url) or Answer())
     notify.notify("hello")
-    assert sent == ["https://api.telegram.org/botenv-token/sendMessage"] and "notify failed" not in runner_log(c)
+    assert sent == ["https://api.telegram.org/botenv-token/sendMessage"] and "notify failed" not in logged(c)
 
 
 def test_telegram_refuses_a_file_others_can_read(bound, monkeypatch, tmp_path):
@@ -178,7 +177,7 @@ def test_telegram_refuses_a_file_others_can_read(bound, monkeypatch, tmp_path):
     private(tmp_path / "home/.config/baton/telegram.env", "TELEGRAM_BOT_TOKEN=leaked\nTELEGRAM_CHAT_ID=1\n").chmod(0o644)
     monkeypatch.setattr(notify.urllib.request, "urlopen", no_network)
     notify.notify("hello")
-    log = runner_log(c)
+    log = logged(c)
     assert "Telegram:" in log and "chmod 600" in log and "notify failed" in log and "leaked" not in log
 
 
@@ -300,9 +299,9 @@ def test_a_minimal_config_runs_a_tick_end_to_end(bound, monkeypatch, tmp_path):
     t = tick.Tick(session.resolve(), ())
     t.exec = lambda path, args: None
     rc = t.run()
-    assert rc == 0, runner_log(c)
+    assert rc == 0, logged(c)
     assert runs == [("claude", "dev")] and reviews == ["13"]
     assert fake.ran("pr", "create") and "agent/issue-12" in sh(dirs.clone, "git", "ls-remote", "--heads", "origin")
-    log = runner_log(c)
+    log = logged(c)
     assert "#12 started (claude)" in log and "opened PR #13" in log
     assert "notify failed" not in log and "Linear" not in log and "Telegram" not in log

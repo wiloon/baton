@@ -363,13 +363,19 @@ class Runner:
         """Says a fix push is waiting, so a lost record fails closed instead of rerunning the worker."""
         return Path(self.state, f"fix-push-waiting-{pr}")
 
+    def read_push(self, pr):
+        """The validated saved fix push for this PR, or None; raises RetryUnreadable when damaged."""
+        from . import handoff as owner_handoff
+        found = owner_handoff.load_retry(self.env, self.push_episode(pr), owner_handoff.FIX_PUSH, str(pr))
+        if found and (found["continuation"]["issue"] or str(pr)) != self.push_episode(pr):
+            raise owner_handoff.RetryUnreadable("the saved issue does not match the push operation")
+        return found
+
     def waiting_push(self, pr):
         """A saved fix push for this PR, or None; hands off when the record is damaged or missing."""
         from . import handoff as owner_handoff
         try:
-            found = owner_handoff.load_retry(self.env, self.push_episode(pr), owner_handoff.FIX_PUSH, str(pr))
-            if found and (found["continuation"]["issue"] or str(pr)) != self.push_episode(pr):
-                raise owner_handoff.RetryUnreadable("the saved issue does not match the push operation")
+            found = self.read_push(pr)
         except owner_handoff.RetryUnreadable as exc:
             self.handoff(pr, owner_handoff.FIX_PUSH, f"PR #{pr}: pushing fix failed",
                          f"Could not read the saved push operation: {exc}")
@@ -974,12 +980,8 @@ class Runner:
 
     def capture_head(self, pr):
         """The PR head SHA to bind a metadata write to; None when it can't be read."""
-        try:
-            viewed = pr_helpers.view(pr, "headRefOid")
-        except ValueError:
-            return None
-        head = viewed.get("headRefOid") if isinstance(viewed, dict) else None
-        return head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) else None
+        viewed = pr_helpers.view_head(pr)
+        return viewed["headRefOid"] if viewed else None
 
     def run_meta_write(self, pr, reason, title, text, binding, pending, initial):
         """Reconcile, edit and settle a saved description write; one loop for checks and TASK: edits (#151).

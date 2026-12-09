@@ -19,7 +19,8 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from baton import agents, maintenance, timing, vendor_policy
-from baton.config import EFFORTS, TIERS
+from baton.config import EFFORTS, ROUTE_KEYS, TIERS
+TIER_SOURCES = ('profile', 'override', 'none')
 
 VENDORS = tuple(sorted(agents.CATALOG))
 CREDENTIAL_STALE_SECONDS = 24 * 60 * 60
@@ -557,8 +558,8 @@ class Ledger:
         # Never accept a filename from CLI or agent output.
         return self.root / 'runs' / (str(uuid.UUID(run_id)) + '.json')
 
-    def begin(self, vendor, role, pid, minutes, issue=0, pr=0, round_=0, *, repo, requested_model='', tier='', requested_effort='',
-              retry=''):
+    def begin(self, vendor, role, pid, minutes, issue=0, pr=0, round_=0, *, repo, requested_model='', tier='',
+              requested_effort='', retry='', tier_source='', tier_advised='', tier_floored='', route=''):
         if vendor not in agents.CATALOG or role not in ROLES or not 1 <= minutes <= 1440:
             raise ValueError('invalid bounded run metadata')
         declared = _declared_from_runner_config()
@@ -580,8 +581,11 @@ class Ledger:
             record['issue'] = issue
         if requested_model and MODEL_RE.fullmatch(requested_model):
             record['requested_model'] = requested_model
-        if tier in TIERS:
-            record['tier'] = tier
+        for key, value, allowed in (('tier_source', tier_source, TIER_SOURCES), ('tier', tier, TIERS),
+                                    ('tier_advised', tier_advised, TIERS), ('tier_floored', tier_floored, TIERS),
+                                    ('route', route, ROUTE_KEYS)):
+            if value in allowed:
+                record[key] = value
         if requested_effort and requested_effort in EFFORTS:
             record['requested_effort'] = requested_effort
         if retry == 'denied':
@@ -681,7 +685,8 @@ def summary_payload(record):
              'status': record['status'],
              'usage_state': record['usage_state'], 'cost_state': 'unavailable',
              'duration_ms': int(max(0, record['ended'] - record['started']) * 1000)}
-    for key in ('pipeline_id', 'workflow_version', 'config_version', 'cli_version', 'requested_model', 'actual_model', 'tier', 'requested_effort'):
+    for key in ('pipeline_id', 'workflow_version', 'config_version', 'cli_version', 'requested_model', 'actual_model', 'tier',
+                'requested_effort', 'tier_source', 'tier_advised', 'tier_floored', 'route'):
         if key in record:
             attrs[key] = record[key]
     for key in ('issue', 'pr', 'round'):
@@ -1263,6 +1268,8 @@ def main():
     begin.add_argument('--requested-model', default='')
     begin.add_argument('--tier', default='')
     begin.add_argument('--requested-effort', default='')
+    for flag in ('--tier-source', '--tier-advised', '--tier-floored', '--route'):
+        begin.add_argument(flag, default='')
     begin.add_argument('--retry', default='', choices=('', 'denied'))
     attempt = sub.add_parser('attempt')
     attempt.add_argument('pipeline')
@@ -1314,8 +1321,10 @@ def main():
             parser.error('begin requires --runner-config')
         try:
             record = ledger.begin(args.vendor, args.role, args.pid, args.minutes, args.issue, args.pr, args.round,
-                                  repo=args.repo, requested_model=args.requested_model, tier=args.tier, requested_effort=args.requested_effort,
-                                  retry=args.retry)
+                                  repo=args.repo, requested_model=args.requested_model, tier=args.tier,
+                                  requested_effort=args.requested_effort,
+                                  retry=args.retry, tier_source=args.tier_source, tier_advised=args.tier_advised,
+                                  tier_floored=args.tier_floored, route=args.route)
         except ValueError as error:
             parser.error(str(error))
         print(record['run_id'], record['trace_id'], record['span_id'], record.get('pipeline_id', ''))

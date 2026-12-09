@@ -2,6 +2,8 @@
 
 Issue, PR and check conventions are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
+Labels and rules for parent, sub and decision issues: [CONTRIBUTING.md#issues-in-a-baton-run-repo](CONTRIBUTING.md#issues-in-a-baton-run-repo).
+
 ## ADRs
 
 - **Keep ADRs short.** An ADR in `docs/adr/` is a few sentences: the context, the decision and why. Name a rejected option only where a reader would ask "why not X?". Implementation detail (module split, interfaces, steps, acceptance) goes in the issue, which stays editable; the ADR keeps only the decision. An accepted ADR may get wording, fact and link fixes, but its decision stays. A changed decision is a new ADR that names the ADR it supersedes and why; the old ADR stays in place with its status set to `Superseded by ADR-NNNN`. A new ADR that changes only some rules of an older one amends it instead: it names the rules it amends, and the older ADR stays in force for the rest, with `(amended by ADR NNNN)` added to its status and a closing line that points to the new ADR. At every status the body states only the current decision: what changed and why goes in the PR description and commit message, so an ADR has no `## Revision record` section. ADRs that already carry one keep it.

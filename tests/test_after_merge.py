@@ -1,7 +1,7 @@
 """baton.after_merge and .md against a fake gh: side bugs filed once, nits on the
 PR's own code never filed (P-2), owner actions in Linear once per issue (P-3).
 Ported from tests/follow-ups.sh and tests/owner-actions.sh."""
-from conftest import DAILY
+from conftest import runner_log
 import json
 import re
 import io
@@ -27,9 +27,7 @@ def comments(*bodies, login="owner"):
 
 
 def log_lines(tmp_path):
-    path = tmp_path / "logs" / DAILY
-    return [unlabelled(line) for line in path.read_text().splitlines()
-            if line[:1].isdigit()] if path.exists() else []
+    return [unlabelled(line) for line in runner_log(tmp_path / "logs").splitlines() if line[:1].isdigit()]
 
 
 # --- md --------------------------------------------------------------------------------
@@ -446,7 +444,7 @@ def test_filing_failure_redacts_tokens_in_runner_log(gh, tmp_path, child_token):
     gh.fail("issue-create")
     gh.stderr("issue-create", f"denied using {ghp} and {child_token}\n")
     after_merge.follow_ups(1, "")
-    log = Path(tmp_path, "logs", DAILY).read_text()
+    log = runner_log(tmp_path / "logs")
     assert ghp not in log and child_token not in log
     assert log_lines(tmp_path) == [
         "PR #1: filing the follow-up issue failed (gh: denied using [redacted] and [redacted])"]

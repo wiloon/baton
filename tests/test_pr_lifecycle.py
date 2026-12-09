@@ -130,8 +130,7 @@ class PRLifecycleTests(unittest.TestCase):
                 self.assertEqual(result.stdout.split()[1], "reject")
 
     def test_partial_body_edit_cannot_enable_closure_or_reassign_issue(self):
-        for body in ["Task completion: partial\nCloses #297", "Refs #297\nFixes #12",
-                     "<!-- baton-task issue=298 completion=partial -->\nRefs #298"]:
+        for body in ["Task completion: partial\nCloses #297", "Refs #297\nFixes #12"]:
             with self.subTest(body=body):
                 result = self.contract("prepare", body, "297", "--completion", "partial")
                 self.assertNotEqual(result.returncode, 0)
