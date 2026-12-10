@@ -222,6 +222,7 @@ def test_a_requeued_too_large_issue_gets_a_fresh_review_at_the_next_round(loop):
     assert "only where the revision or an earlier point touches them" not in prompt
     assert "check first that each point of your earlier reviews" not in prompt
     assert "start with the changed points and diff" not in prompt
+    assert "Then review only the text the reviser changed" not in prompt   # ADR 0044 rule 1: no diff-only rule
     context, = Path(loop.env["CTX"]).glob(f"issue-{N}-spec-2-review-*.md")
     assert "A smaller scope" in context.read_text()
 

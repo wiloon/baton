@@ -52,7 +52,10 @@ FOLLOWUP_REVIEW_READING = ("Revisit `AGENTS.md`, the owner's principles, the rel
 FOLLOWUP_REVIEW_RULE = ("In a follow-up review, check first that each point of your earlier reviews "
                         "(`<!-- baton-spec-review` comments) is resolved by the reviser's reply "
                         "(`<!-- baton-spec-reply` comments), the revised issue body and the ADR diff. "
-                        "Raise a resolved point again only if the resolution is wrong.")
+                        "Raise a resolved point again only if the resolution is wrong. Then review only the text the "
+                        "reviser changed: raise a new blocking point only when the revision introduced it or the plan "
+                        "as written would build something wrong, and say which of the two in the point. When no "
+                        "revision note below gives the issue body diff, review the full issue body as it stands.")
 AUTHOR_EDIT_MARKER = "<!-- baton-spec-author-edit -->"
 DENIED_NOTE = ("\n\nA previous attempt at this round ended with `RESULT: failed` after this command was denied: "
                "`{command}`. Only that command was refused. Finish the round with the other allowed commands "
@@ -632,7 +635,8 @@ class Spec:
         body_note = f"the issue body diff is `{diff_file}`" if diff else "the issue body is unchanged"
         return (f"Round {base_round}'s revision: {body_note}; its ADR edits are `git diff {sha}..HEAD` (empty when none). "
                 "Earlier rounds already checked the rest of the issue and ADRs against the code: start from your earlier "
-                "points and these changes, and read code only to verify a resolution or text the revision added.")
+                "points and these changes, and read code or unchanged text only to verify a resolution or text the revision "
+                "added, or to show that the plan as written would build something wrong.")
 
     # --- small steps ---
     def handoff(self, why, reason="spec_review_run_failed", *, snapshot="", revalidate=None, observed_actions=None,
