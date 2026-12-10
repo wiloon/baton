@@ -234,6 +234,13 @@ def _used(snap, name, now):
     return window["used"], window["resets_at"]
 
 
+def week_reset_at_cap(snap, cap, now):
+    """The weekly reset epoch while SNAP's week is at CAP, else None. Usage only falls at a reset,
+    so a stale snapshot still proves the vendor blocked until then."""
+    week, reset = _used(snap, "seven_day", now)
+    return reset if week is not None and week >= cap else None
+
+
 def assess(snap, cap, five_hour_max, now):
     """(rate, reason): the required burn rate, the fraction of quota per second that would use up
     the headroom under CAP by the weekly reset (higher goes first); reason set, and no rate, when

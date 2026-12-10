@@ -174,6 +174,13 @@ def _probe(state, logs, vendor, model, settings=None):
         else:
             result = "authenticated" if rc == 0 else "probe_failed"
         record_credential(state, vendor, result)
+        if result == "probe_failed":
+            # An exhausted account answers a probe with its quota error and no windows; only the
+            # error's reset ends the wait, so rest as a failed run would.
+            status, until = agents.classify(vendor, rc, text)
+            if status == "quota":
+                until = vendor_policy.rest_failed(state, vendor, status, until, time.time())
+                notify.log(f"quota probe {vendor}: quota exhausted; cooldown until epoch {until}")
         kept = ""
         if result != "authenticated" and text:
             kept = Path(logs, f"{time.strftime('%F-%H%M%S')}-quota-probe-{vendor}.jsonl")
