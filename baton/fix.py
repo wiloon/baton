@@ -895,8 +895,8 @@ class Runner:
     def record(self, pr, fixer, wt, agent_head, model, cursor_base):
         """Who wrote what (author, author model, lines); False when the records failed."""
         try:
-            prior = self.prior_author or agents.LEGACY_REPLY_VENDOR   # a saved legacy base is Cursor's
-            if cursor_base and cursor_base != agent_head and prior not in self.attempt_authors:
+            prior = self.prior_author
+            if prior and cursor_base and cursor_base != agent_head and prior not in self.attempt_authors:
                 self.add_author(prior)
                 if agents.ADAPTERS[prior].RECORDS_AUTHOR_MODEL:
                     vendors.record_author_model(self.state, pr, prior, "unknown")
@@ -1057,8 +1057,8 @@ class Runner:
                 if description_rc:
                     self.description_discarded(pr, fixer or self.last_fixer or "fixer",
                                                description_reason or "")
-                if clear_cursor:
-                    self.clear_reply_request(pr, fixer or self.last_fixer or agents.LEGACY_REPLY_VENDOR)
+                if clear_cursor and (fixer or self.last_fixer):
+                    self.clear_reply_request(pr, fixer or self.last_fixer)
                 recovery.clear(self.env, episode, pr)
                 return 0
             if self.push_feedback is None:
@@ -1704,7 +1704,7 @@ class Runner:
                    task_changed, description_rc, description_changed, description_reason):
         """The steps after a fixed run's description and TASK: writes: checks, verify, push (#151)."""
         url = f"https://github.com/{self.repo}/pull/{pr}"
-        base_file = Path(self.state, f"cursor-fix-base-{pr}")
+        base_file = Path(self.state, f"{fixer}-fix-base-{pr}")
         if self.head(wt) in (head, None):
             if (rc := self.reject_dirty_fix(pr, wt, fixer, source, feedback, head, agent_head=agent_head,
                                             model=model, cursor_base=cursor_base)) is not None:
@@ -1793,17 +1793,12 @@ class Runner:
         A different earlier producer's request, description baseline, saved checks and base files
         are discarded first, but its original base carries over to the new fixer.
         """
-        request = Path(self.ctx, f"pr-{pr}-body.md")
-        pair = Path(self.state, f"pr-body-base-{pr}").is_file() and request.is_file()
         owner = self.read_owner(pr)
         producer, base = "", ""
         if owner:
             producer, base = owner["fixer"], owner["base"]
-        elif pair:   # a request from before owner records is Cursor's
-            producer = agents.LEGACY_REPLY_VENDOR
-            base = self.read_base(pr, agents.LEGACY_REPLY_VENDOR) or (agent_head if fixer == agents.LEGACY_REPLY_VENDOR else head or agent_head)
         if not base:
-            base = self.read_base(pr, fixer) or self.read_base(pr, agents.LEGACY_REPLY_VENDOR) or head or agent_head
+            base = self.read_base(pr, fixer) or head or agent_head
         self.prior_author = ""
         if producer and producer != fixer:
             for name, adapter in agents.ADAPTERS.items():
@@ -1812,8 +1807,6 @@ class Runner:
             Path(self.ctx, f"pr-{pr}-fix-checks.json").unlink(missing_ok=True)
             if agents.ADAPTERS[producer].FIX_RESUMABLE_VIA_REPLY:
                 self.prior_author = producer
-        elif not producer and self.read_base(pr, agents.LEGACY_REPLY_VENDOR):
-            self.prior_author = agents.LEGACY_REPLY_VENDOR
         self.write_owner(pr, fixer, base)
         return base
 
@@ -1846,11 +1839,6 @@ class Runner:
             except ValueError:
                 self.base_evidence = None
             self.push_feedback = feedback_digest.strip() or self.capture_push_feedback(pr)
-        elif baseline_file.is_file() and request.is_file() and fixer == agents.LEGACY_REPLY_VENDOR:
-            # Legacy pending body requests have no saved TASK intent (Cursor only).
-            want = ""
-            self.base_evidence = None
-            self.push_feedback = self.capture_push_feedback(pr)
         else:
             branch = self.pr_head_branch(pr)
             if not branch:
@@ -1864,9 +1852,6 @@ class Runner:
             shots = Path(self.ctx, f"pr-{pr}-shots")
             session.run_process(["rm", "-rf", str(shots)])
             shots.mkdir(parents=True)
-            if fixer != agents.LEGACY_REPLY_VENDOR:
-                # A later Cursor round must not resume the request this run supersedes.
-                Path(self.state, f"{agents.LEGACY_REPLY_VENDOR}-fix-task-{pr}").unlink(missing_ok=True)
             self.clear_reply_request(pr, fixer, keep_base=True)
             Path(self.ctx, f"pr-{pr}-fix-checks.json").unlink(missing_ok=True)
             out = self.agent(fixer, "fix", self.render(
@@ -2020,20 +2005,9 @@ class Runner:
             discarded=discarded, description_reason=description_reason)
 
     def resume_task_write(self, pr, wt, url, source, feedback, pending):
-        from . import handoff as owner_handoff
         binding = pending["continuation"]
         fixer = binding["fixer"]
         saved = binding.get("resume")
-        if saved is None:
-            # Older Cursor TASK records stored the base only in the sidecar.
-            try:
-                head = Path(self.state, f"cursor-fix-base-{pr}").read_text().strip()
-            except (OSError, ValueError):
-                head = ""
-            if not re.fullmatch(r"[0-9a-f]{40}", head):
-                return self.handoff(pr, owner_handoff.FIX_TASK, f"Cursor PR #{pr}: task completion change failed",
-                                    "The saved Cursor fix base is missing or damaged.")
-            saved = {"head": head, "agent_head": self.head(wt), "description_changed": False}
         self.base_evidence = saved.get("base_note")
         if (rc := self.reject_dirty_fix(
                 pr, wt, fixer, source, feedback, saved["head"], agent_head=saved["agent_head"],
@@ -2052,13 +2026,6 @@ class Runner:
             pr, wt, fixer, "HEAD", url, source, feedback, saved["head"], agent_head=saved["agent_head"],
             body_changed=saved["description_changed"], task_changed=task_changed, discarded=binding["description_rc"] == 2,
             description_reason=binding["description_reason"], model=saved.get("model") or "")
-
-    def finish_cursor_fix(self, pr, wt, branch, url, source, feedback, head, *, agent_head,
-                          body_changed, task_changed, discarded, description_reason):
-        return self.finish_reply_fix(
-            pr, wt, agents.LEGACY_REPLY_VENDOR, branch, url, source, feedback, head, agent_head=agent_head,
-            body_changed=body_changed, task_changed=task_changed, discarded=discarded,
-            description_reason=description_reason)
 
     def finish_reply_fix(self, pr, wt, fixer, branch, url, source, feedback, head, *, agent_head,
                          body_changed, task_changed, discarded, description_reason, model=""):

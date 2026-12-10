@@ -158,14 +158,7 @@ class Tick:
                 (state / f"spec-paused-{a['spec']}").unlink(missing_ok=True)
             if a["cursor_fix"] and not push_pending:
                 n = a["cursor_fix"]
-                producers = {agents.LEGACY_REPLY_VENDOR}   # legacy names, plus whoever the owner record names
-                try:
-                    recorded = json.loads((state / f"pr-{n}-fix-owner").read_text())["fixer"]
-                    if recorded in agents.ADAPTERS:
-                        producers.add(recorded)
-                except (OSError, ValueError, KeyError, TypeError):
-                    pass
-                for producer in producers:
+                for producer in agents.ADAPTERS:   # one fix owner at a time; clear every vendor's pair
                     for kind in ("base", "task"):
                         (state / f"{producer}-fix-{kind}-{n}").unlink(missing_ok=True)
                 for path in (state / f"pr-body-base-{n}", state / f"owner-fix-feedback-{n}",
