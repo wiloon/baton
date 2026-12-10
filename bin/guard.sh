@@ -139,7 +139,7 @@ case "$tool" in
     }
     if ! is_test_file; then
       jq -e '[.tool_input.content, .tool_input.new_string, .tool_input.new_source, (.tool_input.edits // [] | .[].new_string)]
-        | map(strings) | any(test("by=(cursor|codex|agy)"))' <<<"$input" >/dev/null && deny "vendor markers are reserved for the runner"
+        | map(strings) | any(test("by=(cursor|codex|agy|grok)"))' <<<"$input" >/dev/null && deny "vendor markers are reserved for the runner"
     fi
     # The owner's principles change only when the owner asks for it, in an interactive session.
     [[ "$p" == */docs/agents/principles.md ]] && deny "docs/agents/principles.md changes only when the owner asks for it; don't draft entries"
@@ -202,7 +202,7 @@ case "$tool" in
         || deny "agent-verify.sh runs only as the exact path in BATON_AGENT_VERIFY, with no arguments"
     fi
     has '\.config/baton|telegram\.env|\.config/gh|\.ssh/|TELEGRAM_' && deny "secrets are off limits"
-    has 'by=(cursor|codex|agy)' && deny "vendor markers are reserved for the runner"
+    has 'by=(cursor|codex|agy|grok)' && deny "vendor markers are reserved for the runner"
     has "${S}(env|printenv)([[:space:];&|)\`]|$)" && ! has "${S}env[[:space:]]+[A-Z_]+=" && deny "no dumping the environment"
     # export prints the environment with no name operand or with -p; `export NAME[=v]` does not.
     # Every command-start match counts, heredoc bodies included. The env NAME= shortcut above

@@ -12,7 +12,7 @@ WT=/nonexistent/baton-guard-wt
 # The run's scratch directory (#306): <state>/repos/<owner>/<repo>/scratch.
 REPOS="$TEST_ROOT/root/repos"; SCRATCH="$REPOS/owner/app/scratch"; mkdir -p "$SCRATCH"
 fail() { echo "FAIL: $*" >&2; exit 1; }
-for vendor in cursor codex; do
+for vendor in cursor codex grok; do
   decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=%s"}}' "$vendor" \
     | BATON_AGENT=1 BATON_AGENT_LOGS="$STATE" bash "$BIN/guard.sh")
   [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard $vendor"
@@ -94,11 +94,11 @@ git_c_push=$(bash_json "git -C $WT push")
 [[ $(guard_decision spec_review "$git_c_commit") == deny ]] || fail guard-spec-review-git-c-commit
 # #84: test files in the worktree may hold vendor markers as fixtures; anything the runner
 # could post (scratch files) and non-test code still may not.
-marker_write() {   # PATH -> Write tool JSON whose content holds a vendor marker
-  jq -nc --arg p "$1" '{tool_name:"Write",tool_input:{file_path:$p,content:"<!-- baton-fix by=codex -->"}}'
+marker_write() {   # PATH [VENDOR] -> Write tool JSON whose content holds a vendor marker
+  jq -nc --arg p "$1" --arg v "${2:-codex}" '{tool_name:"Write",tool_input:{file_path:$p,content:("<!-- baton-fix by=" + $v + " -->")}}'
 }
-marker_edit() {
-  jq -nc --arg p "$1" '{tool_name:"Edit",tool_input:{file_path:$p,old_string:"a",new_string:"by=cursor"}}'
+marker_edit() {   # PATH [VENDOR]
+  jq -nc --arg p "$1" --arg v "${2:-cursor}" '{tool_name:"Edit",tool_input:{file_path:$p,old_string:"a",new_string:("by=" + $v)}}'
 }
 for f in tests/test_review.py pkg/review_test.go src/review.test.ts web/__tests__/x.js test/x.py; do
   [[ $(guard_decision dev "$(marker_write "$WT/$f")") == none ]] || fail "guard-marker-test-file $f"
@@ -107,7 +107,15 @@ done
 for f in "$WT/baton/review.py" "$WT/README.md" "$SCRATCH/reply.md" "$SCRATCH/tests/reply.md" "$WT/tests/../baton/x.py"; do
   [[ $(guard_decision dev "$(marker_write "$f")") == deny ]] || fail "guard-marker-non-test $f"
 done
-[[ $(guard_decision dev '{"tool_name":"Bash","tool_input":{"command":"echo by=codex > tests/x"}}') == deny ]] || fail guard-marker-bash
+# Reserved vendor names, grok and the legacy cursor included, on the shell path and the
+# protected Write/Edit path; test files stay exempt from the latter.
+for v in codex grok cursor; do
+  [[ $(guard_decision dev "$(bash_json "echo by=$v > tests/x")") == deny ]] || fail "guard-marker-bash $v"
+  for tool in marker_write marker_edit; do
+    [[ $(guard_decision dev "$($tool "$WT/baton/x.py" "$v")") == deny ]] || fail "guard-$tool $v"
+    [[ $(guard_decision dev "$($tool "$WT/tests/x.py" "$v")") == none ]] || fail "guard-$tool-test-file $v"
+  done
+done
 # #571: only the printing forms of export are denied, on every line, heredoc bodies included.
 bash_reason() {   # COMMAND -> "none" or "deny: <reason>"
   local out
