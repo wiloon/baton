@@ -329,6 +329,25 @@ def attributes(payload, signal='logs'):
     return {a['key']: a['value'].get('stringValue') for a in row['attributes']}
 
 
+def run_record(run_id, **fields):
+    """A finished dev/implement run record; FIELDS override the defaults."""
+    return dict(run_id=run_id, trace_id='0' * 32, span_id='0' * 16, agent='codex', role='dev', stage='implement',
+                status='success', usage_state='complete', started=1., ended=2., issue=0, pr=0, round=0, **fields)
+
+
+def export_rows(harness, records):
+    """Send RECORDS through both Alloy pipelines; return {path: {run_id: attributes}} as exported."""
+    for record in records:
+        harness.send('logs', t.summary_payload(record))
+        harness.send('traces', t.run_span_payload(record))
+    harness.wait(lambda: len(harness.received) >= 2 * len(records))
+    rows = {'/v1/logs': {}, '/v1/traces': {}}
+    for path, payload in harness.received:
+        row = attributes(payload, 'logs' if path == '/v1/logs' else 'traces')
+        rows[path][row['baton.run_id']] = row
+    return rows
+
+
 def begin_record(role, *flags):
     """The ledger record of `telemetry.py begin` of ROLE run with FLAGS, ended as a success."""
     with tempfile.TemporaryDirectory() as state, patch.object(t, 'identity', return_value=OWNER), \
@@ -440,26 +459,15 @@ class TierProvenanceTests(unittest.TestCase):
 class TierProvenanceAlloyTests(RequiresAlloy, unittest.TestCase):
     def test_both_pipelines_export_valid_values_and_drop_invalid_ones(self):
         from test_alloy import AlloyHarness
-        base = dict(run_id='aaaaaaaa-0000-4000-8000-000000000002', trace_id='0' * 32, span_id='0' * 16, agent='codex',
-                    role='dev', stage='implement', status='success', usage_state='complete', started=1., ended=2.,
-                    issue=0, pr=0, round=0)
-        good = dict(base, tier_source='profile', tier_advised='light', tier_floored='standard', tier='standard',
-                    route='dev_light')
-        bad = dict(base, run_id='aaaaaaaa-0000-4000-8000-000000000003', tier_source='forced', tier_advised='huge',
-                   tier_floored='x', tier='y', route='scan_light')
+        good = run_record('aaaaaaaa-0000-4000-8000-000000000002', tier_source='profile', tier_advised='light',
+                          tier_floored='standard', tier='standard', route='dev_light')
+        bad = run_record('aaaaaaaa-0000-4000-8000-000000000003', tier_source='forced', tier_advised='huge',
+                         tier_floored='x', tier='y', route='scan_light')
         bad_routes = [dict(good, run_id=f'aaaaaaaa-0000-4000-8000-00000000001{i}', route=route)
                       for i, route in enumerate(('scan_light', 'screenshot_review_followup'))]
         with AlloyHarness('runner') as harness:
-            for record in (good, bad, *bad_routes):
-                harness.send('logs', t.summary_payload(record))
-                harness.send('traces', t.run_span_payload(record))
-            harness.wait(lambda: len(harness.received) >= 8)
-            sent = {'/v1/logs': [], '/v1/traces': []}
-            for path, payload in harness.received:
-                signal = 'logs' if path == '/v1/logs' else 'traces'
-                sent[path].append(attributes(payload, signal))
-            for rows in sent.values():
-                by_id = {row['baton.run_id']: row for row in rows}
+            sent = export_rows(harness, (good, bad, *bad_routes))
+            for by_id in sent.values():
                 self.assertEqual({k: by_id[good['run_id']][k] for k in PROVENANCE}, {k: good[k] for k in PROVENANCE})
                 self.assertEqual({k for k in PROVENANCE if k in by_id[bad['run_id']]}, set())
                 for record in bad_routes:   # only the route is invalid: the other values still pass
