@@ -17,8 +17,7 @@ Ticks for different repositories may overlap (ADR 0003, "Work locks"): a tick ta
 repository's lock before it looks for work there, holds one at a time and skips a locked one; the
 housekeeping and the scan each have a lock of their own.
 
-Before any of that: Cursor's verdicts on claude-found issues, the cleanup of finished worktrees,
-and the follow-ups of PRs the owner merged. When no repository has any of that, at most every
+Before any of that: the cleanup of finished worktrees, and the follow-ups of PRs the owner merged. When no repository has any of that, at most every
 SCAN_INTERVAL_HOURS Claude scans one area of the first one in turn that has scan areas. By hand
 (--repo OWNER/NAME before the command when several repositories are configured):
     python -m baton [N]            an issue (the same pipeline the timer runs)
