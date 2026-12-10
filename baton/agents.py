@@ -30,6 +30,15 @@ from .common import CANNOT_START, Request, Resume, events, read
 
 ADAPTERS = {mod.ID: mod for mod in (claude_cli, cursor_cli, codex_cli, agy_cli, stub_cli)}
 CATALOG = frozenset(ADAPTERS)
+VENDOR_ALIASES = {"cursor": "grok"}   # ADR 0040: an old name read back from a record
+
+
+def resolve_vendor(name):
+    """NAME when it is a registered adapter id, else its alias target when that is registered, else NAME."""
+    if name in ADAPTERS:
+        return name
+    target = VENDOR_ALIASES.get(name)
+    return target if target in ADAPTERS else name
 # The adapter that owns reply state saved before owner records existed (legacy state names).
 LEGACY_REPLY_VENDOR = next((name for name, mod in ADAPTERS.items() if getattr(mod, "LEGACY_REPLY_RESUME", False)), "")
 

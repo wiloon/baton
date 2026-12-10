@@ -140,9 +140,13 @@ def parse_author_marker(text, configured_vendors):
     if len(found) != 1:
         return "", ""
     match = AUTHOR_MARKER.fullmatch(found[0])
-    if not match or match["vendor"] not in configured_vendors:
+    if not match:
         return "", ""
-    return match["vendor"], match["model"]
+    from .agents import resolve_vendor   # agents imports common
+    vendor = resolve_vendor(match["vendor"])
+    if vendor not in configured_vendors:
+        return "", ""
+    return vendor, match["model"]
 
 
 def valid_model(model):
