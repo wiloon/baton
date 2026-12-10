@@ -164,9 +164,18 @@ def model_suffix(model=""):
     return f" model={valid_model(model)}"
 
 
+MARKER_VENDOR = r"[A-Za-z0-9_-]+"   # the generic `by=` token of a runner marker
+
+
+def marker_vendor(value):
+    """The registered vendor id a marker's `by=` VALUE names (an old name resolves to its current id)."""
+    from .agents import resolve_vendor   # agents imports common
+    return resolve_vendor(value)
+
+
 # Header line of a review or screenshot review comment; the model field is absent on historical ones.
 ROLE_HEADER = re.compile(
-    r"<!-- baton-(?P<kind>screenshot-review|review) round=(?P<round>[1-9][0-9]*) by=(?P<vendor>[A-Za-z0-9_-]+)"
+    rf"<!-- baton-(?P<kind>screenshot-review|review) round=(?P<round>[1-9][0-9]*) by=(?P<vendor>{MARKER_VENDOR})"
     rf"(?: model=(?P<model>{AUTHOR_MODEL.pattern}))? -->")
 
 

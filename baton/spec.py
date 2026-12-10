@@ -35,7 +35,7 @@ import time
 
 from . import advisor, agents, checks as check_section, closing_check, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, tiers, vendors
 from .common import (Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, changed, child_env, format_author_marker, git,
-                     last_line, parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
+                     last_line, marker_vendor as resolve_marker_vendor, MARKER_VENDOR, parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      restore, defang_markers, defang_value, strip_markers)
 from .quota import atomic_json
 
@@ -65,12 +65,21 @@ DENIED_NOTE_DISCARDED = ("\n\nA previous attempt at this round ended with `RESUL
 
 def denied_note(command, discarded):
     return (DENIED_NOTE_DISCARDED if discarded else DENIED_NOTE).format(command=command)
-# Every registered vendor marks its verdicts; "cursor" also stands for the external Cursor identity.
-VERDICT = re.compile(r"<!-- baton-verdict: (accept|revise)( by=(%s))? -->" % "|".join(
-    re.escape(vendor) for vendor in dict.fromkeys(("cursor", *agents.ADAPTERS))))
+VERDICT = re.compile(rf"<!-- baton-verdict: (accept|revise)( by=({MARKER_VENDOR}))? -->")
+
+
+def verdict_match(text):
+    """The VERDICT match of TEXT, or None when its `by=` token is not a registered vendor or an alias of one."""
+    match = VERDICT.match(text)
+    if match and match[3] and resolve_marker_vendor(match[3]) not in agents.ADAPTERS:
+        return None
+    return match
+
+
+
 DECISIONS_HEADING = re.compile(r"^### Decisions for the owner\s*$", re.M)
 STATE_RE = re.compile(r"<!-- baton-spec-(?P<k>review|reply) round=(?P<r>[0-9]+)(?P<h> human)?")
-KIND_RE = r"<!-- baton-spec-%s round=[0-9]+( human)? by=(?P<v>[a-z]+) -->"
+KIND_RE = r"<!-- baton-spec-%s round=[0-9]+( human)? by=(?P<v>" + MARKER_VENDOR + ") -->"
 VERDICT_LINE = re.compile(r"^(SPEC|RESULT): ")
 ADVISOR_ANSWER = re.compile(
     r"^<!-- baton-advisor-answer round=(?P<r>\d+) questions=(?P<q>[0-9a-f]+) by=(?:claude|deepseek) -->")
@@ -228,7 +237,7 @@ def pending_accept_in(listed, owner):
         if (c.get("author") or {}).get("login") != owner:
             continue
         match = PENDING_ACCEPT.match(c.get("body") or "")
-        if match and VERDICT.match(match["verdict"]):
+        if match and verdict_match(match["verdict"]):
             found = {"pr": match["pr"], "verdict": match["verdict"], "head": match["head"] or "", "index": i}
     if not found:
         return None
@@ -242,7 +251,7 @@ def pending_accept_in(listed, owner):
         if trusted and body == found["verdict"]:
             return None
         later = REVIEW_ROUND.match(body) if login == owner else None
-        if later is None and trusted and VERDICT.match(body):
+        if later is None and trusted and verdict_match(body):
             later = VERDICT_ROUND.match(body)
         if pending_round and later and int(later[1]) > int(pending_round[1]):
             return None
@@ -257,7 +266,7 @@ def plan_from(listed, owner):
     for c in listed or ():
         login = (c.get("author") or {}).get("login") or ""
         body = c.get("body") or ""
-        if login == owner and VERDICT.match(body):
+        if login == owner and verdict_match(body):
             found.append(body)
     return found[-1] if found else ""
 
@@ -343,7 +352,7 @@ def pending_role(kind):
 def last_by(listed, owner, kind):
     """The vendor of the latest spec review (KIND review) or reply, or ''."""
     found = [m for body in owner_bodies_from(listed, owner) if (m := re.match(KIND_RE % kind, body))]
-    return found[-1]["v"] if found else ""
+    return resolve_marker_vendor(found[-1]["v"]) if found else ""
 
 
 def _iso_after(later, earlier):
@@ -762,7 +771,7 @@ class Spec:
         new_comments = [row for row in data["comments"] if row["id"] not in boundary]
         if self.ready_marked(labels) and "needs-triage" not in labels and any(
             (row["author"] or {}).get("login") == binding["author"]
-            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept" for row in new_comments
+            and (verdict := verdict_match(row["body"])) and verdict[1] == "accept" for row in new_comments
         ):
             return "accepted"
         adr, transient = self.discover_adr(pr_helpers.call, ("-R", self.repo))
@@ -811,7 +820,7 @@ class Spec:
         """Whether the issue is ready-marked, past triage, and the owner accepted after BINDING's comments."""
         return self.ready_marked(labels) and "needs-triage" not in labels and any(
             (row["author"] or {}).get("login") == binding["author"]
-            and (verdict := VERDICT.match(row["body"])) and verdict[1] == "accept"
+            and (verdict := verdict_match(row["body"])) and verdict[1] == "accept"
             for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
         )
 
@@ -840,7 +849,7 @@ class Spec:
                 matches.append(owner)
             if body == binding["verdict"]:
                 verdict_matches.append(owner)
-            if owner and (verdict := VERDICT.match(body)):
+            if owner and (verdict := verdict_match(body)):
                 latest_accept = body if verdict[1] == "accept" else ""
                 conflict |= not (owner and body == binding["verdict"])
             elif owner and STATE_RE.match(body):
@@ -2196,8 +2205,8 @@ class Spec:
             self.handoff(f"ADR PR #{pr} state is unreadable ({state}); acceptance stays pending.",
                          reason, **merger.observation(reason, acceptance=verdict))
             return False
-        match = VERDICT.match(verdict)
-        reviewer = (match[3] if match else None) or unmarked_reviewer()
+        match = verdict_match(verdict)
+        reviewer = (resolve_marker_vendor(match[3]) if match and match[3] else "") or unmarked_reviewer()
         round_m = re.search(r"round (\d+): accept", verdict)
         if not round_m:
             self.handoff("Could not bind the accept verdict for a retry.", owner_handoff.SPEC_ACCEPT_POST)
