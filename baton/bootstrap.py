@@ -96,6 +96,12 @@ def main(argv=None):
     if legacy := migrate.pending(config):
         print(f'Single-repository state found ({legacy}); run python -m baton.migrate OWNER/NAME first', file=sys.stderr)
         return 2
+    if not args.serve_child:
+        from . import vendor_rename
+        if refusals := vendor_rename.refused(config):
+            print(*refusals, sep='\n', file=sys.stderr)
+            return 2
+        vendor_rename.drop(config)
     if serving:
         from . import serve
         return serve.main(config)
