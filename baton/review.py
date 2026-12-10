@@ -974,8 +974,7 @@ class Review:
     def seed(self):
         """Who wrote the PR and how many lines each (PRs from before they were recorded)."""
         try:
-            if vendors.seed_authors(self.state, self.pr, self.repo, self.env.config.scheduling.cursor_branch_re,
-                                    self.env.config.scheduling.cursor_login_re) != 0:
+            if vendors.seed_authors(self.state, self.pr, self.repo) != 0:
                 return False
         except OSError:
             return False

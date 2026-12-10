@@ -50,8 +50,8 @@ from .eligibility import open_blockers, priority_of
 
 AGENT_REVIEW_NOTE = ("The PR description{issue} give the problem, its cause and the fix. Check the diagnosis first: does the "
                      "stated cause hold, and does the change fix it rather than a symptom? Then review the code.")
-CURSOR_REVIEW_NOTE = ("Review this Cursor-authored PR, including its current description. Previous metadata fixes may have "
-                      "changed the description without a new commit.")
+AGENT_BRANCH_REVIEW_NOTE = ("Review this PR on an agent branch, including its current description. Previous metadata fixes may have "
+                            "changed the description without a new commit.")
 
 
 class Stop(Exception):
@@ -92,7 +92,6 @@ class Tick:
         self.repo_dir, self.gh_repo = str(env.dirs.clone), env.repo.gh_repo
         self.owner = env.owner
         self.self_dir = Path(str(env.config.paths.self_dir))
-        self.cursor_login = env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
         self.scan_areas = list(env.repo.scan_areas)
         self.now = int(clock())
         self.lock_file = None
@@ -901,12 +900,12 @@ class Tick:
     def review_item(self, pr):
         url = f"https://github.com/{self.gh_repo}/pull/{pr}"
         try:
-            d = pr_helpers.details(pr, self.owner, self.cursor_login)
+            d = pr_helpers.details(pr, self.owner)
         except ValueError:
             d = {"branch": "", "route": "", "issue": "", "completion": ""}
         head_ref, ok, issue = d["branch"], d["route"], d["issue"]
         pr_helpers.gh("pr", "edit", pr, "-R", self.gh_repo, "--remove-label", "agent-review")
-        if ok not in ("owner", "cursor"):
+        if ok not in ("owner", "agent"):
             self.notify(f"PR #{pr}: not taken for review",
                         f"Only trusted open, non-draft PRs from this repo, on a supported branch. {url}")
             return 80
@@ -927,9 +926,9 @@ class Tick:
         if session.run_process(["git", "-C", wt, "pull", "-q", "--ff-only", "origin", head_ref]).returncode != 0:
             self.log(f"pull of {head_ref} failed")
             return 1
-        if ok == "cursor":
+        if ok == "agent":
             self.notify(f"PR #{pr}: independent review resumes", url)
-            rc = self.review_loop(pr, wt, CURSOR_REVIEW_NOTE, "agent", "pool", issue=issue)
+            rc = self.review_loop(pr, wt, AGENT_BRANCH_REVIEW_NOTE, "agent", "pool", issue=issue)
         else:
             self.notify(f"PR #{pr}: an independent vendor reviews it", url)
             rc = self.review_loop(pr, wt, AGENT_REVIEW_NOTE.format(issue=f" and issue #{issue}" if issue else ""), "agent", "pool", issue=issue)
@@ -1063,7 +1062,7 @@ class Tick:
             pr_helpers.gh("pr", "edit", pr, "-R", self.gh_repo, "--remove-label", "agent-fix")
             self.notify(f"PR #{pr}: nothing to fix", f"No new review feedback from {self.owner}.")
             return 80
-        if vendors.seed_authors(str(self.state), pr, self.gh_repo, self.env.config.scheduling.cursor_branch_re, self.cursor_login):
+        if vendors.seed_authors(str(self.state), pr, self.gh_repo):
             self.log(f"PR #{pr}: recording authors failed")
             return 1
         for commit in vendors.seed_contrib(str(self.state), pr, wt):
@@ -1089,7 +1088,7 @@ class Tick:
     def linked_issue(self, pr):
         """The issue PR's body or GitHub's closing references link, else "" (an unreadable PR too)."""
         try:
-            return pr_helpers.details(pr, self.owner, self.cursor_login)["issue"] or ""
+            return pr_helpers.details(pr, self.owner)["issue"] or ""
         except ValueError:
             return ""
 

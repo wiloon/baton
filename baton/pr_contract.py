@@ -133,17 +133,17 @@ def preflight(pr):
         raise ValueError("partial PR still has GitHub closing references; unlink them before merging")
 
 
-def route(pr, owner, cursor_login):
-    """How a PR may be reviewed: "cursor" (a Cursor task branch), "owner" (the owner's
+def route(pr, owner):
+    """How a PR may be reviewed: "agent" (the owner's PR on an agent branch), "owner" (the owner's
     own branch) or "reject". Only open, non-draft PRs from this repository qualify."""
     branch = pr.get("headRefName", "")
     login = (pr.get("author") or {}).get("login", "")
     if (pr.get("state") == "OPEN" and not pr.get("isDraft")
             and not pr.get("isCrossRepository") and branch != "main"
-            and (login == owner or re.fullmatch(cursor_login, login))):
+            and login == owner):
         if names.issue_of(branch):
-            return "cursor"
-        if not names.is_agent_prefix(branch) and login == owner:
+            return "agent"
+        if not names.is_agent_prefix(branch):
             return "owner"
     return "reject"
 
@@ -154,7 +154,6 @@ def main():
                                                        "split-checks", "set-checks"])
     parser.add_argument("issue_or_owner", nargs="?")
     parser.add_argument("--completion", choices=["partial", "complete"])
-    parser.add_argument("--cursor-login", default=r"^(app/cursor|cursor(\[bot\])?)$")
     args = parser.parse_args()
     raw = sys.stdin.read()
     if args.command == "prepare":
@@ -184,7 +183,7 @@ def main():
         print(issue or "-", completion or "-")
     else:
         issue, completion = relation(data)
-        print(data.get("headRefName", "") or "-", route(data, args.issue_or_owner, args.cursor_login),
+        print(data.get("headRefName", "") or "-", route(data, args.issue_or_owner),
               issue or "-", completion or "-")
 
 

@@ -386,14 +386,21 @@ def pr_json(branch="feature/x", login="owner", body="Fixes the thing.\n\nRefs #5
 
 def test_the_lowest_labelled_pr_is_reviewed_in_a_worktree(ctx, worktree):
     ctx.gh.answers["pr list"] = [{"number": 9}, {"number": 4}]
-    ctx.gh.answers["pr view"] = pr_json(branch=worktree.branch, login="cursor")
+    ctx.gh.answers["pr view"] = pr_json(branch=worktree.branch)
     sh(worktree.repo, "git", "worktree", "remove", "--force", str(worktree.wt))
     assert ctx.make().pick_review() == 0
     (args, kw), = ctx.loops
     assert args[0] == "4" and args[1] == str(Path(ctx.env["WT_ROOT"], "pr-4")) and args[3:] == ("agent", "pool")
-    assert "Cursor-authored" in args[2]
+    assert tick.AGENT_BRANCH_REVIEW_NOTE == args[2] and "Cursor" not in args[2]
     assert ctx.gh.ran("pr", "edit", "4", "-R", "owner/app", "--remove-label", "agent-review")
     assert "PR #4: independent review resumes" in ctx.log()
+
+
+def test_a_pr_authored_by_cursor_is_not_taken(ctx):
+    ctx.gh.answers["pr list"] = [{"number": 4}]
+    ctx.gh.answers["pr view"] = pr_json(branch="cursor/issue-5", login="cursor")
+    assert ctx.make().pick_review() == 0
+    assert not ctx.loops and "PR #4: not taken for review" in ctx.log()
 
 
 def test_an_untrusted_pr_is_not_taken(ctx):

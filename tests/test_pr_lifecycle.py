@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import unittest.mock
 
-from baton import dev, pr
+from baton import dev, pr, pr_contract
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 
@@ -98,9 +98,13 @@ class PRLifecycleTests(unittest.TestCase):
         data = {"headRefName": "cursor/issue-297", "author": {"login": "acme-owner"},
                 "isCrossRepository": False, "state": "OPEN", "isDraft": False, "body": "Refs #297"}
         with unittest.mock.patch.object(pr, "view", return_value=data):
-            details = pr.details("335", "acme-owner", r"^cursor$")
-        self.assertEqual((details["route"], details["issue"]), ("cursor", "297"))
+            details = pr.details("335", "acme-owner")
+        self.assertEqual((details["route"], details["issue"]), ("agent", "297"))
 
+    def test_a_cursor_bot_pr_on_a_cursor_branch_is_rejected(self):
+        data = {"headRefName": "cursor/issue-297", "author": {"login": "cursor[bot]"},
+                "isCrossRepository": False, "state": "OPEN", "isDraft": False}
+        self.assertEqual(pr_contract.route(data, "acme-owner"), "reject")
 
     def test_task_marker_cannot_reassign_a_cursor_branch(self):
         result = self.contract("relation", json.dumps({"headRefName": "cursor/issue-297",

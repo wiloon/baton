@@ -326,14 +326,14 @@ def edit_body(pr, text, directory, prefix):
         os.unlink(file.name)
 
 
-def details(pr, owner, cursor_login):
+def details(pr, owner):
     """Branch, review route, issue and completion of PR (empty when absent). A PR whose
     branch and body name no issue takes the first local issue GitHub says it closes."""
     data = view(pr, "headRefName,author,isCrossRepository,state,isDraft,body,closingIssuesReferences")
     if data is None:
         raise ValueError(f"cannot read PR #{pr}")
     issue, completion = linked_task(data, session.resolve().repo.gh_repo)
-    return {"branch": data.get("headRefName", ""), "route": pr_contract.route(data, owner, cursor_login),
+    return {"branch": data.get("headRefName", ""), "route": pr_contract.route(data, owner),
             "issue": issue, "completion": completion}
 
 
@@ -623,8 +623,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     env = session.resolve()
     if args.command == "details":
-        print(json.dumps(details(args.pr, env.owner,
-                                 env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$")))
+        print(json.dumps(details(args.pr, env.owner)))
     elif args.command == "relation":
         print(json.dumps(relation(args.pr)))
     elif args.command == "preflight":

@@ -181,12 +181,12 @@ def test_a_fix_reply_replaces_both_headings_of_the_body_with_one(gh, dirs):
 def test_details_and_relation(gh, monkeypatch, branch):
     gh.set(headRefName=branch, author={"login": "acme-owner"}, isCrossRepository=False,
            state="OPEN", isDraft=False, body="Refs #297")
-    assert pr.details(335, "acme-owner", r"^cursor$") == {
-        "branch": branch, "route": "cursor", "issue": "297", "completion": "partial"}
+    assert pr.details(335, "acme-owner") == {
+        "branch": branch, "route": "agent", "issue": "297", "completion": "partial"}
     assert pr.relation(335) == {"issue": "297", "completion": "partial"}
     gh.fail("view")
     with pytest.raises(ValueError):
-        pr.details(335, "acme-owner", r"^cursor$")
+        pr.details(335, "acme-owner")
 
 
 def test_task_line_retargets_the_pr(gh, dirs, monkeypatch, capsys):
