@@ -7,6 +7,7 @@ print JSON: `changed`, and `log` for a runner.log line that bash writes.
 
 from . import check_verdicts, checks, names, session, statefile
 import argparse
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -276,6 +277,20 @@ def deadline_budget(until, limit=None):
     if limit is not None:
         left = min(left, limit)
     return int(max(left, 0) * 1000) / 1000
+
+
+def owner_paths(repo, pr, globs, *, backoff=BACKOFF):
+    """The PR's changed paths (old and new names of a rename) that match GLOBS, the repository's
+    owner_review_paths: [] when GLOBS is empty or the PR touches none; None when the file list
+    can't be read."""
+    if not globs:
+        return []
+    listed = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/files",
+                "--jq", '.[] | .filename, (.previous_filename // empty)', backoff=backoff)
+    if listed.returncode != 0:
+        return None
+    paths = sorted({line.strip() for line in listed.stdout.splitlines() if line.strip()})
+    return [p for p in paths if any(fnmatchcase(p, g) for g in globs)]
 
 
 def view(pr, fields, *, backoff=BACKOFF):

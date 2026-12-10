@@ -541,6 +541,7 @@ class Review:
         self.values = {}
         self.binding_fields = {}
         self.queued_conflict_review = False
+        self.review_choice = None   # the profile's review tier before the per-round path floor (#746)
         self.fail_reason = ""   # the handoff reason of the last failed run; ALREADY when it handed off itself
 
     def failed(self, reason, outcome):
@@ -1001,6 +1002,20 @@ class Review:
         return (f"The diff is {lines} lines: review it yourself; don't run the `mattpocock-skills:code-review` "
                 "skill or start sub-agents.")
 
+    def floor_review_tier(self):
+        """Carry this round's review tier: the profile's, floored on the PR's changed paths as they are
+        now (ADR 0009, #746), so a new head gets its own floor. Selection and dispatch read it."""
+        pr = self.pr
+        self.env = tiers.carry(self.env, "review", self.issue, pr)
+        if self.review_choice is None:
+            self.review_choice = tiers.choice(self.env, "review", self.issue, pr)
+        floored = tiers.path_floor(self.review_choice, lambda: pr_helpers.owner_paths(
+            self.repo, pr, self.env.repo.owner_review_paths))
+        if floored.tier != self.review_choice.tier:
+            notify.log(f"PR #{pr}: review tier {self.review_choice.tier} raised to {floored.tier}: "
+                       "owner-review paths changed or the file list could not be read")
+        self.env = self.env.with_runtime(tiers={**self.env.runtime.tiers, "review": floored})
+
     def run_review(self, round, note, reviewer=None):
         """One reviewer run; returns OUTCOME. Use the loop's selected reviewer when supplied.
         The code-review skill (two sub-agents) only pays off on a big diff.
@@ -1010,7 +1025,7 @@ class Review:
         head = git(wt, "rev-parse", "HEAD") or ""
         if not self.seed():
             return self.failed("review_author_state_failed", "RESULT: failed recording PR authors")
-        self.env = tiers.carry(self.env, "review", self.issue, pr)
+        self.floor_review_tier()
         if reviewer is None:
             reviewer = self.review_vendor("pool")
         self.values.update(round=round, step="review", reviewer=reviewer)

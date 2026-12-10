@@ -87,11 +87,12 @@ def test_a_replaced_review_model_keeps_the_route_it_was_resolved_from(ledger):
     assert recorded(ledger, sess, "review")["requested_model"] != "haiku"
 
 
-@pytest.mark.parametrize("mode", ["live", "observe"])
-def test_a_held_review_reports_no_source_and_standard(ledger, mode):
+@pytest.mark.parametrize("mode, tier", [("live", "light"), ("observe", "standard")])
+def test_a_review_reports_its_profile_tier(ledger, mode, tier):
     sess = mode_of(tiered(ledger, ""), mode)
     tiers.write(sess, "142", {"review": {"advised": "light", "tier": "light"}})
-    assert provenance(recorded(ledger, sess, "review")) == {"tier_source": "none", "tier": "standard", "route": "review"}
+    assert provenance(recorded(ledger, sess, "review")) == {
+        "tier_source": "profile", "tier_advised": "light", "tier_floored": "light", "tier": tier, "route": "review"}
 
 
 @pytest.mark.parametrize("record, source, tier", [

@@ -5,7 +5,7 @@ decides whether a step requests the floored tier (`live`) or `standard` (`observ
 
 A step reads its tier choice once (`carry`) and takes it along in Runtime, so vendor selection, eligibility
 checks and dispatch see the same value. The choice also names where the tier came from (#747)."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 
 from . import notify
@@ -13,9 +13,6 @@ from .config import TIERED_ROUTES, TIERS
 from .quota import atomic_json
 
 STANDARD = "standard"
-# Code review stays standard until the per-head PR-path floor of ADR 0009 is implemented: an issue
-# can omit an owner-review path that the PR changes, and a light review of it is forbidden (#312).
-HELD = ("review",)
 
 
 def episode(issue, pr=""):
@@ -90,15 +87,25 @@ def read(env, key, route):
 
 
 def choice(env, route, issue, pr=""):
-    """The step's tier choice: the one it carries, else the recorded one. Untiered and held routes are `none`.
+    """The step's tier choice: the one it carries, else the recorded one. Untiered routes are `none`.
     A bare tier string in `Runtime.tiers` is a code override; carried profile choices are `Choice`s."""
-    if route not in TIERED_ROUTES or route in HELD:
+    if route not in TIERED_ROUTES:
         return NONE
     if route in env.runtime.tiers:
         carried = env.runtime.tiers[route]
         return carried if isinstance(carried, Choice) else Choice("override", tier=carried)
     key = episode(issue, pr)
     return read(env, key, route) if key else NONE
+
+
+def path_floor(choice, owner_paths):
+    """ADR 0009's code-review floor on the PR's own changed paths (#746): a profile's `light` review
+    becomes `standard` when OWNER_PATHS() lists an owner-review path or is None (the file list can't
+    be read). OWNER_PATHS is called only when the step requests `light` (so never in `observe`); an
+    override stays."""
+    if choice.source != "profile" or choice.tier != "light" or owner_paths() == []:
+        return choice
+    return replace(choice, floored=STANDARD if choice.floored else "", tier=STANDARD)
 
 
 def step(env, route, issue, pr=""):
