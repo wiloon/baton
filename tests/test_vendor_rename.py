@@ -82,7 +82,7 @@ def test_a_damaged_record_alone_does_not_refuse(renamed):
 
 def test_a_serve_child_neither_drops_nor_logs(renamed):
     before = renamed.files()
-    renamed.run('--repo', 'acme/app', '--serve-child')
+    assert renamed.run('--repo', 'acme/app', '--serve-child') == 0
     assert renamed.files() == before
     assert not renamed.log()
 
