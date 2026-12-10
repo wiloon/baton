@@ -16,7 +16,7 @@ import pytest
 
 from baton import agents, claude_cli, config, cursor_cli, prompts, scratch, session
 from baton.common import MARKER_PREFIX, Request, defang_markers
-from conftest import FULL as FULL_CONFIG
+from conftest import FULL as FULL_CONFIG, cursor_stream, lines
 
 REVIEW_SETTINGS = str(Path(agents.__file__).resolve().parents[1] / "bin" / "review-settings.json")
 
@@ -46,10 +46,6 @@ sys.exit(plan.get("rc", 0))
 """
 
 
-def lines(*events):
-    return "".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in events)
-
-
 def claude_stream(text, subtype="success"):
     return lines({"type": "system", "subtype": "init", "model": "claude-opus-5-5", "permissionMode": "dontAsk"},
                  {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}},
@@ -57,17 +53,6 @@ def claude_stream(text, subtype="success"):
                      "five_hour": {"utilization": 0.3, "resetsAt": 1793027400}}}},
                  {"type": "result", "subtype": subtype, "is_error": subtype != "success", "result": text,
                   "total_cost_usd": 0.0025, "usage": {"input_tokens": 2, "output_tokens": 4}})
-
-
-def cursor_stream(*texts):
-    return lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
-                 {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "PROMPT"}]}},
-                 *({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": t}]}}
-                   for t in texts),
-                 {"type": "result", "subtype": "success", "duration_ms": 262369, "is_error": False,
-                  "result": "".join(texts),
-                  "usage": {"inputTokens": 86, "outputTokens": 42941, "cacheReadTokens": 5119599,
-                            "cacheWriteTokens": 187325}})
 
 
 THREAD = "01a10000-0000-7000-8000-000000000002"

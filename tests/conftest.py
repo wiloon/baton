@@ -714,3 +714,20 @@ def assert_one_header_and_defanged_quote(body, quote, issue=419):
     assert body.count(MARKER_PREFIX) == 1
     assert body.startswith(f"{MARKER_PREFIX}task issue={issue} completion=partial -->\n\nRefs #{issue}\n")
     assert defang_markers(quote) in body and "issue=7" in body
+
+
+def lines(*events):
+    """A JSON-lines stream: dicts are dumped, strings are written as they are."""
+    return "".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in events)
+
+
+def cursor_stream(*texts, result=None):
+    """A Cursor stream with one assistant event per text; the result event repeats them unless `result` is given."""
+    return lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
+                 {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "PROMPT"}]}},
+                 *({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": t}]}}
+                   for t in texts),
+                 {"type": "result", "subtype": "success", "duration_ms": 262369, "is_error": False,
+                  "result": "".join(texts) if result is None else result,
+                  "usage": {"inputTokens": 86, "outputTokens": 42941, "cacheReadTokens": 5119599,
+                            "cacheWriteTokens": 187325}})
