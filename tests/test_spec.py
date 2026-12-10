@@ -6033,9 +6033,17 @@ def test_last_by_reads_an_id_with_digits_and_hyphens(monkeypatch):
     assert spec.last_by(owner_comment("reply", "grok-4"), "owner", "reply") == "grok-4"
 
 
-def test_a_cursor_accept_verdict_is_read_back_as_the_plan(loop):
+def test_a_cursor_accept_verdict_is_read_back_as_the_plan(grok_registry):
     verdict = accept_marker(" by=cursor")
-    loop.gh.comments.append({"author": {"login": "owner"}, "body": verdict})
-    assert spec.verdict_plan(loop.env, N) == verdict
-    loop.gh.comments[-1] = {"author": {"login": "owner"}, "body": f"<!-- baton-spec-accept-pending pr=77 -->\n{verdict}"}
-    assert spec.pending_accept_in(loop.gh.comments, "owner")["verdict"] == verdict
+    listed = [{"author": {"login": "owner"}, "body": verdict}]
+    assert spec.plan_from(listed, "owner") == verdict
+    listed[-1] = {"author": {"login": "owner"}, "body": f"<!-- baton-spec-accept-pending pr=77 -->\n{verdict}"}
+    assert spec.pending_accept_in(listed, "owner")["verdict"] == verdict
+
+
+def test_an_unknown_vendor_accept_verdict_is_not_the_plan(grok_registry):
+    verdict = accept_marker(" by=nosuch")
+    listed = [{"author": {"login": "owner"}, "body": verdict}]
+    assert spec.plan_from(listed, "owner") != verdict
+    listed[-1] = {"author": {"login": "owner"}, "body": f"<!-- baton-spec-accept-pending pr=77 -->\n{verdict}"}
+    assert spec.pending_accept_in(listed, "owner") is None
