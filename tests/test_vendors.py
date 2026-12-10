@@ -751,7 +751,7 @@ class SeedAuthorsTests(unittest.TestCase):
     def seed(self, branch, author="owner"):
         done = subprocess.CompletedProcess([], 0, f"{branch} {author}\n", "")
         with patch.object(vendors.session, "run_process", return_value=done):
-            return vendors.seed_authors(self.state, 7, "o/r", "^cursor/", "^app/cursor$")
+            return vendors.seed_authors(self.state, 7, "o/r")
 
     def authors(self):
         return Path(self.state, "pr-7-authors").read_text().split()
@@ -770,9 +770,13 @@ class SeedAuthorsTests(unittest.TestCase):
         self.assertEqual(self.seed("fix/something"), 0)
         self.assertEqual(self.authors(), ["owner", "claude"])
 
-    def test_a_legacy_cursor_branch_with_no_record_is_cursor(self):
+    def test_a_cursor_branch_or_login_with_no_record_is_the_owner_with_claude(self):
         self.assertEqual(self.seed("cursor/issue-9"), 0)
-        self.assertEqual(self.authors(), ["cursor"])
+        self.assertEqual(self.authors(), ["owner", "claude"])
+
+    def test_a_cursor_bot_author_with_no_record_is_the_owner_with_claude(self):
+        self.assertEqual(self.seed("cursor/x", "cursor[bot]"), 0)
+        self.assertEqual(self.authors(), ["owner", "claude"])
 
 
 if __name__ == "__main__":

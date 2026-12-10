@@ -126,6 +126,8 @@ def loop(gh, worktree, tmp_path, monkeypatch):
                                                            state.merge_screenshots.append(screenshot)))
 
     def run(note="note", fixer="agent", reviewer="pool", fixed_by="", issue="297", **env_overrides):
+        if gh.pr["headRefName"].startswith("cursor/") and not Path(env["STATE"], f"pr-{PR}-authors").exists():  # the runner records the writer as it opens the PR
+            vendors.record_author(env["STATE"], PR, "cursor")
         hooks = review.telemetry.from_env({**env, **env_overrides}, issue=issue, pr=PR)
         return review.Review({**env, **env_overrides}, hooks, PR, str(worktree.wt), issue, fixed_by).loop(note, fixer, reviewer)
     state.run = run

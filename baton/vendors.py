@@ -163,7 +163,7 @@ def record_author_model(state, pr, vendor, model):
         file.write(row + "\n")
 
 
-def seed_authors(state, pr, repo, cursor_branch_re, cursor_login_re):
+def seed_authors(state, pr, repo):
     """Guess who wrote a PR only when nobody recorded it. The runner records every agent PR's
     writer as it opens the PR, and a guess added on top would exclude an innocent reviewer."""
     if _lines(state_path(state, pr, "authors")):
@@ -172,19 +172,13 @@ def seed_authors(state, pr, repo, cursor_branch_re, cursor_login_re):
                            "--jq", '.headRefName + " " + .author.login')
     if result.returncode:
         return 1
-    parts = result.stdout.split()
-    if not parts:
+    if not result.stdout.split():
         return 1
-    branch, author = parts[0], parts[1] if len(parts) > 1 else ""
-    # External Cursor identity (branch/login) is an allowed name match; adapter markers
-    # cover commit attribution. Historical Claude attribution rides LEGACY_SEED_WITH_OWNER.
-    if re.search(cursor_branch_re, branch) or re.search(cursor_login_re, author):
-        record_author(state, pr, "cursor")
-    else:
-        record_author(state, pr, "owner")
-        for adapter in agents.ADAPTERS.values():
-            if adapter.LEGACY_SEED_WITH_OWNER:
-                record_author(state, pr, adapter.ID)
+    # Historical Claude attribution rides LEGACY_SEED_WITH_OWNER.
+    record_author(state, pr, "owner")
+    for adapter in agents.ADAPTERS.values():
+        if adapter.LEGACY_SEED_WITH_OWNER:
+            record_author(state, pr, adapter.ID)
     return 0
 
 
@@ -682,8 +676,7 @@ def main(argv=None):
     elif args.command == "record-author-model":
         record_author_model(pr_state, args.pr, args.vendor, args.model)
     elif args.command == "seed-authors":
-        return seed_authors(pr_state, args.pr, session.resolve().repo.gh_repo,
-                            session.resolve().config.scheduling.cursor_branch_re, session.resolve().config.scheduling.cursor_login_re)
+        return seed_authors(pr_state, args.pr, session.resolve().repo.gh_repo)
     elif args.command == "review-excluded":
         print(" ".join(review_excluded(pr_state, args.pr, session.resolve().runtime.fixed_by)), end="")
     elif args.command == "review-allowed":
