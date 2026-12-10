@@ -5,12 +5,12 @@ Hosts, backend URLs, credentials and CA files come from the environment; the das
 picks its host and data sources from variables.
 """
 import json
-import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import unittest
+
+from alloy_bin import alloy_bin
 
 TELEMETRY = Path(__file__).resolve().parents[2] / 'telemetry'
 DASHBOARD = TELEMETRY / 'grafana/dashboard.json'
@@ -30,9 +30,8 @@ class ShippedTelemetryTest(unittest.TestCase):
         self.assertTrue(keys)
         self.assertEqual([k for k in keys if f'sys.env("{k}")' not in config], [])
 
-    @unittest.skipUnless(shutil.which(os.environ.get('ALLOY_BIN', 'alloy')), 'Alloy executable required')
     def test_the_collector_config_is_valid(self):
-        result = subprocess.run([os.environ.get('ALLOY_BIN', 'alloy'), 'validate', '--stability.level=experimental',
+        result = subprocess.run([alloy_bin(), 'validate', '--stability.level=experimental',
                                  str(TELEMETRY / 'config.alloy')], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
