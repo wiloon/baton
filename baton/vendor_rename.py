@@ -16,8 +16,7 @@ CONTINUATION_KEYS = ('vendor', 'author', 'reviewer', 'reviser', 'fixer')
 
 def pairs():
     """(old, new) for each alias whose target is registered and whose old id is not."""
-    return [(old, new) for old, new in agents.VENDOR_ALIASES.items()
-            if new in agents.ADAPTERS and old not in agents.ADAPTERS]
+    return agents.renamed_vendors()
 
 
 def _json(path):
