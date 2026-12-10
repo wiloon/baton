@@ -5985,3 +5985,60 @@ def test_a_changes_review_without_a_point_is_a_failed_run_not_a_post(loop, monke
     assert loop.run() is False
     assert not loop.gh.posted("<!-- baton-spec-review")
     assert any("has no points" in n and "/tmp/review.log" in n for n in notes)
+
+
+# --- spec markers read the by= vendor through one parser (#793) -------------------------------
+
+def accept_marker(by=""):
+    return f"<!-- baton-verdict: accept{by} -->\n## Spec review, round 1: accept\n\nall good"
+
+
+def owner_comment(kind, by, round=1):
+    return [{"author": {"login": "owner"}, "body": f"<!-- baton-spec-{kind} round={round} by={by} -->\nx"}]
+
+
+@pytest.fixture
+def grok_registry(monkeypatch):
+    """The test registry of tests/test_vendors.py: ids `grok` and `claude`; `cursor` aliases `grok`."""
+    from baton import agents
+    monkeypatch.setattr(agents, "ADAPTERS", {"grok": SimpleNamespace(ID="grok"), "claude": SimpleNamespace(ID="claude")})
+
+
+@pytest.mark.parametrize("by, kept", [(" by=claude", "claude"), (" by=cursor", "cursor"), ("", None)])
+def test_verdict_match_accepts_a_registered_id_an_alias_or_no_vendor(grok_registry, by, kept):
+    match = spec.verdict_match(accept_marker(by))
+    assert match and match[1] == "accept" and match[3] == kept
+
+
+def test_verdict_match_rejects_an_unknown_vendor_token(grok_registry):
+    assert spec.verdict_match(accept_marker(" by=nosuch")) is None
+    assert spec.verdict_match("<!-- baton-verdict: revise by=nosuch -->") is None
+
+
+def test_the_verdict_pattern_holds_no_vendor_list():
+    assert "cursor" not in spec.VERDICT.pattern
+
+
+def test_last_by_resolves_an_old_vendor_name(grok_registry):
+    assert spec.last_by(owner_comment("review", "cursor"), "owner", "review") == "grok"
+
+
+def test_last_by_keeps_cursor_under_the_production_registry():
+    assert spec.last_by(owner_comment("review", "cursor"), "owner", "review") == "cursor"
+
+
+def test_last_by_reads_an_id_with_digits_and_hyphens(monkeypatch):
+    from baton import agents
+    monkeypatch.setattr(agents, "ADAPTERS", {"grok-4": SimpleNamespace(ID="grok-4")})
+    assert spec.last_by(owner_comment("reply", "grok-4"), "owner", "reply") == "grok-4"
+
+
+def test_an_alias_accept_verdict_is_read_back_as_the_plan(loop, monkeypatch):
+    from baton import agents
+    registry = {name: adapter for name, adapter in agents.ADAPTERS.items() if name != "cursor"}
+    monkeypatch.setattr(agents, "ADAPTERS", {**registry, "grok": registry["claude"]})
+    verdict = accept_marker(" by=cursor")
+    loop.gh.comments.append({"author": {"login": "owner"}, "body": verdict})
+    assert spec.verdict_plan(loop.env, N) == verdict
+    loop.gh.comments[-1] = {"author": {"login": "owner"}, "body": f"<!-- baton-spec-accept-pending pr=77 -->\n{verdict}"}
+    assert spec.pending_accept_in(loop.gh.comments, "owner")["verdict"] == verdict

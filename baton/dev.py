@@ -814,7 +814,7 @@ def waiting_dev_push(tick, env, issue):
 
 def accepted(plan):
     """Whether PLAN is an accept verdict's, not a revise one's or none."""
-    verdict = spec.VERDICT.match(plan or "")
+    verdict = spec.verdict_match(plan or "")
     return bool(verdict) and verdict[1] == "accept"
 
 
