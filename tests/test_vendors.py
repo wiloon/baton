@@ -825,10 +825,19 @@ class VendorAliasTests(unittest.TestCase):
         self.write("authors", "cursor")
         self.assertEqual(vendors.review_excluded(self.state, "7"), ["grok"])
         self.assertEqual(vendors.review_excluded(self.state, "7", fixed_by="cursor"), ["grok"])
-        for candidates in (["grok", "claude"], ["grok"]):
-            result, _ = vendors.pick(self.state, POOL, "review", candidates, "", "7", (), "pool",
+        pool = ["grok", "claude"]
+        with patch.object(vendors, "_role_eligible", return_value={"grok", "claude"}), \
+                patch.object(vendors, "review_model", return_value=("m", "same-vendor-different-model")), \
+                patch.object(vendors, "_quota_pick", side_effect=lambda st, ready, *a: (ready[0], "")), \
+                patch.object(vendors.vendor_policy, "availability",
+                             return_value=SimpleNamespace(detail="", horizon=None, reason="")):
+            result, _ = vendors.pick(self.state, pool, "review", ["grok", "claude"], "", "7", (), "pool",
                                      now=NOW, review=True)
-            self.assertNotEqual(result.get("vendor"), "grok")
+            self.assertEqual(result["vendor"], "claude")
+            self.assertEqual(result["review_mode"], "cross-vendor")
+            result, _ = vendors.pick(self.state, pool, "review", ["grok"], "", "7", (), "pool",
+                                     now=NOW, review=True)
+            self.assertNotEqual((result.get("vendor"), result.get("review_mode")), ("grok", "cross-vendor"))
 
     def test_production_registry_keeps_cursor(self):
         self.write("authors", "cursor")
