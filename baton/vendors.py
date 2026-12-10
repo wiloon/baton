@@ -52,7 +52,7 @@ def contrib_of(state, pr, vendor):
     total = 0
     for row in rows:
         fields = row.split()
-        if len(fields) >= 2 and fields[0] == vendor:
+        if len(fields) >= 2 and agents.resolve_vendor(fields[0]) == vendor:
             try:
                 total += int(fields[1])
             except ValueError:
@@ -107,7 +107,7 @@ def seed_contrib(state, pr, wt):
     path = state_path(state, pr, "contrib")
     if path.exists():
         return []
-    authors = set(_lines(state_path(state, pr, "authors")))
+    authors = set(map(agents.resolve_vendor, _lines(state_path(state, pr, "authors"))))
     others = [v for v in authors if (adapter := agents.ADAPTERS.get(v))
               and getattr(adapter, "UNMARKED_AUTHOR_INFERENCE", False)]
     _git(wt, "fetch", "-q", "origin", "main")
@@ -138,7 +138,7 @@ def _lines(path):
 
 def record_author(state, pr, vendor):
     path = state_path(state, pr, "authors")
-    if vendor not in _lines(path):
+    if not any(agents.resolve_vendor(line) == vendor for line in _lines(path)):
         with path.open("a") as file:
             file.write(vendor + "\n")
 
@@ -153,8 +153,8 @@ def record_author_model(state, pr, vendor, model):
     adapter = agents.ADAPTERS.get(vendor)
     unknown = f"{vendor} unknown"
     if (row != unknown and adapter and adapter.RECORDS_AUTHOR_MODEL
-            and not any(existing.startswith(f"{vendor} ") for existing in rows)
-            and vendor in _lines(state_path(state, pr, "authors"))
+            and not any(agents.resolve_vendor(existing.split()[0]) == vendor for existing in rows if existing.split())
+            and any(agents.resolve_vendor(line) == vendor for line in _lines(state_path(state, pr, "authors")))
             and state_path(state, pr, "contrib").exists()):
         # A pre-migration contribution has no model proof. A later fix cannot
         # retroactively prove which models wrote the entire PR.
@@ -285,7 +285,8 @@ def task_area(repo, pr="", issue=""):
 
 
 def review_excluded(state, pr, fixed_by=""):
-    return fixed_by.split() if fixed_by else _lines(state_path(state, pr, "authors"))
+    names = fixed_by.split() if fixed_by else _lines(state_path(state, pr, "authors"))
+    return [agents.resolve_vendor(name) for name in names]
 
 
 def same_vendor_review(vendor):
@@ -327,8 +328,8 @@ def same_vendor_review_mode(state, pr, vendor, model):
     def known(name):
         return name.lower() not in ("", "unknown", "auto")
 
-    written = [row.split(maxsplit=1)[1] for row in _lines(state_path(state, pr, "author-models"))
-               if row.startswith(f"{vendor} ")]
+    rows = [row.split(maxsplit=1) for row in _lines(state_path(state, pr, "author-models"))]
+    written = [row[1] for row in rows if len(row) == 2 and agents.resolve_vendor(row[0]) == vendor]
     if written and known(model) and all(known(name) and models_distinct(vendor, model, name) for name in written):
         return "same-vendor-different-model"
     return "same-model-fresh-context"

@@ -8,17 +8,35 @@ import subprocess
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from contextlib import redirect_stdout
 from io import StringIO
 
-from baton import config, vendors
+from baton import agents, common, config, vendors
 from conftest import full_text, in_flight
 from test_adapter_capabilities import with_stub
 
 NOW = 1_793_000_000
 POOL = ["claude", "codex"]
 LONG_REST = 2 * 86400   # past same_vendor_wait_max_minutes: same-vendor review may run (ADR 0002)
+
+
+def branch_repo(parent, branch):
+    """(path, git) of a temporary repository with one base commit as origin/main and BRANCH checked out."""
+    repo = Path(parent, "repo")
+    repo.mkdir()
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=test",
+                               "-c", "user.email=test@example.com", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q", "-b", "main")
+    (repo / "base").write_text("base\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("checkout", "-qb", branch)
+    return repo, git
 
 
 class VendorTests(unittest.TestCase):
@@ -695,18 +713,7 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(quota.horizon(None, 0.9, 0.9, NOW), "")
 
     def test_contribution_state_and_legacy_seed(self):
-        repo = Path(self.temp.name, "repo")
-        repo.mkdir()
-        def git(*args):
-            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=test",
-                                   "-c", "user.email=test@example.com", *args],
-                                  check=True, capture_output=True, text=True).stdout.strip()
-        git("init", "-q", "-b", "main")
-        (repo / "base").write_text("base\n")
-        git("add", ".")
-        git("commit", "-qm", "base")
-        git("update-ref", "refs/remotes/origin/main", "HEAD")
-        git("checkout", "-qb", "cursor/7")
+        repo, git = branch_repo(self.temp.name, "cursor/7")
         (repo / "cursor").write_text("1\n2\n3\n")
         git("add", ".")
         git("commit", "-qm", "impl", "-m", "Co-authored-by: Cursor <cursoragent@cursor.com>")
@@ -777,6 +784,103 @@ class SeedAuthorsTests(unittest.TestCase):
     def test_a_cursor_bot_author_with_no_record_is_the_owner_with_claude(self):
         self.assertEqual(self.seed("cursor/x", "cursor[bot]"), 0)
         self.assertEqual(self.authors(), ["owner", "claude"])
+
+
+class VendorAliasTests(unittest.TestCase):
+    """Names read back from authorship records resolve through one alias table (#792)."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name)
+
+    def registry(self, **grok):
+        """The test registry: `grok` and `claude` stubs in place of agents.ADAPTERS."""
+        def stub(name, **attrs):
+            base = dict(ID=name, RECORDS_AUTHOR_MODEL=False, UNMARKED_AUTHOR_INFERENCE=False,
+                        COMMIT_MARKERS=(), SAME_VENDOR_REVIEW=True)
+            return SimpleNamespace(**{**base, **attrs})
+        vendors.session.resolve()   # load the config against the real registry first
+        patcher = patch.object(agents, "ADAPTERS", {
+            "grok": stub("grok", **grok),
+            "claude": stub("claude", COMMIT_MARKERS=("co-authored-by: claude",))})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write(self, kind, *rows):
+        vendors.state_path(self.state, "7", kind).write_text("".join(f"{row}\n" for row in rows))
+
+    def read(self, kind):
+        return vendors.state_path(self.state, "7", kind).read_text()
+
+    def test_resolve_vendor(self):
+        self.registry()
+        self.assertEqual([agents.resolve_vendor(n) for n in ("cursor", "grok", "unknown")],
+                         ["grok", "grok", "unknown"])
+
+    def test_resolve_vendor_is_a_no_op_while_the_adapter_is_cursor(self):
+        self.assertEqual(agents.resolve_vendor("cursor"), "cursor")
+
+    def test_review_excluded_and_pick_resolve_an_old_name(self):
+        self.registry()
+        self.write("authors", "cursor")
+        self.assertEqual(vendors.review_excluded(self.state, "7"), ["grok"])
+        self.assertEqual(vendors.review_excluded(self.state, "7", fixed_by="cursor"), ["grok"])
+        pool = ["grok", "claude"]
+        with patch.object(vendors, "_role_eligible", return_value={"grok", "claude"}), \
+                patch.object(vendors, "review_model", return_value=("m", "same-vendor-different-model")), \
+                patch.object(vendors, "_quota_pick", side_effect=lambda st, ready, *a: (ready[0], "")), \
+                patch.object(vendors.vendor_policy, "availability",
+                             return_value=SimpleNamespace(detail="", horizon=None, reason="")):
+            result, _ = vendors.pick(self.state, pool, "review", ["grok", "claude"], "", "7", (), "pool",
+                                     now=NOW, review=True)
+            self.assertEqual(result["vendor"], "claude")
+            self.assertEqual(result["review_mode"], "cross-vendor")
+            result, _ = vendors.pick(self.state, pool, "review", ["grok"], "", "7", (), "pool",
+                                     now=NOW, review=True)
+            self.assertNotEqual((result.get("vendor"), result.get("review_mode")), ("grok", "cross-vendor"))
+
+    def test_production_registry_keeps_cursor(self):
+        self.write("authors", "cursor")
+        self.assertEqual(vendors.review_excluded(self.state, "7"), ["cursor"])
+        self.assertEqual(common.parse_author_marker("<!-- baton-author: vendor=cursor model=m -->", ["cursor"]),
+                         ("cursor", "m"))
+
+    def test_contrib_models_and_authors_read_an_old_name(self):
+        self.registry(RECORDS_AUTHOR_MODEL=True)
+        self.write("contrib", "cursor 120")
+        self.assertEqual(vendors.contrib_of(self.state, "7", "grok"), 120)
+        self.write("author-models", "cursor old-model")
+        self.assertEqual(vendors.same_vendor_review_mode(self.state, "7", "grok", "new-model"),
+                         "same-vendor-different-model")
+        self.write("authors", "cursor")
+        vendors.record_author(self.state, "7", "grok")
+        self.assertEqual(self.read("authors"), "cursor\n")
+        vendors.record_author_model(self.state, "7", "grok", "m1")
+        self.assertEqual(self.read("author-models"), "cursor old-model\ngrok m1\n")
+
+    def test_record_author_model_keeps_the_pre_migration_guard(self):
+        self.registry(RECORDS_AUTHOR_MODEL=True)
+        self.write("authors", "cursor")
+        self.write("contrib", "cursor 5")
+        vendors.record_author_model(self.state, "7", "grok", "m1")
+        self.assertEqual(self.read("author-models"), "grok unknown\ngrok m1\n")
+
+    def test_seed_contrib_attributes_to_the_resolved_id(self):
+        self.registry(UNMARKED_AUTHOR_INFERENCE=True)
+        repo, git = branch_repo(self.temp.name, "work")
+        (repo / "f").write_text("1\n2\n3\n")
+        git("add", ".")
+        git("commit", "-qm", "unmarked")
+        self.write("authors", "cursor", "claude", "grok")
+        self.assertEqual(vendors.seed_contrib(self.state, "7", str(repo)), [])
+        self.assertEqual(self.read("contrib"), "grok 3\n")
+        self.assertEqual(vendors.contrib_of(self.state, "7", "grok"), 3)
+
+    def test_parse_author_marker_resolves_the_vendor(self):
+        self.registry()
+        text = "<!-- baton-author: vendor=cursor model=m -->"
+        self.assertEqual(common.parse_author_marker(text, ["grok"]), ("grok", "m"))
+        self.assertEqual(text, "<!-- baton-author: vendor=cursor model=m -->")
 
 
 if __name__ == "__main__":
