@@ -4,9 +4,15 @@ import json
 from pathlib import Path
 
 
+DASHBOARD = Path(__file__).resolve().parents[2] / 'telemetry/grafana/dashboard.json'
+
+
+def test_dashboard_names_no_cursor():
+    assert 'cursor' not in DASHBOARD.read_text().lower()
+
+
 def test_dashboard_discovers_vendors_by_host():
-    path = Path(__file__).resolve().parents[2] / 'telemetry/grafana/dashboard.json'
-    dashboard = json.loads(path.read_text())
+    dashboard = json.loads(DASHBOARD.read_text())
     agent = next(variable for variable in dashboard['templating']['list'] if variable['name'] == 'agent')
     assert agent['type'] == 'query'
     assert agent['query']['query'] == 'label_values(baton_vendor_info{hostname="$host"}, agent)'

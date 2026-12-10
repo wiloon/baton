@@ -428,6 +428,15 @@ class TierProvenanceTests(unittest.TestCase):
             self.assertEqual({v for v in candidates if re.fullmatch(pattern, v)}, ROUTE_KEYS)
 
 
+    def test_the_collector_keeps_only_known_agents_in_both_pipelines(self):
+        alloy = (ROOT / 'telemetry/runner.alloy').read_text()
+        patterns = re.findall(r'delete_key\(attributes, "agent"\).*?IsMatch\(attributes\["agent"\], "([^"]+)"\)', alloy)
+        self.assertEqual(len(patterns), 2)
+        known = {'claude', 'grok', 'cursor', 'codex', 'agy'}
+        for pattern in patterns:
+            self.assertEqual({v for v in (*known, 'gemini', '') if re.fullmatch(pattern, v)}, known)
+
+
 class TierProvenanceAlloyTests(RequiresAlloy, unittest.TestCase):
     def test_both_pipelines_export_valid_values_and_drop_invalid_ones(self):
         from test_alloy import AlloyHarness
