@@ -59,8 +59,6 @@ max_parallel = 1
 # Cursor triages claude-found issues (its verdicts advance them), and code scans may run.
 cross_review = true
 # Who Cursor is on GitHub: PR author logins and branch names that mark a Cursor PR.
-cursor_login_re = "^(app/cursor|cursor(\\[bot\\])?)$"
-cursor_branch_re = "^cursor/"
 # Spec review rounds before an issue goes to the owner; an owner answer earns one more.
 max_spec_rounds = 3
 # When there is nothing else to do, Claude scans one of a repository's scan_areas for bugs and
