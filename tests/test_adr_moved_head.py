@@ -359,7 +359,7 @@ def test_the_merge_failed_handoff_says_a_merge_by_the_owner_is_enough(loop, monk
     ("<!-- baton-spec-review round=1 by=codex -->\n## Spec review (codex), round 1", "owner", False),
     ("<!-- baton-spec-review round=2 by=codex -->\n## Spec review (codex), round 2", "stranger", False),
     (verdict(2), "owner", True),
-    (verdict(2), "cursor", True),
+    (verdict(2), "cursor", False),
     (verdict(2), "stranger", False),
     (verdict(1).replace("all good", "other words"), "owner", False),
 ])

@@ -219,9 +219,9 @@ def owner_bodies(env, issue):
     return owner_bodies_from(comments(env, issue), env.owner)
 
 
-def pending_accept_in(listed, owner, login_re=None):
+def pending_accept_in(listed, owner):
     """The latest valid pending-acceptance comment by OWNER that is not yet superseded by a
-    later owner/cursor verdict with the same saved body, or by a later round's spec review or
+    later owner verdict with the same saved body, or by a later round's spec review or
     verdict (#376): {pr, verdict, head, index}, or None."""
     found = None
     for i, c in enumerate(listed or ()):
@@ -232,14 +232,13 @@ def pending_accept_in(listed, owner, login_re=None):
             found = {"pr": match["pr"], "verdict": match["verdict"], "head": match["head"] or "", "index": i}
     if not found:
         return None
-    login_re = login_re or r"^(app/cursor|cursor(\[bot\])?)$"
     pending_round = VERDICT_ROUND.match(found["verdict"])
     for i, c in enumerate(listed or ()):
         if i <= found["index"]:
             continue
         login = (c.get("author") or {}).get("login") or ""
         body = c.get("body") or ""
-        trusted = login == owner or bool(re.search(login_re, login))
+        trusted = login == owner
         if trusted and body == found["verdict"]:
             return None
         later = REVIEW_ROUND.match(body) if login == owner else None
@@ -250,16 +249,15 @@ def pending_accept_in(listed, owner, login_re=None):
     return found
 
 
-def plan_from(listed, owner, login_re=None):
+def plan_from(listed, owner):
     """The body of the latest accept/revise verdict in LISTED, or empty while acceptance is pending."""
-    login_re = login_re or r"^(app/cursor|cursor(\[bot\])?)$"
-    if pending_accept_in(listed, owner, login_re):
+    if pending_accept_in(listed, owner):
         return ""
     found = []
     for c in listed or ():
         login = (c.get("author") or {}).get("login") or ""
         body = c.get("body") or ""
-        if (login == owner or re.search(login_re, login)) and VERDICT.match(body):
+        if login == owner and VERDICT.match(body):
             found.append(body)
     return found[-1] if found else ""
 
@@ -296,8 +294,7 @@ def too_large_reply_valid(raw):
 def role_from(listed, env):
     """Vendor-pool role for ISSUE given an already-fetched comment list."""
     env = session.resolve(env)
-    login_re = env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
-    if pending_accept_in(listed, env.owner, login_re) or plan_from(listed, env.owner, login_re):
+    if pending_accept_in(listed, env.owner) or plan_from(listed, env.owner):
         return "dev"
     if too_large_in(listed, env.owner):
         return "spec_reviewer"   # the owner cut the scope: the next step is a fresh review, not a revision
@@ -313,19 +310,16 @@ def accept_pending(env, issue, listed=None):
         listed = comments(env, issue)
     if listed is None:
         return None
-    login_re = env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
-    return pending_accept_in(listed, env.owner, login_re)
+    return pending_accept_in(listed, env.owner)
 
 
 @session.scoped
 def verdict_plan(env, issue, listed=None):
-    """The body of the latest accept/revise verdict comment of the owner, Cursor or an agent
-    posting for Cursor, whichever vendor marked it; empty when there is none, or while an acceptance is still pending (#122)."""
+    """The body of the latest accept/revise verdict comment of the owner; empty when there is none, or while an acceptance is still pending (#122)."""
     env = session.resolve(env)
-    login_re = env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
     if listed is None:
         listed = comments(env, issue) or ()
-    return plan_from(listed, env.owner, login_re)
+    return plan_from(listed, env.owner)
 
 
 @session.scoped
@@ -430,14 +424,13 @@ def has_points(text):
     return any(advisor.POINT_ITEM.match(line) for line in block.splitlines())
 
 
-def trusted_comment_digest(listed, owner, login_re):
-    """Bind the owner and Cursor comments used to choose the spec step."""
-    login_re = login_re or r"^(app/cursor|cursor(\[bot\])?)$"
+def trusted_comment_digest(listed, owner):
+    """Bind the owner comments used to choose the spec step."""
     bodies = []
     for comment in listed or []:
         login = (comment.get("author") or {}).get("login") or ""
         body = comment.get("body") or ""
-        if (login == owner or re.search(login_re, login)) and not body.startswith(PROFILE_MARKER):
+        if login == owner and not body.startswith(PROFILE_MARKER):
             bodies.append(body)
     return recovery.feedback_digest(json.dumps(bodies))
 
@@ -661,10 +654,9 @@ class Spec:
             before_labels=before_labels, fields=fields)
 
     def spec_binding(self, round_s, issue_body, listed):
-        login_re = self.env.config.scheduling.cursor_login_re
         fingerprint = recovery.spec_fingerprint(
             str(self.wt), self.issue, base=self.base,
-            issue_body=issue_body, comment_digest=trusted_comment_digest(listed, self.env.owner, login_re),
+            issue_body=issue_body, comment_digest=trusted_comment_digest(listed, self.env.owner),
             round_s=round_s, adr_head=getattr(self, "adr_head", "") or "")
         # The workers do not rebase on resume: main's tip is not an input of a spec retry.
         if (fingerprint["branch"] != self.branch or not fingerprint["local_head"]
@@ -836,7 +828,6 @@ class Spec:
             return "paused"
 
         boundary = set(binding["comment_ids"])
-        login_re = self.env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
         matches, verdict_matches = [], []
         conflict, latest_accept = False, ""
         for row in data["comments"]:
@@ -849,7 +840,7 @@ class Spec:
                 matches.append(owner)
             if body == binding["verdict"]:
                 verdict_matches.append(owner)
-            if (owner or re.search(login_re, login)) and (verdict := VERDICT.match(body)):
+            if owner and (verdict := VERDICT.match(body)):
                 latest_accept = body if verdict[1] == "accept" else ""
                 conflict |= not (owner and body == binding["verdict"])
             elif owner and STATE_RE.match(body):
@@ -2156,7 +2147,7 @@ class Spec:
                 return "SUPERSEDED", False
             current = accept_pending(self.env, self.issue, listed=data["comments"])
             if not current:
-                if plan_from(data["comments"], self.env.owner, self.env.config.scheduling.cursor_login_re) == verdict:
+                if plan_from(data["comments"], self.env.owner) == verdict:
                     return "PUBLISHED", False
                 return "CHANGED", False
             body = self.body_key(data["body"]) if merge_replay else data["body"]

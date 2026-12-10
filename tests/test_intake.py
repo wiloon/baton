@@ -213,6 +213,13 @@ def test_reply_reasons_are_redacted_and_capped(intake_run):
     assert posted.count("<!--") == 1   # only the runner's marker
 
 
+@pytest.mark.parametrize("login", ["cursor", "cursor[bot]", "app/cursor"])
+def test_a_cursor_comment_is_not_part_of_the_trusted_digest(login):
+    listed = [{"author": {"login": "owner"}, "body": "please"}]
+    with_cursor = [*listed, {"author": {"login": login}, "body": "a Cursor comment"}]
+    assert spec.trusted_comment_digest(with_cursor, "owner") == spec.trusted_comment_digest(listed, "owner")
+
+
 # --- the comment is never owner input --------------------------------------------------------------------------
 def test_the_profile_comment_starts_with_the_marker_and_is_not_owner_input(intake_run, monkeypatch):
     reply = profile_reply()
@@ -229,8 +236,8 @@ def test_the_profile_comment_starts_with_the_marker_and_is_not_owner_input(intak
     after = {**before, "comments": [*before["comments"], {"id": 2, "author": {"login": "owner"}, "body": posted}]}
     assert review.issue_context_from("300", after, "owner", LOGIN_RE, 20000) \
         == review.issue_context_from("300", before, "owner", LOGIN_RE, 20000)
-    assert spec.trusted_comment_digest(after["comments"], "owner", LOGIN_RE) \
-        == spec.trusted_comment_digest(before["comments"], "owner", LOGIN_RE)
+    assert spec.trusted_comment_digest(after["comments"], "owner") \
+        == spec.trusted_comment_digest(before["comments"], "owner")
 
     wt = Path(intake_run.env["WT_ROOT"]) / "binding"
     sh(intake_run.repo, "git", "worktree", "add", "-q", "-b", "agent/binding", str(wt), "origin/main")
