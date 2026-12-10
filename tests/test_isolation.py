@@ -32,7 +32,7 @@ def test_a_test_session_leaves_no_baton_entry_in_the_temporary_directory(tmp_pat
     scratch = tmp_path / "tmpdir"   # not the host's /tmp: a concurrent runner tick may write there
     scratch.mkdir()
     selected = ["tests/test_fix.py::test_a_failed_fix_does_not_apply_its_description_request",
-                "tests/test_tick.py::test_item_finalization_clears_the_recorded_reply_owner_files"]
+                "tests/test_tick.py::test_item_finalization_clears_every_vendors_reply_files"]
     # -n 2: the xdist controller and each worker import conftest.py and make their own temporary entries.
     result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "2", *selected],
                             cwd=ROOT, env={**os.environ, "TMPDIR": str(scratch)}, capture_output=True, text=True,
