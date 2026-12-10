@@ -1159,6 +1159,9 @@ def test_a_github_description_update_failure_does_not_lend_a_slot(ctx, monkeypat
         subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable") if "--body-file" in args else "")
     ctx.gh.answers["issue view"] = {"state": "OPEN", "labels": [{"name": "agent-wip"}]}
     ctx.path("pr-body-base-11").write_text(body)
+    ctx.path("pr-11-fix-owner").write_text(json.dumps({"fixer": "cursor", "base": head}))
+    ctx.path("cursor-fix-base-11").write_text(head + "\n")
+    ctx.path("cursor-fix-task-11").write_text("\n\n")   # the saved request a resume reads
     Path(ctx.env["CTX"], "pr-11-body.md").write_text(body + "\n## Summary\nCorrected description.\n")
     checkpoint(ctx, pr="11", step="fix", wt=str(ctx.repo), ISSUE="5", fix_head=head, feedback=feedback)
     monkeypatch.setattr(tick.Tick, "review_loop", ORIGINAL_REVIEW_LOOP)
@@ -3720,11 +3723,14 @@ def test_a_saved_landed_dev_push_resumes_without_a_second_push(devrun, monkeypat
     assert handoff.load_retry(env, "300", handoff.DEV_PUSH) is None
 
 
-def test_item_finalization_clears_the_recorded_reply_owner_files(ctx):
+@pytest.mark.parametrize("recorded", [True, False])
+def test_item_finalization_clears_every_vendors_reply_files(ctx, recorded):
     tick_run = ctx.make()
     tick_run.begin_item()
     tick_run.active["cursor_fix"] = "21"
-    names = ("pr-21-fix-owner", "stub-fix-base-21", "stub-fix-task-21", "cursor-fix-base-21", "pr-body-base-21")
+    names = ("stub-fix-base-21", "stub-fix-task-21", "cursor-fix-base-21", "pr-body-base-21")
+    if recorded:
+        names += ("pr-21-fix-owner",)
     for name in names:
         ctx.path(name).write_text('{"fixer": "stub", "base": "abc"}' if name.endswith("owner") else "x\n")
     tick_run.finish_item(1)

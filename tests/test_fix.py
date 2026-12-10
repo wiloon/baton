@@ -2761,6 +2761,24 @@ def test_a_damaged_task_continuation_hands_off_before_reconciling(run, monkeypat
     assert not any("state,labels,headRefOid,body" in call for call in run.fake_gh.calls()[calls_before:])
 
 
+def test_a_cursor_continuation_without_resume_hands_off_before_reconciling(run, monkeypatch):
+    clock, edits = _flaky_edits(monkeypatch, fail_until=1_060)
+    run.fake_gh.set(body=COMPLETE, headRefName="cursor/issue-419")
+    run.agent(cursor_plan("TASK: partial\nRESULT: fixed", commit=False))
+    assert run.fix("cursor")["rc"] == 75
+    paths = list((run.root / "state").glob("handoff-*-fix_task_write_failed.json"))
+    assert paths
+    for path in paths:
+        record = json.loads(path.read_text())
+        del record["continuation"]["resume"]
+        path.write_text(json.dumps(record))
+    clock["now"] = 1_060
+    edit_count = len(edits)
+    assert run.fix("cursor")["rc"] == 1 and run.labelled()
+    assert len(edits) == edit_count and len(run.agent_calls) == 1
+    assert run.body() == COMPLETE
+
+
 def test_a_deferred_task_write_still_refreshes_the_fixers_checks(run, monkeypatch):
     clock, _ = _flaky_edits(monkeypatch)
     run.fake_gh.set(body=COMPLETE)
@@ -3253,6 +3271,19 @@ def _owner(pr=PR):
     return json.loads(path.read_text()) if path.exists() else None
 
 
+@pytest.mark.parametrize("fixer", ["cursor", "stub"])
+def test_a_pending_request_without_an_owner_record_dispatches_instead_of_resuming(run, monkeypatch, fixer):
+    _admit_stub_fixer(run, monkeypatch)
+    state = Path(os.environ["STATE"])
+    (state / f"pr-body-base-{PR}").write_text(BODY)
+    Path(os.environ["CTX"], f"pr-{PR}-body.md").write_text(BODY)
+    (state / f"cursor-fix-base-{PR}").write_text(run.remote_head() + "\n")
+    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
+    assert run.fix(fixer)["rc"] == 0
+    assert [call[0] for call in run.agent_calls] == [fixer]
+    assert (state / f"pr-{PR}-authors").read_text().split() == [fixer]
+
+
 def test_a_deferred_reply_fix_records_its_owner_and_clears_it_on_success(run, monkeypatch):
     base = run.remote_head()
     request = BODY.replace("Disabled buttons.", "Cursor's description.")
@@ -3311,7 +3342,7 @@ def test_a_fixer_switch_chain_keeps_the_original_base_and_reaches_an_artifact_fi
     assert not (Path(os.environ["STATE"]) / f"stub-fix-base-{PR}").exists()
 
 
-def test_a_legacy_cursor_request_without_an_owner_is_discarded_on_a_switch(run, monkeypatch):
+def test_a_stale_request_without_an_owner_record_is_cleared_on_a_fresh_dispatch(run, monkeypatch):
     _admit_stub_fixer(run, monkeypatch)
     state, ctx = Path(os.environ["STATE"]), Path(env_ctx())
     base = run.remote_head()
@@ -3322,6 +3353,7 @@ def test_a_legacy_cursor_request_without_an_owner_is_discarded_on_a_switch(run, 
     assert run.pushed() and run.remote_head() != base
     assert [call[0] for call in run.agent_calls] == ["stub"]
     assert "Legacy Cursor text." not in run.body()
+    assert (state / f"pr-{PR}-authors").read_text().split() == ["stub"]
 
 
 def _retry_files(reason):

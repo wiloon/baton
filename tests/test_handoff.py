@@ -440,6 +440,17 @@ def task_binding(item="1"):
                        "cursor_base": "", "description_changed": False}}
 
 
+def test_a_saved_task_write_without_resume_is_unreadable(env, monkeypatch):
+    monkeypatch.setattr(handoff, "clock", lambda: 1_000)
+    binding = {**task_binding("1"), "fixer": "cursor"}
+    pending = handoff.prepare_retry(env, "1", handoff.FIX_TASK, "1", binding)
+    assert pending is not None
+    handoff.restore_retry(env, "1", handoff.FIX_TASK, "1",
+                          {**pending, "continuation": {**binding, "resume": None}})
+    with pytest.raises(handoff.RetryUnreadable):
+        handoff.load_retry(env, "1", handoff.FIX_TASK, "1")
+
+
 def description_binding(item="1"):
     return {**checks_binding(item), "fixer": "cursor", "want": "partial",
             "original_completion": "complete", "text_changed": True, "last_reason": "",
@@ -460,10 +471,10 @@ def test_fix_push_binding_rejects_unknown_fixer_and_stub_description_rc_1():
     assert handoff._binding_valid("fix_push_failed", "1", {**stub, "description_rc": 1}) is False
 
 
-def test_task_binding_legacy_resume_exception_is_cursor_only():
+@pytest.mark.parametrize("fixer", ["cursor", "stub"])
+def test_task_binding_without_resume_is_invalid_for_every_fixer(fixer):
     base = {**task_binding("1"), "resume": None}
-    assert handoff._binding_valid("fix_task_write_failed", "1", {**base, "fixer": "cursor"}) is True
-    assert handoff._binding_valid("fix_task_write_failed", "1", {**base, "fixer": "stub"}) is False
+    assert handoff._binding_valid("fix_task_write_failed", "1", {**base, "fixer": fixer}) is False
 
 
 def _as_stub(binding, key="reviewer"):

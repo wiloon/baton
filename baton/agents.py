@@ -44,9 +44,6 @@ def resolve_vendor(name):
 def renamed_vendors():
     """(old, new) for each alias whose target is registered and whose old id is not."""
     return [(old, new) for old, new in VENDOR_ALIASES.items() if new in ADAPTERS and old not in ADAPTERS]
-# The adapter that owns reply state saved before owner records existed (legacy state names).
-LEGACY_REPLY_VENDOR = next((name for name, mod in ADAPTERS.items() if getattr(mod, "LEGACY_REPLY_RESUME", False)), "")
-
 
 STATUSES = ("success", "failure", "timeout", "quota", "busy", "auth")
 
