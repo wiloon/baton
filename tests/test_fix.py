@@ -3271,27 +3271,17 @@ def _owner(pr=PR):
     return json.loads(path.read_text()) if path.exists() else None
 
 
-def test_a_pending_request_without_an_owner_record_credits_no_prior_author(run, monkeypatch):
+@pytest.mark.parametrize("fixer", ["cursor", "stub"])
+def test_a_pending_request_without_an_owner_record_dispatches_instead_of_resuming(run, monkeypatch, fixer):
     _admit_stub_fixer(run, monkeypatch)
     state = Path(os.environ["STATE"])
     (state / f"pr-body-base-{PR}").write_text(BODY)
     Path(os.environ["CTX"], f"pr-{PR}-body.md").write_text(BODY)
     (state / f"cursor-fix-base-{PR}").write_text(run.remote_head() + "\n")
     run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
-    assert run.fix("stub")["rc"] == 0
-    assert [call[0] for call in run.agent_calls] == ["stub"]
-    assert (state / f"pr-{PR}-authors").read_text().split() == ["stub"]
-
-
-def test_a_pending_request_without_an_owner_record_dispatches_instead_of_resuming(run):
-    state = Path(os.environ["STATE"])
-    (state / f"pr-body-base-{PR}").write_text(BODY)
-    Path(os.environ["CTX"], f"pr-{PR}-body.md").write_text(BODY)
-    (state / f"cursor-fix-base-{PR}").write_text(run.remote_head() + "\n")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
-    assert run.fix("cursor")["rc"] == 0
-    assert [call[0] for call in run.agent_calls] == ["cursor"]
-    assert (state / f"pr-{PR}-authors").read_text().split() == ["cursor"]
+    assert run.fix(fixer)["rc"] == 0
+    assert [call[0] for call in run.agent_calls] == [fixer]
+    assert (state / f"pr-{PR}-authors").read_text().split() == [fixer]
 
 
 def test_a_deferred_reply_fix_records_its_owner_and_clears_it_on_success(run, monkeypatch):
