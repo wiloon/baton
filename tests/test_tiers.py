@@ -75,10 +75,10 @@ def test_a_profile_record_keeps_its_advised_and_floored_values_in_either_mode(en
 
 
 @pytest.mark.parametrize("mode", ["live", "observe"])
-def test_a_held_or_untiered_route_and_a_missing_episode_choose_none(env, mode):
+def test_an_untiered_route_and_a_missing_episode_choose_none(env, mode):
     env = live(env, mode)
     tiers.write(env, "142", {"review": {"advised": "light", "tier": "light"}})
-    assert tiers.choice(env, "review", "142") == tiers.NONE
+    assert tiers.choice(env, "review", "142").source == "profile"   # review is no longer held (#746)
     assert tiers.choice(env, "scan", "142") == tiers.NONE
     assert tiers.choice(env, "dev", "") == tiers.NONE
 
@@ -113,7 +113,7 @@ def test_the_episode_is_the_issue_or_the_pr_without_one(env):
     tiers.write(env, "7", {"spec": "light", "review": "light"})
     assert tiers.step(env, "spec", "", "7") == "light"
     assert tiers.step(env, "spec", "142", "7") == "standard"
-    assert tiers.step(env, "review", "", "7") == "standard"   # held until the PR-path floor lands (#312)
+    assert tiers.step(env, "review", "", "7") == "light"   # the PR-path floor applies in the review step (#746)
     assert tiers.step(env, "scan", "", "7") == "standard"
 
 
@@ -167,3 +167,23 @@ def test_the_known_distinct_spec_policy_keeps_the_tier_route(env, tmp_path, monk
     tiers.write(env, "142", {"spec_review": "light"})
     with pytest.raises(Deferred):
         choose()
+
+
+@pytest.mark.parametrize("choice, listed, expected", [
+    (tiers.Choice("profile", "light", "light", "light"), ["bin/guard.sh"],
+     tiers.Choice("profile", "light", "standard", "standard")),
+    (tiers.Choice("profile", "light", "light", "light"), None,
+     tiers.Choice("profile", "light", "standard", "standard")),
+    (tiers.Choice("profile", "light", "light", "light"), [], tiers.Choice("profile", "light", "light", "light")),
+    (tiers.Choice("profile", "", "", "light"), ["x"], tiers.Choice("profile", "", "", "standard")),   # legacy scalar
+    (tiers.Choice("override", tier="light"), ["x"], tiers.Choice("override", tier="light")),
+])
+def test_the_path_floor_raises_only_a_profile_light_review(choice, listed, expected):
+    calls = []
+    assert tiers.path_floor(choice, lambda: calls.append(1) or listed) == expected
+    assert calls == ([1] if choice.source == "profile" else [])
+
+
+def test_the_path_floor_lists_no_files_unless_the_step_requests_light():
+    standard = tiers.Choice("profile", "light", "light", "standard")   # observe: light advised, standard requested
+    assert tiers.path_floor(standard, lambda: pytest.fail("listed")) == standard

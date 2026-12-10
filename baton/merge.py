@@ -14,7 +14,6 @@ CLI for the bash callers that stay (the tick's recovery, the spec round, the cle
 
 from . import git_retry, session
 import argparse
-from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -746,15 +745,8 @@ class Merger:
         """The PR's paths (old and new names of a rename) that match the repository's
         owner_review_paths; [] when it sets none or the PR touches none; None when the file
         list can't be read."""
-        globs = self.env.repo.owner_review_paths
-        if not globs:
-            return []
-        listed = pr_helpers.gh("api", "--paginate", f"repos/{self.repo}/pulls/{self.pr}/files",
-                               "--jq", '.[] | .filename, (.previous_filename // empty)', backoff=pr_helpers.MERGE_BACKOFF)
-        if listed.returncode != 0:
-            return None
-        paths = sorted({line.strip() for line in listed.stdout.splitlines() if line.strip()})
-        return [p for p in paths if any(fnmatchcase(p, g) for g in globs)]
+        return pr_helpers.owner_paths(self.repo, self.pr, self.env.repo.owner_review_paths,
+                                      backoff=pr_helpers.MERGE_BACKOFF)
 
     # --- the review passed ---
     def merge_or_handoff(self, wt, screenshot=None):

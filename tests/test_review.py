@@ -3543,9 +3543,15 @@ def test_same_vendor_reply_review_checks_and_reports_actual_model(loop, monkeypa
                                          f"Review mode: same-model-fresh-context (stub/{actual_model}).\n\n")
 
 
-@pytest.mark.parametrize("tier", ["standard", "light"])
-def test_run_review_judges_the_review_tiers_model(loop, monkeypatch, tmp_path, tier):
-    """#237, #221: a light review tier on the model that wrote the PR gives way to a distinct one."""
+@pytest.mark.parametrize("tier, owner_paths, ran_tier", [
+    ("standard", [], "standard"),
+    ("light", [], "light"),
+    ("light", ["bin/guard.sh"], "standard"),   # the PR changes an owner-review path (#746)
+    ("light", None, "standard"),               # its file list can't be read
+])
+def test_run_review_judges_the_review_tiers_model(loop, monkeypatch, tmp_path, tier, owner_paths, ran_tier):
+    """#237, #221: a light review tier on the model that wrote the PR gives way to a distinct one.
+    #746: the PR's own changed paths floor a light review at standard, for selection and dispatch."""
     from dataclasses import replace
     from baton import config, tiers
     env = session.resolve(loop.env)
@@ -3556,7 +3562,11 @@ def test_run_review_judges_the_review_tiers_model(loop, monkeypatch, tmp_path, t
                                                     tier_mode="live"))
     vendors.record_author(loop.env["STATE"], PR, "claude")
     vendors.record_author_model(loop.env["STATE"], PR, "claude", "claude-sonnet-5-5")
-    tiers.write(env, "297", {"review": tier})
+    tiers.write(env, "297", {"review": {"advised": tier, "tier": tier}})
+    env.repo = replace(env.repo, owner_review_paths=("bin/guard.sh",))
+    listed = []
+    monkeypatch.setattr(review.pr_helpers, "owner_paths",
+                        lambda repo, pr, globs, **kw: listed.append(globs) or owner_paths)
     ran = []
 
     def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None):
@@ -3567,7 +3577,12 @@ def test_run_review_judges_the_review_tiers_model(loop, monkeypatch, tmp_path, t
     monkeypatch.setattr(review.dispatch, "dispatch", agent)
     rv = review.Review(env, review.telemetry.from_env(env, issue="297", pr=PR), PR, loop.wt, "297", "")
     rv.run_review(1, "", "claude")
-    assert ran and set(ran) == {("standard", "opus")}   # code review is held at standard whatever the record says
+    assert ran and {tier for tier, _ in ran} == {ran_tier}
+    assert rv.env.runtime.tiers["review"].tier == ran_tier
+    assert listed == ([("bin/guard.sh",)] if tier == "light" else [])   # listed only when it can matter
+    if ran_tier != tier:
+        assert rv.env.runtime.tiers["review"].advised == "light"
+        assert rv.env.runtime.tiers["review"].floored == "standard"
 
 
 def test_stub_dirty_reply_review_restores_and_posts_no_verdict(loop, monkeypatch):

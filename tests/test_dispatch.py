@@ -524,7 +524,7 @@ def requested_effort(runner, tables, vendor, role, tier=None, edits=(), **runtim
     ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (), {"review_followup": True}, "low"),
     ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (NO_REVIEW_FOLLOWUP,),
      {"review_followup": True}, "medium"),                                                     # no follow-up route: the base
-    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (), {}, "medium"),      # review is held standard (tiers.HELD)
+    ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (), {}, "high"),        # a review tier entry on a first round
     ("codex", "review", "", None, (CODEX_REVIEW_NO_EFFORT,), {}, ""),                          # a route with no effort
     ("cursor", "review", "", None, (), {}, ""),                                                # an adapter with no effort option
 ])
