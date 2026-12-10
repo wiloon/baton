@@ -355,7 +355,8 @@ def test_the_snapshot_names_the_labels_and_paths(intake_run):
 
 
 def test_a_cursor_comment_adds_no_path_and_no_baseline_text(intake_run):
-    intake_run.data["comments"] = [{"author": {"login": "cursor[bot]"}, "body": "Look at a.txt. CURSOR-BODY"},
+    # the session's CURSOR_LOGIN_RE is ^cursor$, so this login matches it and the old code kept the comment
+    intake_run.data["comments"] = [{"author": {"login": "cursor"}, "body": "Look at a.txt. CURSOR-BODY"},
                                    {"author": {"login": "owner"}, "body": "Also pkg/mod.py."}]
     intake_run.go()
     snapshot = intake_run.sent[0]["snapshot"]
