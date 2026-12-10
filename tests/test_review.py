@@ -4312,6 +4312,26 @@ def test_the_limit_snapshot_lists_each_passed_run_after_the_loop_facts(facts):
                                      f"on {head[:7]}; PR head equals local HEAD {head[:7]}.")
 
 
+def test_the_posted_handoff_carries_the_runner_facts_after_the_advisors_reason(facts, monkeypatch):
+    from baton.fix import append_verify_record
+    fixed = review.fix.fix_pr
+
+    def fix(*args, **kwargs):
+        rc = fixed(*args, **kwargs)   # the fix round moves HEAD: the runner's verify record is for the new head
+        for record in (run_record("pr-1-verify-0", facts.wt), disposition("id-pr-1-verify-0")):
+            append_verify_record(session.resolve(facts.env).dirs.logs, record)
+        return rc
+    monkeypatch.setattr(review.fix, "fix_pr", fix)
+    assert facts.run(fixer="cursor") == 0   # the fixture's DeepSeek double answers a handoff with the reason "r"
+    head = sh(facts.wt, "git", "rev-parse", "HEAD")
+    line = (f"Runner facts: latest runner verify on the current head pr-1-verify-0 rc=0 passed "
+            f"on {head[:7]}; PR head equals local HEAD {head[:7]}.")
+    [body] = handoff_bodies(facts)
+    assert f"Advisor (DeepSeek) chose handoff: r. {line}" in body
+    decision, _ = advisor.read_records(session.resolve(facts.env))
+    assert decision["facts"] == line
+
+
 def test_a_run_is_current_when_its_tree_is_heads_however_the_commit_was_rebuilt(facts):
     wt = facts.wt
     tree, main = sh(wt, "git", "rev-parse", "HEAD^{tree}"), sh(wt, "git", "rev-parse", "origin/main")
