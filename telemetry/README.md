@@ -143,7 +143,7 @@ Usage per summary; exact run and issue consumption uses summaries only:
 | Agent | Source | Categories |
 | --- | --- | --- |
 | Codex | one `turn.completed.usage` | `input_tokens - cached_input_tokens` is non-cached input; cached, cache-write, output and reasoning are kept separately |
-| Cursor | one `result.usage` | `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` |
+| Grok | one `result.usage` | `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` |
 | Claude | one `result.usage` | `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` |
 
 **When usage is unavailable:**
@@ -330,7 +330,8 @@ and only for an instrumented run (`Telemetry.child_env` in `baton/hooks.py`):
 ## Dashboard
 
 `grafana/dashboard.json` takes its host and its Prometheus, Loki and Tempo data
-sources from variables.
+sources from variables. Series recorded before the Cursor-to-Grok rename carry
+`agent="cursor"` and appear as a separate line.
 
 **Top panels:** Agent activity, Agent busy fraction, Retrospective activity and Quota
 balances by provider precede Current executions. Agent activity shows whether any run
@@ -361,7 +362,7 @@ locations are outside this host-service view.
 - weekly headroom in percentage points;
 - resets and window states;
 - Data age: the oldest required authentication/5h/weekly observation; unsupported
-  Cursor 5h is excluded, and missing or invalid required timestamps are Unknown.
+  Grok 5h is excluded, and missing or invalid required timestamps are Unknown.
   The underlying timestamps remain separate.
 
 ## Tests

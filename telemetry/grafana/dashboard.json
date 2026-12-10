@@ -4280,7 +4280,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Codex native token histograms are converted from delta to cumulative. Charts use counter **rates**, handle resets and leave idle / missing intervals as gaps. Input includes cache reads; cache is a subset, so do not add the input and cached lines. Reasoning is a subset of output. These native trends are separate from the exact run summaries above. Claude native telemetry and Cursor token metrics are not yet connected."
+        "content": "Codex native token histograms are converted from delta to cumulative. Charts use counter **rates**, handle resets and leave idle / missing intervals as gaps. Input includes cache reads; cache is a subset, so do not add the input and cached lines. Reasoning is a subset of output. These native trends are separate from the exact run summaries above. Claude native telemetry and Grok token metrics are not yet connected."
       }
     },
     {
@@ -5625,7 +5625,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**Available:** scheduler state, daily launches/caps/cooldowns, run summaries, Codex native telemetry, per-run traces, and task episode/event collection from its rollout.\n\nTask history keeps the latest snapshot per episode within the latest 500 matching log records. Active means no terminal event observed. Each handoff ends an episode; resumed work receives a new Task ID. Review events identify completed verdicts, not CLI exit success. Task Token categories are N/A when usage is incomplete; native counters must not be added to summaries.\n\n**Still pending:** live Claude/Cursor usage verification/native integration, model pricing, CI/dispatch live execution health, quality-rate cohorts and alert rollout. Manual actions outside runner control are not inferred. Task/run event retention follows Loki; per-run traces follow Tempo. Workflow/config hashes identify changes, not their quality or task difficulty. Raw metadata is available through Loki Explore links."
+        "content": "**Available:** scheduler state, daily launches/caps/cooldowns, run summaries, Codex native telemetry, per-run traces, and task episode/event collection from its rollout.\n\nTask history keeps the latest snapshot per episode within the latest 500 matching log records. Active means no terminal event observed. Each handoff ends an episode; resumed work receives a new Task ID. Review events identify completed verdicts, not CLI exit success. Task Token categories are N/A when usage is incomplete; native counters must not be added to summaries.\n\n**Still pending:** live Claude/Grok usage verification/native integration, model pricing, CI/dispatch live execution health, quality-rate cohorts and alert rollout. Manual actions outside runner control are not inferred. Task/run event retention follows Loki; per-run traces follow Tempo. Workflow/config hashes identify changes, not their quality or task difficulty. Raw metadata is available through Loki Explore links."
       }
     },
     {
@@ -6360,7 +6360,7 @@
       "id": 125,
       "type": "table",
       "title": "Runs by vendor, role and model",
-      "description": "Every run that ended in the last 30 days, task or not. Model is what the run's own log reports (Codex: its session rollout; Claude: stream-json init; Cursor reports only Auto, shown as unknown). Token averages are per run with complete usage (n shown). Use with #245 to compare Codex models per role.",
+      "description": "Every run that ended in the last 30 days, task or not. Model is what the run's own log reports (Codex: its session rollout; Claude: stream-json init; Grok's model is read from its run log like the others). Token averages are per run with complete usage (n shown). Use with #245 to compare Codex models per role.",
       "gridPos": {
         "x": 0,
         "y": 193,

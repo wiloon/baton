@@ -216,6 +216,15 @@ class AlloyIntegrationTest(RequiresAlloy, unittest.TestCase):
             self.assertIn(json.dumps(av('baton.issue', 142)), json.dumps(h.received))
             self.assertIn(json.dumps(av('baton.pr', 168)), json.dumps(h.received))
 
+    def test_runner_keeps_known_agent_labels_in_both_pipelines(self):
+        from test_tasks import export_rows, run_record
+        records = [dict(run_record(f'aaaaaaaa-0000-4000-8000-00000000002{i}'), agent=agent)
+                   for i, agent in enumerate(('grok', 'cursor', 'gemini'))]
+        with AlloyHarness('runner') as h:
+            for rows in export_rows(h, records).values():
+                self.assertEqual({r['run_id']: rows[r['run_id']].get('agent') for r in records},
+                                 {r['run_id']: r['agent'] if r['agent'] != 'gemini' else None for r in records})
+
     def test_runner_keeps_merged_by_owner_only(self):
         with AlloyHarness('runner') as h:
             stamp = time.time_ns()
