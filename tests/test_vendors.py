@@ -22,6 +22,23 @@ POOL = ["claude", "codex"]
 LONG_REST = 2 * 86400   # past same_vendor_wait_max_minutes: same-vendor review may run (ADR 0002)
 
 
+def branch_repo(parent, branch):
+    """(path, git) of a temporary repository with one base commit as origin/main and BRANCH checked out."""
+    repo = Path(parent, "repo")
+    repo.mkdir()
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=test",
+                               "-c", "user.email=test@example.com", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q", "-b", "main")
+    (repo / "base").write_text("base\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("checkout", "-qb", branch)
+    return repo, git
+
+
 class VendorTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -696,18 +713,7 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(quota.horizon(None, 0.9, 0.9, NOW), "")
 
     def test_contribution_state_and_legacy_seed(self):
-        repo = Path(self.temp.name, "repo")
-        repo.mkdir()
-        def git(*args):
-            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=test",
-                                   "-c", "user.email=test@example.com", *args],
-                                  check=True, capture_output=True, text=True).stdout.strip()
-        git("init", "-q", "-b", "main")
-        (repo / "base").write_text("base\n")
-        git("add", ".")
-        git("commit", "-qm", "base")
-        git("update-ref", "refs/remotes/origin/main", "HEAD")
-        git("checkout", "-qb", "cursor/7")
+        repo, git = branch_repo(self.temp.name, "cursor/7")
         (repo / "cursor").write_text("1\n2\n3\n")
         git("add", ".")
         git("commit", "-qm", "impl", "-m", "Co-authored-by: Cursor <cursoragent@cursor.com>")
@@ -852,18 +858,7 @@ class VendorAliasTests(unittest.TestCase):
 
     def test_seed_contrib_attributes_to_the_resolved_id(self):
         self.registry(UNMARKED_AUTHOR_INFERENCE=True)
-        repo = Path(self.temp.name, "repo")
-        repo.mkdir()
-        def git(*args):
-            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=test",
-                                   "-c", "user.email=test@example.com", *args],
-                                  check=True, capture_output=True, text=True).stdout.strip()
-        git("init", "-q", "-b", "main")
-        (repo / "base").write_text("base\n")
-        git("add", ".")
-        git("commit", "-qm", "base")
-        git("update-ref", "refs/remotes/origin/main", "HEAD")
-        git("checkout", "-qb", "work")
+        repo, git = branch_repo(self.temp.name, "work")
         (repo / "f").write_text("1\n2\n3\n")
         git("add", ".")
         git("commit", "-qm", "unmarked")
