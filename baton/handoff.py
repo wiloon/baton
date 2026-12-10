@@ -1023,7 +1023,7 @@ def run_restore_failed(env, failure, *, kind, number, hooks, episode=""):
 def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item="", episode="",
             snapshot="", revalidate=None, after_labels=None, observed_actions=None,
             transient=False, continuation=None, resume=False, fallback=False, before_labels=None, grant_round="",
-            fields=None, loop_facts=False):
+            fields=None, loop_facts=False, facts=""):
     """Validate REASON, apply its rule or advisor action, and on handoff run labels/telemetry/notify.
 
     KIND is "pr" or "issue". REMOVE is labels to drop before adding ready-for-human. AFTER_LABELS
@@ -1035,7 +1035,8 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     its reason before it labels the item. A caller that explains it itself posts from BEFORE_LABELS,
     which runs there instead.
     GRANT_ROUND names the completed round at a round limit: it never gets a second grant (ADR 0014).
-    FIELDS are extra keys for the advisor's decision record.
+    FIELDS are extra keys for the advisor's decision record. FACTS is a runner-facts line the advisor
+    keeps in its decision and the handoff note repeats after its reason (#725).
     Raises UnknownReason before any side effect when REASON is not in the table.
     """
     entry = REASONS.get(reason)
@@ -1079,7 +1080,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     decision = advisor.advise(env, reason, number, snapshot, offered, task_kind=kind,
                              revalidate=revalidate, rule=HANDOFF, mode=mode,
                              category=entry.category if typed else None, grant_round=grant_round, fields=fields,
-                             loop_facts=loop_facts)
+                             loop_facts=loop_facts, facts=facts)
     if decision.action == HANDOFF:
         return finish(decision)
     return Result(decision.action, decision, False)
