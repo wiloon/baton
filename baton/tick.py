@@ -17,8 +17,7 @@ Ticks for different repositories may overlap (ADR 0003, "Work locks"): a tick ta
 repository's lock before it looks for work there, holds one at a time and skips a locked one; the
 housekeeping and the scan each have a lock of their own.
 
-Before any of that: Cursor's verdicts on claude-found issues, the cleanup of finished worktrees,
-and the follow-ups of PRs the owner merged. When no repository has any of that, at most every
+Before any of that: the cleanup of finished worktrees, and the follow-ups of PRs the owner merged. When no repository has any of that, at most every
 SCAN_INTERVAL_HOURS Claude scans one area of the first one in turn that has scan areas. By hand
 (--repo OWNER/NAME before the command when several repositories are configured):
     python -m baton [N]            an issue (the same pipeline the timer runs)
@@ -53,9 +52,6 @@ AGENT_REVIEW_NOTE = ("The PR description{issue} give the problem, its cause and 
                      "stated cause hold, and does the change fix it rather than a symptom? Then review the code.")
 CURSOR_REVIEW_NOTE = ("Review this Cursor-authored PR, including its current description. Previous metadata fixes may have "
                       "changed the description without a new commit.")
-VERDICT_CURSOR = re.compile(r"<!-- baton-verdict: (accept|revise|reject|human) -->")
-VERDICT_BY_CURSOR = re.compile(r"<!-- baton-verdict: (accept|revise|reject|human) by=cursor -->")
-VERDICT_ANY = re.compile(r"<!-- baton-verdict: (?P<v>[a-z]+)( by=(cursor|codex|claude))? -->")
 
 
 class Stop(Exception):
@@ -385,8 +381,6 @@ class Tick:
 
     def work(self):
         """This repository's item, if it has one: its exit code, or None for nothing to do here."""
-        if self.env.config.scheduling.cross_review is True:
-            self.advance_cursor_verdicts()
         if git_retry.run(["git", "-C", self.repo_dir, "fetch", "-q", "--prune", "origin"], log=self.log).returncode != 0:
             self.log("git fetch failed")
             self.fetch_failed = True
@@ -559,37 +553,6 @@ class Tick:
         if rc == 75 and self.active.get("pr"):
             self.tried.add(("review", self.active["pr"]))
         return self.after_item(rc)
-
-    # --- Cursor's verdicts on claude-found issues (no agent run) ---------------------------
-    def advance_cursor_verdicts(self):
-        """A verdict on a plan the scan filed comes from Cursor's GitHub identity as
-        <!-- baton-verdict: X -->, or from the owner's account as
-        <!-- baton-verdict: X by=cursor -->. The runner moves the labels."""
-        issues = self.gh_json("issue", "list", "-R", self.gh_repo, "--state", "open", "--label", "claude-found",
-                              "--label", "needs-triage", "--limit", "50", "--json", "number,author,comments") or []
-        for issue in issues:
-            if (issue.get("author") or {}).get("login") != self.owner:
-                continue
-            found = None
-            for c in issue.get("comments") or []:
-                login, text = (c.get("author") or {}).get("login") or "", c.get("body") or ""
-                if text.startswith(("<!-- baton-advisor-answer", "<!-- baton-advisor-adoption")):
-                    continue   # advisor provenance must not drive Cursor triage (#125, #446)
-                if (re.search(self.cursor_login, login) and VERDICT_CURSOR.match(text)) \
-                        or (login == self.owner and VERDICT_BY_CURSOR.match(text)):
-                    found = text
-            match = VERDICT_ANY.match(found) if found else None
-            if not match:
-                continue
-            n, verdict, url = str(issue["number"]), match["v"], f"https://github.com/{self.gh_repo}/issues/{issue['number']}"
-            if verdict in ("accept", "revise"):
-                pr_helpers.gh("issue", "edit", n, "-R", self.gh_repo, "--remove-label", "needs-triage")
-                self.log(f"#{n}: Cursor verdict {verdict}; waits for the owner's ready-for-agent")
-                self.notify(f"#{n} waits for your ready-for-agent (Cursor: {verdict})", url)
-            elif verdict in ("reject", "human"):
-                pr_helpers.gh("issue", "edit", n, "-R", self.gh_repo, "--remove-label", "needs-triage", "--add-label", "ready-for-human")
-                self.log(f"#{n}: Cursor verdict {verdict}")
-                self.notify(f"#{n} needs you (Cursor: {verdict})", url)
 
     # --- clean up worktrees whose work is finished -----------------------------------------
     def sweep(self, number):
@@ -1426,7 +1389,7 @@ class Tick:
                 raise Stop(2)
         else:
             login = (labels.get("author") or {}).get("login") or ""
-            if login != self.owner and not re.fullmatch(self.cursor_login, login):
+            if login != self.owner:
                 print(f"#{self.force_issue}: external issues need the owner's ready-for-agent label", file=sys.stderr)
                 raise Stop(2)
         if blockers := open_blockers(labels):
