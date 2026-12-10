@@ -109,14 +109,13 @@ def reconcile(env, issue):
 
 
 def profile(env, issue, payload, stage):
-    login_re = env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
     limit = int(env.config.scheduling.review_context_max_chars or 20000)
     clone = str(env.dirs.clone)
     texts = [payload.get("title") or "", payload.get("body") or ""]
     for comment in payload.get("comments") or ():
         login = (comment.get("author") or {}).get("login") or ""
         body = comment.get("body") or ""
-        if (login == env.owner or re.search(login_re, login)) and not body.startswith(PROFILE_MARKER):
+        if login == env.owner and not body.startswith(PROFILE_MARKER):
             texts.append(body)
 
     fetched = git_read(clone, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main",
@@ -132,7 +131,7 @@ def profile(env, issue, payload, stage):
     if counts:
         lines += ["Main history of named paths:", *counts]
     # History comes first, so the snapshot cap cuts the end of a long issue rather than it.
-    baseline = "\n".join(lines) + "\n\n" + review.issue_context_from(issue, payload, env.owner, login_re, limit)
+    baseline = "\n".join(lines) + "\n\n" + review.issue_context_from(issue, payload, env.owner, limit)
     documents = []
     if env.repo.advisor_local_documents:
         documents = [(path, text) for path, text, _ in

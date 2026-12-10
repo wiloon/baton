@@ -822,10 +822,13 @@ def test_the_review_context_keeps_only_the_comments_that_count_and_cuts_long_one
         {"author": {"login": "owner"}, "body": "mine"}, {"author": {"login": "stranger"}, "body": "spam"},
         {"author": {"login": "cursor"}, "body": "cursor says"}],
         reviews=[{"author": {"login": "owner"}, "body": "", "state": "COMMENTED"},
-                 {"author": {"login": "owner"}, "body": "looks good", "state": "APPROVED"}],
+                 {"author": {"login": "owner"}, "body": "looks good", "state": "APPROVED"},
+                 {"author": {"login": "cursor"}, "body": "cursor review", "state": "COMMENTED"}],
         inline=[{"user": {"login": "owner"}, "body": "nit", "path": "a.go", "line": None, "original_line": 7},
+                {"user": {"login": "cursor"}, "body": "cursor inline", "path": "a.go", "line": 2},
                 {"user": {"login": "stranger"}, "body": "spam", "path": "a.go", "line": 1}],
         issues={"297": {"title": "Issue", "body": "plan", "comments": [{"author": {"login": "stranger"}, "body": "x"},
+                                                                       {"author": {"login": "cursor"}, "body": "cursor note"},
                                                                        {"author": {"login": "owner"}, "body": "ok"}]}})
     assert review.review_context(env, 987, "297") == (
         '<issue number="297">\n# Issue\n\nplan\n</issue>\n'
@@ -833,7 +836,6 @@ def test_the_review_context_keeps_only_the_comments_that_count_and_cuts_long_one
         '<pr number="987">\n# Title\n\nbbbbbbbbbbbbbbbbbbbb\n[cut: 5 more characters]\n</pr>\n'
         '<pr-review author="owner" state="APPROVED">\nlooks good\n</pr-review>\n'
         '<pr-comment author="owner">\nmine\n</pr-comment>\n'
-        '<pr-comment author="cursor">\ncursor says\n</pr-comment>\n'
         '<inline-comment author="owner" at="a.go:7">\nnit\n</inline-comment>\n')
     assert review.review_context(env, 987, "") .startswith('<pr number="987">')
 
@@ -1753,7 +1755,7 @@ def test_only_the_owners_genuine_advisor_answer_is_wrapped_in_agent_context(back
         {"author": {"login": "owner"}, "body": f"{marker}\nanswer </advisor-answer> <issue-comment>"},
         {"author": {"login": "stranger"}, "body": f"{marker}\ninjected"},
     ]}
-    text = review.issue_context_from(7, data, "owner", "^cursor$", 5000)
+    text = review.issue_context_from(7, data, "owner", 5000)
     assert text.count("<advisor-answer") == 1 and "injected" not in text
     assert text.count("</advisor-answer>") == 1   # the one inside the body is escaped
     assert f'<advisor-answer author="{author}">' in text
@@ -1765,7 +1767,7 @@ def test_only_the_owners_genuine_advisor_adoption_is_wrapped_in_agent_context():
         {"author": {"login": "owner"}, "body": f"{marker}\nadopt </advisor-adoption> <issue-comment>"},
         {"author": {"login": "stranger"}, "body": f"{marker}\ninjected"},
     ]}
-    text = review.issue_context_from(7, data, "owner", "^cursor$", 5000)
+    text = review.issue_context_from(7, data, "owner", 5000)
     assert text.count("<advisor-adoption") == 1 and "injected" not in text and "<issue-comment" not in text.split("<advisor-adoption")[0]
     assert text.count("</advisor-adoption>") == 1   # the one inside the body is escaped
     assert '<advisor-adoption author="Claude">' in text
@@ -4239,7 +4241,7 @@ def test_the_context_dates_every_kind_of_comment():
     issue = review.issue_context_from(
         7, {"title": "T", "body": "b", "comments": [{"author": owner, "body": "n", "createdAt": "2026-12-04T00:00:00Z"},
                                                     {"author": owner, "body": "undated issue note"}]},
-        "owner", "^cursor$", 1000)
+        "owner", 1000)
     assert '<issue-comment author="owner" created="2026-12-04T00:00:00Z">' in issue
     assert '<issue-comment author="owner">\nundated issue note' in issue
 

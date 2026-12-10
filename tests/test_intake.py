@@ -17,7 +17,6 @@ from test_tick import ctx, devrun, env  # noqa: F401
 REAL_VERDICT_PLAN = spec.verdict_plan   # the devrun fixture stubs it
 REAL_SPEC_LOOP = tick.Tick.spec_loop
 ACCEPT = "<!-- baton-verdict: accept by=agy -->\nThe agreed plan."
-LOGIN_RE = r"^(app/cursor|cursor(\[bot\])?)$"
 
 
 def profile_reply(tier="light", risk="low", **tiers_of):
@@ -234,8 +233,8 @@ def test_the_profile_comment_starts_with_the_marker_and_is_not_owner_input(intak
 
     before = {**intake_run.data, "comments": [{"id": 1, "author": {"login": "owner"}, "body": "please"}]}
     after = {**before, "comments": [*before["comments"], {"id": 2, "author": {"login": "owner"}, "body": posted}]}
-    assert review.issue_context_from("300", after, "owner", LOGIN_RE, 20000) \
-        == review.issue_context_from("300", before, "owner", LOGIN_RE, 20000)
+    assert review.issue_context_from("300", after, "owner", 20000) \
+        == review.issue_context_from("300", before, "owner", 20000)
     assert spec.trusted_comment_digest(after["comments"], "owner") \
         == spec.trusted_comment_digest(before["comments"], "owner")
 
@@ -353,6 +352,15 @@ def test_the_snapshot_names_the_labels_and_paths(intake_run):
     snapshot = intake_run.sent[0]["snapshot"]
     assert "Labels: ready-for-agent" in snapshot
     assert "Named paths: tools/run.py, docs/new_note.md, .github/workflows/ci.yml, a.txt, pkg/mod.py\n" in snapshot
+
+
+def test_a_cursor_comment_adds_no_path_and_no_baseline_text(intake_run):
+    # the session's CURSOR_LOGIN_RE is ^cursor$, so this login matches it and the old code kept the comment
+    intake_run.data["comments"] = [{"author": {"login": "cursor"}, "body": "Look at a.txt. CURSOR-BODY"},
+                                   {"author": {"login": "owner"}, "body": "Also pkg/mod.py."}]
+    intake_run.go()
+    snapshot = intake_run.sent[0]["snapshot"]
+    assert "Named paths: pkg/mod.py\n" in snapshot and "CURSOR-BODY" not in snapshot
 
 
 SUBJECT_SECRET = "abcdefgh" + "12345678"   # built at run time so gitleaks does not treat the literal as a key

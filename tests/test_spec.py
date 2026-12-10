@@ -2992,7 +2992,7 @@ def test_an_adoption_comment_is_never_an_owner_comment(advised):
     assert adoptable_loop(advised).run() is True
     [comment] = adoptions(advised)
     context = review.issue_context_from(N, {"title": "T", "body": "b", "comments": [
-        {"author": {"login": "owner"}, "body": comment}]}, "owner", "^cursor$", 20000)
+        {"author": {"login": "owner"}, "body": comment}]}, "owner", 20000)
     assert "<advisor-adoption" in context and "<issue-comment" not in context
 
 
