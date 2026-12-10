@@ -6033,10 +6033,7 @@ def test_last_by_reads_an_id_with_digits_and_hyphens(monkeypatch):
     assert spec.last_by(owner_comment("reply", "grok-4"), "owner", "reply") == "grok-4"
 
 
-def test_an_alias_accept_verdict_is_read_back_as_the_plan(loop, monkeypatch):
-    from baton import agents
-    registry = {name: adapter for name, adapter in agents.ADAPTERS.items() if name != "cursor"}
-    monkeypatch.setattr(agents, "ADAPTERS", {**registry, "grok": registry["claude"]})
+def test_a_cursor_accept_verdict_is_read_back_as_the_plan(loop):
     verdict = accept_marker(" by=cursor")
     loop.gh.comments.append({"author": {"login": "owner"}, "body": verdict})
     assert spec.verdict_plan(loop.env, N) == verdict
