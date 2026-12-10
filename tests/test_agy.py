@@ -1509,7 +1509,8 @@ def test_guard_and_alloy_vendor_lists_equal_the_adapter_sets():
     assert len(matches) == 2
     for match in matches:
         assert set(match.split("|")) == expected_alloy
-    expected_guard = set(agents.ADAPTERS) - {"stub", "claude"}
+    # grok is reserved ahead of its adapter (#799); cursor stays reserved for legacy markers.
+    expected_guard = (set(agents.ADAPTERS) - {"stub", "claude"}) | {"grok"}
     found = re.findall(r"by=\(([^)]*)\)", (ROOT / "bin/guard.sh").read_text())
     assert found and all(set(m.split("|")) == expected_guard for m in found)
 
