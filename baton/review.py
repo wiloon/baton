@@ -98,7 +98,7 @@ def created(value):
     return f' created="{jq_str(value)}"' if value else ""
 
 
-def issue_context_from(issue, data, owner, login_re, limit):
+def issue_context_from(issue, data, owner, limit):
     """Format an already-fetched issue payload; empty when DATA is missing."""
     if not data:
         return ""
@@ -121,20 +121,19 @@ def issue_context_from(issue, data, owner, login_re, limit):
             author = {"claude": "Claude", "deepseek": "DeepSeek"}[adoption[1]]
             lines.append(f'<advisor-adoption author="{author}">\n{safe}\n</advisor-adoption>')
             continue
-        if login == owner or re.search(login_re, login):
+        if login == owner:
             lines.append(f'<issue-comment author="{login}"{created(comment.get("createdAt"))}>\n{cut(body, limit)}\n</issue-comment>')
     return "".join(f"{line}\n" for line in lines)
 
 
 @session.scoped
 def issue_context(env, issue, data=None):
-    """The issue and its comments: only the owner's, Cursor's and the agents' are kept.
+    """The issue and its comments: only the owner's are kept.
 
     DATA skips the GitHub read when the caller already fetched title, body and comments (#151).
     """
     env = session.resolve(env)
     owner, limit = env.owner, int(env.config.scheduling.review_context_max_chars or 20000)
-    login_re = env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
     if data is None:
         result = pr_helpers.gh("issue", "view", str(issue), "-R", env.repo.gh_repo, "--json", "title,body,comments")
         if result.returncode != 0:
@@ -143,7 +142,7 @@ def issue_context(env, issue, data=None):
             data = json.loads(result.stdout)
         except (ValueError, TypeError):
             return ""
-    return issue_context_from(issue, data, owner, login_re, limit)
+    return issue_context_from(issue, data, owner, limit)
 
 
 @session.scoped
@@ -152,10 +151,9 @@ def review_context(env, pr, issue, data=None):
     keep only the comments that count (public repo: others dropped); each body is cut."""
     env = session.resolve(env)
     owner, repo, limit = env.owner, env.repo.gh_repo, int(env.config.scheduling.review_context_max_chars or 20000)
-    login_re = env.config.scheduling.cursor_login_re or r"^(app/cursor|cursor(\[bot\])?)$"
 
     def kept(login):
-        return login == owner or bool(re.search(login_re, login))
+        return login == owner
     text = issue_context(env, issue) if re.fullmatch(r"\d+", str(issue or "")) else ""
     if data is None:
         result = pr_helpers.gh("pr", "view", str(pr), "-R", repo, "--json", "title,body,comments,reviews")
