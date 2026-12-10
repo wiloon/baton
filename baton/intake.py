@@ -102,9 +102,9 @@ def reconcile(env, issue):
         tiers.write(env, key, wanted)
     except OSError as error:
         notify.log(f"#{issue} intake: tier record not written ({type(error).__name__}); using the saved profile")
-        if tiers.live(env):
-            carried = {route: row["tier"] for route, row in wanted.items() if route not in env.runtime.tiers}
-            return env.with_runtime(tiers={**env.runtime.tiers, **carried})
+        carried = {route: tiers.profile_choice(env, row["advised"], row["tier"])
+                   for route, row in wanted.items() if route not in env.runtime.tiers}
+        return env.with_runtime(tiers={**env.runtime.tiers, **carried})
     return env
 
 

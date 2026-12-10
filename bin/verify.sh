@@ -34,6 +34,15 @@ file="$logs/$stamp-$tag.log"
 export VERIFY_ARTIFACTS="$logs/$stamp-$tag-artifacts"
 mkdir -p "$VERIFY_ARTIFACTS"
 start=$(date +%s)
+# The starting revision for the run record (#724): empty when WORKTREE is not a Git repository or Git fails.
+commit= tree= dirty=
+if commit=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) && tree=$(git -C "$wt" rev-parse "$commit^{tree}" 2>/dev/null) \
+   && porcelain=$(git -C "$wt" status --porcelain 2>/dev/null); then
+  dirty=no
+  [[ -z "$porcelain" ]] || dirty=yes
+else
+  commit= tree= dirty=
+fi
 checks() {
   if [[ -n "${VERIFY_SKIP_CHECKS:-}" ]]; then   # the runner asks for the E2E gate alone, after a red check it judged
     return 0
@@ -78,6 +87,34 @@ else
 fi
 now=$(date '+%F %T')    # one reading names the day's file and stamps the line, at the completion time
 printf '%s %sverify tag=%s rc=%s duration=%ss log=%s\n' "$now" "$label" "$tag" "$rc" "$duration" "$file" >> "$runner_logs/runner-${now%% *}.log"
+# The run record (#724), one JSON line in verify-records.jsonl. Every value is validated or fixed here, so
+# printf builds it without escaping. Best effort: the lock and the append are silent and never change rc.
+# The runner's Python writer follows the same protocol (baton/fix.py): an exclusive flock on the shared lock
+# file across the torn-tail check and the append, a leading newline after a fragment, one O_APPEND write.
+run_id=${VERIFY_RUN_ID:-}
+[[ "$run_id" =~ ^[A-Za-z0-9_.:-]+$ ]] || run_id="$stamp-$tag-$$"
+issue=${VERIFY_ISSUE:-} pr=${VERIFY_PR:-} by=agent scope=checks
+[[ "$issue" =~ ^[0-9]+$ ]] || issue=
+[[ "$pr" =~ ^[0-9]+$ ]] || pr=
+[[ "${VERIFY_BY:-}" != runner ]] || by=runner
+[[ -z "${VERIFY_SKIP_CHECKS:-}" ]] || scope=gate-only
+if command -v flock >/dev/null; then
+  (
+    records="$logs/verify-records.jsonl" lead=
+    finished=$(date -u +%FT%TZ) && [[ -n "$finished" ]] || exit 0   # no timestamp, no record
+    record=$(printf '{"type": "run", "id": "%s", "tag": "%s", "issue": "%s", "pr": "%s", "by": "%s", "scope": "%s", "commit": "%s", "tree": "%s", "dirty": "%s", "rc": %s, "finished": "%s"}' \
+      "$run_id" "$tag" "$issue" "$pr" "$by" "$scope" "$commit" "$tree" "$dirty" "$rc" "$finished")
+    exec {record_lock}>>"$logs/.verify-records.lock" && flock -x "$record_lock" || exit 0
+    if [[ -s "$records" ]]; then
+      # The last byte as hex, so a trailing NUL or newline survives; a failed read skips the record.
+      last=$(set -o pipefail; tail -c1 "$records" | od -An -tx1) || exit 0
+      [[ "${last//[[:space:]]/}" == 0a ]] || lead=$'\n'
+    fi
+    printf '%s%s\n' "$lead" "$record" >> "$records"
+  ) >/dev/null 2>&1 || true
+else
+  echo 'verify.sh: flock not found; verify record not written' >&2
+fi
 if (( rc != 0 )); then
   printf 'Verification failed (exit %s, %ss; full log: %s).\n' "$rc" "$duration" "$file" >&2
   [[ ! -d "$VERIFY_ARTIFACTS" ]] || printf 'Test output kept in %s\n' "$VERIFY_ARTIFACTS" >&2

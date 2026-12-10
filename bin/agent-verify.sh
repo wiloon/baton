@@ -19,10 +19,14 @@ here=$(git rev-parse --show-toplevel 2>/dev/null) && [[ -n "$here" ]] || refuse 
 [[ "$(cd "$here" && pwd -P)" == "$(cd "$wt" 2>/dev/null && pwd -P)" ]] || refuse "not inside the run's worktree"
 probe=$(mktemp "$logs/.agent-verify.XXXXXX" 2>/dev/null) || refuse "the log directory $logs is not writable"
 rm -f "$probe"
+issue=$(field issue) pr=$(field pr)
 runner_logs=$(field runner_logs) label=$(field runner_log_label) ci=$(field ci_command) hook=$(field verify_hook)
 while IFS= read -r name; do
   [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && unset "$name"
 done < <(jq -r '.unset // [] | .[] | strings' "$request")
+# Every agent call makes its own run id and runs the ordinary checks: an inherited id or skip flag would not.
+unset VERIFY_RUN_ID VERIFY_SKIP_CHECKS
+export VERIFY_BY=agent VERIFY_ISSUE="$issue" VERIFY_PR="$pr"
 export LOGS="$logs" RUNNER_LOGS="$runner_logs" RUNNER_LOG_LABEL="$label" CI_COMMAND="$ci" VERIFY_HOOK="$hook" \
   VERIFY_TAG="$prefix-$$" E2E_GATE= GATE_HOOK=
 exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verify.sh" "$wt" "$base"

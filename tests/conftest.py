@@ -16,8 +16,52 @@ import time
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-# The file the runner's writers append to today (#599); the legacy `runner.log` is only read.
-DAILY = __import__("time").strftime("runner-%F.log")
+
+
+def runner_log(logs):
+    """The runner log's text as the code wrote it (#599), whatever day it named the file: every
+    daily file merged by timestamp. "" when nothing was logged."""
+    from baton import runner_log as reader
+    lines = reader.lines(logs)
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def after_midnight(monkeypatch):
+    """The runner log's clock reads 00:00:01 on the day after the test's own reading, as when a run
+    crosses midnight. Returns that day's `YYYY-MM-DD`."""
+    from types import SimpleNamespace
+    from baton import notify
+    today = time.localtime()
+    tomorrow = time.localtime(time.mktime((today.tm_year, today.tm_mon, today.tm_mday + 1, 0, 0, 1, 0, 0, -1)))
+    monkeypatch.setattr(notify, "time", SimpleNamespace(localtime=lambda: tomorrow, strftime=time.strftime))
+    return time.strftime("%F", tomorrow)
+
+
+def runs_counter(state, stem="runs"):
+    """The text of the one per-day runs counter `<stem>-YYYY-MM-DD` in `state`."""
+    [counter] = Path(str(state)).glob(f"{stem}-*")
+    return counter.read_text()
+
+
+def runner_log_files(root):
+    """The daily `runner-*.log` files under `root`, sorted."""
+    return sorted(Path(str(root)).rglob("runner-*.log"))
+
+
+def deepseek_requests(monkeypatch):
+    """Fake the HTTP call below `advisor.call_deepseek`: every request body is decoded into the
+    returned list, and each is answered with a handoff."""
+    import io
+    from baton import advisor
+    sent = []
+
+    def urlopen(request, timeout=0):
+        sent.append(json.loads(request.data))
+        reply = {"action": "handoff", "reason": "r", "evidence": []}
+        return contextmanager(lambda: (yield io.BytesIO(json.dumps(
+            {"choices": [{"message": {"content": json.dumps(reply)}}]}).encode())))()
+    monkeypatch.setattr(advisor.urllib.request, "urlopen", urlopen)
+    return sent
 
 
 @contextmanager
@@ -373,6 +417,24 @@ def sh(cwd, *cmd):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def git_with_identity(wt, *args):
+    """`git -C WT ARGS` with a throwaway identity; returns its stripped stdout."""
+    return sh(wt, "git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args)
+
+
+def init_empty_repo(wt):
+    """WT as a Git repository with one empty commit; returns that commit."""
+    git_with_identity(wt, "init", "-q")
+    git_with_identity(wt, "commit", "-q", "--allow-empty", "-m", "base")
+    return git_with_identity(wt, "rev-parse", "HEAD")
+
+
+def read_verify_records(path):
+    """The lines of a verify-records.jsonl, each parsed strictly (a fragment fails the test)."""
+    path = Path(path)
+    return [json.loads(line) for line in path.read_text().split("\n") if line] if path.exists() else []
+
+
 def push_other_commit(origin_url, clone, ref, parent=None):
     """Clone ORIGIN_URL to CLONE, commit a file named after the clone (on PARENT when given) and
     force-push it to REF, as another clone would; returns the commit SHA."""
@@ -636,3 +698,19 @@ def watch_retirement(monkeypatch, state, pr):
         return real(path, *args, **kwargs)
     monkeypatch.setattr(Path, "unlink", unlink)
     return seen
+
+
+def quoted_request(header_issue, completion):
+    """A description request that copies the live task header and quotes another task marker inline."""
+    from baton.common import MARKER_PREFIX
+    quote = f"the page shows `{MARKER_PREFIX}task issue=7 completion=complete -->` verbatim"
+    header = f"{MARKER_PREFIX}task issue={header_issue} completion={completion} -->"
+    return f"{header}\n\n## What changed\nCorrected text; {quote}.\n", quote
+
+
+def assert_one_header_and_defanged_quote(body, quote, issue=419):
+    """The canonical partial header for ISSUE is the only marker; the quote stays as defanged text."""
+    from baton.common import MARKER_PREFIX, defang_markers
+    assert body.count(MARKER_PREFIX) == 1
+    assert body.startswith(f"{MARKER_PREFIX}task issue={issue} completion=partial -->\n\nRefs #{issue}\n")
+    assert defang_markers(quote) in body and "issue=7" in body

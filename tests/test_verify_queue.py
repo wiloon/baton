@@ -66,7 +66,8 @@ def test_a_housekeeping_turn_starts_no_p0_at_the_limit(ctx, queue):
 @pytest.fixture
 def manual_start(ctx, queue):
     queue.setup()
-    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"}}
+    ctx.gh.answers["issue view"] = {"labels": [{"name": "ready-for-agent"}], "author": {"login": "owner"},
+                                    "blockedBy": {"nodes": [], "totalCount": 0}}
     label_history(ctx, 7, [label_event(1, "owner")])
     ctx.gh.answers["pr list"] = lambda args: "" if "--head" in args else []
 

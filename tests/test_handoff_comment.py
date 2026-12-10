@@ -1,5 +1,5 @@
 """Every terminal hand-off posts its reason on the issue or PR it labels (#391)."""
-from conftest import DAILY
+from conftest import runner_log
 from pathlib import Path
 from subprocess import CompletedProcess
 
@@ -48,7 +48,7 @@ def posted(gh):
 
 
 def log():
-    return Path(str(session.resolve().dirs.logs), DAILY).read_text()
+    return runner_log(session.resolve().dirs.logs)
 
 
 def row(body, login="owner"):

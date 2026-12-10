@@ -84,6 +84,11 @@ def test_a_foreign_child_is_not_picked_up(tmp_path, child):
     assert ready(gh) == []
 
 
+def test_a_decision_sub_issue_of_an_authorized_parent_is_not_a_candidate(tmp_path):
+    gh = world(tmp_path / "s", children={11: {"labels": ["decision"]}, 12: {}})
+    assert ready(gh) == [(12, 4)]
+
+
 @pytest.mark.parametrize("unreadable", ["parent", "timeline", "author", "history"])
 def test_an_unreadable_fact_makes_the_child_wait(tmp_path, unreadable):
     gh = world(tmp_path / "s", children={11: {}})

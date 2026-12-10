@@ -1,6 +1,6 @@
 """Several watched repositories (#327): their own directories and tools, taken in turn, and the
 one-off move of a single-repository runner's files. Real Sessions, no legacy test adapter."""
-from conftest import DAILY
+from conftest import runner_log
 import gzip
 import json
 from pathlib import Path
@@ -181,7 +181,7 @@ def test_a_repository_without_work_passes_its_turn(two):
     assert handled == ["acme/shop", "acme/shop"]
     busy.clear()
     assert tick.run(ticks()) == 0
-    log = (c.paths.logs / DAILY).read_text()
+    log = runner_log(c.paths.logs)
     assert log.count("[acme/app] nothing here") == 3 and log.count("[acme/shop] nothing here") == 1   # each line names its repository
     assert log.endswith("no work in any repository\n") and handled == ["acme/shop", "acme/shop"]
 

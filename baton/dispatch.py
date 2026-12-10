@@ -19,6 +19,7 @@ from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import shutil
+from typing import NamedTuple
 import sys
 import time
 
@@ -50,9 +51,26 @@ DENIAL_QUOTE_MAX = 3
 DENIAL_RETRY_FLOOR_MINUTES = 5
 
 
+class Plan(NamedTuple):
+    """One lookup of the runner's configuration for a run: the first four fields are `configure`'s result;
+    `choice` is the step's tier choice and `route` the `[models]` entry key that answered (#747)."""
+    model: str
+    minutes: int
+    suffix: str
+    options: dict
+    choice: tiers.Choice
+    route: str
+
+
 @session.scoped
 def configure(vendor, role, env):
     """(model, minutes, suffix, Request options) from the runner's configuration."""
+    return tuple(plan(vendor, role, env)[:4])
+
+
+@session.scoped
+def plan(vendor, role, env):
+    """The run's `Plan`: model, minutes, suffix, options, tier choice and route key from one lookup."""
     env = session.resolve(env)
     runtime = env.runtime
     models = env.config.models
@@ -61,8 +79,8 @@ def configure(vendor, role, env):
         or (role == "review" and runtime.review_followup)
         or (role == "fix" and runtime.fix_followup)
     )
-    tier = tiers.step(env, role, runtime.issue, runtime.pr)
-    route = models.route(role, vendor, followup=followup, tier=tier)
+    chosen = tiers.choice(env, role, runtime.issue, runtime.pr)
+    key, route = models.resolve(role, vendor, followup=followup, tier=chosen.tier)
     if role == "review" and runtime.review_model:
         route = replace(route, model=runtime.review_model)
     if role == "fix" and runtime.fix_model:
@@ -73,7 +91,7 @@ def configure(vendor, role, env):
         options["fallback_models"] = " ".join(
             name for name in options["fallback_models"].split()
             if vendors.models_distinct(vendor, name, runtime.fix_avoid_model))
-    return model, minutes, suffix, options
+    return Plan(model, minutes, suffix, options, chosen, key)
 
 
 def secret_overrides(env, role):
@@ -166,7 +184,7 @@ def _remove_new_paths(path, before):
 VERIFY_ROLES = ("dev", "fix")
 
 
-def write_verify_request(adapter, env, role, cwd, run_log, extra_env, repo):
+def write_verify_request(adapter, env, role, cwd, run_log, extra_env, repo, pr=""):
     """The verify request bin/agent-verify.sh reads (#638), in the run's log directory, for a dev or fix run of an
     adapter with the VERIFY_LAUNCHER capability whose caller named the base it will verify. Returns its path, or ""."""
     base = env.runtime.verify_base
@@ -177,7 +195,7 @@ def write_verify_request(adapter, env, role, cwd, run_log, extra_env, repo):
     request = {"worktree": str(Path(cwd)), "repo": repo, "base": base,
                "ci_command": env.repo.ci_command.replace("{base}", base), "verify_hook": str(env.repo.verify_hook or ""),
                "logs": str(env.dirs.logs), "runner_logs": str(env.config.paths.logs), "runner_log_label": notify.label(env),
-               "verify_tag": f"{kind}-{number}-agent-verify", "unset": adapter.verify_unset_names(extra_env)}
+               "verify_tag": f"{kind}-{number}-agent-verify", "issue": env.runtime.issue, "pr": pr, "unset": adapter.verify_unset_names(extra_env)}
     path.write_text(json.dumps(request))
     return str(path)
 
@@ -245,8 +263,8 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
     # Read once, from the caller's hooks too when only they name the PR; configure sees the same tier.
     pr = env.runtime.pr or str(getattr(hooks, "pr", "") or "")
     env = tiers.carry(env, role, env.runtime.issue, pr)
-    tier = tiers.step(env, role, env.runtime.issue, pr)
-    model, minutes, suffix, options = configure(vendor, role, env)
+    model, minutes, suffix, options, chosen, route = plan(vendor, role, env)
+    tier = chosen.tier
     if resume:
         model = resume.model
     options = adapter.attach_dispatch_inputs(options, settings=settings, output=output)
@@ -280,13 +298,15 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         mark = f" retry={retry}" if retry else ""
         notify.log(f"start {tag} ({vendor} {role}, {model or 'default'}) in {cwd} (log {run_log}){mark}")
         run = hooks.begin(vendor, role, run_minutes, requested_model=model, tier=tier,
-                           requested_effort=run_options.get("effort", ""), retry=retry)
+                          requested_effort=run_options.get("effort", ""), retry=retry,
+                          tier_source=chosen.source, tier_advised=chosen.advised,
+                          tier_floored=chosen.floored, route=route)
         child_overrides = hooks.child_env(vendor, role, run)
         child_overrides.update(adapter.run_env(role, run))
         child_overrides.update(secret_overrides(env, role))
         # Claude's setup-token, for this child only (#255); {} for any other adapter.
         child_overrides.update(claude_cli.oauth_env(vendor_settings))
-        verify_request = write_verify_request(adapter, env, role, cwd, run_log, child_overrides, run_options.get("repo", ""))
+        verify_request = write_verify_request(adapter, env, role, cwd, run_log, child_overrides, run_options.get("repo", ""), pr)
         request = Request(vendor=vendor, role=role, prompt=prompt_text, cwd=Path(cwd), log=run_log,
                           minutes=run_minutes, model=model, otel=adapter.request_otel(run),
                           env=child_overrides, recover_interrupt=recover_interrupt, resume=resume,

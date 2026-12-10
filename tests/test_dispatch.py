@@ -1,7 +1,7 @@
 """baton.dispatch and baton.hooks: one run from start to settled, with the telemetry
 record around it, against fake CLIs and a fake bin/telemetry.py. Ported from the telemetry
 and dispatch sections of tests/roles.sh and tests/cooldown.sh."""
-from conftest import DAILY
+from conftest import runner_log, runs_counter
 import json
 import os
 from pathlib import Path
@@ -79,8 +79,7 @@ def runner(tmp_path, monkeypatch):
                                      settings=options.pop("settings", REAL_SETTINGS), **options)
 
         def runner_log(self):
-            path = logs / DAILY
-            return [line.split(" ", 3)[3] for line in path.read_text().splitlines()] if path.exists() else []   # after time and [owner/name]
+            return [line.split(" ", 3)[3] for line in runner_log(logs).splitlines()]   # after time and [owner/name]
 
         def child_env(self):
             return json.loads((fake / "env.json").read_text())
@@ -102,7 +101,7 @@ def test_a_run_is_counted_logged_and_settled(runner):
     out = runner.run()
     assert (out["rc"], out["status"], out["outcome"], out["defer"]) == (0, "success", "REVIEW: pass", "")
     assert "fine" in out["reply"]
-    assert (runner.state_dir / f"runs-{__import__('time').strftime('%F')}").read_text() == "1\n"
+    assert runs_counter(runner.state_dir) == "1\n"
     log = runner.runner_log()
     assert log[0].startswith("start t (claude review, opus) in ") and log[1].startswith("end t rc=0 ")
     assert log[2] == "t: vendor=claude outcome=success rc=0"
@@ -568,7 +567,7 @@ def test_dispatch_continues_a_step_during_maintenance(runner):
     runner.plan(stream=claude_stream("fine\nREVIEW: pass"))
     out = runner.run(continues_step=True)
     assert (out["rc"], out["status"], out["outcome"]) == (0, "success", "REVIEW: pass")
-    assert (runner.state_dir / f"runs-{__import__('time').strftime('%F')}").read_text() == "1\n"
+    assert runs_counter(runner.state_dir) == "1\n"
 
 
 def test_an_expired_maintenance_flag_does_not_defer_dispatch(runner):

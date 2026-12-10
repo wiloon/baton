@@ -1,7 +1,7 @@
 """baton.spec: the spec review loop around a real git worktree, a fake `gh` held in
 memory and stubs for the agent runs. Ported from tests/spec-round.sh (the round note) and
 the spec_loop of run.sh."""
-from conftest import DAILY
+from conftest import runner_log as logged_text, runner_log_files
 import gzip
 import json
 import os
@@ -72,6 +72,13 @@ class FakeGH:
         self._next_comment_id = 1
         self.comment_page_size = 100
         self.last_edited_at = None
+        self.blockers = []           # (number, title, state, label names, [(closing PR, title)]) of the task's blockedBy
+        self.blocker_pr_files = {}   # closing PR number (str) -> the paths it changed
+        self.blocker_repos = {}      # blocker number -> its repository when not the task's
+        self.closer_repos = {}       # blocker number -> the repository of its closing PRs
+        self.closer_pages = False    # serve the closing PRs one per page
+        self.pr_view_repos = []
+        self.unmerged_prs = set()
 
     @property
     def head_oid(self):
@@ -124,6 +131,34 @@ class FakeGH:
             if self.parent is None:
                 return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
             return subprocess.CompletedProcess(args, 0, json.dumps(self.parent), "")
+        if head == f"api repos/owner/app/issues/{N}/dependencies/blocked_by?per_page=100":
+            if "blockers" in self.fails:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 boom")
+            return subprocess.CompletedProcess(args, 0, json.dumps([[
+                {"number": n, "title": title, "state": state, "labels": [{"name": x} for x in names],
+                 "repository_url": f"https://api.github.com/repos/{self.blocker_repos.get(n, 'owner/app')}"}
+                for n, title, state, names, prs in self.blockers]]), "")
+        if head == "api graphql" and any("closedByPullRequestsReferences" in a for a in args):
+            if "closers" in self.fails:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 boom")
+            number = int(next(a.removeprefix("number=") for a in args if a.startswith("number=")))
+            name = next(a.removeprefix("name=") for a in args if a.startswith("name="))
+            assert f"{next(a.removeprefix('owner=') for a in args if a.startswith('owner='))}/{name}" \
+                == self.blocker_repos.get(number, "owner/app")   # the blocker's own repository is asked
+            prs = next(prs for n, _, _, _, prs in self.blockers if n == number)
+            cursor = next((a.removeprefix("endCursor=") for a in args if a.startswith("endCursor=")), None)
+            page = prs[:1] if cursor is None and self.closer_pages else prs[1:] if cursor else prs
+            repo = self.closer_repos.get(number, self.blocker_repos.get(number, "owner/app"))
+            more = cursor is None and self.closer_pages and len(prs) > 1
+            return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": {"issue": {
+                "closedByPullRequestsReferences": {
+                    "nodes": [{"number": p, "title": pt, "url": f"https://x/{p}", "merged": p not in self.unmerged_prs,
+                               "repository": {"nameWithOwner": repo}} for p, pt in page],
+                    "pageInfo": {"hasNextPage": bool(more), "endCursor": "c1" if more else None}}}}}}), "")
+        if head == "pr view" and args[2] in self.blocker_pr_files:
+            self.pr_view_repos.append(args[args.index("-R") + 1])
+            return subprocess.CompletedProcess(args, 0, json.dumps(
+                {"files": [{"path": path} for path in self.blocker_pr_files[args[2]]]}), "")
         key = "issue view" if head == "api graphql" else head
         if key in self.fails:
             err = self.update_stderr if head == "pr update-branch" else (
@@ -150,7 +185,8 @@ class FakeGH:
                               "labels": [{"name": name} for name in sorted(self.labels)]})
         elif head == "issue view" and "labels,author,blockedBy" in args:
             out = json.dumps({"labels": [{"name": name} for name in sorted(self.labels)],
-                              "author": {"login": self.owner}})
+                              "author": {"login": self.owner},
+                              "blockedBy": {"nodes": [], "totalCount": 0}})
         elif head == "issue view":
             out = self.body + "\n"
         elif head == "issue edit":
@@ -245,7 +281,7 @@ def loop(worktree, tmp_path, monkeypatch):
     monkeypatch.setattr(spec.dispatch, "dispatch", agent)
     state.run = lambda: spec.Spec(env, spec.telemetry.from_env(env, issue=N), N).loop()
     state.path = lambda name: Path(env["STATE"], f"{name}-{N}")
-    state.log = lambda: Path(env["LOGS"], DAILY).read_text() if Path(env["LOGS"], DAILY).exists() else ""
+    state.log = lambda: logged_text(env["LOGS"])
     return state
 
 
@@ -348,7 +384,87 @@ def test_changes_go_to_another_vendor_then_the_spec_is_reviewed_again(loop):
     assert loop.runs[0]["vendor"] != loop.runs[1]["vendor"]
 
 
-TLS = 'Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
+def decision_blockers(loop):
+    loop.gh.blockers = [
+        (40, "Where is the retry kept?", "CLOSED", ["decision"], [(41, "docs(adr): ADR 0050 retry record")]),
+        (42, "Tidy the logs", "CLOSED", [], [(43, "chore: tidy")]),             # closed, not a decision
+        (44, "Pick the queue", "OPEN", ["decision"], []),                       # a decision still open
+        (45, "Pick the clock", "CLOSED", ["decision"], [])]                     # closed by hand: no PR
+    loop.gh.blocker_pr_files = {"41": ["docs/adr/0050-retry-record.md", "baton/x.py"], "43": ["docs/adr/9999-no.md"]}
+
+
+def spec_contexts(loop):
+    ctx = Path(loop.env["CTX"])
+    return {step: (next(ctx.glob(f"issue-{N}-spec-{step}-*.md"))).read_text()
+            for step in ("1-review", "1-revise", "2-review")}
+
+
+def test_the_reviser_and_the_reviewer_are_told_where_the_decisions_were_recorded(loop):
+    decision_blockers(loop)
+    loop.gh.comments = []
+    loop.script = [CHANGES, reviser(body="Goal\nNew step\n"), ACCEPT]
+    assert loop.run() is True
+    for context in spec_contexts(loop).values():
+        assert "#40" in context and "Where is the retry kept?" in context
+        assert "#41" in context and "docs/adr/0050-retry-record.md" in context
+        assert "baton/x.py" not in context
+        assert "#42" not in context and "#43" not in context and "docs/adr/9999-no.md" not in context
+        assert "#44" not in context
+        assert "#45" in context   # closed by hand: the issue is named, with no PR
+    prompts = [run["prompt"] for run in loop.runs]
+    assert "decisions were recorded for this issue" in prompts[1]
+    assert "where the owner's decisions were recorded" in prompts[0]
+
+
+def test_a_task_without_closed_decision_blockers_gets_no_decision_section(loop):
+    loop.gh.blockers = [(42, "Tidy the logs", "CLOSED", [], [(43, "chore: tidy")])]
+    loop.gh.comments = []
+    loop.script = [CHANGES, reviser(body="Goal\nNew step\n"), ACCEPT]
+    assert loop.run() is True
+    for context in spec_contexts(loop).values():
+        assert "decision" not in context.lower() and "#42" not in context
+
+
+def test_a_failed_blocker_read_defers_the_spec_run(loop):
+    loop.gh.fails.add("blockers")
+    loop.gh.comments = []
+    loop.script = [CHANGES, reviser(), ACCEPT]
+    with pytest.raises(Deferred):
+        loop.run()
+    assert loop.runs == []
+
+
+def test_a_closing_pr_on_a_later_page_is_still_named(loop):
+    decision_blockers(loop)
+    loop.gh.blockers = [(40, "Where is the retry kept?", "CLOSED", ["decision"],
+                         [(50, "abandoned try"), (41, "docs(adr): ADR 0050 retry record")])]
+    loop.gh.unmerged_prs, loop.gh.closer_pages = {50}, True
+    loop.gh.comments = []
+    loop.script = [ACCEPT]
+    assert loop.run() is True
+    context = next(Path(loop.env["CTX"]).glob(f"issue-{N}-spec-1-review-*.md")).read_text()
+    assert "#41" in context and "docs/adr/0050-retry-record.md" in context and "#50" not in context
+
+
+@pytest.mark.parametrize("closer_repo", [None, "third/repo"], ids=["closer-with-blocker", "closer-elsewhere"])
+def test_a_blocker_in_another_repository_is_looked_up_and_named_there(loop, closer_repo):
+    decision_blockers(loop)
+    loop.gh.blocker_repos = {40: "other/lib"}
+    if closer_repo:
+        loop.gh.closer_repos = {40: closer_repo}
+    pr_repo = closer_repo or "other/lib"
+    loop.gh.comments = []
+    loop.script = [ACCEPT]
+    assert loop.run() is True
+    context = next(Path(loop.env["CTX"]).glob(f"issue-{N}-spec-1-review-*.md")).read_text()
+    assert "other/lib#40" in context and f"PR {pr_repo}#41" in context
+    if closer_repo:
+        assert "PR other/lib#41" not in context
+    assert "owner/app#45" in context   # a same-repository blocker keeps the task's repository
+    assert loop.gh.pr_view_repos == [pr_repo]
+
+
+TLS ='Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
 
 
 def test_a_revision_survives_two_tls_timeouts_on_the_body_edit(loop):
@@ -1675,7 +1791,7 @@ def test_a_revision_after_a_retried_review_runs_on_the_reviewers_other_model(loo
     monkeypatch.setattr(claude_cli, "run_cli", cli)
     assert s.review_round(1, 6, path, s.issue_payload()) == "changes"
     # What the log held on SER8: the first run of the round was agy's, the one that counted a retry.
-    log = Path(env.config.paths.logs, DAILY)
+    [log] = runner_log_files(env.config.paths.logs)
     tag = f"issue-{N}-spec-1"
     assert f" {tag} " in log.read_text()
     log.write_text(
@@ -2197,11 +2313,14 @@ def test_an_unclassified_spec_read_failure_hands_off_without_a_retry(loop, stder
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
 
 
-def test_a_spec_read_that_keeps_failing_replays_twice_then_hands_off_once(loop, monkeypatch):
+@pytest.mark.parametrize("failing,reason", [("issue view", "spec_comments_read_failed"),
+                                            ("closers", "spec_decisions_read_failed")])   # each with its own budget
+def test_a_spec_read_that_keeps_failing_replays_twice_then_hands_off_once(loop, monkeypatch, failing, reason):
     clock = _spec_clock(monkeypatch)
+    decision_blockers(loop)
     loop.gh.labels = {"needs-triage"}
-    loop.gh.fails.add("issue view")
-    with pytest.raises(Deferred, match="spec_comments_read_failed"):
+    loop.gh.fails.add(failing)   # every other read, the issue and its comments included, works on each tick
+    with pytest.raises(Deferred, match=reason):
         loop.run()
     with pytest.raises(Deferred):   # no early attempt
         loop.run()
@@ -4278,7 +4397,15 @@ def test_a_decisions_heading_hands_off_without_the_advisor(advised, monkeypatch,
     assert not advised.gh.posted("<!-- baton-advisor-answer")
     assert [r["role"] for r in advised.runs] == ["spec_review", "spec"]
     handoff = " ".join(" ".join(notes).split())
-    assert "Merge the ADR" in handoff and "link it in a reply" in handoff
+    instructions = ("open a decision issue (label `decision`), mark this issue *blocked by* it, and record the "
+                    "decision in an ADR whose PR says `Closes #<decision issue>`.")
+    resume = "This issue waits on its blockers and resumes by itself after the ADR PRs merge."
+    answer_first = "This reply also asks questions: answer them in a reply on this issue first."
+    assert instructions in handoff and resume in handoff and "Then remove ready-for-human." in handoff
+    assert "Merge the ADR" not in handoff
+    assert (answer_first in handoff) == (reply != DECISIONS)
+    if reply != DECISIONS:
+        assert handoff.index(answer_first) < handoff.index("Then remove ready-for-human.")
 
 
 def test_a_deferred_adr_push_resumes_revision_after_grounded_answers(advised, monkeypatch):

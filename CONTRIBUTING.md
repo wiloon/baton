@@ -13,9 +13,7 @@ Maintainers triage reports. Only the configured repository `owner` can authorize
 queue by applying `ready-for-agent`; baton checks the label event's actor. Another maintainer's
 label does not authorize a run. The owner must remove and reapply such a label. If the event
 history cannot be read, the issue waits. The handoff labels still apply.
-A new decision gets a decision issue (label `decision`, never `ready-for-agent`) that its ADR PR
-closes; an issue that rests on it is marked *blocked by* that decision issue and may get
-`ready-for-agent` before the ADR merges (ADR 0038). One design keeps one ADR. The spec loop revises the issue body and never adds an ADR or changes a
+One design keeps one ADR. The spec loop revises the issue body and never adds an ADR or changes a
 decision: it hands such a point to the owner under `### Decisions for the owner`.
 Opening an issue does not authorize a run. Agents use the issue body and trusted account feedback;
 maintainers relay any needed clarifications from contributors. Vulnerabilities follow
@@ -36,7 +34,7 @@ marker only steers spec reviewer selection toward another vendor and grants no a
 
 The pipeline names the vendor and model of the agent run behind the text it posts. Authorship is
 audit metadata for readers; authorization stays with the owner's login
-([ADR 0046](docs/adr/0046-the-pipeline-acts-on-github-as-a-github-app.md)).
+([ADR 0047](docs/adr/0047-the-app-key-shares-the-runner-account-until-agents-are-isolated.md)).
 
 - **Owner session**: the `baton-author` line above.
 - **Pipeline role markers** keep their name, their vendor field and the field order, and end with
@@ -61,6 +59,28 @@ audit metadata for readers; authorization stays with the owner's login
 The vendor field of a spec marker still decides spec reviewer selection (a reviewer other than
 the drafting vendor is preferred); the model field does not.
 
+## Issues in a baton-run repo
+
+- **Parent and sub-issues.** The owner labels only the parent `ready-for-agent`. Sub-issues the
+  owner created inherit it and get no label of their own. The pipeline never creates sub-issues,
+  so no runner-created sub-issue inherits; a sub-issue created by anyone else needs the owner's
+  own label ([ADR 0021](docs/adr/0021-a-parent-waits-for-its-sub-issues-then-gets-a-closing-check.md),
+  [ADR 0035](docs/adr/0035-the-owners-login-proves-an-owner-created-sub-issue.md),
+  [ADR 0043](docs/adr/0043-the-owner-splits-issues-at-planning-time-and-the-pipeline-never-splits.md)).
+- **Closing check.** A parent is not dispatched while any sub-issue is open. Once all are closed,
+  an authorized parent gets a closing check, which writes no code and either closes the parent
+  with a summary or hands it to the owner with `ready-for-human`
+  ([ADR 0021](docs/adr/0021-a-parent-waits-for-its-sub-issues-then-gets-a-closing-check.md),
+  [ADR 0043](docs/adr/0043-the-owner-splits-issues-at-planning-time-and-the-pipeline-never-splits.md)).
+- **`tracking`.** baton gives this label no meaning: it dispatches only issues with the owner's
+  `ready-for-agent` (see `## Issues`). So `tracking` is only for a roadmap that is never
+  dispatched, and a parent to dispatch gets `ready-for-agent`.
+- **Decision issues.** A new decision gets a decision issue (label `decision`, never
+  `ready-for-agent`) that its ADR PR closes; an issue that rests on it is marked *blocked by* that
+  decision issue and may get `ready-for-agent` before the ADR merges, and runs once the decision
+  issue closes
+  ([ADR 0038](docs/adr/0038-a-decision-issue-blocks-implementation-until-its-adr-merges.md)).
+
 ## Pull requests
 
 1. Fork the repository and create a branch in your fork.
@@ -77,7 +97,9 @@ only reviews eligible same-repository PRs from its configured trusted accounts; 
 The production runner targets Linux with systemd, Bash, jq and GNU coreutils. The offline suite
 passes on macOS; GNU sed comparisons are skipped when GNU sed is unavailable. `uv` installs the
 Python version pinned in `.python-version`. The duplicate-code check runs jscpd through `npx`, so
-Node (with npx) is a development prerequisite; its tests skip when `npx` is missing. The check
+Node (with npx) is a development prerequisite; its tests skip when `npx` is missing. `flock` is a
+host prerequisite too: `bin/verify.sh` writes its verify records under it. Linux has it; macOS
+installs it separately (for example `brew install flock`). The check
 scans the committed `HEAD` and reports only clones the merge-base with `origin/main` (or
 `origin/$GITHUB_BASE_REF`) does not have; it needs that ref locally and does not fetch.
 

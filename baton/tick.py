@@ -1390,12 +1390,22 @@ class Tick:
         if not saved and (reason := self.fresh_pickup_blocked()):
             print(f"#{self.force_issue} not started: {reason} (ADR 0032)", file=sys.stderr)
             raise Stop(2)
-        labels = self.gh_json("issue", "view", self.force_issue, "-R", self.gh_repo, "--json", "labels,author,blockedBy") or {"labels": []}
+        labels = self.gh_json("issue", "view", self.force_issue, "-R", self.gh_repo, "--json", "labels,author,blockedBy")
+        if (not isinstance(labels, dict) or not isinstance(labels.get("labels"), list)
+                or not isinstance(labels.get("blockedBy"), dict)
+                or not isinstance(labels["blockedBy"].get("nodes"), list)):
+            # Without its labels and blockers a run cannot tell a decision issue or an open blocker: not guessed (#631).
+            print(f"#{self.force_issue} not started: its labels and blockers cannot be read", file=sys.stderr)
+            raise Stop(2)
         label_names = [label["name"] for label in labels["labels"]]
         self.priorities[self.force_issue] = priority_of(label_names)
         if "needs-verify" in label_names:
             print(f"#{self.force_issue} is labelled needs-verify (ADR 0031): it waits for the owner and is never run; "
                   "close it, or open a new issue for what is wrong", file=sys.stderr)
+            raise Stop(2)
+        if "decision" in label_names:
+            print(f"#{self.force_issue} is labelled decision (ADR 0038): a decision issue is closed by its ADR PR "
+                  "and is never run", file=sys.stderr)
             raise Stop(2)
         if reasons := self.guard(self.force_issue).reasons:
             eligibility.log_wait_reasons(self.force_issue, reasons, lambda line: print(line, file=sys.stderr))
@@ -1420,10 +1430,11 @@ class Tick:
                 print(f"#{self.force_issue}: external issues need the owner's ready-for-agent label", file=sys.stderr)
                 raise Stop(2)
         if blockers := open_blockers(labels):
-            # A manual run is the owner's explicit request: say so, and run anyway (#70).
-            warning = f"#{self.force_issue}: still blocked by {' '.join(f'#{n}' for n in blockers)}; running it as asked"
-            print(warning, file=sys.stderr)
-            self.log(warning)
+            # A blocker is there because the work must wait: a manual run does not get past it either (#631).
+            refusal = f"#{self.force_issue} is blocked by {' '.join(f'#{n}' for n in blockers)}; it is not run until they close"
+            print(refusal, file=sys.stderr)
+            self.log(refusal)
+            raise Stop(2)
         for branch in names.branches(self.force_issue):
             open_prs = self.gh("pr", "list", "-R", self.gh_repo, "--state", "open", "--head", branch,
                                "--json", "number", "--jq", ".[].number")

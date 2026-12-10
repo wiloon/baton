@@ -63,7 +63,7 @@ PUSH_REASONS = frozenset({FIX_PUSH, *ISSUE_PUSHES})
 # Description exhaustion discards rather than handing off (#151 section 5).
 FIX_META_WRITES = (FIX_DESCRIPTION, FIX_CHECKS, FIX_TASK)
 RETRY_REASONS = frozenset({
-    "review_comment_missing", "spec_comments_read_failed", "spec_pending_adr_read_failed",
+    "review_comment_missing", "spec_comments_read_failed", "spec_decisions_read_failed", "spec_pending_adr_read_failed",
     *COMMENT_POSTS, *SPEC_WRITE_POSTS, *PUSH_REASONS, *FIX_META_WRITES, SPEC_ADR_MERGE,
 })
 
@@ -119,6 +119,7 @@ REASONS = {
     "spec_review_comment_post_failed": Reason(1, "rule"),
     "spec_reply_post_failed": Reason(1, "rule"),
     "spec_comments_read_failed": Reason(1, "rule"),
+    "spec_decisions_read_failed": Reason(1, "rule"),
     "spec_pending_adr_read_failed": Reason(1, "rule"),
     "spec_pending_accept_post_failed": Reason(1, "rule"),
     "spec_accept_post_failed": Reason(1, "rule"),
@@ -551,7 +552,7 @@ def _push_recovery_valid(context):
 def _binding_valid(reason, item, binding):
     if not isinstance(binding, dict):
         return False
-    if reason == "spec_comments_read_failed":
+    if reason in ("spec_comments_read_failed", "spec_decisions_read_failed"):
         return binding == {}
     if reason == "spec_pending_adr_read_failed":
         if binding == {"step": "discovery"}:
@@ -1022,7 +1023,7 @@ def run_restore_failed(env, failure, *, kind, number, hooks, episode=""):
 def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item="", episode="",
             snapshot="", revalidate=None, after_labels=None, observed_actions=None,
             transient=False, continuation=None, resume=False, fallback=False, before_labels=None, grant_round="",
-            fields=None):
+            fields=None, loop_facts=False):
     """Validate REASON, apply its rule or advisor action, and on handoff run labels/telemetry/notify.
 
     KIND is "pr" or "issue". REMOVE is labels to drop before adding ready-for-human. AFTER_LABELS
@@ -1077,7 +1078,8 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     typed = entry.mode == "observe" or any(action not in advisor.GRANTING for action in offered)
     decision = advisor.advise(env, reason, number, snapshot, offered, task_kind=kind,
                              revalidate=revalidate, rule=HANDOFF, mode=mode,
-                             category=entry.category if typed else None, grant_round=grant_round, fields=fields)
+                             category=entry.category if typed else None, grant_round=grant_round, fields=fields,
+                             loop_facts=loop_facts)
     if decision.action == HANDOFF:
         return finish(decision)
     return Result(decision.action, decision, False)
