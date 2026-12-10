@@ -1503,7 +1503,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_guard_and_alloy_vendor_lists_equal_the_adapter_sets():
     import re
-    expected_alloy = set(agents.ADAPTERS) - {"stub"}
+    # grok (the renamed cursor, #799) and cursor (historical series, late samples) both stay allowed.
+    expected_alloy = (set(agents.ADAPTERS) - {"stub"}) | {"grok", "cursor"}
     matches = re.findall(r'IsMatch\(attributes\["agent"\], "\^\(([^)]*)\)\$"\)',
                          (ROOT / "telemetry/runner.alloy").read_text())
     assert len(matches) == 2
