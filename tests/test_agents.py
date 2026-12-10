@@ -592,6 +592,12 @@ def test_deadline(text, expected):
     assert agents.deadline(text) == expected
 
 
+def test_deadline_reads_codex_usage_limit_wording_in_local_time():
+    import datetime
+    text = "You've hit your usage limit. ... or try again at Dec 13th, 2026 10:37 PM."
+    assert agents.deadline(text, now=0) == int(datetime.datetime(2026, 12, 13, 22, 37).timestamp())
+
+
 def test_deadline_falls_back_to_the_cooldown():
     assert agents.deadline("no reset supplied", 5, now=1_000) == 1_000 + 5 * 3600
 

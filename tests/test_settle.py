@@ -219,6 +219,17 @@ def test_a_probe_classifies_the_login(gh, tmp_path, probe_cli, monkeypatch, out,
     assert json.loads((tmp_path / "state" / "credential-claude.json").read_text())["result"] == result
 
 
+def test_a_probe_that_hits_the_usage_limit_rests_the_vendor_until_the_reset(gh, tmp_path, probe_cli, monkeypatch):
+    import datetime
+    monkeypatch.setenv("FAKE_OUT", json.dumps({"type": "error", "message": "You've hit your usage limit. "
+                                               "Try again at Dec 13th, 2033 10:37 PM."}) + "\n")
+    monkeypatch.setenv("FAKE_RC", "1")
+    settle.probe(str(tmp_path / "state"), str(tmp_path / "logs"), "codex", "")
+    until = int(datetime.datetime(2033, 12, 13, 22, 37).timestamp())
+    assert (tmp_path / "state" / "codex-cooldown-until").read_text().strip() == str(until)
+    assert f"quota probe codex: quota exhausted; cooldown until epoch {until}" in log(tmp_path)
+
+
 def test_a_cursor_probe_refreshes_from_the_usage_api_without_running_an_agent(gh, tmp_path, monkeypatch):
     state = tmp_path / "state"
     monkeypatch.setattr(cursor_cli, "refresh_quota", lambda state, now: {"seven_day": {"used": 0.4, "resets_at": 1999999999}})

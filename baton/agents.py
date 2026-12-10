@@ -113,6 +113,17 @@ def deadline(text, cooldown_hours=COOLDOWN_HOURS, now=None):
             except ValueError:
                 pass
     if value is None:
+        # Codex: "try again at Dec 13th, 2026 10:37 PM", in local time.
+        m = re.search(r'try again at ([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\s+(\d{1,2}:\d\d\s*[AP]M)', text, re.I)
+        if m:
+            for month in ('%b', '%B'):
+                try:
+                    value = d.datetime.strptime(f"{m[1]} {m[2]} {m[3]} {m[4].upper().replace(' ', '')}",
+                                                f"{month} %d %Y %I:%M%p").timestamp()
+                    break
+                except ValueError:
+                    continue
+    if value is None:
         # Claude commonly displays "resets 3pm (America/Los_Angeles)".
         m = re.search(r'(?:resets?|try again)\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*(am|pm)?(?:\s+on\s+([A-Za-z]+\s+\d{1,2}(?:,?\s+\d{4})?))?(?:\s*\(([^)]+)\))?', text, re.I)
         if m:

@@ -402,12 +402,12 @@ def screenshot_allowed(state, pr, vendor, model="", fixed_by=""):
 
 
 def _quota_horizon(state, vendor, now):
-    """How long VENDOR's quota stops it; a stale snapshot is short, so a pick waits for the
-    quota worker's refresh before letting a vendor review its own work."""
+    """How long VENDOR's quota stops it; a stale snapshot is short until a probe has tried to
+    refresh it, so a pick waits for the quota worker before letting a vendor review its own work."""
     config = session.resolve().config.quota
     read = quota.reading(state, vendor, now, int(config.quota_stale_minutes))
     if read.status != "fresh":
-        return vendor_policy.SHORT
+        return vendor_policy.stale_horizon(state, config, vendor, now)
     return quota.horizon(read.snapshot, config.cap_of(vendor),
                          config.five_hour_max_of(vendor), now) or vendor_policy.SHORT
 

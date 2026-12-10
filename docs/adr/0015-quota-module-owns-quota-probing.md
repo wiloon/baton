@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0049)
 ---
 
 # The quota module owns quota probing; selection only reads status-tagged readings
@@ -26,3 +26,6 @@ We decide:
   pipeline is busy; failure backoff still applies until a probe succeeds. The manual refresh command
   stays. Claude and Codex keep passive collection, and the worker probes them only when their
   readings are stale.
+
+ADR 0049 amends the stale-reading rule: once a probe could not refresh a stale reading, a saved week
+at the cap that resets beyond the same-vendor wait is a long block.

@@ -111,11 +111,25 @@ def end_auth_cooldown(state, vendor, seen, began, now):
 
 
 def cooldown_horizon(state, settings, vendor, until, now):
-    """A cooldown file holds only its end, so its horizon is how far away that end is, except
-    after an auth failure: the vendor stays out until someone logs it in again."""
+    """A cooldown file holds only its end, so its horizon is how far away that end is, or the
+    saved week's reset when that week is at the cap and resets later; except after an auth
+    failure: the vendor stays out until someone logs it in again."""
     if quota.credential_expired(state, vendor):
         return LONG
-    return SHORT if until - now <= settings.same_vendor_wait_max_minutes * 60 else LONG
+    snap = quota.reading(state, vendor, now, settings.quota_stale_minutes).snapshot
+    end = max(until, quota.week_reset_at_cap(snap, settings.cap_of(vendor), now) or 0)
+    return SHORT if end - now <= settings.same_vendor_wait_max_minutes * 60 else LONG
+
+
+def stale_horizon(state, settings, vendor, now):
+    """A reading that is not fresh is a short block while the quota worker may still refresh it
+    (ADR 0015). Once a probe attempt since the newest observation left it stale, the saved week
+    decides, as for a cooldown (ADR 0049)."""
+    read = quota.reading(state, vendor, now, settings.quota_stale_minutes)
+    observed = max((w.get('observed_at', 0) for w in read.snapshot['windows'].values()), default=0)
+    if read.probed_at <= observed:
+        return SHORT
+    return cooldown_horizon(state, settings, vendor, now, now)
 
 
 def availability(state, settings, vendor, now, *, strict=False):
@@ -128,7 +142,8 @@ def availability(state, settings, vendor, now, *, strict=False):
         return Availability('credential_unavailable', 'credential unavailable', horizon=LONG)
     read = quota.reading(state, vendor, now, settings.quota_stale_minutes)
     if read.status != 'fresh':
-        return Availability('quota_stale', 'quota observations stale or unavailable', horizon=SHORT)
+        return Availability('quota_stale', 'quota observations stale or unavailable',
+                            horizon=stale_horizon(state, settings, vendor, now))
     snap = read.snapshot
     cap = settings.cap_of(vendor)
     five = settings.five_hour_max_of(vendor)

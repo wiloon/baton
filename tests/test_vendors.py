@@ -628,6 +628,30 @@ class VendorTests(unittest.TestCase):
         self.snap("claude", 0.80)   # refreshed: the week really is at cap
         self.assertEqual(self.review("24")[0]["vendor"], "codex")
 
+    def stale_claude_week(self, resets_in, probed):
+        old = NOW - 3600   # older than quota_stale_minutes
+        Path(self.state, "quota-claude.json").write_text(json.dumps({
+            "observed_at": old, "probed_at": probed,
+            "windows": {"seven_day": {"used": 0.80, "resets_at": NOW + resets_in, "observed_at": old},
+                        "five_hour": {"used": 0.0, "resets_at": NOW + 3600, "observed_at": old}}}))
+
+    def test_a_stale_week_at_cap_that_a_probe_could_not_refresh_lets_same_vendor_review_run(self):
+        self.codex_pr("26")
+        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))
+        self.stale_claude_week(302400, probed=NOW - 60)   # probed since, still stale: exhausted
+        result, rc = self.review("26")
+        self.assertEqual((result["vendor"], rc), ("codex", 0))
+        self.stale_claude_week(3600, probed=NOW - 60)     # the week resets within the wait
+        self.assertEqual(self.review("26")[1], 75)
+
+    def test_a_short_cooldown_is_long_while_the_saved_week_at_cap_resets_later(self):
+        self.codex_pr("27")
+        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))
+        Path(self.state, "claude-cooldown-until").write_text(str(NOW + 3600))
+        self.assertEqual(self.review("27")[1], 75)
+        self.snap("claude", 0.80)   # the week is at cap for days
+        self.assertEqual(self.review("27")[0]["vendor"], "codex")
+
     def test_spec_revision_waits_for_codex_5h_instead_of_claude_revising_claude(self):
         revise = lambda: vendors.pick(self.state, POOL, "reviser", POOL, exclude=["claude"], by="contrib", now=NOW,
                                       other_model="claude-sonnet-4-6")
@@ -637,6 +661,19 @@ class VendorTests(unittest.TestCase):
         self.assertIn("waiting for codex (quota codex=blocked(5h 95% >= 90%)) instead of same-vendor claude",
                       result["reason"])
         self.snap("codex", 0.96, five=0.95)   # codex's week at cap: claude revises on another model
+        self.assertEqual(revise()[0]["vendor"], "claude")
+
+    def test_spec_revision_by_claude_runs_once_a_probe_left_codex_stale_at_its_cap(self):
+        revise = lambda: vendors.pick(self.state, POOL, "reviser", POOL, exclude=["claude"], by="contrib", now=NOW,
+                                      other_model="claude-sonnet-4-6")
+        old = NOW - 3600
+        stale = lambda probed: Path(self.state, "quota-codex.json").write_text(json.dumps({
+            "observed_at": old, "probed_at": probed,
+            "windows": {"seven_day": {"used": 1.0, "resets_at": NOW + 302400, "observed_at": old},
+                        "five_hour": {"used": 0.0, "resets_at": NOW + 3600, "observed_at": old}}}))
+        stale(0)   # no probe yet: wait for the quota worker
+        self.assertEqual(revise()[1], 75)
+        stale(NOW - 60)   # the worker probed and could not refresh it
         self.assertEqual(revise()[0]["vendor"], "claude")
 
     def test_spec_revision_by_codex_waits_for_claude_5h(self):
