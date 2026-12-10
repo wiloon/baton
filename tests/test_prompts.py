@@ -627,6 +627,18 @@ def test_reviewer_prompt_marks_adr_decision_points_owner_and_blocks_accept():
     assert "Either form resolves the point" in out
 
 
+def test_an_owner_comment_resolves_an_owner_point_and_an_adr_is_checked_only_when_linked():
+    """#812: whether a point needs an ADR is the owner's call; a merged ADR is checked only when linked."""
+    review = one_line(text("spec-review-prompt.md"))
+    assert "an owner comment (one that doesn't start with `<!-- baton`) that answers an `owner` point resolves it" in review
+    assert "When the answer says no ADR is needed" in review and "the point is closed: don't raise it again" in review
+    assert "note any disagreement under the verdict, never as a point" in review
+    assert "Only when the answer links an ADR as the record of the owner's choice, read it on `origin/main`" in review
+    reviser = one_line(reviser_prompt("claude", PARITY_PAIRS))
+    assert "When the answer says no ADR is needed, follow it in the issue body and don't escalate the point again" in reviser
+    assert "Only when the answer links an ADR as the record of the owner's choice" in reviser
+
+
 MILESTONE = "Commit locally each time a step of the work is complete and its tests pass"
 
 
