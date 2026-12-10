@@ -85,7 +85,7 @@ otelcol.exporter.otlphttp "sink" {
             content = content.replace('  logs_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
             content = content.replace('  traces_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
         config.write_text(content)
-        self.proc = subprocess.Popen([alloy_bin(),'run', '--disable-reporting', '--stability.level=experimental',
+        self.proc = subprocess.Popen([alloy_bin(), 'run', '--disable-reporting', '--stability.level=experimental',
                                       f'--server.http.listen-addr=127.0.0.1:{self.http_port}',
                                       f'--storage.path={self.tmp.name}/state', str(config)],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -173,6 +173,7 @@ def claude_payload(value, start, end, model='claude-opus-5-5'):
         total('claude_code.user_prompt.private', [av('type', 'input')]),
     ]}]}]}
 
+
 class ClaudeMetricsTest(RequiresAlloy, unittest.TestCase):
     def test_only_bounded_claude_metrics_leave_the_host(self):
         with AlloyHarness('claude') as h:
@@ -196,6 +197,7 @@ class ClaudeMetricsTest(RequiresAlloy, unittest.TestCase):
             self.assertEqual(sorted(a['key'] for a in opus[0]['attributes']), ['model', 'query_source', 'type'])
             resource_attrs = {a['key']: a['value']['stringValue'] for a in h.received[0][1]['resourceMetrics'][0]['resource']['attributes']}
             self.assertEqual(resource_attrs, {'service.name': 'claude-code', 'host.name': HOST, 'agent': 'claude'})
+
 
 class AlloyIntegrationTest(RequiresAlloy, unittest.TestCase):
     def test_invalid_allowlisted_values_are_removed(self):

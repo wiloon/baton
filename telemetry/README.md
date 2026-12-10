@@ -367,7 +367,8 @@ locations are outside this host-service view.
 ## Tests
 
 `tests/telemetry/` (see its README) runs offline. The real-Alloy tests are
-skipped without an `alloy` binary (`ALLOY_BIN`). They plant a marker in every
+found via `ALLOY_BIN`, then `alloy`, then `grafana-alloy` on PATH; without
+one they skip locally but fail when `CI` is set (CI installs pinned Alloy 1.20.1). They plant a marker in every
 place content could hide, and assert three things:
 - the marker reaches neither an exporter nor Alloy's diagnostics;
 - trace parents and run IDs survive;

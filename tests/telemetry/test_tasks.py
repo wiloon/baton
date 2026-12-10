@@ -248,6 +248,7 @@ class TaskTests(unittest.TestCase):
                 self.assertEqual(set(pattern.split('|')), set(values), attribute)
         self.assertIn('conflict_fix', t.EVENTS)
 
+
 class TaskAlloyTests(RequiresAlloy, unittest.TestCase):
     def test_probe_models_and_attempt_timing_survive_real_collector(self):
         from test_alloy import AlloyHarness
@@ -425,6 +426,7 @@ class TierProvenanceTests(unittest.TestCase):
                       *(f'{r}_{x}' for r in ROUTE_ROLES for x in t.TIERS)}
         for pattern in checks['route']:
             self.assertEqual({v for v in candidates if re.fullmatch(pattern, v)}, ROUTE_KEYS)
+
 
 class TierProvenanceAlloyTests(RequiresAlloy, unittest.TestCase):
     def test_both_pipelines_export_valid_values_and_drop_invalid_ones(self):

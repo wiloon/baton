@@ -114,8 +114,9 @@ The suite runs in parallel by default (pytest-xdist, `-n auto`). Run it through 
 which supplies the plugin from the dev dependencies. Use `-n 0` for targeted or debugging runs,
 for example `uv run --frozen pytest -n 0 --pdb tests/test_review.py`.
 
-The real telemetry integration tests run when `alloy` is on PATH (or `ALLOY_BIN` names it);
-otherwise they are skipped. They use ephemeral loopback listeners and need permission to start
+The real telemetry integration tests look for Alloy in `ALLOY_BIN`, then `alloy`, then
+`grafana-alloy` on PATH. Without one they skip locally but fail when `CI` is set; CI installs
+pinned Alloy 1.20.1. They use ephemeral loopback listeners and need permission to start
 Alloy and bind local ports. Other offline checks need no vendor subscription or live credentials.
 
 Agent files (descriptions, replies, drafts) live in each repository's scratch directory under the
