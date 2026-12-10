@@ -115,7 +115,6 @@ def test_the_readme_records_the_limit_the_command_and_its_exit_codes():
     ('reviewer = ["claude", "codex"]', 'reviewer = []'),
     ('chain_max = 5', 'chain_mxa = 5'),
     ('chain_max = 5', ''),
-    ('cursor_branch_re = "^cursor/"', 'cursor_branch_re = "["'),
     ('self_dir = "bin"', 'self_dir = "$HOME/bin"'),
 ])
 def test_invalid_fields_fail_without_creating_state_or_leaking_values(tmp_path, old, new):
@@ -392,6 +391,23 @@ def test_validate_accepts_the_example_and_rejects_a_bad_log_retention(tmp_path):
                                       capture_output=True, text=True, cwd=ROOT, env={**os.environ, "HOME": str(tmp_path)})
     assert run(good).returncode == 0
     assert run(bad).returncode != 0
+
+
+def with_removed_scheduling_key(tmp_path, key):
+    return write(tmp_path, TEXT.replace('\n[scheduling]\n', f'\n[scheduling]\n{key} = "^x$"\n', 1))
+
+
+@pytest.mark.parametrize('key', ['cursor_login_re', 'cursor_branch_re'])
+def test_the_removed_cursor_scheduling_keys_fail_with_the_removal_message(tmp_path, key):
+    with pytest.raises(config.ConfigError, match=f'^scheduling\\.{key} was removed'):
+        config.load(with_removed_scheduling_key(tmp_path, key), home=tmp_path)
+
+
+def test_validate_rejects_a_config_that_still_sets_cursor_login_re(tmp_path):
+    bad = with_removed_scheduling_key(tmp_path, 'cursor_login_re')
+    done = subprocess.run([sys.executable, '-m', 'baton', '--config', str(bad), '--validate'],
+                          capture_output=True, text=True, cwd=ROOT, env={**os.environ, 'HOME': str(tmp_path)})
+    assert done.returncode != 0 and 'scheduling.cursor_login_re was removed' in done.stdout + done.stderr
 
 
 def advisor_with(tmp_path, lines):

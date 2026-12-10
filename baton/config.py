@@ -54,8 +54,6 @@ class Scheduling:
     review_context_max_chars: int
     paused: bool
     cross_review: bool
-    cursor_login_re: str
-    cursor_branch_re: str
     max_spec_rounds: int
     scan: bool
     scan_interval_hours: int
@@ -460,6 +458,7 @@ MOVED_MODELS = {
     "codex_cache_dirs": "vendors.codex.cache_dirs",
 }
 OTHER_AREA = "other"
+REMOVED_SCHEDULING = ("cursor_login_re", "cursor_branch_re")
 ENV_NAME = re.compile(r'[A-Z_][A-Z0-9_]*')
 # Variables the runner itself builds for the tools; a repository must not replace them.
 RESERVED_ENV = {"PATH", "HOME", "GIT_SSL_CAINFO"}
@@ -543,6 +542,12 @@ def _reject_moved(data):
         for key, hint in MOVED_MODELS.items():
             if key in models:
                 raise ConfigError(f"models.{key} moved to {hint}")
+    scheduling = data.get("scheduling")
+    if isinstance(scheduling, dict):
+        for key in REMOVED_SCHEDULING:
+            if key in scheduling:
+                raise ConfigError(f"scheduling.{key} was removed: delete it; baton trusts no external agent "
+                                  "identity (ADR 0050)")
     repos = data.get("repos")
     if isinstance(repos, list) and any(isinstance(r, dict) and "agent_milestone" in r for r in repos):
         raise ConfigError("repos.agent_milestone was removed: delete it; ready-for-agent and P0-P3 decide "
@@ -876,12 +881,6 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
         raise ConfigError('retrospectives: deadline/character limits exceed Stage 1 bounds')
     if config.serve.poll_seconds < 10:
         raise ConfigError('serve.poll_seconds: expected at least 10')
-    schedule = config.scheduling
-    for key in ('cursor_login_re', 'cursor_branch_re'):
-        try:
-            re.compile(getattr(schedule, key))
-        except re.error:
-            raise ConfigError(f'scheduling.{key}: invalid regular expression') from None
     for vendor in vendors:
         if agents.ADAPTERS[vendor.adapter].REQUIRES_CACHE_DIRS:
             for cache in (config.environment.gocache, config.environment.gomodcache,
