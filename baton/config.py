@@ -554,6 +554,33 @@ def _reject_moved(data):
                           "which issues run")
 
 
+def _reject_renamed_vendors(data):
+    """Refuse the first place the raw data still names a vendor id that `agents.VENDOR_ALIASES` renamed
+    (ADR 0040). Reads the registry live: while the old id is registered nothing is renamed."""
+    def refuse(location, old, new, use):
+        raise ConfigError(f"{location}: vendor {old} was renamed to {new}; use {use}")
+    sections = lambda key: data.get(key) if isinstance(data.get(key), dict) else {}   # noqa: E731
+    vendors = sections("vendors")
+    models = sections("models")
+    routes = models.get("routes") if isinstance(models.get("routes"), dict) else {}
+    retrospectives = sections("retrospectives")
+    preferences = sections("preferences")
+    for old, new in agents.renamed_vendors():
+        if old in vendors:
+            refuse(f"vendors.{old}", old, new, f"[vendors.{new}]")
+        for name, table in vendors.items():
+            if isinstance(table, dict) and table.get("adapter") == old:
+                refuse(f"vendors.{name}.adapter", old, new, f'adapter = "{new}"')
+        for name, table in routes.items():
+            if isinstance(table, dict) and old in table:
+                refuse(f"models.routes.{name}.{old}", old, new, f"{new} = ...")
+        if f"model_{old}" in retrospectives:
+            refuse(f"retrospectives.model_{old}", old, new, f"model_{new}")
+        for name, value in preferences.items():
+            if isinstance(value, list) and old in value:
+                refuse(f"preferences.{name}", old, new, f'"{new}"')
+
+
 def _load_vendors(raw, directory, home, aliases):
     if not isinstance(raw, dict) or not raw:
         raise ConfigError("vendors: expected at least one [vendors.ID] table")
@@ -748,6 +775,7 @@ def load(path: str | Path, *, home: Path | None = None) -> Config:
     except tomllib.TOMLDecodeError:
         raise ConfigError("invalid TOML syntax") from None
     _reject_moved(data)
+    _reject_renamed_vendors(data)
     installed = bool(os.environ.get('BATON_RELEASE'))
     if installed and isinstance(data.get('paths'), dict):
         # The installed layout takes its assets from the running code, so the config may not name another place.
