@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from alloy_bin import RequiresAlloy
+
 SPEC = importlib.util.spec_from_file_location('runner_telemetry', Path(__file__).resolve().parents[2] / 'bin/telemetry.py')
 t = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(t)
@@ -319,8 +321,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(requests), 2)  # one summary and one run span
         self.assertEqual(requests[0], t.summary_payload(ended))
 
-@unittest.skipUnless(__import__('shutil').which(__import__('os').environ.get('ALLOY_BIN', 'alloy')), 'Alloy executable required')
-class RunnerAlloyTests(unittest.TestCase):
+
+class RunnerAlloyTests(RequiresAlloy, unittest.TestCase):
     def test_runner_policy_keeps_summary_and_trace_but_drops_content(self):
         from test_alloy import AlloyHarness, av, MARKER, HOST
         record = dict(run_id='12345678-1234-1234-1234-123456789abc',

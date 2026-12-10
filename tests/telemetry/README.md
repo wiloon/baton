@@ -6,8 +6,9 @@ Run them offline from this directory's project root:
 uv run --frozen pytest -q tests/telemetry
 ```
 
-The real-Alloy tests (`test_alloy.py`, part of `test_runner.py`) need an
-`alloy` binary on PATH, or `ALLOY_BIN`, and are skipped without one. They plant
+The real-Alloy tests (`test_alloy.py`, part of `test_runner.py`) look for
+Alloy in `ALLOY_BIN`, then `alloy`, then `grafana-alloy` on PATH. Without one they
+skip locally but fail when `CI` is set; CI installs pinned Alloy 1.20.1. They plant
 a private marker in these places:
 - bodies;
 - tool arguments and output;

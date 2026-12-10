@@ -9,6 +9,7 @@ import time
 import unittest
 import uuid
 from unittest.mock import patch
+from alloy_bin import RequiresAlloy
 from test_runner import t, OWNER
 from baton.config import ROUTE_KEYS, ROUTE_ROLES, load
 
@@ -248,8 +249,7 @@ class TaskTests(unittest.TestCase):
         self.assertIn('conflict_fix', t.EVENTS)
 
 
-@unittest.skipUnless(__import__('shutil').which(__import__('os').environ.get('ALLOY_BIN','alloy')), 'Alloy required')
-class TaskAlloyTests(unittest.TestCase):
+class TaskAlloyTests(RequiresAlloy, unittest.TestCase):
     def test_probe_models_and_attempt_timing_survive_real_collector(self):
         from test_alloy import AlloyHarness
         record = dict(run_id='aaaaaaaa-0000-4000-8000-000000000001', trace_id='0'*32, span_id='0'*16,
@@ -428,8 +428,7 @@ class TierProvenanceTests(unittest.TestCase):
             self.assertEqual({v for v in candidates if re.fullmatch(pattern, v)}, ROUTE_KEYS)
 
 
-@unittest.skipUnless(__import__('shutil').which(__import__('os').environ.get('ALLOY_BIN', 'alloy')), 'Alloy required')
-class TierProvenanceAlloyTests(unittest.TestCase):
+class TierProvenanceAlloyTests(RequiresAlloy, unittest.TestCase):
     def test_both_pipelines_export_valid_values_and_drop_invalid_ones(self):
         from test_alloy import AlloyHarness
         base = dict(run_id='aaaaaaaa-0000-4000-8000-000000000002', trace_id='0' * 32, span_id='0' * 16, agent='codex',

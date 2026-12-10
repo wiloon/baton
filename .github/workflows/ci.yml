@@ -26,6 +26,18 @@ jobs:
         run: uv run --frozen python -m baton --config config.example.toml --validate
       - name: Duplicate code
         run: bash bin/dup-check.sh
+      - name: Install Alloy
+        env:
+          ALLOY_VERSION: 1.20.1
+          ALLOY_SHA256: 451fe650e8277d22d69cb8db50bba809f581fe78decba7fce4027ef185457be9
+        run: |
+          curl -fsSL -o alloy-linux-amd64.zip "https://github.com/grafana/alloy/releases/download/v${ALLOY_VERSION}/alloy-linux-amd64.zip"
+          echo "${ALLOY_SHA256}  alloy-linux-amd64.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/alloy-bin"
+          unzip -o alloy-linux-amd64.zip -d "$RUNNER_TEMP/alloy-unzipped"
+          install -m 0755 "$RUNNER_TEMP/alloy-unzipped/alloy-linux-amd64" "$RUNNER_TEMP/alloy-bin/alloy"
+          rm -rf alloy-linux-amd64.zip "$RUNNER_TEMP/alloy-unzipped"
+          echo "$RUNNER_TEMP/alloy-bin" >> "$GITHUB_PATH"
       - name: Tests
         run: uv run --frozen pytest -q --durations=30
 

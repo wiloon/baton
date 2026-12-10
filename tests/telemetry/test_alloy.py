@@ -1,14 +1,12 @@
 """Real Alloy integration tests. No credentials, external services or model calls.
 
-Requires `alloy` on PATH (or ALLOY_BIN). Opens only ephemeral loopback ports.
+Requires `alloy` or `grafana-alloy` on PATH (or ALLOY_BIN). Opens only ephemeral loopback ports.
 """
 import copy
 import gzip
 import http.server
 import json
-import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -17,6 +15,8 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+
+from alloy_bin import RequiresAlloy, alloy_bin
 
 MODULE = Path(__file__).resolve().parents[2] / 'telemetry/codex.alloy'
 MARKER = 'BATON_PRIVATE_SENTINEL_81bd'
@@ -85,8 +85,7 @@ otelcol.exporter.otlphttp "sink" {
             content = content.replace('  logs_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
             content = content.replace('  traces_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
         config.write_text(content)
-        alloy = os.environ.get('ALLOY_BIN', 'alloy')
-        self.proc = subprocess.Popen([alloy, 'run', '--disable-reporting', '--stability.level=experimental',
+        self.proc = subprocess.Popen([alloy_bin(), 'run', '--disable-reporting', '--stability.level=experimental',
                                       f'--server.http.listen-addr=127.0.0.1:{self.http_port}',
                                       f'--storage.path={self.tmp.name}/state', str(config)],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -175,8 +174,7 @@ def claude_payload(value, start, end, model='claude-opus-5-5'):
     ]}]}]}
 
 
-@unittest.skipUnless(shutil.which(os.environ.get('ALLOY_BIN', 'alloy')), 'Alloy executable required')
-class ClaudeMetricsTest(unittest.TestCase):
+class ClaudeMetricsTest(RequiresAlloy, unittest.TestCase):
     def test_only_bounded_claude_metrics_leave_the_host(self):
         with AlloyHarness('claude') as h:
             stamp = time.time_ns()
@@ -201,8 +199,7 @@ class ClaudeMetricsTest(unittest.TestCase):
             self.assertEqual(resource_attrs, {'service.name': 'claude-code', 'host.name': HOST, 'agent': 'claude'})
 
 
-@unittest.skipUnless(shutil.which(os.environ.get('ALLOY_BIN', 'alloy')), 'Alloy executable required')
-class AlloyIntegrationTest(unittest.TestCase):
+class AlloyIntegrationTest(RequiresAlloy, unittest.TestCase):
     def test_invalid_allowlisted_values_are_removed(self):
         with AlloyHarness() as h:
             # A key allowlist alone would leak these malicious allowed-key values.
