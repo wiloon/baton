@@ -185,28 +185,14 @@ def test_the_legacy_cooldown_upgrade_holds_the_shared_state_lock(ctx, monkeypatc
 
 
 # --- Cursor's verdicts --------------------------------------------------------------------------------
-def test_cursor_verdicts_move_the_labels(ctx, monkeypatch):
-    def comment(login, body):
-        return {"author": {"login": login}, "body": body}
-    # like gh: an issue whose needs-triage label was removed is no longer listed
-    ctx.gh.answers["issue list"] = lambda args: [
-        i for i in listed if str(i["number"]) not in
-        {e[2] for e in ctx.gh.ran("issue", "edit") if e[5:7] == ["--remove-label", "needs-triage"]}]
-    sent = []
-    monkeypatch.setattr(tick.Tick, "notify", lambda self, title, text="": sent.append(title))
-    listed = [
-        {"number": 1, "author": {"login": "owner"}, "comments": [comment("cursor", "<!-- baton-verdict: accept -->\nplan")]},
-        {"number": 2, "author": {"login": "owner"}, "comments": [comment("owner", "<!-- baton-verdict: reject by=cursor -->")]},
-        {"number": 3, "author": {"login": "owner"}, "comments": [comment("other", "<!-- baton-verdict: accept -->")]},
-        {"number": 4, "author": {"login": "stranger"}, "comments": [comment("cursor", "<!-- baton-verdict: accept -->")]}]
-    t = ctx.make()
-    t.advance_cursor_verdicts()
-    t.advance_cursor_verdicts()
-    edit = lambda n, *added: ["issue", "edit", n, "-R", "owner/app", "--remove-label", "needs-triage", *added]
-    assert ctx.gh.ran("issue", "edit") == [edit("1"), edit("2", "--add-label", "ready-for-human")]
-    assert sent == ["#1 waits for your ready-for-agent (Cursor: accept)", "#2 needs you (Cursor: reject)"]
-    assert "#1: Cursor verdict accept; waits for the owner's ready-for-agent" in ctx.log()
-    assert "#2: Cursor verdict reject" in ctx.log()
+@pytest.mark.parametrize("login, body", [("cursor", "<!-- baton-verdict: reject -->"),
+                                          ("owner", "<!-- baton-verdict: accept by=cursor -->")])
+def test_a_cursor_verdict_leaves_the_labels_of_a_found_issue_alone(ctx, login, body):
+    ctx.gh.answers["issue list"] = [{"number": 1, "author": {"login": "owner"},
+                                     "labels": [{"name": "claude-found"}, {"name": "needs-triage"}],
+                                     "comments": [{"author": {"login": login}, "body": body}]}]
+    ctx.make().work()
+    assert ctx.gh.ran("issue", "edit") == []
 
 
 # --- the item boundary ---------------------------------------------------------------------------------
@@ -1607,10 +1593,11 @@ def test_manual_issue_execution_requires_the_owner_label_too(ctx, actor, capsys)
     assert stop.value.rc == 2 and "cannot verify owner authorization" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("login", ["contributor", "cursor[bot]", "cursor", "app/cursor"])
 @pytest.mark.parametrize("labels", [("claude-found",), ("claude-found", "needs-triage")])
-def test_manual_execution_cannot_use_scanner_labels_for_external_issues(ctx, capsys, labels):
+def test_manual_execution_cannot_use_scanner_labels_for_external_issues(ctx, capsys, labels, login):
     ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels],
-                                    "author": {"login": "contributor"},
+                                    "author": {"login": login},
                                     "blockedBy": {"nodes": [], "totalCount": 0}}
     with pytest.raises(tick.Stop) as stop:
         ctx.make("7").forced_issue()
