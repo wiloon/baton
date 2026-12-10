@@ -4169,9 +4169,11 @@ def test_the_block_stays_within_its_cap_at_the_smallest_budget(facts, monkeypatc
     assert len(block) <= 200 and "fix round 3" in block and "2 older rounds omitted" in block
     assert block.endswith("2 older rounds omitted")   # whole lines only, the omission line last
     assert f"{block}\n\n" in snapshot   # the whole block, then the excerpts
-    assert snapshot.index(block) < snapshot.index("R4MARK") < snapshot.index("R3MARK")
-    if "Open Must fix classes:" in snapshot:   # any surviving class rows follow both excerpts
-        assert snapshot.index("Open Must fix classes:") > snapshot.index("R3MARK")
+    assert snapshot.index(block) < snapshot.index("Runner facts (runner record):") < snapshot.index("R4MARK")
+    # The runner facts come before the excerpts, so the final cut leaves the older round less room (#725).
+    assert "R3MARK" not in snapshot or snapshot.index("R4MARK") < snapshot.index("R3MARK")
+    if "Open Must fix classes:" in snapshot:   # any surviving class rows follow the excerpts
+        assert snapshot.index("Open Must fix classes:") > snapshot.index("R4MARK")
     assert advisor.ROUNDS_SYSTEM in system
 
 
@@ -4251,3 +4253,153 @@ def test_with_the_advisor_off_the_review_limit_makes_no_call(facts, monkeypatch)
     assert facts.sent == [] and facts.labelled("ready-for-human")
     [body] = handoff_bodies(facts)
     assert "Still has must-fix items after 2 review rounds" in body and "Open Must fix classes:\n- code 1 [other]" in body
+
+
+# --- runner facts at the review limit (#725) ---------------------------------------------------
+
+def run_record(tag, wt, **fields):
+    """A run line in the format of bin/verify.sh; the commit and tree default to the worktree's HEAD."""
+    head, tree = (sh(wt, "git", "rev-parse", name) for name in ("HEAD", "HEAD^{tree}"))
+    return {"type": "run", "id": f"id-{tag}", "tag": tag, "issue": "", "pr": str(PR), "by": "runner", "scope": "checks",
+            "commit": head, "tree": tree, "dirty": "no", "rc": 0, "finished": "2026-12-05T10:00:00Z", **fields}
+
+
+def disposition(run_id, value="passed"):
+    return {"type": "disposition", "id": run_id, "disposition": value, "at": "2026-12-05T10:01:00Z"}
+
+
+def runner_snapshot(facts, records, monkeypatch=None, snapshot_chars=None, remote=None):
+    """(snapshot, Review) at the review limit of a PR whose verify-records.jsonl holds RECORDS (strings are written as is)."""
+    from baton.fix import append_verify_record
+    logs = session.resolve(facts.env).dirs.logs
+    for record in records:
+        if isinstance(record, str):
+            with (logs / "verify-records.jsonl").open("a") as file:
+                file.write(record + "\n")
+        else:
+            append_verify_record(logs, record)
+    if snapshot_chars:
+        allow(monkeypatch, 2, snapshot_chars=snapshot_chars)
+    if remote == "unreadable":
+        monkeypatch.setattr(review.pr_helpers, "view_head", lambda pr, fields="headRefOid": None)
+    hooks = review.telemetry.from_env(facts.env, issue="297", pr=PR)
+    runner = review.Review(facts.env, hooks, PR, str(facts.wt), "297")
+    snapshot, _ = runner.limit_snapshot(2, "claude", "cursor")
+    return snapshot, runner
+
+
+def runner_block(snapshot):
+    return "Runner facts (runner record):" + snapshot.split("Runner facts (runner record):")[1].split("\n\n")[0]
+
+
+def relations(block):
+    return {line.split()[1]: line.split(", ")[-2] for line in block.splitlines() if line.startswith("- ")}
+
+
+def commit_tree(wt, tree, *parents, message="x"):
+    args = [arg for parent in parents for arg in ("-p", parent)]
+    return sh(wt, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", tree, *args, "-m", message)
+
+
+def test_the_limit_snapshot_lists_each_passed_run_after_the_loop_facts(facts):
+    snapshot, runner = runner_snapshot(facts, [run_record("pr-1-verify-0", facts.wt), disposition("id-pr-1-verify-0")])
+    head = sh(facts.wt, "git", "rev-parse", "HEAD")
+    assert (f"- pr-1-verify-0 [runner] rc=0 passed, commit {head[:7]}, current head, finished 2026-12-05T10:00:00Z"
+            in runner_block(snapshot))
+    assert f"PR head {head[:7]} / local HEAD {head[:7]}: same commit" in snapshot
+    assert snapshot.index("Loop facts (runner record):") < snapshot.index("Runner facts (runner record):") < snapshot.index("<round-review")
+    assert runner.runner_summary == (f"Runner facts: latest runner verify on the current head pr-1-verify-0 rc=0 passed "
+                                     f"on {head[:7]}; PR head equals local HEAD {head[:7]}.")
+
+
+def test_a_run_is_current_when_its_tree_is_heads_however_the_commit_was_rebuilt(facts):
+    wt = facts.wt
+    tree, main = sh(wt, "git", "rev-parse", "HEAD^{tree}"), sh(wt, "git", "rev-parse", "origin/main")
+    rebuilt, pre = commit_tree(wt, tree, main), commit_tree(wt, tree, main, message="pre sign-off")
+    merged = commit_tree(wt, sh(wt, "git", "rev-parse", "origin/main^{tree}"), pre, main)
+    records = [
+        run_record("rebuilt", wt, commit=rebuilt),
+        run_record("integration", wt, commit=merged, tree=sh(wt, "git", "rev-parse", f"{merged}^{{tree}}")),
+        run_record("gone", wt, commit="a" * 40),
+        run_record("dirty", wt, dirty="yes"),
+        run_record("no-tree", wt, tree="", commit=""),
+        run_record("agent", wt, by="agent", commit=rebuilt),
+    ]
+    block = runner_block(runner_snapshot(facts, records)[0])
+    assert relations(block) == {"rebuilt": "current head", "integration": "current head", "gone": "current head",
+                                "dirty": "uncommitted changes", "no-tree": "unknown", "agent": "current head"}
+    assert "[agent check]" in block
+
+
+def test_other_heads_and_missing_commits_are_told_apart(facts):
+    wt = facts.wt
+    empty = sh(wt, "git", "hash-object", "-t", "tree", "-w", "/dev/null")
+    other = commit_tree(wt, empty, sh(wt, "git", "rev-parse", "origin/main"))
+    records = [run_record("other", wt, commit=other, tree=empty), run_record("missing", wt, commit="b" * 40, tree=empty)]
+    assert relations(runner_block(runner_snapshot(facts, records)[0])) == {"other": "other head", "missing": "unknown"}
+
+
+def test_a_commit_of_this_branch_with_another_tree_is_earlier_in_this_branch(facts):
+    wt = facts.wt
+    earlier = sh(wt, "git", "rev-parse", "HEAD")
+    (wt / "later.txt").write_text("later")
+    sh(wt, "git", "add", "later.txt")
+    sh(wt, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "later")
+    empty = sh(wt, "git", "hash-object", "-t", "tree", "-w", "/dev/null")
+    records = [run_record("earlier", wt, commit=earlier, tree=empty), run_record("parent", wt, commit=commit_tree(
+        wt, empty, earlier, "origin/main"), tree=empty)]
+    assert relations(runner_block(runner_snapshot(facts, records)[0])) == {"earlier": "earlier in this branch",
+                                                                          "parent": "earlier in this branch"}
+
+
+def test_the_summary_names_the_runner_run_on_the_current_head_not_newer_agent_or_other_runs(facts):
+    wt = facts.wt
+    empty = sh(wt, "git", "hash-object", "-t", "tree", "-w", "/dev/null")
+    records = [run_record("old-runner", wt), disposition("id-old-runner", "gate_failed"), disposition("id-old-runner"),
+               run_record("newer-agent", wt, by="agent"), run_record("other", wt, tree=empty, commit=commit_tree(wt, empty)),
+               run_record("dirty", wt, dirty="yes")]
+    snapshot, runner = runner_snapshot(facts, records)
+    assert "latest runner verify on the current head old-runner rc=0 passed" in runner.runner_summary   # the last line wins
+    assert runner_block(snapshot).splitlines()[1].startswith("- old-runner")   # the summary-selected run first
+
+
+def test_without_a_runner_run_on_the_current_head_the_summary_says_so(facts):
+    summary = runner_snapshot(facts, [run_record("only-dirty", facts.wt, dirty="yes"), run_record("agent", facts.wt, by="agent")])[1].runner_summary
+    assert summary.startswith("Runner facts: no runner verify on the current head; PR head equals local HEAD ")
+
+
+def test_dispositions_join_by_id_and_malformed_lines_are_counted(facts):
+    records = [run_record("bare", facts.wt), disposition("orphan", "passed"), "{not json", '["list"]', '{"type": "other"}',
+               json.dumps({"type": "run", "tag": "no-id"}), ""]
+    block = runner_block(runner_snapshot(facts, records)[0])
+    assert "- bare [runner] rc=0 no disposition recorded," in block
+    assert block.splitlines()[-1] == "4 unreadable records skipped"   # the orphan and the blank line are not counted
+    assert "orphan" not in block and "not json" not in block
+
+
+def test_a_pr_without_matching_records_says_so(facts):
+    wt = facts.wt
+    block = runner_block(runner_snapshot(facts, [run_record("elsewhere", wt, pr="1"), run_record("issue", wt, pr="", issue="297")])[0])
+    assert "elsewhere" not in block and "- issue [runner]" in block
+
+
+def test_no_records_at_all_says_so(facts):
+    assert "No verify records for this PR or its issue." in runner_block(runner_snapshot(facts, [])[0])
+
+
+def test_an_unreadable_pr_head_and_more_than_eight_runs_are_reported(facts, monkeypatch):
+    records = [run_record(f"run-{n}", facts.wt) for n in range(10)]
+    snapshot, runner = runner_snapshot(facts, records, monkeypatch, remote="unreadable")
+    block = runner_block(snapshot)
+    assert "PR head unreadable" in snapshot and runner.runner_summary.endswith("PR head unreadable.")
+    assert len([line for line in block.splitlines() if line.startswith("- ")]) <= 8
+    assert block.splitlines()[-1].endswith("runs omitted") and "- run-9 " in block and "- run-0 " not in block
+
+
+def test_the_block_keeps_the_summary_run_and_the_omitted_count_at_the_smallest_budget(facts, monkeypatch):
+    wt = facts.wt
+    records = [run_record("chosen", wt)] + [run_record(f"later-{n}", wt, by="agent") for n in range(7)]
+    snapshot, _ = runner_snapshot(facts, records, monkeypatch, snapshot_chars=1000)
+    block = runner_block(snapshot)
+    assert len(block) <= 400 and block.splitlines()[1].startswith("- chosen [runner]")
+    assert re.fullmatch(r"\d+ runs omitted", block.splitlines()[-1]) and "- later-6 " in block

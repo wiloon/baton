@@ -24,7 +24,7 @@ import sys
 import time
 from typing import NamedTuple
 
-from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, scratch, tiers, vendors
+from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, runner_facts, scratch, tiers, vendors
 from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, defang_markers, model_suffix
 from . import recovery as task_recovery
 
@@ -555,14 +555,14 @@ class Review:
 
     def handoff(self, reason, title, text, *, snapshot="", revalidate=None, transient=False,
                 continuation=None, resume=False, observed_actions=None, fallback=False, grant_round="",
-                loop_facts=False):
+                loop_facts=False, facts=""):
         """Owner handoff or category-1 retry through the shared entry (#125, #151)."""
         return owner_handoff.perform(
             self.env, reason, kind="pr", number=self.pr,
             title=title, text=text, hooks=self.hooks, item=self.pr, episode=self.issue or self.pr,
             snapshot=snapshot, revalidate=revalidate, observed_actions=observed_actions,
             transient=transient, continuation=continuation, resume=resume, fallback=fallback,
-            grant_round=grant_round, loop_facts=loop_facts)
+            grant_round=grant_round, loop_facts=loop_facts, facts=facts)
 
     def retry_binding(self, role):
         evidence = None
@@ -1284,12 +1284,10 @@ class Review:
                 f"<remerge-diff>\n{diff}\n</remerge-diff>")
 
     # --- the round limit: the advisor may grant one more round (#17 / #125) ---
-    def loop_facts(self, head, fix_rounds):
-        """The `Loop facts` block of the review-limit snapshot: this PR's head against the local
-        one, and the loop's own record of each fix round, newest first. Whole lines, within a
-        cap that keeps the block from crowding out the round excerpts."""
-        data = pr_helpers.view_head(self.pr, "headRefOid,state")
-        remote = data["headRefOid"] if data else None
+    def loop_facts(self, head, fix_rounds, remote):
+        """The `Loop facts` block of the review-limit snapshot: this PR's head (REMOTE, one reading
+        or None) against the local one, and the loop's own record of each fix round, newest first.
+        Whole lines, within a cap that keeps the block from crowding out the round excerpts."""
         short = lambda sha: str(sha)[:7]
         if not remote:
             status = f"PR head unreadable / local HEAD {short(head)}: PR head unreadable"
@@ -1326,6 +1324,10 @@ class Review:
         lines = sum(int(f) for row in numstat.splitlines() for f in row.split()[:2] if f.isdecimal())
         found = {}
         self.open_classes = ""
+        data = pr_helpers.view_head(pr, "headRefOid,state")   # one reading for both facts blocks
+        remote = data["headRefOid"] if data else None
+        runner_block, self.runner_summary = runner_facts.build(
+            self.env, wt, pr, self.issue, remote, advisor.settings(self.env).snapshot_chars)
         for r in range(1, round + 1):
             raw_code = agent_review(self.repo, self.owner, pr, r)
             raw_shot = agent_comment(self.repo, self.owner, pr, "baton-screenshot-review", r)
@@ -1341,7 +1343,8 @@ class Review:
                     "Actions: extra_round = one more fix by a fixer the vendor rules pick, then one more review; "
                     "handoff = the owner takes the PR.\n"
                     f"{advisor.grant_status(self.env, 'review_limit', pr)}\n\n"
-                    f"{self.loop_facts(head, fix_rounds)}\n\n"
+                    f"{self.loop_facts(head, fix_rounds, remote)}\n\n"
+                    f"{runner_block}\n\n"
                     f"{advisor.round_excerpts(self.env, found)}\n\n"
                     f"{self.open_classes + chr(10) * 2 if self.open_classes else ''}"
                     f"{review_context(self.env, pr, self.issue)}")
@@ -1639,7 +1642,7 @@ class Review:
                         f"Still has must-fix items after {round} review rounds. {self.url}"
                         + (f"\n\n{self.open_classes}" if self.open_classes else ""),
                         snapshot=snap, revalidate=check, grant_round=f"{self.loop_id}:{round}",
-                        loop_facts=True)
+                        loop_facts=True, facts=self.runner_summary)
                     if result.action == "extra_round":
                         extra += 1
                         self.values["extra"] = str(extra)

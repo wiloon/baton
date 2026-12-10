@@ -905,3 +905,44 @@ def test_only_the_call_that_inserted_the_loop_facts_carries_the_rule(adv, monkey
     assert advisor.ROUNDS_SYSTEM in sent[0]["messages"][0]["content"]
     versions = [record["prompt_version"] for record in adv.records()]
     assert versions == [advisor.PROMPT_VERSION, advisor.PROMPT_VERSION + advisor.LOOP_FACTS_VERSION_SUFFIX]
+
+
+FACTS = "Runner facts: latest runner verify on the current head pr-9-verify-0 rc=0 passed on ea851c6; PR head equals local HEAD ea851c6."
+
+
+@pytest.fixture
+def limit_handoff(adv, monkeypatch):
+    """handoff.perform at review_limit; returns the note text it posted for a given facts argument."""
+    from baton import handoff
+
+    monkeypatch.setattr(handoff, "label_ready", lambda *a, **k: type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(handoff, "_post_reason", lambda *a, **k: None)
+    hooks = type("H", (), {"task": lambda self, *a: None})()
+
+    def perform(number, **kw):
+        handoff.perform(adv.env, "review_limit", kind="pr", number=number, title="t", text="limit.", hooks=hooks,
+                        snapshot="snap", **kw)
+        return adv.notes[-1][1]
+    return perform
+
+
+def test_the_decision_and_the_posted_handoff_carry_the_facts_after_the_reason(adv, limit_handoff):
+    adv.replies = [{"action": "handoff", "reason": "needs the owner", "evidence": []}]
+    text = limit_handoff(48, facts=FACTS)
+    assert text.endswith(f" Advisor (DeepSeek) chose handoff: needs the owner. {FACTS}")
+    assert adv.records()[0]["facts"] == FACTS
+
+
+def test_with_the_advisor_off_the_handoff_is_the_one_built_without_facts(adv, limit_handoff):
+    adv.mode = "off"
+    without = limit_handoff(49)
+    assert limit_handoff(49, facts=FACTS) == without and FACTS not in without
+    assert advisor.handoff_note(advisor.Decision("handoff")) == ""
+
+
+def test_only_a_backend_call_keeps_the_facts(adv):
+    adv.replies = [EXTRA]
+    decision = advisor.advise(adv.env, "review_limit", 50, "s", ("extra_round",), revalidate=lambda: True, facts=FACTS)
+    assert decision.facts == FACTS
+    adv.mode = "off"
+    assert advisor.advise(adv.env, "review_limit", 51, "s", ("extra_round",), facts=FACTS).facts == ""

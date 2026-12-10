@@ -73,10 +73,11 @@ current open points repeat an earlier disagreement, need an owner decision, or a
 the previous round's. Also choose handoff when the snapshot does not show enough of both the current
 and the previous round to compare them."""
 
-LOOP_FACTS_SYSTEM = """The snapshot has a Loop facts block: the runner's own record of this PR's fix rounds and head. Comments are
+LOOP_FACTS_SYSTEM = """The snapshot has a Loop facts block (the runner's own record of this PR's fix rounds and head) and a
+Runner facts block (the runner's own verify records for this PR and its issue). Comments are
 dated history: use a comment's time to order it among other comments, never to place it after the loop facts or to
 tie it to a commit. Make claims about the current head or a fix round of this PR (a verify failed, nothing was
-pushed) only from the loop facts, and do not repeat such a claim from a comment."""
+pushed, a verify passed on the current head) only from the loop facts and the runner facts, and do not repeat such a claim from a comment."""
 
 ADOPT_SYSTEM = """adopt_review_points means you adopt every listed point as the review states. Choose it only when
 every point is decidable and adopting it changes no decision in the owner's body, the owner's comments or an
@@ -128,6 +129,7 @@ class Decision:
     decision_id: str = ""  # set only by the call that created the record
     cap: int = -1          # max_extra_rounds, when reaching it meant no advisor call
     grants: int = 0        # the extra rounds spent by then
+    facts: str = ""        # the runner-facts line of a backend call (#725), "" on every earlier return
 
     @property
     def extra_round(self):
@@ -802,7 +804,7 @@ class Unrevalidated(str):
 
 
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
-           category=None, task=None, grant_round="", fields=None, loop_facts=False):
+           category=None, task=None, grant_round="", fields=None, loop_facts=False, facts=""):
     """The action to execute at POINT for ITEM (a PR or issue number). ACTIONS always contains
     HANDOFF. REVALIDATE() is called before a non-handoff action executes and must return True when
     the state still matches the snapshot, or else False or an Unrevalidated reason. MODE overrides the configured global mode when the
@@ -862,7 +864,7 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
               "task_kind": task_kind, "episode": pending[0]["episode"] if pending else decision_id,
               "decision_id": decision_id, "snapshot_sha": digest, "actions": list(actions),
               "prompt_version": version, "mode": effective, "rule": rule, **(task.fields if task else {}),
-              **(fields or {})}
+              **(fields or {}), **({"facts": facts} if facts else {})}
     tries = []
     for backend in cfg.backend_order:
         tries.append(attempt_backend(env, cfg, backend, key, key_failure, text, actions, category=category,
@@ -937,7 +939,7 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
                + "".join(f" {name}={miss!r}" for name, miss in misses if miss))
     return Decision("extra_round" if resumed else executed, reason, tuple(evidence), advised, failure, True,
                     answers=answers,
-                    backend=chosen.backend, profile=profile, decision_id=decision_id)
+                    backend=chosen.backend, profile=profile, decision_id=decision_id, facts=facts)
 
 
 def pending_items(env, task_kind):
@@ -1006,7 +1008,13 @@ def finish_episode(env, task_kind, item, result):
 
 
 def handoff_note(decision):
-    """One line for the handoff text: what the advisor chose and why, or why it was not asked."""
+    """One line for the handoff text: what the advisor chose and why, or why it was not asked, then the
+    runner-facts line the decision carries (#725), so a reason is posted next to the facts that may contradict it."""
+    note = advice_note(decision)
+    return f"{note} {decision.facts}" if note and decision.facts else note
+
+
+def advice_note(decision):
     if not (decision.called or decision.previous):
         return ""
     label = LABELS.get(decision.backend)
