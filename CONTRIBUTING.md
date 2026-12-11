@@ -65,7 +65,7 @@ the drafting vendor is preferred); the model field does not.
   owner created inherit it and get no label of their own. The pipeline never creates sub-issues,
   so no runner-created sub-issue inherits; a sub-issue created by anyone else needs the owner's
   own label ([ADR 0021](docs/adr/0021-a-parent-waits-for-its-sub-issues-then-gets-a-closing-check.md),
-  [ADR 0035](docs/adr/0035-the-owners-login-proves-an-owner-created-sub-issue.md),
+  [ADR 0051](docs/adr/0051-a-parents-authorization-reaches-sub-issues-at-every-depth.md),
   [ADR 0043](docs/adr/0043-the-owner-splits-issues-at-planning-time-and-the-pipeline-never-splits.md)).
 - **Closing check.** A parent is not dispatched while any sub-issue is open. Once all are closed,
   an authorized parent gets a closing check, which writes no code and either closes the parent
