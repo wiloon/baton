@@ -15,14 +15,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from baton import agents, codex_cli, dev, fix, git_retry, handoff, merge, notify, pick, review, scan, spec, tick
+from baton import agents, codex_cli, dev, fix, git_retry, handoff, merge, notify, pick, review, spec, tick
 from baton import common
 from baton.common import Deferred, MAINTENANCE_PREFIX, RestoreFailed
 from baton.session import resolve as resolve_session
 from conftest import in_flight, issue_snapshot_pages, sh
 
 REAL_VERDICT_PLAN = spec.verdict_plan   # the devrun fixture stubs it
-REAL_SCAN_AREA = scan.scan_area   # the ctx fixture stubs it
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 LOGIN = r"^cursor$"
@@ -105,7 +104,7 @@ def make_ctx(env, worktree, monkeypatch):
     monkeypatch.setattr(tick.pr_helpers, "gh", fake)   # the one module every baton module shares
     monkeypatch.setattr(tick.merge, "remove_worktree", lambda repo, wt: fake.calls.append(["remove-worktree", str(wt)]) or True)
     monkeypatch.setattr(tick.Tick, "sweep", lambda self, n: fake.calls.append(["sweep", str(n)]))
-    state = SimpleNamespace(env=env, gh=fake, loops=[], execs=[], scans=[], repo=worktree.repo)
+    state = SimpleNamespace(env=env, gh=fake, loops=[], execs=[], repo=worktree.repo)
 
     def make(*argv, **extra):
         t = tick.Tick({**env, **extra}, argv, run_sh="python -m baton")
@@ -115,11 +114,6 @@ def make_ctx(env, worktree, monkeypatch):
     state.path = lambda name: Path(env["STATE"], name)
     state.log = lambda: runner_log(env["LOGS"])
     monkeypatch.setattr(tick.Tick, "review_loop", lambda self, *args, **kw: state.loops.append((args, kw)) or 0)
-
-    def scanned(env, index, area):
-        state.scans.append((index, area))
-        return "SCAN: none", ""
-    monkeypatch.setattr(tick.scan, "scan_area", scanned)
     return state
 
 
@@ -134,11 +128,6 @@ def checkpoint(state, pr="11", feedback="", **values):
 
 
 # --- arguments, pause, lock ---------------------------------------------------------------------------------
-def test_scan_list_prints_the_areas(ctx, capsys):
-    assert ctx.make("scan", "list").run() == 0
-    assert capsys.readouterr().out == "0 api/billing\n1 web/src/lib\n"
-
-
 @pytest.mark.parametrize("argv", [("pr",), ("review",)])
 def test_pr_and_review_need_a_number(ctx, argv, capsys):
     with pytest.raises(tick.Stop) as stop:
@@ -197,12 +186,11 @@ def test_a_cursor_verdict_leaves_the_labels_of_a_found_issue_alone(ctx, login, b
 
 # --- the item boundary ---------------------------------------------------------------------------------
 def test_a_deferred_item_yields_and_the_tick_goes_on(ctx, monkeypatch):
-    """A paused Codex review must not hold up the Claude scan in the same tick (cooldown.sh)."""
+    """A paused Codex review must not hold up the rest of the tick (cooldown.sh)."""
     checkpoint(ctx)
     monkeypatch.setattr(tick.Tick, "review_loop", lambda self, *a, **k: (_ for _ in ()).throw(Deferred("codex", "cooldown until epoch 1999999999")))
     ctx.gh.answers["pr view"] = "OPEN\n"
     assert ctx.make().run() == 0
-    assert ctx.scans == [("0", "api/billing")], ctx.log()   # the scan ran in the same tick
     assert ctx.path("review-pending-11").exists()     # the checkpoint survives a deferral
     assert "DEFERRED: codex cooldown until epoch 1999999999" in ctx.log()
 
@@ -311,7 +299,6 @@ def test_a_pending_review_resumes_from_its_checkpoint(ctx):
     assert ctx.make().run() == 0
     (args, kw), = ctx.loops
     assert args == ("11", "/wt", "n", "cursor", "codex") and kw == {"issue": "42"}
-    assert not ctx.scans   # an item ended the tick
 
 
 @pytest.fixture
@@ -1563,10 +1550,14 @@ def test_a_leftover_split_plan_no_longer_holds_the_parent(ctx, plan):
     assert t.next_issue() == "12"
 
 
-@pytest.mark.parametrize("labels, pr, ok", [
-    (["ready-for-agent"], "", True), (["claude-found", "needs-triage"], "", True), (["claude-found"], "", True),
-    (["needs-triage"], "", False), (["ready-for-agent"], "5", False)])
-def test_a_forced_issue_needs_a_label_and_no_pr(ctx, capsys, labels, pr, ok):
+NEEDS_LABEL = "needs the ready-for-agent label"
+
+
+@pytest.mark.parametrize("labels, pr, ok, message", [
+    (["ready-for-agent"], "", True, ""), (["claude-found", "needs-triage"], "", False, NEEDS_LABEL),
+    (["claude-found"], "", False, NEEDS_LABEL), (["needs-triage"], "", False, NEEDS_LABEL),
+    (["ready-for-agent"], "5", False, "")])
+def test_a_forced_issue_needs_a_label_and_no_pr(ctx, capsys, labels, pr, ok, message):
     ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels], "author": {"login": "owner"},
                                     "blockedBy": {"nodes": [], "totalCount": 0}}
     label_history(ctx, 7, [label_event(1, "owner")])
@@ -1577,7 +1568,7 @@ def test_a_forced_issue_needs_a_label_and_no_pr(ctx, capsys, labels, pr, ok):
     else:
         with pytest.raises(tick.Stop) as stop:
             t.forced_issue()
-        assert stop.value.rc == 2 and capsys.readouterr().err
+        assert stop.value.rc == 2 and message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("labels, message", [
@@ -1624,10 +1615,9 @@ def test_the_items_come_in_order(ctx, monkeypatch):
     t = ctx.make()
     for name in ("pending_openings", "pending_reviews", "pick_review", "pick_fix", "pick_issue"):
         monkeypatch.setattr(t, name, lambda name=name: order.append(name))
-    monkeypatch.setattr(t, "scan_fallback", lambda: order.append("scan") or 0)
     assert t.run() == 0
-    assert order == ["pending_openings", "pending_reviews", "pick_review", "pick_fix", "pick_issue", "scan"]
-    listings = [c for c in ctx.gh.ran("issue", "list") if "claude-found" not in c]
+    assert order == ["pending_openings", "pending_reviews", "pick_review", "pick_fix", "pick_issue"]
+    listings = ctx.gh.ran("issue", "list")
     assert [("P0" in c) for c in listings] == [True]   # no P0 issue: one probe, nothing more
 
 
@@ -1715,147 +1705,6 @@ def test_a_review_worktree_fallback_whose_branch_now_exists_is_not_replayed(ctx,
     assert ctx.make("review", "4").pick_review() == 1
     assert len(attempts) == 1 and "lock held" not in ctx.log()
     assert f"worktree for PR #4 ({branch}) failed" in ctx.log() and not ctx.loops
-
-
-# --- the manual scan commands ----------------------------------------------------------------------------------
-def test_scan_by_hand_prints_the_outcome_and_the_draft(ctx, monkeypatch, capsys):
-    monkeypatch.setattr(tick.scan, "scan_area", lambda env, i, area: ("SCAN: found a bug", "/d/draft"))
-    assert ctx.make("scan", "1").run() == 0
-    assert capsys.readouterr().out == "SCAN: found a bug\ndraft: /d/draft.title /d/draft.md\nfile it: python -m baton file-scan /d/draft\n"
-
-
-def test_scan_by_hand_takes_the_next_area_by_default(ctx, capsys):
-    ctx.path("scan-area").write_text("1\n")
-    ctx.make("scan").run()
-    assert ctx.scans == [("1", "web/src/lib")]
-
-
-def test_scan_by_hand_rejects_a_bad_index(ctx, capsys):
-    assert ctx.make("scan", "x").run() == 2
-
-
-def test_scan_by_hand_reports_a_deferral(ctx, monkeypatch, capsys):
-    monkeypatch.setattr(tick.scan, "scan_area", lambda *a: (_ for _ in ()).throw(Deferred("claude", "cooldown")))
-    assert ctx.make("scan", "0").run() == 75
-    assert "DEFERRED: claude cooldown" in capsys.readouterr().err
-
-
-def test_file_scan_needs_a_draft(ctx, capsys):
-    assert ctx.make("file-scan", "/nonexistent/draft").run() == 2
-    assert "no scan draft at '/nonexistent/draft'" in capsys.readouterr().err
-
-
-def test_file_scan_files_a_draft(ctx, monkeypatch, tmp_path):
-    draft = tmp_path / "draft"
-    for suffix in ("title", "md", "area"):
-        Path(f"{draft}.{suffix}").write_text("x\n")
-    filed = []
-    monkeypatch.setattr(tick.scan, "file_scan", lambda env, d: filed.append(d) or True)
-    assert ctx.make("file-scan", str(draft)).run() == 0 and filed == [str(draft)]
-
-
-# --- the scan when there is nothing else ----------------------------------------------------------------------------
-def fallback(ctx, waiting=0, **extra):
-    ctx.gh.answers["issue list"] = [{"number": n} for n in range(waiting)]
-    return ctx.make(**extra)
-
-
-def test_the_scan_takes_the_next_area_and_remembers(ctx, monkeypatch):
-    filed = []
-    monkeypatch.setattr(tick.scan, "scan_area", lambda env, i, area: ctx.scans.append((i, area)) or ("SCAN: found x", "/d/x"))
-    monkeypatch.setattr(tick.scan, "file_scan", lambda env, d: filed.append(d))
-    ctx.path("scan-area").write_text("1\n")
-    t = fallback(ctx)
-    assert t.scan_fallback() == 0
-    assert ctx.scans == [("1", "web/src/lib")] and filed == ["/d/x"]
-    assert ctx.path("scan-area").read_text() == "0\n" and ctx.path("scan-last").read_text() == f"{t.now}\n"
-
-
-def test_a_scan_whose_worktree_could_not_be_restored_notifies_once_with_no_draft_and_no_git(ctx, monkeypatch):
-    monkeypatch.setattr(tick.scan, "scan_area", REAL_SCAN_AREA)   # the real scan, only the dispatch is stubbed
-    git, sent, filed = [], [], []
-
-    def failing(*args, **kwargs):
-        git.clear()   # only what runs after the failing dispatch counts
-        raise RestoreFailed({"outcome": "RESULT: failed restore after a failed run: git controls not restored: hooks/x",
-                             "log": "scan.log"})
-    monkeypatch.setattr(scan.dispatch, "dispatch", failing)
-    real_process, real_retry = scan.session.run_process, scan.git_retry.run
-    monkeypatch.setattr(scan.session, "run_process", lambda cmd, *a, **k: (git.append(cmd), real_process(cmd, *a, **k))[1])
-    monkeypatch.setattr(scan.git_retry, "run", lambda cmd, *a, **k: (git.append(cmd), real_retry(cmd, *a, **k))[1])
-    monkeypatch.setattr(common, "git", lambda *a, **k: pytest.fail("git ran after the failed scan restore"))
-    monkeypatch.setattr(tick.Tick, "notify", lambda self, title, text="": sent.append((title, text)))
-    monkeypatch.setattr(tick.scan, "file_scan", lambda env, d: filed.append(d))
-    t = fallback(ctx)
-    t.scan_fallback()
-    [(title, text)] = sent
-    assert "Scan" in title and "git controls not restored" in text
-    assert filed == [] and not Path(ctx.env["STATE"], "scan-drafts").exists()
-    assert not [c for c in git if c[:1] == ["git"]]
-
-
-@pytest.mark.parametrize("extra", [{"SCAN": "0"}, {"CROSS_REVIEW": "0"}, {"SCAN_AREAS_TEXT": ""}])
-def test_the_scan_can_be_switched_off(ctx, extra):
-    assert fallback(ctx, **extra).scan_fallback() is None   # this repository scans nothing now
-    assert not ctx.scans
-
-
-def test_the_scan_waits_for_its_interval(ctx):
-    t = fallback(ctx)
-    ctx.path("scan-last").write_text(f"{t.now - 3600}\n")
-    assert t.scan_fallback() is None
-    assert not ctx.scans and "no scan; next after" in ctx.log()
-
-
-def test_the_scan_waits_for_cursor_to_clear_the_queue(ctx):
-    assert fallback(ctx, waiting=2).scan_fallback() is None
-    assert not ctx.scans and "no scan; 2 claude-found issue(s) still wait for Cursor" in ctx.log()
-
-
-def test_the_scan_does_not_run_blind_when_gh_fails(ctx):
-    ctx.gh.fails.add("issue list")
-    ctx.make().scan_fallback()
-    assert not ctx.scans
-
-
-def test_the_scan_is_claude_only(ctx):
-    ctx.path("claude-cooldown-until").write_text("1999999999\n")
-    fallback(ctx).scan_fallback()
-    assert not ctx.scans and "DEFERRED: claude cooldown" in ctx.log()
-
-
-def test_a_failed_scan_worktree_keeps_the_rotation(ctx, monkeypatch):
-    monkeypatch.setattr(tick.scan, "scan_area", lambda *a: (None, ""))
-    fallback(ctx).scan_fallback()
-    assert not ctx.path("scan-area").exists() and not ctx.path("scan-last").exists()
-
-
-def test_scan_fallback_skips_when_no_vendor_has_scan_role(ctx, monkeypatch):
-    from baton.config import Config
-    real = Config.for_role
-    monkeypatch.setattr(Config, "for_role",
-                        lambda self, role: () if role == "scan" else real(self, role))
-    t = fallback(ctx)
-    ctx.path("scan-area").write_text("1\n")
-    assert t.scan_fallback() is None
-    assert not ctx.scans
-    assert "scan skipped: no vendor with scan role" in ctx.log()
-    assert ctx.path("scan-area").read_text() == "1\n"
-    assert not ctx.path("scan-last").exists()
-
-
-def test_scan_fallback_skips_when_the_only_scan_holder_cannot_scan(ctx, monkeypatch):
-    from baton import agents
-    holders = fallback(ctx).env.config.for_role("scan")
-    assert holders
-    for v in holders:
-        monkeypatch.setattr(agents.ADAPTERS[v], "SCAN", False)
-    t = fallback(ctx)
-    ctx.path("scan-area").write_text("1\n")
-    assert t.scan_fallback() is None
-    assert not ctx.scans
-    assert "scan skipped: no vendor with scan role" in ctx.log()
-    assert not ctx.path("scan-last").exists()
 
 
 # --- follow-ups of owner-merged PRs -----------------------------------------------------------------------------------
@@ -4600,13 +4449,13 @@ def test_a_barred_child_resumes_only_items_at_the_bar_or_better(ctx, queue, monk
 
 
 @pytest.mark.parametrize("priorities", [{5: "P3"}, None])
-def test_a_barred_child_with_nothing_allowed_exits_81_without_a_scan(ctx, queue, monkeypatch, priorities):
+def test_a_barred_child_with_nothing_allowed_exits_81(ctx, queue, monkeypatch, priorities):
     t = barred(ctx, queue, monkeypatch, 1, {11: (5,), 13: (5, "agent-review"), 14: (5, "agent-fix")},
                specs=(5,), priorities=priorities)
     queue.checkpoint(11, 5)
     t.env.runtime.no_new_issue = False   # the bar alone makes the child assigned
     assert t.pass_() == 81
-    assert queue.ran == [] and ctx.scans == []
+    assert queue.ran == []
     assert not ctx.gh.ran("pr", "edit")
 
 
@@ -4755,17 +4604,14 @@ def test_pass_returns_0_when_the_items_next_step_defers_for_maintenance(ctx, mon
     issues(ctx, ready=[issue(12)])
     no_vendor_blocked(monkeypatch)
     quiet_tick(monkeypatch)
-    scans = []
 
     def run(t, n):
         set_maintenance(ctx, "deploy")
         raise Deferred("codex", f"{MAINTENANCE_PREFIX}deploy")
 
     monkeypatch.setattr(dev, "run", run)
-    monkeypatch.setattr(tick.Tick, "scan_fallback", lambda self: scans.append("scan") or 0)
     t = ctx.make()
     assert t.pass_() == 0
-    assert scans == []
     assert "maintenance (deploy): tick stops before the next item" in ctx.log()
 
 

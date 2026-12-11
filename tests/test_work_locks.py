@@ -4,6 +4,7 @@ Real Sessions over a two-repository config, real flock contention from independe
 and, for the overlap itself, two real `bootstrap.main` processes."""
 from conftest import runner_log, runs_counter
 from contextlib import contextmanager
+from dataclasses import replace
 import fcntl
 import json
 import os
@@ -15,7 +16,7 @@ import time
 
 import pytest
 
-from baton import advisor, bootstrap, digest, maintenance, migrate, statefile, tick
+from baton import advisor, bootstrap, dispatch, digest, maintenance, migrate, session, statefile, tick
 from conftest import in_flight, probing
 from test_repos import TWO, load, two  # noqa: F401  (two is a fixture)
 
@@ -95,11 +96,10 @@ def test_a_tick_holds_one_repository_lock_at_a_time_and_none_afterwards(two, mon
     seen = []
 
     def work(self):
-        seen.append((self.gh_repo, locked(c, APP), locked(c, SHOP), locked(c, "housekeeping.lock"),
-                     locked(c, "scan.lock")))
+        seen.append((self.gh_repo, locked(c, APP), locked(c, SHOP), locked(c, "housekeeping.lock")))
     monkeypatch.setattr(tick.Tick, "work", work)
     assert tick.run(ticks()) == 0
-    assert seen == [("acme/app", True, False, False, False), ("acme/shop", False, True, False, False)]
+    assert seen == [("acme/app", True, False, False), ("acme/shop", False, True, False)]
     assert not any(locked(c, name) for name in (APP, SHOP))
 
 
@@ -116,7 +116,7 @@ def test_a_flag_set_mid_walk_stops_before_the_next_repository(two, monkeypatch):
     assert "no work in any repository" not in logged(c)
 
 
-# --- housekeeping and the scan -------------------------------------------------------------------
+# --- housekeeping -------------------------------------------------------------------
 @pytest.mark.parametrize("busy_elsewhere", [False, True])
 def test_housekeeping_runs_in_one_tick_at_a_time(two, monkeypatch, busy_elsewhere):
     c, busy, handled, ticks = two
@@ -129,70 +129,17 @@ def test_housekeeping_runs_in_one_tick_at_a_time(two, monkeypatch, busy_elsewher
     assert handled == ["acme/app"]   # repository work happens either way
 
 
-@pytest.fixture
-def scans(two, monkeypatch):
-    c = two[0]
-    seen = []
-
-    def scan_fallback(self):
-        seen.append((self.gh_repo, locked(c, "scan.lock"), locked(c, f"repos/{self.gh_repo}/lock")))
-        return 0
-    monkeypatch.setattr(tick.Tick, "scan_fallback", scan_fallback)
-    return seen
-
-
-def test_the_scan_holds_the_scan_lock_and_its_repositorys_lock(two, scans):
-    _, _, _, ticks = two
-    assert tick.run(ticks()) == 0
-    assert scans == [("acme/app", True, True)]
-
-
-def test_with_the_scan_lock_held_nothing_is_scanned_but_repositories_are_worked(two, scans):
+def test_a_tick_with_scanning_configured_runs_no_scan_and_takes_no_scan_lock(two, monkeypatch):
     c, _, _, ticks = two
-    with held(c, "scan.lock"):
-        assert tick.run(ticks()) == 0
-    log = logged(c)
-    assert scans == []
-    assert log.count("nothing here") == 2   # both were worked (conftest's resolve labels them alike)
-
-
-def test_a_locked_repository_is_not_scanned_but_an_idle_one_may_be(two, scans):
-    c, _, _, ticks = two
-    with held(c, APP):
-        assert tick.run(ticks()) == 0
-    assert scans == [("acme/shop", True, True)]
-
-
-@pytest.mark.parametrize("busy_elsewhere", [False, True])
-def test_one_repository_keeps_its_lock_into_the_scan(two, scans, busy_elsewhere):
-    c, _, _, ticks = two
-    with held(c, *(["scan.lock"] if busy_elsewhere else [])):
-        assert ticks()[0].run() == 0
-    assert scans == ([] if busy_elsewhere else [("acme/app", True, True)])
-    assert "[acme/app] nothing here" in logged(c)
-
-
-@pytest.mark.parametrize("name", ["scan.lock", APP])
-def test_a_manual_scan_takes_both_locks(two, monkeypatch, name):
-    c = two[0]
-    seen = []
-    monkeypatch.setattr(tick.Tick, "work",
-                        lambda self: seen.append((locked(c, APP), locked(c, "scan.lock"))) or 0)
-    command = ["--config", config_file(c), "--repo", "acme/app", "scan"]
-    with held(c, name):
-        assert bootstrap.main(command) == 0
-    assert seen == [] and f"[acme/app] {BUSY}" in logged(c)
-    assert bootstrap.main(command) == 0
-    assert seen == [(True, True)]
-
-
-def test_file_scan_takes_only_the_repository_lock(two, monkeypatch):
-    c = two[0]
-    seen = []
-    monkeypatch.setattr(tick.Tick, "work", lambda self: seen.append(locked(c, "scan.lock")) or 0)
-    with held(c, "scan.lock"):
-        assert bootstrap.main(["--config", config_file(c), "--repo", "acme/app", "file-scan", "/tmp/draft"]) == 0
-    assert seen == [True]   # held by the test alone: the command did not need it
+    scheduling = replace(c.scheduling, scan=True, cross_review=True)
+    repos = tuple(replace(r, scan_areas=("api/billing",)) for r in c.repos)
+    configured = replace(c, scheduling=scheduling, repos=repos)
+    roles = []
+    monkeypatch.setattr(dispatch, "dispatch", lambda vendor, role, *a, **k: roles.append(role))
+    monkeypatch.setattr(tick.Tick, "work", lambda self: None)
+    assert tick.run([tick.Tick(session.create(configured, {}, repo), ()) for repo in repos]) == 0
+    assert roles == []
+    assert not (c.paths.state / "scan.lock").exists()   # never opened, so never taken
 
 
 # --- state files ---------------------------------------------------------------------------------
@@ -200,7 +147,7 @@ def test_a_tick_still_starts_once_the_lock_files_exist(two, capsys):
     c = two[0]
     command = ["--config", config_file(c)]
     assert bootstrap.main(command) == 0
-    assert (c.paths.state / "housekeeping.lock").exists() and (c.paths.state / "scan.lock").exists()
+    assert (c.paths.state / "housekeeping.lock").exists()
     assert migrate.pending(c) == ""
     assert bootstrap.main(command) == 0
     assert "Single-repository state" not in capsys.readouterr().err
@@ -230,14 +177,14 @@ def test_each_repository_keeps_its_own_chain_flag(two, monkeypatch):
         flag.touch()   # a partial slice merged
 
         def execv(path, args):
-            execs.append([locked(c, name) for name in (APP, "housekeeping.lock", "scan.lock")])
+            execs.append([locked(c, name) for name in (APP, "housekeeping.lock")])
         self.exec = execv
         assert tick.run(ticks()) == 0   # another tick: A is locked, it works B
         assert flag.exists(), "the other tick cleared this repository's flag"
         return self.after_item(80)
     monkeypatch.setattr(tick.Tick, "work", work)
     assert tick.run(ticks()) == 0
-    assert execs == [[False, False, False]] and not flag.exists()
+    assert execs == [[False, False]] and not flag.exists()
 
 
 def test_a_stale_chain_flag_is_cleared_by_the_next_holder_of_its_repository(two):
