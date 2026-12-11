@@ -20,7 +20,7 @@ from baton.config import load
 from baton.common import Deferred, RestoreFailed
 from baton.dispatch import dispatch
 from baton.session import resolve as resolve_session
-from conftest import issue_snapshot_pages, push_other_commit, sh
+from conftest import flaky_gh, issue_snapshot_pages, push_other_commit, sh
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 REAL_CI_GREEN = merge.Merger.ci_green
@@ -530,21 +530,11 @@ def _flaky_calls(monkeypatch, clock, hits, command, *needles, body=None):
     """Fail each matching gh call with a 503 until the clock reaches 1_060, noting the clock of each hit.
 
     `body` narrows the match to calls whose --body text it accepts."""
-    call = spec.pr_helpers.call
-
-    def flaky(*args, input=None, limit=None):
+    def match(args):
         text = args[args.index("--body") + 1] if "--body" in args else ""
-        if args[:2] == command and all(n in args for n in needles) and (body is None or body(text)):
-            hits.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
+        return args[:2] == command and all(n in args for n in needles) and (body is None or body(text))
 
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
-
-
-def _flaky_issue_edits(monkeypatch, clock, edits, *needles):
-    _flaky_calls(monkeypatch, clock, edits, ("issue", "edit"), *needles)
+    flaky_gh(monkeypatch, spec.pr_helpers, clock, hits, match)
 
 
 def test_a_transient_body_edit_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
@@ -554,7 +544,7 @@ def test_a_transient_body_edit_defers_then_recovers_without_a_second_worker(loop
     loop.gh.comments = []
     loop.script = [CHANGES, reviser(body="Goal\nNew step\n"), ACCEPT]
 
-    _flaky_issue_edits(monkeypatch, clock, edits, "--body-file")
+    _flaky_calls(monkeypatch, clock, edits, ("issue", "edit"), "--body-file")
     with pytest.raises(Deferred, match="spec_body_edit_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec"]
@@ -3925,7 +3915,7 @@ def test_a_landed_verdict_retries_the_label_transition_under_the_same_budget(loo
     edits = []
     loop.script = [ACCEPT]
 
-    _flaky_issue_edits(monkeypatch, clock, edits, "--add-label", "ready-for-agent")
+    _flaky_calls(monkeypatch, clock, edits, ("issue", "edit"), "--add-label", "ready-for-agent")
     with pytest.raises(Deferred, match="spec_accept_post_failed"):
         loop.run()
     assert len(loop.gh.posted("<!-- baton-verdict: accept")) == 1
@@ -5958,20 +5948,13 @@ def owner_comment(kind, by, round=1):
     return [{"author": {"login": "owner"}, "body": f"<!-- baton-spec-{kind} round={round} by={by} -->\nx"}]
 
 
-@pytest.fixture
-def grok_registry(monkeypatch):
-    """The test registry of tests/test_vendors.py: ids `grok` and `claude`; `grok` aliases `grok`."""
-    from baton import agents
-    monkeypatch.setattr(agents, "ADAPTERS", {"grok": SimpleNamespace(ID="grok"), "claude": SimpleNamespace(ID="claude")})
-
-
-@pytest.mark.parametrize("by, kept", [(" by=claude", "claude"), (" by=grok", "grok"), ("", None)])
-def test_verdict_match_accepts_a_registered_id_an_alias_or_no_vendor(grok_registry, by, kept):
+@pytest.mark.parametrize("by, kept", [(" by=claude", "claude"), (" by=grok", "grok"), (" by=cursor", "cursor"), ("", None)])
+def test_verdict_match_accepts_a_registered_id_an_alias_or_no_vendor(by, kept):
     match = spec.verdict_match(accept_marker(by))
     assert match and match[1] == "accept" and match[3] == kept
 
 
-def test_verdict_match_rejects_an_unknown_vendor_token(grok_registry):
+def test_verdict_match_rejects_an_unknown_vendor_token():
     assert spec.verdict_match(accept_marker(" by=nosuch")) is None
     assert spec.verdict_match("<!-- baton-verdict: revise by=nosuch -->") is None
 
@@ -5980,12 +5963,8 @@ def test_the_verdict_pattern_holds_no_vendor_list():
     assert "grok" not in spec.VERDICT.pattern
 
 
-def test_last_by_resolves_an_old_vendor_name(grok_registry):
-    assert spec.last_by(owner_comment("review", "grok"), "owner", "review") == "grok"
-
-
-def test_last_by_keeps_grok_under_the_production_registry():
-    assert spec.last_by(owner_comment("review", "grok"), "owner", "review") == "grok"
+def test_last_by_resolves_an_old_vendor_name():
+    assert spec.last_by(owner_comment("review", "cursor"), "owner", "review") == "grok"
 
 
 def test_last_by_reads_an_id_with_digits_and_hyphens(monkeypatch):
@@ -5994,15 +5973,15 @@ def test_last_by_reads_an_id_with_digits_and_hyphens(monkeypatch):
     assert spec.last_by(owner_comment("reply", "grok-4"), "owner", "reply") == "grok-4"
 
 
-def test_a_grok_accept_verdict_is_read_back_as_the_plan(grok_registry):
-    verdict = accept_marker(" by=grok")
+def test_an_old_name_accept_verdict_is_read_back_as_the_plan():
+    verdict = accept_marker(" by=cursor")
     listed = [{"author": {"login": "owner"}, "body": verdict}]
     assert spec.plan_from(listed, "owner") == verdict
     listed[-1] = {"author": {"login": "owner"}, "body": f"<!-- baton-spec-accept-pending pr=77 -->\n{verdict}"}
     assert spec.pending_accept_in(listed, "owner")["verdict"] == verdict
 
 
-def test_an_unknown_vendor_accept_verdict_is_not_the_plan(grok_registry):
+def test_an_unknown_vendor_accept_verdict_is_not_the_plan():
     verdict = accept_marker(" by=nosuch")
     listed = [{"author": {"login": "owner"}, "body": verdict}]
     assert spec.plan_from(listed, "owner") != verdict

@@ -793,8 +793,9 @@ class VendorAliasTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.state = Path(self.temp.name)
 
-    def registry(self, **grok):
-        """The test registry: `grok` and `claude` stubs in place of agents.ADAPTERS."""
+    def stub_registry(self, **grok):
+        """Only the seed_contrib test stubs agents.ADAPTERS: the production `grok` adapter has
+        UNMARKED_AUTHOR_INFERENCE off, and that flag is what the test turns on."""
         def stub(name, **attrs):
             base = dict(ID=name, RECORDS_AUTHOR_MODEL=False, UNMARKED_AUTHOR_INFERENCE=False,
                         COMMIT_MARKERS=(), SAME_VENDOR_REVIEW=True)
@@ -813,18 +814,13 @@ class VendorAliasTests(unittest.TestCase):
         return vendors.state_path(self.state, "7", kind).read_text()
 
     def test_resolve_vendor(self):
-        self.registry()
-        self.assertEqual([agents.resolve_vendor(n) for n in ("grok", "grok", "unknown")],
+        self.assertEqual([agents.resolve_vendor(n) for n in ("cursor", "grok", "unknown")],
                          ["grok", "grok", "unknown"])
 
-    def test_resolve_vendor_is_a_no_op_while_the_adapter_is_grok(self):
-        self.assertEqual(agents.resolve_vendor("grok"), "grok")
-
     def test_review_excluded_and_pick_resolve_an_old_name(self):
-        self.registry()
-        self.write("authors", "grok")
+        self.write("authors", "cursor")
         self.assertEqual(vendors.review_excluded(self.state, "7"), ["grok"])
-        self.assertEqual(vendors.review_excluded(self.state, "7", fixed_by="grok"), ["grok"])
+        self.assertEqual(vendors.review_excluded(self.state, "7", fixed_by="cursor"), ["grok"])
         pool = ["grok", "claude"]
         with patch.object(vendors, "_role_eligible", return_value={"grok", "claude"}), \
                 patch.object(vendors, "review_model", return_value=("m", "same-vendor-different-model")), \
@@ -839,48 +835,48 @@ class VendorAliasTests(unittest.TestCase):
                                      now=NOW, review=True)
             self.assertNotEqual((result.get("vendor"), result.get("review_mode")), ("grok", "cross-vendor"))
 
-    def test_production_registry_keeps_grok(self):
-        self.write("authors", "grok")
+    def test_production_registry_resolves_cursor_to_grok(self):
+        self.write("authors", "cursor")
         self.assertEqual(vendors.review_excluded(self.state, "7"), ["grok"])
-        self.assertEqual(common.parse_author_marker("<!-- baton-author: vendor=grok model=m -->", ["grok"]),
-                         ("grok", "m"))
+        self.assertEqual(common.parse_author_marker(author_marker("cursor"), ["grok"]), ("grok", "m"))
 
     def test_contrib_models_and_authors_read_an_old_name(self):
-        self.registry(RECORDS_AUTHOR_MODEL=True)
-        self.write("contrib", "grok 120")
+        self.write("contrib", "cursor 120")
         self.assertEqual(vendors.contrib_of(self.state, "7", "grok"), 120)
-        self.write("author-models", "grok old-model")
+        self.write("author-models", "cursor old-model")
         self.assertEqual(vendors.same_vendor_review_mode(self.state, "7", "grok", "new-model"),
                          "same-vendor-different-model")
-        self.write("authors", "grok")
+        self.write("authors", "cursor")
         vendors.record_author(self.state, "7", "grok")
-        self.assertEqual(self.read("authors"), "grok\n")
+        self.assertEqual(self.read("authors"), "cursor\n")   # already recorded under the old name: no second row
         vendors.record_author_model(self.state, "7", "grok", "m1")
-        self.assertEqual(self.read("author-models"), "grok old-model\ngrok m1\n")
+        self.assertEqual(self.read("author-models"), "cursor old-model\ngrok m1\n")
 
     def test_record_author_model_keeps_the_pre_migration_guard(self):
-        self.registry(RECORDS_AUTHOR_MODEL=True)
-        self.write("authors", "grok")
-        self.write("contrib", "grok 5")
+        self.write("authors", "cursor")
+        self.write("contrib", "cursor 5")
         vendors.record_author_model(self.state, "7", "grok", "m1")
         self.assertEqual(self.read("author-models"), "grok unknown\ngrok m1\n")
 
     def test_seed_contrib_attributes_to_the_resolved_id(self):
-        self.registry(UNMARKED_AUTHOR_INFERENCE=True)
+        self.stub_registry(UNMARKED_AUTHOR_INFERENCE=True)
         repo, git = branch_repo(self.temp.name, "work")
         (repo / "f").write_text("1\n2\n3\n")
         git("add", ".")
         git("commit", "-qm", "unmarked")
-        self.write("authors", "grok", "claude", "grok")
+        self.write("authors", "cursor", "claude", "cursor")
         self.assertEqual(vendors.seed_contrib(self.state, "7", str(repo)), [])
         self.assertEqual(self.read("contrib"), "grok 3\n")
         self.assertEqual(vendors.contrib_of(self.state, "7", "grok"), 3)
 
     def test_parse_author_marker_resolves_the_vendor(self):
-        self.registry()
-        text = "<!-- baton-author: vendor=grok model=m -->"
+        text = author_marker("cursor")
         self.assertEqual(common.parse_author_marker(text, ["grok"]), ("grok", "m"))
-        self.assertEqual(text, "<!-- baton-author: vendor=grok model=m -->")
+        self.assertEqual(text, author_marker("cursor"))
+
+
+def author_marker(vendor):
+    return "<!-- " + "baton" + f"-author: vendor={vendor} model=m -->"
 
 
 if __name__ == "__main__":

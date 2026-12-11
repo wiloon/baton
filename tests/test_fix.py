@@ -1,7 +1,7 @@
 """baton.fix: fix runs against a real git worktree with a bare origin, the fake `gh`
 of conftest, and a stub for the agent run. Ported from tests/manual-checks.sh,
 tests/completion.sh and the fix half of tests/verify.sh."""
-from conftest import FULL, assert_one_header_and_defanged_quote, quoted_request, runner_log
+from conftest import FULL, assert_one_header_and_defanged_quote, gh_outage, quoted_request, runner_log
 from dataclasses import replace
 import json
 import os
@@ -2645,23 +2645,8 @@ def _replay_when_due(run, clock, edits):
 
 def _flaky_edits(monkeypatch, fail_until=1_060):
     """A GitHub whose body edits answer 503 until the clock reaches FAIL_UNTIL; returns (clock, edits)."""
-    import subprocess
-    from baton import handoff
-
-    clock, edits = {"now": 1_000}, []
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    monkeypatch.setattr(fix.pr_helpers, "sleep", lambda *_: None)
-    call = fix.pr_helpers.call
-
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("pr", "edit") and "--body-file" in args:
-            edits.append(clock["now"])
-            if clock["now"] < fail_until:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(fix.pr_helpers, "call", flaky)
-    return clock, edits
+    return gh_outage(monkeypatch, fix.pr_helpers,
+                     lambda args: args[:2] == ("pr", "edit") and "--body-file" in args, fail_until)
 
 
 _TASK_REPLY = {"reply": "TASK: partial\nRESULT: fixed", "file": "## Must fix\nnone\n\nRESULT: fixed\n"}

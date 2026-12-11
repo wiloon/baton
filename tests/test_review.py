@@ -1,7 +1,7 @@
 """baton.review: the review loop around a real git worktree, the fake `gh` of conftest and
 stubs for the agent runs and the fix run (its own tests: tests/test_fix.py). Ported from the
 review-loop parts of tests/roles.sh and tests/cooldown.sh."""
-from conftest import runner_log
+from conftest import gh_outage, runner_log
 from dataclasses import replace
 import hashlib
 import json
@@ -2133,23 +2133,7 @@ def test_a_failed_review_is_classified_where_it_fails(loop, monkeypatch, case, r
 
 def _comment_outage(monkeypatch, only=lambda args: True):
     """A GitHub whose PR comments answer 503 until the clock reaches 1_060; returns (clock, post times)."""
-    from subprocess import CompletedProcess
-    from baton import handoff
-
-    clock, posts = {"now": 1_000}, []
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    monkeypatch.setattr(review.pr_helpers, "sleep", lambda *_: None)
-    call = review.pr_helpers.call
-
-    def flaky_comment(*args, **kwargs):
-        if args[:2] == ("pr", "comment") and only(args):
-            posts.append(clock["now"])
-            if clock["now"] < 1_060:
-                return CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, **kwargs)
-
-    monkeypatch.setattr(review.pr_helpers, "call", flaky_comment)
-    return clock, posts
+    return gh_outage(monkeypatch, review.pr_helpers, lambda args: args[:2] == ("pr", "comment") and only(args))
 
 
 def test_a_transient_review_comment_post_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
