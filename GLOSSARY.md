@@ -13,6 +13,13 @@ One continuous period of work on an issue or pull request, ending in completion 
 Resuming work after a handoff starts another episode of the same task.
 _Avoid_: Using issue and episode interchangeably
 
+**Transient failure**:
+A failure caused by the network or a service's edge rather than by the request or the work, such
+as a timeout, a DNS or TLS failure, an HTTP 5xx, or an agent CLI that could not reach its vendor.
+One shared classifier decides it, and every step retries it on one shared backoff
+([ADR 0052](docs/adr/0052-a-transient-failure-in-any-step-waits-on-one-shared-backoff.md)).
+_Avoid_: Network error, flake
+
 **Decision point**:
 A named place in the execution loop where a choice needs judgement, offered as a fixed set of
 currently allowed actions with a rule-based default.
