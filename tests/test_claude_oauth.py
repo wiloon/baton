@@ -117,7 +117,7 @@ def test_every_dispatched_claude_role_gets_the_token(host, role):
     assert TOKEN not in args and TOKEN not in runner_log
 
 
-@pytest.mark.parametrize("vendor", ["codex", "cursor", "stub"])
+@pytest.mark.parametrize("vendor", ["codex", "grok", "stub"])
 def test_other_vendors_never_see_the_token_even_from_the_runner_environment(host, monkeypatch, vendor):
     monkeypatch.setenv(KEY, TOKEN)
     host.configure(host.env_file)   # the tool environment is built from the runner's

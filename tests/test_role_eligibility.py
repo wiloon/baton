@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from baton import agents, analyst_pool, config, cursor_cli, dispatch, pick, quota, review, session, tick, vendors
+from baton import agents, analyst_pool, config, grok_cli, dispatch, pick, quota, review, session, tick, vendors
 from conftest import full_text, sh
 from test_adapter_capabilities import with_stub
 
@@ -20,13 +20,13 @@ def write_config(tmp_path, text):
     return path
 
 
-def cursor_without_fixer(text):
+def grok_without_fixer(text):
     text = text.replace(
         'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
         'roles = ["dev", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"', 1)
     return text.replace(
         '[models.routes.fix]\nclaude = { model = "claude_fast", effort = "medium" }\n'
-        'codex = { model = "codex_fast", effort = "medium" }\ncursor = { model = "cursor_auto" }\n',
+        'codex = { model = "codex_fast", effort = "medium" }\ngrok = { model = "grok_auto" }\n',
         '[models.routes.fix]\nclaude = { model = "claude_fast", effort = "medium" }\n'
         'codex = { model = "codex_fast", effort = "medium" }\n',
     )
@@ -60,7 +60,7 @@ def test_pick_defers_when_only_disallowed_vendor_is_free(pool_env, role, monkeyp
     sess = session.create(cfg, repo=cfg.repos[0])
     state = cfg.paths.state
     state.mkdir(parents=True, exist_ok=True)
-    for vendor in ("claude", "cursor"):
+    for vendor in ("claude", "grok"):
         (state / f"{vendor}-cooldown-until").write_text(str(int(time.time()) + 3600))
 
     cfg.paths.logs.mkdir(parents=True, exist_ok=True)
@@ -70,10 +70,10 @@ def test_pick_defers_when_only_disallowed_vendor_is_free(pool_env, role, monkeyp
     assert "DEFERRED: pool no vendor can run now" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(("vendor", "role"), [("cursor", "review"), ("codex", "scan")])
+@pytest.mark.parametrize(("vendor", "role"), [("grok", "review"), ("codex", "scan")])
 def test_admission_rejects_before_vendor_calls_or_state_changes(pool_env, monkeypatch, capsys, vendor, role):
     cfg = pool_env["config"]
-    cfg = replace(cfg, vendors=tuple(v for v in cfg.vendors if v.id != "cursor"))
+    cfg = replace(cfg, vendors=tuple(v for v in cfg.vendors if v.id != "grok"))
     sess = session.create(cfg, repo=cfg.repos[0])
     monkeypatch.setattr(session, "resolve", lambda value=None: sess if value is None else value)
 
@@ -81,7 +81,7 @@ def test_admission_rejects_before_vendor_calls_or_state_changes(pool_env, monkey
         pytest.fail("rejected request reached a vendor or acquired capacity")
 
     for module, symbol in ((dispatch.capacity, "running"), (agents, "run"), (agents, "preflight"),
-                           (cursor_cli, "refresh_quota")):
+                           (grok_cli, "refresh_quota")):
         monkeypatch.setattr(module, symbol, unexpected)
     before = sorted(cfg.paths.state.glob("**/*"))
     result = dispatch.dispatch(vendor, role, "prompt", "test", ".", env=sess)
@@ -92,21 +92,21 @@ def test_admission_rejects_before_vendor_calls_or_state_changes(pool_env, monkey
     if vendor == "codex":
         preflight += ["--role", role]
     assert agents.main(preflight) == 1
-    assert quota.main(["refresh", "cursor"]) == 1
-    assert "cursor" in capsys.readouterr().err
+    assert quota.main(["refresh", "grok"]) == 1
+    assert "grok" in capsys.readouterr().err
     assert sorted(cfg.paths.state.glob("**/*")) == before
 
 
 def test_pick_clears_current_when_not_role_allowed(pool_env):
     env, state = pool_env["env"], pool_env["state"]
-    cfg = config.load(write_config(state.parent / "cfg2", cursor_without_fixer(full_text())),
+    cfg = config.load(write_config(state.parent / "cfg2", grok_without_fixer(full_text())),
                       home=state.parent / "home")
     sess = session.create(cfg, repo=cfg.repos[0])
     session.bind(sess)
-    assert "cursor" not in cfg.for_role("fixer")
-    chosen = pick.choose(sess, "fixer", "cursor", "contrib", ["claude", "codex", "cursor"])
+    assert "grok" not in cfg.for_role("fixer")
+    chosen = pick.choose(sess, "fixer", "grok", "contrib", ["claude", "codex", "grok"])
     assert chosen in ("claude", "codex")
-    assert chosen != "cursor"
+    assert chosen != "grok"
 
 
 def test_review_pick_returns_exhausted_when_all_eligible_are_authors(pool_env, tmp_path):
@@ -114,7 +114,7 @@ def test_review_pick_returns_exhausted_when_all_eligible_are_authors(pool_env, t
     state = pool_env["state"]
     cfg = config.load(write_config(tmp_path / "stub", with_stub(full_text())), home=tmp_path / "home")
     session.bind(session.create(cfg, repo=cfg.repos[0]))
-    for vendor in ("cursor", "stub"):   # cursor: the extra vendor outside the candidates
+    for vendor in ("grok", "stub"):   # grok: the extra vendor outside the candidates
         vendors.record_author(state, "42", vendor)
     result, rc = vendors.pick(state, ["stub"], "reviewer", ["stub"], pr="42",
                                by="contrib", now=time.time(), review=True)
@@ -122,15 +122,15 @@ def test_review_pick_returns_exhausted_when_all_eligible_are_authors(pool_env, t
 
 
 @pytest.mark.parametrize(("order", "expected"), [
-    ('"cursor", "codex", "claude"', ["codex", "claude"]),
-    ('"cursor"', []),
+    ('"grok", "codex", "claude"', ["codex", "claude"]),
+    ('"grok"', []),
 ])
 def test_preference_inheritance_filters_to_destination_role(tmp_path, order, expected):
     text = full_text().replace('reviewer = ["claude", "codex"]', f'reviewer = [{order}]')
-    # Cursor may review code here, but not screenshots.
+    # Grok may review code here, but not screenshots.
     text = text.replace('"screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
                         '"spec_reviewer", "retrospective"]\nquota = "extra"')
-    text = text.replace('cursor = { model = "cursor_review" }\n', "")
+    text = text.replace('grok = { model = "grok_review" }\n', "")
     cfg = config.load(write_config(tmp_path, text), home=tmp_path)
     sess = session.create(cfg, repo=cfg.repos[0])
     assert vendors.preference("screenshot_reviewer", env=sess)[0] == expected
@@ -149,7 +149,7 @@ def test_analyst_pool_skips_vendors_without_retrospective_role(tmp_path, explici
     text = re.sub(r'^model_codex = .*\n', '', text, flags=re.M)
     cfg = config.load(write_config(tmp_path, text), home=tmp_path)
     analysts = analyst_pool.candidates(cfg)
-    assert {a.vendor for a in analysts} == {"claude", "cursor"}
+    assert {a.vendor for a in analysts} == {"claude", "grok"}
 
 
 def test_analyst_reserve_empty_when_role_eligible_all_blocked(tmp_path):
@@ -157,7 +157,7 @@ def test_analyst_reserve_empty_when_role_eligible_all_blocked(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
     now = int(time.time())
-    for vendor in ("claude", "codex", "cursor"):
+    for vendor in ("claude", "codex", "grok"):
         (state / f"{vendor}-cooldown-until").write_text(str(now + 3600))
     with analyst_pool.reserve(cfg, state, now) as (analyst, selection):
         assert analyst is None
@@ -173,7 +173,7 @@ def test_review_loop_hands_off_without_review_on_exhaustion(gh, worktree, tmp_pa
                 "WT_ROOT": str(tmp_path / "worktrees"), "REPO_DIR": str(worktree.repo),
                 "MAX_REVIEW_ROUNDS": "2", "ISSUE": "297"})
     gh.set(headRefName="issue-297", author={"login": "owner"})
-    for vendor in ("claude", "codex", "cursor"):
+    for vendor in ("claude", "codex", "grok"):
         vendors.record_author(os.environ["STATE"], 998, vendor)
     agents = []
     monkeypatch.setattr(review.dispatch, "dispatch", lambda vendor, role, *r, **k: agents.append((vendor, role)) or {
@@ -191,14 +191,14 @@ def test_saved_reviewer_is_reselected_after_losing_role(gh, worktree, tmp_path, 
         'roles = ["dev", "fixer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"', 1)
     text = text.replace(
         '[models.routes.review]\nclaude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }\n'
-        'codex = { model = "codex_strong", effort = "medium" }\ncursor = { model = "cursor_auto" }\n',
+        'codex = { model = "codex_strong", effort = "medium" }\ngrok = { model = "grok_auto" }\n',
         '[models.routes.review]\nclaude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }\n'
         'codex = { model = "codex_strong", effort = "medium" }\n',
     )
     from dataclasses import replace
     cfg = config.load(write_config(tmp_path / "cfg", text), home=tmp_path)
     cfg = replace(cfg, paths=replace(cfg.paths, self_dir=Path(__file__).resolve().parents[1] / "bin"))
-    assert not cfg.allows("cursor", "reviewer")
+    assert not cfg.allows("grok", "reviewer")
     sess = session.create(cfg, repo=cfg.repos[0])
     session.bind(sess)
     state = Path(sess.dirs.state)
@@ -208,7 +208,7 @@ def test_saved_reviewer_is_reselected_after_losing_role(gh, worktree, tmp_path, 
     from baton import checkpoint
     checkpoint.write(state / "review-pending-991", {
         "pr": "991", "wt": str(worktree.wt), "note": "resume", "fixer": "pool",
-        "reviewer": "cursor", "round": "1", "step": "review", "fix_head": "",
+        "reviewer": "grok", "round": "1", "step": "review", "fix_head": "",
         "fixed_by": "", "ISSUE": "297",
     })
     env = {k: str(v) if isinstance(v, Path) else v for k, v in sess.tools.items()}
@@ -227,12 +227,12 @@ def test_saved_reviewer_is_reselected_after_losing_role(gh, worktree, tmp_path, 
     hooks = review.telemetry.from_env(env, issue="297", pr=991)
     rc = review.Review(sess, hooks, 991, str(worktree.wt), "297").loop("ignored")
     assert rc == 0
-    assert agents and all(vendor != "cursor" for vendor, _ in agents)
+    assert agents and all(vendor != "grok" for vendor, _ in agents)
     assert agents[0][0] in ("claude", "codex")
 
 
 @pytest.mark.parametrize(("order", "expected", "filtered"), [
-    ('"codex", "cursor"', "cursor", ["cursor"]),
+    ('"codex", "grok"', "grok", ["grok"]),
     ('"codex"', "claude", []),
 ])
 def test_analyst_reserve_inherits_only_eligible_preferences(tmp_path, order, expected, filtered):

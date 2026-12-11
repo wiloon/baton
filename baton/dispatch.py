@@ -8,7 +8,7 @@ exits the item's subshell):
     status   how it ended; "deferred" when the vendor cannot run now; "" for rejected requests
     outcome  the RESULT:/REVIEW:/SPEC:/... line
     reply    the agent's final message (untrusted: callers strip markers)
-    model    the actual model when reported (Cursor: the pinned model requested, else "unknown")
+    model    the actual model when reported (Grok: the pinned model requested, else "unknown")
     defer    why the item must yield, or ""
 Exit code: 0 ok, 1 failed, 75 deferred.
 """

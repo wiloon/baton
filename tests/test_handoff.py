@@ -11,10 +11,10 @@ from baton.config import Advisor
 ROOT = Path(__file__).resolve().parents[1]
 BATON = ROOT / "baton"
 
-# Cursor triage and after-merge tracker creation may still write ready-for-human directly.
+# Grok triage and after-merge tracker creation may still write ready-for-human directly.
 ALLOWED_READY_WRITES = {
     BATON / "handoff.py",
-    BATON / "tick.py",         # Cursor triage only (asserted below)
+    BATON / "tick.py",         # Grok triage only (asserted below)
     BATON / "after_merge.py",  # tracker / checks-to-try issues
 }
 
@@ -71,7 +71,7 @@ def test_a_category_4_reason_hands_off_with_no_advisor_call(env, monkeypatch):
 
 
 def test_ready_for_human_writes_outside_the_entry_are_only_the_allowed_exceptions():
-    """Tracked runner source: only handoff.label_ready, Cursor triage and after-merge trackers."""
+    """Tracked runner source: only handoff.label_ready, Grok triage and after-merge trackers."""
     add_ready = re.compile(r"""--add-label["'],\s*["']ready-for-human["']|--label["'],\s*["']ready-for-human["']""")
     offenders = []
     for path in sorted(BATON.glob("*.py")):
@@ -442,7 +442,7 @@ def task_binding(item="1"):
 
 def test_a_saved_task_write_without_resume_is_unreadable(env, monkeypatch):
     monkeypatch.setattr(handoff, "clock", lambda: 1_000)
-    binding = {**task_binding("1"), "fixer": "cursor"}
+    binding = {**task_binding("1"), "fixer": "grok"}
     pending = handoff.prepare_retry(env, "1", handoff.FIX_TASK, "1", binding)
     assert pending is not None
     handoff.restore_retry(env, "1", handoff.FIX_TASK, "1",
@@ -452,14 +452,14 @@ def test_a_saved_task_write_without_resume_is_unreadable(env, monkeypatch):
 
 
 def description_binding(item="1"):
-    return {**checks_binding(item), "fixer": "cursor", "want": "partial",
+    return {**checks_binding(item), "fixer": "grok", "want": "partial",
             "original_completion": "complete", "text_changed": True, "last_reason": "",
             "wt": "/tmp/wt",
             "resume": {"head": "b" * 40, "agent_head": "b" * 40, "model": "unknown",
                        "cursor_base": "", "description_changed": False}}
 
 
-@pytest.mark.parametrize("fixer", ["claude", "codex", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "codex", "grok"])
 def test_fix_push_binding_accepts_existing_fixers(fixer):
     assert handoff._binding_valid("fix_push_failed", "1", {**push_binding("1"), "fixer": fixer}) is True
 
@@ -471,7 +471,7 @@ def test_fix_push_binding_rejects_unknown_fixer_and_stub_description_rc_1():
     assert handoff._binding_valid("fix_push_failed", "1", {**stub, "description_rc": 1}) is False
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "stub"])
+@pytest.mark.parametrize("fixer", ["grok", "stub"])
 def test_task_binding_without_resume_is_invalid_for_every_fixer(fixer):
     base = {**task_binding("1"), "resume": None}
     assert handoff._binding_valid("fix_task_write_failed", "1", {**base, "fixer": fixer}) is False
@@ -501,7 +501,7 @@ def test_spec_bindings_validate_every_registered_vendor_and_no_other(reason, bin
     assert handoff._binding_valid(reason, "1", {**binding, key: "nobody"}) is False
 
 
-def test_description_binding_is_cursor_only():
+def test_description_binding_is_grok_only():
     assert handoff._binding_valid("fix_description_write_failed", "1", description_binding("1")) is True
     assert handoff._binding_valid(
         "fix_description_write_failed", "1", {**description_binding("1"), "fixer": "claude"}) is False

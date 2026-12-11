@@ -225,7 +225,7 @@ def test_invalid_preference_suffix_and_empty_paths(tmp_path, old, new):
     ('codex = { model = "codex_fast", effort = "medium" }\n', '', 'models.routes.dev.codex'),
     ('codex = { model = "codex_fast", effort = "medium" }', 'codex = {}', 'models.routes.dev.codex.model'),
     ('codex = { model = "codex_fast", effort = "medium" }', 'codex = { model = "codex_fast", effort = "medium", typo = "" }', 'models.routes.dev.codex'),
-    ('cursor = { model = "cursor_auto" }', 'cursor = { model = "cursor_auto", effort = "" }', 'models.routes.dev.cursor'),
+    ('grok = { model = "grok_auto" }', 'grok = { model = "grok_auto", effort = "" }', 'models.routes.dev.grok'),
     ('fallback_models = ["codex_prev", "codex_strong"]', 'fallback_models = ["missing", "codex_strong"]',
      'vendors.codex.fallback_models'),
     ('quota_probe_model = "claude_probe"', 'quota_probe_model = "missing"', 'vendors.claude.quota_probe_model'),
@@ -258,7 +258,7 @@ def test_tier_route_tables_load_and_resolve_per_vendor(tmp_path):
 ] + [
     ('dev_light', 'claude = { model = "missing" }', 'models.routes.dev_light.claude.model'),
     ('dev_light', 'claude = {}', 'models.routes.dev_light.claude.model'),
-    ('spec_heavy', 'cursor = { model = "cursor_auto" }', 'models.routes.spec_heavy.cursor'),
+    ('spec_heavy', 'grok = { model = "grok_auto" }', 'models.routes.spec_heavy.grok'),
 ])
 def test_invalid_tier_route_tables_are_rejected(tmp_path, table, entry, field):
     with pytest.raises(config.ConfigError, match=field):
@@ -282,7 +282,7 @@ def test_the_baseline_tier_routes_follow_the_agreed_table_and_never_use_xhigh(tm
         assert models('spec_review', 'claude', tier) == ('opus', effort)
         assert models('spec', 'codex', tier) == ('gpt-6.2-sol', effort)
         assert routes.route('review', 'claude', tier=tier).subagent_model == 'sonnet'
-    assert routes.route('dev', 'cursor', tier='heavy') == routes.route('dev', 'cursor')   # model IDs carry effort
+    assert routes.route('dev', 'grok', tier='heavy') == routes.route('dev', 'grok')   # model IDs carry effort
     assert 'xhigh' not in {route.effort for _, _, route in routes.routes}
 
 
@@ -300,7 +300,7 @@ def test_retrospective_aliases_default_and_preserve_legacy_opt_in(tmp_path):
                             ('[retrospectives]\nmodel = "legacy"\nenabled = false\n', False),
                             ('[retrospectives]\nmodel_codex = "codex_fast"\n', False)]:
         retro = config.load(write(tmp_path, base + suffix)).retrospectives
-        assert (retro.model_claude, retro.model_codex, retro.model_cursor) == (
+        assert (retro.model_claude, retro.model_codex, retro.model_grok) == (
             'opus', 'gpt-6.1-sol', 'grok-4.7-high')
         assert retro.enabled is enabled
 
@@ -398,7 +398,7 @@ def with_removed_scheduling_key(tmp_path, key):
 
 
 @pytest.mark.parametrize('key', ['cursor_login_re', 'cursor_branch_re'])
-def test_the_removed_cursor_scheduling_keys_fail_with_the_removal_message(tmp_path, key):
+def test_the_removed_grok_scheduling_keys_fail_with_the_removal_message(tmp_path, key):
     with pytest.raises(config.ConfigError, match=f'^scheduling\\.{key} was removed'):
         config.load(with_removed_scheduling_key(tmp_path, key), home=tmp_path)
 
@@ -442,19 +442,19 @@ def test_invalid_advisor_backends_are_refused(tmp_path, line, message):
         config.load(advisor_with(tmp_path, line), home=tmp_path)
 
 
-def test_the_shipped_config_lets_cursor_review_screenshots_on_a_pinned_model():
+def test_the_shipped_config_lets_grok_review_screenshots_on_a_pinned_model():
     c = config.load(ROOT / 'config.example.toml', home=Path('/nonexistent'))
-    assert c.allows('cursor', 'screenshot_reviewer')
-    assert c.models.route('screenshot_review', 'cursor') == config.ModelRoute('grok-4.7-high')
+    assert c.allows('grok', 'screenshot_reviewer')
+    assert c.models.route('screenshot_review', 'grok') == config.ModelRoute('grok-4.7-high')
 
 
-@pytest.mark.parametrize('alias, identifier', [('cursor_auto', None), ('cursor_other', 'auto'),
-                                               ('cursor_shout', 'AuTo')])
-def test_an_auto_cursor_screenshot_route_is_rejected(tmp_path, alias, identifier):
-    text = TEXT.replace('cursor = { model = "cursor_review" }', f'cursor = {{ model = "{alias}" }}')
+@pytest.mark.parametrize('alias, identifier', [('grok_auto', None), ('grok_other', 'auto'),
+                                               ('grok_shout', 'AuTo')])
+def test_an_auto_grok_screenshot_route_is_rejected(tmp_path, alias, identifier):
+    text = TEXT.replace('grok = { model = "grok_review" }', f'grok = {{ model = "{alias}" }}')
     if identifier:
-        text = text.replace('cursor_auto = "auto"', f'cursor_auto = "auto"\n{alias} = "{identifier}"')
-    with pytest.raises(config.ConfigError, match='models.routes.screenshot_review.cursor.model.*auto'):
+        text = text.replace('grok_auto = "auto"', f'grok_auto = "auto"\n{alias} = "{identifier}"')
+    with pytest.raises(config.ConfigError, match='models.routes.screenshot_review.grok.model.*auto'):
         config.load(write(tmp_path, text))
 
 

@@ -37,24 +37,24 @@ def tied(tmp_path, monkeypatch):
     return pick
 
 
-NEAR_EXHAUSTED = {"agy": 0.993, "cursor": 0.276}
+NEAR_EXHAUSTED = {"agy": 0.993, "grok": 0.276}
 
 
 @pytest.mark.parametrize("prefer", [(), ("claude", "codex")], ids=["none", "names-no-tied-vendor"])
 def test_extras_are_chosen_by_pace_not_config_order(tied, prefer):
-    assert tied(["agy", "cursor"], NEAR_EXHAUSTED, prefer) == "cursor"
+    assert tied(["agy", "grok"], NEAR_EXHAUSTED, prefer) == "grok"
 
 
 def test_a_preferred_extra_wins_whatever_its_pace(tied):
-    assert tied(["cursor", "agy"], NEAR_EXHAUSTED, ("agy",)) == "agy"
+    assert tied(["grok", "agy"], NEAR_EXHAUSTED, ("agy",)) == "agy"
 
 
 @pytest.mark.parametrize("prefer", [(), ("codex",)], ids=["none", "names-no-tied-vendor"])
 def test_a_pool_vendor_ranks_ahead_of_an_extra_further_behind_pace(tied, prefer):
-    weeks = {"claude": 0.45, "cursor": 0.05, "agy": 0.45}
-    assert tied(["cursor", "claude", "agy"], weeks, prefer) == "claude"
+    weeks = {"claude": 0.45, "grok": 0.05, "agy": 0.45}
+    assert tied(["grok", "claude", "agy"], weeks, prefer) == "claude"
 
 
-@pytest.mark.parametrize("week, chosen", [(0.2, "cursor"), (0.8, "agy")], ids=["behind-pace", "ahead-of-pace"])
+@pytest.mark.parametrize("week, chosen", [(0.2, "grok"), (0.8, "agy")], ids=["behind-pace", "ahead-of-pace"])
 def test_an_extra_without_a_weekly_reading_counts_as_on_pace(tied, week, chosen):
-    assert tied(["agy", "cursor"], {"agy": None, "cursor": week}) == chosen
+    assert tied(["agy", "grok"], {"agy": None, "grok": week}) == chosen

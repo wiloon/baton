@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from baton import claude_cli, codex_cli, cursor_cli, quota
+from baton import claude_cli, codex_cli, grok_cli, quota
 
 NOW = 1_793_000_000
 HOUR, WEEK = 3600, 7 * 24 * 3600
@@ -26,7 +26,7 @@ def codex_rollout(five_percent, week_percent, limit_id="codex"):
         "secondary": {"used_percent": week_percent, "window_minutes": 10080, "resets_at": NOW + 4 * 24 * HOUR}}}})
 
 
-def cursor_usage(percent, ends_in=4 * 24 * HOUR):
+def grok_usage(percent, ends_in=4 * 24 * HOUR):
     # Shape of aiserver.v1.DashboardService/GetCurrentPeriodUsage, 2026-10-30.
     return {"billingCycleStart": str((NOW - HOUR) * 1000), "billingCycleEnd": str((NOW + ends_in) * 1000),
             "planUsage": {"autoPercentUsed": percent, "apiPercentUsed": 0, "totalPercentUsed": percent}}
@@ -98,15 +98,15 @@ class ParseTests(unittest.TestCase):
                 "five_hour": {"used": 0.01, "resets_at": NOW + HOUR},
                 "seven_day": {"used": 0.10, "resets_at": NOW + 4 * 24 * HOUR}})
 
-    def test_cursor_usage_is_its_weekly_window(self):
-        self.assertEqual(cursor_cli.parse_usage(cursor_usage(2.25)),
+    def test_grok_usage_is_its_weekly_window(self):
+        self.assertEqual(grok_cli.parse_usage(grok_usage(2.25)),
                          {"seven_day": {"used": 0.0225, "resets_at": NOW + 4 * 24 * HOUR}})
 
-    def test_cursor_usage_without_a_plan_gives_no_window(self):
+    def test_grok_usage_without_a_plan_gives_no_window(self):
         for payload in ({}, {"planUsage": {}}, {"billingCycleEnd": "x", "planUsage": {"totalPercentUsed": 1}}):
-            self.assertEqual(cursor_cli.parse_usage(payload), {})
+            self.assertEqual(grok_cli.parse_usage(payload), {})
 
-    def test_cursor_refresh_reads_the_login_and_records_the_snapshot(self):
+    def test_grok_refresh_reads_the_login_and_records_the_snapshot(self):
         with tempfile.TemporaryDirectory() as state:
             auth = Path(state, "auth.json")
             auth.write_text(json.dumps({"accessToken": "tok"}))
@@ -114,18 +114,18 @@ class ParseTests(unittest.TestCase):
 
             def fetch(token):
                 seen["token"] = token
-                return cursor_usage(40)
-            windows = cursor_cli.refresh_quota(state, NOW, auth, fetch)
+                return grok_usage(40)
+            windows = grok_cli.refresh_quota(state, NOW, auth, fetch)
             self.assertEqual(seen["token"], "tok")
             self.assertEqual(windows["seven_day"]["used"], 0.4)
-            self.assertEqual(quota.load(state, "cursor")["windows"]["seven_day"]["observed_at"], NOW)
+            self.assertEqual(quota.load(state, "grok")["windows"]["seven_day"]["observed_at"], NOW)
 
-    def test_cursor_refresh_without_a_login_records_nothing(self):
+    def test_grok_refresh_without_a_login_records_nothing(self):
         with tempfile.TemporaryDirectory() as state:
-            self.assertEqual(cursor_cli.refresh_quota(state, NOW, Path(state, "auth.json"), None), {})
-            self.assertIsNone(quota.load(state, "cursor"))
+            self.assertEqual(grok_cli.refresh_quota(state, NOW, Path(state, "auth.json"), None), {})
+            self.assertIsNone(quota.load(state, "grok"))
 
-    def test_cursor_refresh_reads_a_login_kept_in_the_secret_store(self):
+    def test_grok_refresh_reads_a_login_kept_in_the_secret_store(self):
         with tempfile.TemporaryDirectory() as state:
             auth = Path(state, "auth.json")
             auth.write_text(json.dumps({"storedIn": "os-secret-store"}))
@@ -133,36 +133,36 @@ class ParseTests(unittest.TestCase):
 
             def fetch(token):
                 seen["token"] = token
-                return cursor_usage(15)
-            windows = cursor_cli.refresh_quota(state, NOW, auth, fetch,
+                return grok_usage(15)
+            windows = grok_cli.refresh_quota(state, NOW, auth, fetch,
                                            lambda: json.dumps({"accessToken": "kept", "refreshToken": "r"}) + "\n")
             self.assertEqual(seen["token"], "kept")
             self.assertEqual(windows["seven_day"]["used"], 0.15)
 
-    def test_cursor_refresh_fails_loudly_when_the_stored_login_is_unreadable(self):
+    def test_grok_refresh_fails_loudly_when_the_stored_login_is_unreadable(self):
         for lookup in (lambda: None, lambda: "", lambda: "not json", lambda: '{"refreshToken": "r"}'):
             with tempfile.TemporaryDirectory() as state:
                 auth = Path(state, "auth.json")
                 auth.write_text(json.dumps({"storedIn": "os-secret-store"}))
-                quota.record(state, "cursor", {"seven_day": {"used": 0.002, "resets_at": NOW + HOUR}}, NOW - HOUR)
-                with self.assertRaises(cursor_cli.LoginUnreadable):
-                    cursor_cli.refresh_quota(state, NOW, auth, lambda token: self.fail("fetched"), lookup)
-                self.assertEqual(json.loads(Path(state, "credential-cursor.json").read_text())["result"], "probe_failed")
-                self.assertEqual(quota.load(state, "cursor")["observed_at"], NOW - HOUR)
+                quota.record(state, "grok", {"seven_day": {"used": 0.002, "resets_at": NOW + HOUR}}, NOW - HOUR)
+                with self.assertRaises(grok_cli.LoginUnreadable):
+                    grok_cli.refresh_quota(state, NOW, auth, lambda token: self.fail("fetched"), lookup)
+                self.assertEqual(json.loads(Path(state, "credential-grok.json").read_text())["result"], "probe_failed")
+                self.assertEqual(quota.load(state, "grok")["observed_at"], NOW - HOUR)
 
-    def test_cursor_auth_file_without_any_token_fails_loudly(self):
+    def test_grok_auth_file_without_any_token_fails_loudly(self):
         with tempfile.TemporaryDirectory() as state:
             auth = Path(state, "auth.json")
             for content in ("{}", "not json"):
                 auth.write_text(content)
-                with self.assertRaises(cursor_cli.LoginUnreadable):
-                    cursor_cli.access_token(auth, lambda: self.fail("looked up"))
+                with self.assertRaises(grok_cli.LoginUnreadable):
+                    grok_cli.access_token(auth, lambda: self.fail("looked up"))
 
-    def test_cursor_signed_out_is_no_login(self):
+    def test_grok_signed_out_is_no_login(self):
         with tempfile.TemporaryDirectory() as state:
             auth = Path(state, "auth.json")
             auth.write_text(json.dumps({"signedOut": True}))
-            self.assertIsNone(cursor_cli.access_token(auth, lambda: self.fail("looked up")))
+            self.assertIsNone(grok_cli.access_token(auth, lambda: self.fail("looked up")))
 
     def test_output_without_quota_data_records_nothing(self):
         self.assertEqual(claude_cli.parse_quota_log(["not json", '{"type":"result"}']), {})
@@ -301,8 +301,8 @@ class PickTests(unittest.TestCase):
 
     def test_no_preference_is_todays_order_and_unknown_names_are_ignored(self):
         self.assertEqual(self.pick({}, prefer=(), caps=EQUAL), "claude")
-        self.assertEqual(self.pick({}, prefer=["cursor"], caps=EQUAL), "claude")
-        self.assertEqual(self.pick({}, prefer=["cursor", "codex"], caps=EQUAL), "codex")
+        self.assertEqual(self.pick({}, prefer=["grok"], caps=EQUAL), "claude")
+        self.assertEqual(self.pick({}, prefer=["grok", "codex"], caps=EQUAL), "codex")
         self.assertEqual(self.pick({}, current="claude", prefer=["codex"], caps=EQUAL), "claude")
 
     def test_the_summary_explains_the_choice(self):

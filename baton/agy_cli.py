@@ -5,7 +5,7 @@ Claude's own work while counting as another vendor, so `valid_model` admits `gem
 and every run proves the model it used (ADR 0004). The CLI never fails a run that was denied
 a tool: it exits 0 with an empty response, so denied actions, an empty response and bad model
 evidence all make a failed run here, and a failed write run is reset to its start commit.
-Like Cursor it gets no GitHub access: the runner pushes and posts for it.
+Like Grok it gets no GitHub access: the runner pushes and posts for it.
 """
 import json
 import math

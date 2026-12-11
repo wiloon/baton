@@ -17,7 +17,7 @@ BIN = Path(__file__).resolve().parents[1] / "bin"
 
 class PRLifecycleTests(unittest.TestCase):
     def test_partial_pr_creation_keeps_issue_open(self):
-        # The production PR-body preparation (baton.dev) with Cursor's actual shape.
+        # The production PR-body preparation (baton.dev) with Grok's actual shape.
         body = dev.pr_body("test: characterize billing\n\nRefs #297\n\n## Checks to verify\nnone\n", "297")
         self.assertNotIn("Closes #297", body)
         self.assertIn("Refs #297", body)
@@ -94,19 +94,19 @@ class PRLifecycleTests(unittest.TestCase):
         prose = self.contract("retarget", complete.stdout + "\nThis closes #419.\n", "419", "--completion", "partial")
         self.assertNotEqual(prose.returncode, 0)
 
-    def test_manual_review_routes_cursor_pr_to_independent_reviewer(self):
+    def test_manual_review_routes_grok_pr_to_independent_reviewer(self):
         data = {"headRefName": "cursor/issue-297", "author": {"login": "acme-owner"},
                 "isCrossRepository": False, "state": "OPEN", "isDraft": False, "body": "Refs #297"}
         with unittest.mock.patch.object(pr, "view", return_value=data):
             details = pr.details("335", "acme-owner")
         self.assertEqual((details["route"], details["issue"]), ("agent", "297"))
 
-    def test_a_cursor_bot_pr_on_a_cursor_branch_is_rejected(self):
-        data = {"headRefName": "cursor/issue-297", "author": {"login": "cursor[bot]"},
+    def test_a_grok_bot_pr_on_a_grok_branch_is_rejected(self):
+        data = {"headRefName": "cursor/issue-297", "author": {"login": "grok[bot]"},
                 "isCrossRepository": False, "state": "OPEN", "isDraft": False}
         self.assertEqual(pr_contract.route(data, "acme-owner"), "reject")
 
-    def test_task_marker_cannot_reassign_a_cursor_branch(self):
+    def test_task_marker_cannot_reassign_a_grok_branch(self):
         result = self.contract("relation", json.dumps({"headRefName": "cursor/issue-297",
             "body": "<!-- baton-task issue=298 completion=partial -->\nRefs #298"}))
         self.assertNotEqual(result.returncode, 0)

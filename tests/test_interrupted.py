@@ -9,7 +9,7 @@ import pytest
 
 from baton import agents, claude_cli, common
 from test_dispatch import runner  # noqa: F401  (fixture)
-from test_agents import CODEX_STREAM, FULL, claude_stream, cursor_stream, env, lines, rollout  # noqa: F401
+from test_agents import CODEX_STREAM, FULL, claude_stream, grok_stream, env, lines, rollout  # noqa: F401
 
 
 class Fake:
@@ -257,21 +257,21 @@ def test_the_denial_retry_of_a_recovering_request_carries_no_fallback(runner, mo
     assert fake.requests[1].fallback_models == ""
 
 
-def test_a_cursor_resource_exhausted_run_defers_without_a_resume(runner, monkeypatch):
-    fake = install(monkeypatch, "cursor", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
+def test_a_grok_resource_exhausted_run_defers_without_a_resume(runner, monkeypatch):
+    fake = install(monkeypatch, "grok", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
                                             "RetriableError: [resource_exhausted] Error\n")])
-    out = runner.run(vendor="cursor", role="dev", recover_interrupt=True)
+    out = runner.run(vendor="grok", role="dev", recover_interrupt=True)
     assert (out["status"], out["rc"], out["interrupted"], len(fake.requests)) == ("busy", 75, False, 1)
 
 
-def test_a_cursor_resource_exhausted_review_defers_with_no_recovery_or_handoff(runner, monkeypatch):
+def test_a_grok_resource_exhausted_review_defers_with_no_recovery_or_handoff(runner, monkeypatch):
     from baton import review
     from baton.common import Deferred
-    fake = install(monkeypatch, "cursor", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
+    fake = install(monkeypatch, "grok", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
                                             "RetriableError: [resource_exhausted] Error\n")])
     stub = type("Loop", (), {"wt": runner.worktree, "env": runner.env, "hooks": None})()
     with pytest.raises(Deferred):
-        review.Review.agent(stub, "cursor", "review", "p", "t")
+        review.Review.agent(stub, "grok", "review", "p", "t")
     assert len(fake.requests) == 1
     assert [p.name for p in runner.state_dir.iterdir()
             if "recover" in p.name or "handoff" in p.name or "pending" in p.name] == []
@@ -296,11 +296,11 @@ def test_a_result_or_spec_line_is_a_result_line(env, final):
     assert env.run("codex", "dev").no_result_line is False
 
 
-def test_cursor_reports_a_missing_result_line(env):
-    env.plan(stream=cursor_stream("half way"), rc=1)
-    assert env.run("cursor", "dev").no_result_line is True
-    env.plan(stream=cursor_stream("done\nRESULT: ready"))
-    assert env.run("cursor", "dev").no_result_line is False
+def test_grok_reports_a_missing_result_line(env):
+    env.plan(stream=grok_stream("half way"), rc=1)
+    assert env.run("grok", "dev").no_result_line is True
+    env.plan(stream=grok_stream("done\nRESULT: ready"))
+    assert env.run("grok", "dev").no_result_line is False
 
 
 def test_codex_reports_a_missing_result_line_despite_its_dirty_tree_rewrite(env):
@@ -357,25 +357,25 @@ def test_claude_resumes_the_session_on_the_pinned_model(env):
     assert args[args.index("--resume") + 1] == "cl-1" and args[args.index("--model") + 1] == "opus"
 
 
-def cursor_session(*texts):
-    return cursor_stream(*texts).replace('"model": "Auto"', '"model": "Auto", "session_id": "cur-1"')
+def grok_session(*texts):
+    return grok_stream(*texts).replace('"model": "Auto"', '"model": "Auto", "session_id": "cur-1"')
 
 
 @pytest.mark.parametrize("model", ["grok-4.7-high", "auto"])
-def test_cursor_offers_the_interrupted_session_and_resumes_it_on_the_same_route(env, model):
-    env.plan(stream=cursor_session("half way"), rc=1)   # cursor-agent reports "Auto" even for a pinned model
-    r = env.run("cursor", "dev", model=model, recover_interrupt=True)
+def test_grok_offers_the_interrupted_session_and_resumes_it_on_the_same_route(env, model):
+    env.plan(stream=grok_session("half way"), rc=1)   # cursor-agent reports "Auto" even for a pinned model
+    r = env.run("grok", "dev", model=model, recover_interrupt=True)
     assert r.resume == common.Resume("cur-1", model)
     assert r.model == ("unknown" if model == "auto" else model)   # attribution is not the resume route
-    env.plan(stream=cursor_stream("done\nRESULT: ready"))
-    env.run("cursor", "dev", model=model, resume=r.resume)
+    env.plan(stream=grok_stream("done\nRESULT: ready"))
+    env.run("grok", "dev", model=model, resume=r.resume)
     args = env.args()
     assert args[args.index("--resume") + 1] == "cur-1" and args[args.index("--model") + 1] == model
 
 
-def test_cursor_offers_no_resume_without_a_session_id(env):
-    env.plan(stream=cursor_stream("half way"), rc=1)
-    assert env.run("cursor", "dev", recover_interrupt=True).resume is None
+def test_grok_offers_no_resume_without_a_session_id(env):
+    env.plan(stream=grok_stream("half way"), rc=1)
+    assert env.run("grok", "dev", recover_interrupt=True).resume is None
 
 
 def hurt(discard=False):

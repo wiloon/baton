@@ -2,7 +2,7 @@
 
     run(request) -> RunResult(status, outcome, reply, usage, cooldown_until, log)
 
-Each vendor has an adapter (claude_cli, cursor_cli, codex_cli) that owns its CLI flags,
+Each vendor has an adapter (claude_cli, grok_cli, codex_cli) that owns its CLI flags,
 stream-json parsing, final reply and verdict line, and read-only enforcement. This
 module classifies how the run ended. Side effects stay with the bash caller (roles.sh
 agent_run): run counts, cooldown files, quota snapshots, Telegram, telemetry, logs.
@@ -25,10 +25,10 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import agy_cli, claude_cli, codex_cli, cursor_cli, stub_cli
+from . import agy_cli, claude_cli, codex_cli, grok_cli, stub_cli
 from .common import CANNOT_START, Request, Resume, events, read
 
-ADAPTERS = {mod.ID: mod for mod in (claude_cli, cursor_cli, codex_cli, agy_cli, stub_cli)}
+ADAPTERS = {mod.ID: mod for mod in (claude_cli, grok_cli, codex_cli, agy_cli, stub_cli)}
 CATALOG = frozenset(ADAPTERS)
 VENDOR_ALIASES = {"cursor": "grok"}   # ADR 0040: an old name read back from a record
 

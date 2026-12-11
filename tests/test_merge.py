@@ -899,7 +899,7 @@ def test_an_image_build_failure_is_not_sent_to_a_code_fixer(repair):
 
 
 def test_a_repair_that_cannot_run_hands_the_head_off_without_marking_it(repair):
-    for vendor in ("claude", "codex", "cursor"):
+    for vendor in ("claude", "codex", "grok"):
         Path(repair.env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
     assert repair.merger().ci_fix_round(str(repair.wt)) == 1
     assert any("CI repair deferred; handing off this head" in line for line in repair.log())
@@ -920,12 +920,12 @@ def test_a_repair_failure_without_a_handoff_is_not_taken_for_one(repair):
 
 
 def test_a_reply_fixer_blocked_by_its_vendor_hands_the_head_off_without_marking_it(repair, monkeypatch):
-    """The real fix run: Cursor's agent is short-blocked, so fix_pr returns 75 through the reply path."""
+    """The real fix run: Grok's agent is short-blocked, so fix_pr returns 75 through the reply path."""
     from baton import agents, fix as fix_module
     from baton.common import Deferred
 
     monkeypatch.setattr(merge.fix, "fix_pr", REAL_FIX_PR)
-    monkeypatch.setattr(merge.pick, "choose", lambda *a, **k: "cursor")
+    monkeypatch.setattr(merge.pick, "choose", lambda *a, **k: "grok")
     ran = []
 
     def blocked(self, vendor, role, prompt, tag, wt, output="", env=None, **_):
@@ -933,9 +933,9 @@ def test_a_reply_fixer_blocked_by_its_vendor_hands_the_head_off_without_marking_
         raise Deferred(vendor, "quota exhausted")
 
     monkeypatch.setattr(fix_module.Runner, "agent", blocked)
-    assert agents.ADAPTERS["cursor"].FIX_RESUMABLE_VIA_REPLY
+    assert agents.ADAPTERS["grok"].FIX_RESUMABLE_VIA_REPLY
     assert repair.merger().ci_fix_round(str(repair.wt)) == 1
-    assert ran == ["cursor"]
+    assert ran == ["grok"]
     assert any("CI repair deferred; handing off this head" in line for line in repair.log())
     assert not Path(repair.env["STATE"], f"ci-fix-{PR}-{HEAD}").exists()
 
@@ -991,7 +991,7 @@ def test_a_reply_fixers_refused_description_edit_keeps_the_repair_and_writes_no_
     from baton import agents, fix as fix_module, handoff
 
     monkeypatch.setattr(merge.fix, "fix_pr", REAL_FIX_PR)
-    monkeypatch.setattr(merge.pick, "choose", lambda *a, **k: "cursor")
+    monkeypatch.setattr(merge.pick, "choose", lambda *a, **k: "grok")
     monkeypatch.setattr(handoff, "clock", lambda: 1_000)
     monkeypatch.setattr(fix_module.pr_helpers, "sleep", lambda *_: None)
     task = ("<!-- baton-task issue=297 completion=complete -->\n\nCloses #297\n\n"
@@ -1005,8 +1005,8 @@ def test_a_reply_fixers_refused_description_edit_keeps_the_repair_and_writes_no_
             return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, input=input, limit=limit)
 
-    def cursor_agent(self, vendor, role, prompt, tag, wt, output="", env=None, **_):
-        assert vendor == "cursor"
+    def grok_agent(self, vendor, role, prompt, tag, wt, output="", env=None, **_):
+        assert vendor == "grok"
         Path(wt, "repair.txt").write_text("x\n")
         sh(wt, "git", "add", "-A")
         sh(wt, "git", "commit", "-q", "-m", "repair")
@@ -1014,8 +1014,8 @@ def test_a_reply_fixers_refused_description_edit_keeps_the_repair_and_writes_no_
         return {"rc": 0, "status": "ok", "outcome": "RESULT: fixed", "reply": "RESULT: fixed", "model": "m"}
 
     monkeypatch.setattr(fix_module.pr_helpers, "call", flaky)
-    monkeypatch.setattr(fix_module.Runner, "agent", cursor_agent)
-    assert agents.ADAPTERS["cursor"].FIX_RESUMABLE_VIA_REPLY
+    monkeypatch.setattr(fix_module.Runner, "agent", grok_agent)
+    assert agents.ADAPTERS["grok"].FIX_RESUMABLE_VIA_REPLY
     with pytest.raises(merge.Deferred) as waiting:
         repair.merger().ci_fix_round(str(repair.wt))
     assert waiting.value.vendor == "handoff-retry"

@@ -538,7 +538,7 @@ def checks_file(ctx, pr):
 
 def split_checks(pr, reply, ctx):
     """REPLY without its checks block, which is kept for apply_checks (#155).
-    The file outlives a deferred Cursor fix's resume."""
+    The file outlives a deferred Grok fix's resume."""
     checks, rest = pr_contract.split_checks(reply)
     checks_file(ctx, pr).write_text(json.dumps({"checks": checks}) + "\n")
     return rest

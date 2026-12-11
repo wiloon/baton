@@ -721,8 +721,8 @@ def lines(*events):
     return "".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in events)
 
 
-def cursor_stream(*texts, result=None):
-    """A Cursor stream with one assistant event per text; the result event repeats them unless `result` is given."""
+def grok_stream(*texts, result=None):
+    """A Grok stream with one assistant event per text; the result event repeats them unless `result` is given."""
     return lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
                  {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "PROMPT"}]}},
                  *({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": t}]}}
@@ -731,3 +731,33 @@ def cursor_stream(*texts, result=None):
                   "result": "".join(texts) if result is None else result,
                   "usage": {"inputTokens": 86, "outputTokens": 42941, "cacheReadTokens": 5119599,
                             "cacheWriteTokens": 187325}})
+
+
+def flaky_gh(monkeypatch, pr_helpers, clock, hits, match, until=1_060):
+    """Fail each `gh` call `match(args)` accepts with a 503 until `clock["now"]` reaches UNTIL.
+
+    Patches `pr_helpers.call` and notes the clock of each matching call in HITS."""
+    import subprocess
+    call = pr_helpers.call
+
+    def flaky(*args, input=None, limit=None):
+        if match(args):
+            hits.append(clock["now"])
+            if clock["now"] < until:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+        return call(*args, input=input, limit=limit)
+
+    monkeypatch.setattr(pr_helpers, "call", flaky)
+
+
+def gh_outage(monkeypatch, pr_helpers, match, until=1_060):
+    """A GitHub whose matching calls answer 503 until the clock reaches UNTIL; returns (clock, hits).
+
+    Also freezes `handoff.clock` on that clock and skips the retry sleeps."""
+    from baton import handoff
+
+    clock, hits = {"now": 1_000}, []
+    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
+    monkeypatch.setattr(pr_helpers, "sleep", lambda *_: None)
+    flaky_gh(monkeypatch, pr_helpers, clock, hits, match, until)
+    return clock, hits

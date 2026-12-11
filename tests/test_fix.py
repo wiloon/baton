@@ -1,7 +1,7 @@
 """baton.fix: fix runs against a real git worktree with a bare origin, the fake `gh`
 of conftest, and a stub for the agent run. Ported from tests/manual-checks.sh,
 tests/completion.sh and the fix half of tests/verify.sh."""
-from conftest import FULL, assert_one_header_and_defanged_quote, quoted_request, runner_log
+from conftest import FULL, assert_one_header_and_defanged_quote, gh_outage, quoted_request, runner_log
 from dataclasses import replace
 import json
 import os
@@ -251,22 +251,9 @@ def test_a_permanent_checks_refresh_failure_hands_off_without_a_deferral(run, gh
 
 def test_a_transient_checks_refresh_defers_then_recovers_without_a_second_worker(run, monkeypatch):
     """fix_checks_refresh_failed: no early replay, one worker, body updated after 60s (#151)."""
-    import subprocess
     from baton import handoff, session
 
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    monkeypatch.setattr(fix.pr_helpers, "sleep", lambda *_: None)
-    call, edits = fix.pr_helpers.call, []
-
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("pr", "edit") and "--body-file" in args:
-            edits.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(fix.pr_helpers, "call", flaky)
+    clock, edits = _flaky_edits(monkeypatch)
     run.agent({"file": "## Checks to verify\n- /billing: brand colour\n\nRESULT: fixed\n"})
     assert run.fix()["rc"] == 75
     assert len(run.agent_calls) == 1 and not run.labelled() and run.pushed()
@@ -314,48 +301,48 @@ def test_an_exhausted_checks_refresh_hands_off_exactly_once(run, monkeypatch):
     assert not list(Path(run.root / "state").glob("handoff-*-*fix_checks_refresh_failed.json"))
 
 
-def cursor_plan(reply, **more):
+def grok_plan(reply, **more):
     return {"reply": reply, **more}
 
 
-def test_cursor_recheck_comes_from_its_reply(run):
-    run.agent(cursor_plan("## Must fix\n1. adopted\n\n## Checks to verify\n- /billing: tab colour\n\nRESULT: fixed"))
-    assert run.fix("cursor")["rc"] == 0
+def test_grok_recheck_comes_from_its_reply(run):
+    run.agent(grok_plan("## Must fix\n1. adopted\n\n## Checks to verify\n- /billing: tab colour\n\nRESULT: fixed"))
+    assert run.fix("grok")["rc"] == 0
     assert section(run.body(), "Checks to verify") == "- /billing: tab colour"
-    assert "Checks to verify" not in run.comments()[0] and run.comments()[0].startswith("<!-- baton-fix by=cursor -->")
+    assert "Checks to verify" not in run.comments()[0] and run.comments()[0].startswith("<!-- baton-fix by=grok -->")
 
 
 def test_a_description_request_github_refuses_defers_and_resumes_without_an_agent(run, monkeypatch):
     clock, _ = _flaky_edits(monkeypatch)
     request = BODY.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: badge")
-    run.agent(cursor_plan("## Checks to verify\n- /billing: badge\n\nRESULT: fixed", request=request))
-    assert run.fix("cursor")["rc"] == 75
+    run.agent(grok_plan("## Checks to verify\n- /billing: badge\n\nRESULT: fixed", request=request))
+    assert run.fix("grok")["rc"] == 75
     assert len(run.agent_calls) == 1 and not run.labelled()
     clock["now"] = 1_060
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1   # resumed: no second run
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1   # resumed: no second run
     assert section(run.body(), "Checks to verify") == "- /billing: badge"
 
 
-def test_a_description_only_cursor_fix_pushes_nothing_and_keeps_the_evidence(run, gh):
+def test_a_description_only_grok_fix_pushes_nothing_and_keeps_the_evidence(run, gh):
     request = BODY.replace("Disabled buttons.", "Corrected description")
-    run.agent(cursor_plan("Description correction requested.\nRESULT: fixed", request=request, commit=False))
+    run.agent(grok_plan("Description correction requested.\nRESULT: fixed", request=request, commit=False))
     shots = run.root / "ctx" / f"pr-{PR}-shots"
-    assert run.fix("cursor")["rc"] == 0
+    assert run.fix("grok")["rc"] == 0
     assert "Corrected description" in run.body() and not run.labelled() and not run.pushed_new
     assert shots.is_dir()
 
 
 def test_a_crash_before_the_fix_completes_resumes_from_the_saved_request(run, gh, monkeypatch):
     request = BODY.replace("Disabled buttons.", "Corrected description")
-    run.agent(cursor_plan("RESULT: fixed", request=request, commit=False))
+    run.agent(grok_plan("RESULT: fixed", request=request, commit=False))
     (run.root / "ctx" / f"pr-{PR}-shots").mkdir()
     record_author = fix.vendors.record_author
     monkeypatch.setattr(fix.vendors, "record_author", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
-        run.fix("cursor")
+        run.fix("grok")
     assert "Corrected description" in run.body()
     monkeypatch.setattr(fix.vendors, "record_author", record_author)
-    result = run.fix("cursor")
+    result = run.fix("grok")
     assert result["rc"] == 0 and len(run.agent_calls) == 1, run.runner_log()   # replayed, not rerun
 
 
@@ -431,8 +418,8 @@ _RECHECK_REPLY = _RECHECK.rstrip("\n")
 
 def recheck_plan(fixer, **more):
     """A no-commit run that would succeed by updating the checks section."""
-    if fixer == "cursor":
-        return cursor_plan(_RECHECK_REPLY, commit=False, **more)
+    if fixer == "grok":
+        return grok_plan(_RECHECK_REPLY, commit=False, **more)
     return {"commit": False, "file": _RECHECK, **more}
 
 
@@ -442,14 +429,14 @@ def assert_failed_dirty(run, rc, name):
     assert section(run.body(), "Checks to verify") == "none"
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 @pytest.mark.parametrize("dirt, name", [("stray", "stray.txt"), ("modify", "a.txt")])
 def test_a_no_commit_fix_that_leaves_the_tree_dirty_fails(run, fixer, dirt, name):
     run.agent(recheck_plan(fixer, **{dirt: True}))
     assert_failed_dirty(run, run.fix(fixer)["rc"], name)
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_no_commit_fix_ignores_provisioned_files_and_executable_bits(run, fixer):
     from baton import restart
     (run.worktree / ".env").write_text("A=1\n")
@@ -460,7 +447,7 @@ def test_a_no_commit_fix_ignores_provisioned_files_and_executable_bits(run, fixe
     assert section(run.body(), "Checks to verify") == "- /reader: colours" and script.stat().st_mode & EXEC
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_no_commit_fix_fails_closed_when_git_status_cannot_be_read(run, fixer, monkeypatch):
     real = fix.git_retry.run
 
@@ -500,7 +487,7 @@ def test_a_no_commit_fix_fails_closed_when_head_cannot_be_read(run, make_head_un
     assert any("git HEAD could not be read" in line for line in run.runner_log()), run.runner_log()
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_tree_dirtied_after_the_first_guard_still_fails_the_attempt(run, fixer, monkeypatch):
     real, calls = fix.Runner.reject_dirty_fix, []
 
@@ -517,9 +504,9 @@ def test_a_tree_dirtied_after_the_first_guard_still_fails_the_attempt(run, fixer
     assert len(calls) >= 2
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_committed_fix_that_leaves_an_untracked_file_is_not_pushed(run, fixer):
-    run.agent(cursor_plan("RESULT: fixed", stray=True) if fixer == "cursor" else {"stray": True})
+    run.agent(grok_plan("RESULT: fixed", stray=True) if fixer == "grok" else {"stray": True})
     remote = run.remote_head()
     assert run.fix(fixer)["rc"] != 0
     assert run.remote_head() == remote and run.pushed_new
@@ -539,15 +526,15 @@ def test_a_fix_with_no_commit_and_no_checks_stops_and_leaves_the_description(run
     assert run.body() == BODY
 
 
-def test_a_cursor_fix_that_only_rechecks_the_pr_updates_its_description_and_continues(run):
-    run.agent(cursor_plan("## Must fix\n1. adopted\n\n## Checks to verify\n- /billing: badge\n\nRESULT: fixed", commit=False))
-    assert run.fix("cursor")["rc"] == 0 and not run.labelled()
+def test_a_grok_fix_that_only_rechecks_the_pr_updates_its_description_and_continues(run):
+    run.agent(grok_plan("## Must fix\n1. adopted\n\n## Checks to verify\n- /billing: badge\n\nRESULT: fixed", commit=False))
+    assert run.fix("grok")["rc"] == 0 and not run.labelled()
     assert section(run.body(), "Checks to verify") == "- /billing: badge"
 
 
-def test_a_cursor_fix_with_no_commit_and_no_checks_stops_and_leaves_the_description(run):
-    run.agent(cursor_plan("## Must fix\n1. adopted\n\nRESULT: fixed", commit=False))
-    assert run.fix("cursor")["rc"] == 1 and run.labelled()
+def test_a_grok_fix_with_no_commit_and_no_checks_stops_and_leaves_the_description(run):
+    run.agent(grok_plan("## Must fix\n1. adopted\n\nRESULT: fixed", commit=False))
+    assert run.fix("grok")["rc"] == 1 and run.labelled()
     assert run.body() == BODY
 
 
@@ -561,22 +548,22 @@ def test_a_verified_fix_is_recorded_pushed_and_its_checks_refreshed(run):
 
 
 @pytest.mark.parametrize("model", ["grok-4.7-high", "unknown"])
-def test_a_cursor_fix_records_the_model_that_wrote_it(run, model):
-    """#221: a Cursor fix left out of the writer models could pass as a different-model review."""
-    run.agent(cursor_plan("RESULT: fixed", model=model))
-    assert run.fix("cursor")["rc"] == 0 and run.pushed()
-    assert (run.root / "state" / f"pr-{PR}-author-models").read_text() == f"cursor {model}\n"
+def test_a_grok_fix_records_the_model_that_wrote_it(run, model):
+    """#221: a Grok fix left out of the writer models could pass as a different-model review."""
+    run.agent(grok_plan("RESULT: fixed", model=model))
+    assert run.fix("grok")["rc"] == 0 and run.pushed()
+    assert (run.root / "state" / f"pr-{PR}-author-models").read_text() == f"grok {model}\n"
 
 
-def test_a_resumed_cursor_fix_records_the_saved_model(run, monkeypatch):
+def test_a_resumed_grok_fix_records_the_saved_model(run, monkeypatch):
     clock, _ = _flaky_edits(monkeypatch)
     request = BODY.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: badge")
-    run.agent(cursor_plan("## Checks to verify\n- /billing: badge\n\nRESULT: fixed", request=request,
+    run.agent(grok_plan("## Checks to verify\n- /billing: badge\n\nRESULT: fixed", request=request,
                           model="grok-4.7-high"))
-    assert run.fix("cursor")["rc"] == 75
+    assert run.fix("grok")["rc"] == 75
     clock["now"] = 1_060
-    assert run.fix("cursor")["rc"] == 0
-    assert (run.root / "state" / f"pr-{PR}-author-models").read_text() == "cursor grok-4.7-high\n"
+    assert run.fix("grok")["rc"] == 0
+    assert (run.root / "state" / f"pr-{PR}-author-models").read_text() == "grok grok-4.7-high\n"
 
 
 def advance_main(run):
@@ -609,7 +596,7 @@ def assert_writer_base(run, base, fetch="fetched"):
 BASE_RULE = "do not run `git fetch`"
 
 
-@pytest.mark.parametrize("fixer", ["codex", "cursor"])
+@pytest.mark.parametrize("fixer", ["codex", "grok"])
 def test_the_fixer_sees_the_current_origin_main(run, fixer):
     main = advance_main(run)
     run.agent({})
@@ -619,7 +606,7 @@ def test_the_fixer_sees_the_current_origin_main(run, fixer):
     assert_writer_base(run, main)
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_failed_fetch_is_told_to_the_fixer_with_the_commit_it_has(run, fixer):
     main = move_main(run)
     sh(run.root / "origin.git", "git", "update-ref", "-d", "refs/heads/main")   # this run's fetch fails
@@ -630,7 +617,7 @@ def test_a_failed_fetch_is_told_to_the_fixer_with_the_commit_it_has(run, fixer):
     assert_writer_base(run, main, "failed")
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_fixer_with_no_origin_main_is_told_so_and_still_runs(run, fixer):
     run.agent({})
     assert run.fix(fixer)["rc"] == 0 and len(run.agent_calls) == 1
@@ -648,7 +635,7 @@ def test_a_long_branch_name_still_records_the_writers_base(tmp_path):
 
 
 @pytest.mark.parametrize("fixer, template", [("claude", "fix-prompt.md"), ("codex", "codex-fix-prompt.md"),
-                                             ("cursor", "cursor-fix-prompt.md")])
+                                             ("grok", "grok-fix-prompt.md")])
 def test_an_overridden_fix_template_still_gets_the_base_note(run, monkeypatch, fixer, template):
     from dataclasses import replace
 
@@ -671,15 +658,15 @@ def test_an_overridden_fix_template_still_gets_the_base_note(run, monkeypatch, f
 
 def test_a_replayed_reply_fix_keeps_the_base_of_its_run(run, monkeypatch):
     main = advance_main(run)
-    run.agent(cursor_plan("RESULT: fixed", request=BODY.replace("Disabled buttons.", "Corrected description")))
+    run.agent(grok_plan("RESULT: fixed", request=BODY.replace("Disabled buttons.", "Corrected description")))
     record_author = fix.vendors.record_author
     monkeypatch.setattr(fix.vendors, "record_author", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
-        run.fix("cursor")
+        run.fix("grok")
     monkeypatch.setattr(fix.vendors, "record_author", record_author)
     move_main(run)
     forget_writer_record(run)
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1, run.runner_log()
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1, run.runner_log()
     assert_writer_base(run, main)
 
 
@@ -827,10 +814,10 @@ def test_a_missing_fix_push_record_hands_off_instead_of_running_the_worker_again
     assert len(run.agent_calls) == 1 and len(pushes) == 1
 
 
-def test_a_cursor_run_with_no_commit_posts_one_discard_comment(run, monkeypatch):
+def test_a_grok_run_with_no_commit_posts_one_discard_comment(run, monkeypatch):
     run.fake_gh.set(body="Original description.", headRefName="feature/no-issue")
-    run.agent(cursor_plan("Adopted.\n\nRESULT: fixed", request=BODY, commit=False))
-    run.fix("cursor")
+    run.agent(grok_plan("Adopted.\n\nRESULT: fixed", request=BODY, commit=False))
+    run.fix("grok")
     assert sum("baton-description-discarded" in c for c in run.comments()) == 1
 
 
@@ -1109,15 +1096,15 @@ def _codes(monkeypatch):
 
 
 @pytest.mark.parametrize("rc", [1, 2])
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_description_failure_is_discarded_not_handed_off(run, monkeypatch, fixer, rc):
     """#141: a rejected or failed description request never hands off by itself. The Claude/Codex
-    path continues (its checks refresh counts as a change); Cursor's no-commit run stops as fix_no_commit."""
-    if fixer == "cursor" and rc == 1:
-        pytest.skip("a GitHub failure defers the Cursor path before any handoff")
+    path continues (its checks refresh counts as a change); Grok's no-commit run stops as fix_no_commit."""
+    if fixer == "grok" and rc == 1:
+        pytest.skip("a GitHub failure defers the Grok path before any handoff")
     seen = _codes(monkeypatch)
     monkeypatch.setattr(fix.pr_helpers, "apply_body", lambda *a, **k: (rc, False, "something", False))
-    run.agent(cursor_plan("Adopted.\n\nRESULT: fixed", commit=False) if fixer == "cursor" else {**CHECKED, "commit": False})
+    run.agent(grok_plan("Adopted.\n\nRESULT: fixed", commit=False) if fixer == "grok" else {**CHECKED, "commit": False})
     run.fix(fixer)
     assert seen == ([] if fixer == "claude" else ["fix_no_commit"])
 
@@ -1137,12 +1124,12 @@ def test_a_task_change_failure_is_classified_by_its_result(run, monkeypatch, rc,
     assert seen == [code]
 
 
-def test_a_cursor_task_change_that_is_unusable_is_invalid(run, monkeypatch):
+def test_a_grok_task_change_that_is_unusable_is_invalid(run, monkeypatch):
     seen = _codes(monkeypatch)
     monkeypatch.setattr(fix.Runner, "write_task", lambda *a, **k: (2, False, ""))
     monkeypatch.setattr(fix.pr_helpers, "apply_body", lambda *a, **k: (0, False, "", False))
-    run.agent(cursor_plan("TASK: partial\nRESULT: fixed", commit=False))
-    run.fix("cursor")
+    run.agent(grok_plan("TASK: partial\nRESULT: fixed", commit=False))
+    run.fix("grok")
     assert seen == ["fix_task_invalid"]
 
 
@@ -1150,13 +1137,13 @@ COMPLETE = ("<!-- baton-task issue=419 completion=complete -->\n\nCloses #419\n\
             "## Checks to verify\nnone\n\n## Before release\nnone\n\n## Follow-ups\n- [nit] tidy copy\n")
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 def test_retargeting_a_copied_body_preserves_checks_without_a_recheck(run, gh, fixer):
     initial = COMPLETE.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: badge")
     gh.set(body=initial)
     reply = "TASK: partial\nRESULT: fixed\n"
-    if fixer == "cursor":
-        run.agent(cursor_plan(reply, request=initial, commit=False))
+    if fixer == "grok":
+        run.agent(grok_plan(reply, request=initial, commit=False))
     else:
         run.agent({"reply": reply, "file": reply, "description": initial, "commit": False})
 
@@ -1164,7 +1151,7 @@ def test_retargeting_a_copied_body_preserves_checks_without_a_recheck(run, gh, f
     assert run.body() == initial.replace("completion=complete", "completion=partial").replace("Closes #419", "Refs #419")
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 @pytest.mark.parametrize("body_says", ["partial", "complete"])
 def test_task_partial_accepts_a_matching_or_copied_body_and_pushes(run, gh, fixer, body_says):
     # Acceptance 1: live complete + TASK: partial; body may already say partial or still say complete.
@@ -1173,8 +1160,8 @@ def test_task_partial_accepts_a_matching_or_copied_body_and_pushes(run, gh, fixe
     text = ("Task completion: partial\n\n## What changed\nFixed all items.\n\n## Checks to verify\nnone\n"
             if body_says == "partial" else
             "Task completion: complete\n\n## What changed\nFixed all items.\n\n## Checks to verify\nnone\n")
-    if fixer == "cursor":
-        run.agent(cursor_plan("Adopted.\n\n## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed",
+    if fixer == "grok":
+        run.agent(grok_plan("Adopted.\n\n## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed",
                               request=text))
     else:
         run.agent({**CHECKED, "description": text, "reply": "Adopted.\nTASK: partial\nRESULT: fixed\n"})
@@ -1183,7 +1170,7 @@ def test_task_partial_accepts_a_matching_or_copied_body_and_pushes(run, gh, fixe
     assert "Fixed all items." in run.body() and "Closes #419" not in run.body()
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 @pytest.mark.parametrize("directory", [True, False], ids=["directory", "no-relation"])
 def test_a_rejected_request_reports_the_exact_reason(run, gh, fixer, directory, macos_unlink):
     reply = "TASK: partial\nRESULT: fixed"
@@ -1195,7 +1182,7 @@ def test_a_rejected_request_reports_the_exact_reason(run, gh, fixer, directory, 
         sh(run.worktree, "git", "checkout", "-q", "-b", "feature/no-issue")
         sh(run.worktree, "git", "push", "-q", "origin", "HEAD:refs/heads/feature/no-issue")
         gh.set(body="Original description.", headRefName="feature/no-issue")
-    plan = cursor_plan(reply, request=BODY) if fixer == "cursor" else {**CHECKED, "reply": reply, "description": BODY}
+    plan = grok_plan(reply, request=BODY) if fixer == "grok" else {**CHECKED, "reply": reply, "description": BODY}
     run.agent({**plan, "request_directory": directory})
     assert run.fix(fixer)["rc"] == 0 and not run.labelled()
     branch = "cursor/issue-419" if directory else "feature/no-issue"
@@ -1209,7 +1196,7 @@ def test_a_rejected_request_reports_the_exact_reason(run, gh, fixer, directory, 
         assert run.requests and not any(path.exists() for path in run.requests)
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 @pytest.mark.parametrize("reply,description", [
     ("RESULT: fixed\n", "Task completion: partial\n\n## What changed\nNope.\n"),
     ("TASK: complete\nRESULT: fixed\n", "Task completion: partial\n\n## What changed\nNope.\n"),
@@ -1218,8 +1205,8 @@ def test_a_rejected_request_reports_the_exact_reason(run, gh, fixer, directory, 
 def test_a_rejected_body_never_reaches_the_pr(run, gh, fixer, reply, description):
     # Acceptance 2: no TASK / TASK confirms live / conflicting fields — replacement stays off the PR.
     gh.set(body=COMPLETE, headRefName="cursor/issue-419")
-    if fixer == "cursor":
-        run.agent(cursor_plan(reply, request=description))
+    if fixer == "grok":
+        run.agent(grok_plan(reply, request=description))
     else:
         run.agent({**CHECKED, "description": description, "reply": reply})
     out = run.fix(fixer)
@@ -1229,13 +1216,13 @@ def test_a_rejected_body_never_reaches_the_pr(run, gh, fixer, reply, description
     assert any("description request not applied" in line for line in run.runner_log())
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 def test_a_rejected_body_with_task_partial_still_pushes_and_retargets(run, gh, monkeypatch, fixer):
     # Acceptance 3: rejected description, valid TASK: partial → push, Refs, shared handoff with reason.
     gh.set(body=COMPLETE, headRefName="cursor/issue-419")
     bad = "Task completion: partial\nTask completion: complete\n\n## What changed\nNope.\n"
-    if fixer == "cursor":
-        run.agent(cursor_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed", request=bad))
+    if fixer == "grok":
+        run.agent(grok_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed", request=bad))
     else:
         run.agent({**CHECKED, "description": bad, "reply": "TASK: partial\nRESULT: fixed\n"})
     label_heads = []
@@ -1257,15 +1244,15 @@ def test_a_rejected_body_with_task_partial_still_pushes_and_retargets(run, gh, m
                for line in run.runner_log())
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 def test_a_rejected_body_does_not_hide_a_failed_task_retarget(run, gh, fixer):
     # Live body has a closing keyword in prose, so retarget to partial fails; the rejected
     # body must not swallow that failure.
     gh.set(body=COMPLETE.replace("Disabled buttons.", "Disabled buttons. Fixes #419 too."),
            headRefName="cursor/issue-419")
     bad = "Task completion: partial\nTask completion: complete\n\n## What changed\nNope.\n"
-    if fixer == "cursor":
-        run.agent(cursor_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed", request=bad))
+    if fixer == "grok":
+        run.agent(grok_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed", request=bad))
     else:
         run.agent({**CHECKED, "description": bad, "reply": "TASK: partial\nRESULT: fixed\n"})
     run.fix(fixer)
@@ -1273,12 +1260,12 @@ def test_a_rejected_body_does_not_hide_a_failed_task_retarget(run, gh, fixer):
     assert "completion=complete" in run.body()
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 def test_a_rejected_body_with_no_commit_hands_off_without_pushing(run, gh, fixer):
     gh.set(body=COMPLETE, headRefName="cursor/issue-419")
     bad = "Task completion: partial\n\n## What changed\nNope.\n"   # no TASK line
-    if fixer == "cursor":
-        run.agent(cursor_plan("RESULT: fixed", request=bad, commit=False))
+    if fixer == "grok":
+        run.agent(grok_plan("RESULT: fixed", request=bad, commit=False))
     else:
         run.agent({"commit": False, "description": bad, "reply": "RESULT: fixed\n", "file": "RESULT: fixed\n"})
     run.watch_pushes()
@@ -1288,14 +1275,14 @@ def test_a_rejected_body_with_no_commit_hands_off_without_pushing(run, gh, fixer
     assert any("description request not applied" in line for line in run.runner_log())
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 @pytest.mark.parametrize("completion", ["partial", "complete"])
 def test_an_identical_canonical_body_pushes_without_a_description_write(run, gh, fixer, completion):
     live = BODY if completion == "partial" else COMPLETE
     gh.set(body=live, headRefName="cursor/issue-419")
     reply = "## Checks to verify\nnone\n\nRESULT: fixed"
-    if fixer == "cursor":
-        run.agent(cursor_plan(reply, request=live))
+    if fixer == "grok":
+        run.agent(grok_plan(reply, request=live))
     else:
         run.agent({**CHECKED, "file": reply + "\n", "description": live, "reply": reply + "\n"})
     before = run.body()
@@ -1307,11 +1294,11 @@ def test_an_identical_canonical_body_pushes_without_a_description_write(run, gh,
     assert section(run.body(), "Checks to verify") == "none"
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 def test_an_identical_body_with_no_commit_hands_off(run, gh, fixer):
     gh.set(body=COMPLETE, headRefName="cursor/issue-419")
-    if fixer == "cursor":
-        run.agent(cursor_plan("RESULT: fixed", request=COMPLETE, commit=False))
+    if fixer == "grok":
+        run.agent(grok_plan("RESULT: fixed", request=COMPLETE, commit=False))
     else:
         run.agent({**CHECKED, "commit": False, "description": COMPLETE, "reply": "RESULT: fixed\n",
                    "file": "RESULT: fixed\n"})
@@ -1321,7 +1308,7 @@ def test_an_identical_body_with_no_commit_hands_off(run, gh, fixer):
     assert not any("description request not applied" in line for line in run.runner_log())
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "codex"])
+@pytest.mark.parametrize("fixer", ["grok", "codex"])
 @pytest.mark.parametrize("progress", ["task", "checks"])
 def test_a_rejected_body_with_other_progress_continues_without_push(run, gh, fixer, progress):
     gh.set(body=COMPLETE, headRefName="cursor/issue-419")
@@ -1332,8 +1319,8 @@ def test_a_rejected_body_with_other_progress_continues_without_push(run, gh, fix
     else:
         reply = "## Checks to verify\n- /billing: badge\n\nRESULT: fixed"
         file = "## Must fix\n1. adopted\n\n## Checks to verify\n- /billing: badge\n\nRESULT: fixed\n"
-    if fixer == "cursor":
-        run.agent(cursor_plan(reply, request=bad, commit=False))
+    if fixer == "grok":
+        run.agent(grok_plan(reply, request=bad, commit=False))
     else:
         run.agent({**CHECKED, "commit": False, "description": bad, "reply": reply + "\n", "file": file})
     run.watch_pushes()
@@ -1368,28 +1355,28 @@ def test_a_rejected_description_comment_failure_still_returns_zero(run, gh):
     assert any("description request not applied" in line for line in run.runner_log())
 
 
-def test_cursor_verify_failure_beats_a_description_handoff(run, gh):
+def test_grok_verify_failure_beats_a_description_handoff(run, gh):
     gh.set(body=COMPLETE, headRefName="cursor/issue-419")
     bad = "Task completion: partial\n\n## What changed\nNope.\n"   # no TASK: → rejected body
     run.verify_script("lint broke")
     # Repair also fails so verification hands off before the description handoff.
-    run.agent(cursor_plan("RESULT: fixed", request=bad),
+    run.agent(grok_plan("RESULT: fixed", request=bad),
               {"commit": False, "outcome": "RESULT: failed stuck"})
-    assert run.fix("cursor")["rc"] == 1 and run.labelled() and not run.pushed()
+    assert run.fix("grok")["rc"] == 1 and run.labelled() and not run.pushed()
     assert any("<!-- baton-verify-failed -->" in c for c in run.comments())
     assert "description request not applied" not in "\n".join(run.runner_log())
 
 
-def test_cursor_defers_body_and_task_then_resumes_without_an_agent(run, monkeypatch):
+def test_grok_defers_body_and_task_then_resumes_without_an_agent(run, monkeypatch):
     # Acceptance 4: matching partial body + TASK on live complete; GitHub edit fails, then resumes.
     clock, _ = _flaky_edits(monkeypatch)
     run.fake_gh.set(body=COMPLETE, headRefName="cursor/issue-419")
     text = "Task completion: partial\n\n## What changed\nFixed all items.\n\n## Checks to verify\nnone\n"
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed", request=text))
-    assert run.fix("cursor")["rc"] == 75 and len(run.agent_calls) == 1 and not run.labelled()
+    run.agent(grok_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed", request=text))
+    assert run.fix("grok")["rc"] == 75 and len(run.agent_calls) == 1 and not run.labelled()
     assert run.body() == COMPLETE
     clock["now"] = 1_060
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1 and run.pushed()
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1 and run.pushed()
     assert "completion=partial" in run.body() and "Refs #419" in run.body()
     assert "Fixed all items." in run.body()
 
@@ -1398,9 +1385,9 @@ def test_a_lost_task_write_response_is_recognized_without_a_second_write(run, gh
     """A TASK: edit that landed before its answer was lost counts as success (#151)."""
     initial = COMPLETE.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: badge")
     gh.set(body=initial, headRefName="cursor/issue-419")
-    run.agent(cursor_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
+    run.agent(grok_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
     gh.fail("edit")
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1 and not run.labelled()
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1 and not run.labelled()
     assert "completion=partial" in run.body() and "Refs #419" in run.body()
     assert section(run.body(), "Checks to verify") == "- /billing: badge"
     assert len([c for c in gh.calls() if c[:2] == ["pr", "edit"] and "--body-file" in c]) == 1
@@ -1408,35 +1395,17 @@ def test_a_lost_task_write_response_is_recognized_without_a_second_write(run, gh
 
 def test_a_transient_task_write_defers_then_recovers_without_a_second_worker(run, monkeypatch):
     """fix_task_write_failed: no early replay, one worker, body updated after 60s (#151)."""
-    import subprocess
     from baton import handoff, session
 
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    monkeypatch.setattr(fix.pr_helpers, "sleep", lambda *_: None)
-    call, edits = fix.pr_helpers.call, []
+    clock, edits = _flaky_edits(monkeypatch)
     initial = COMPLETE.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: badge")
     run.fake_gh.set(body=initial, headRefName="cursor/issue-419")
-
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("pr", "edit") and "--body-file" in args:
-            edits.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(fix.pr_helpers, "call", flaky)
-    run.agent(cursor_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
-    assert run.fix("cursor")["rc"] == 75 and len(run.agent_calls) == 1 and not run.labelled()
+    run.agent(grok_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
+    assert run.fix("grok")["rc"] == 75 and len(run.agent_calls) == 1 and not run.labelled()
     env = session.resolve()
     saved = handoff.load_retry(env, "419", "fix_task_write_failed", str(PR))
     assert saved["attempts"] == 0 and saved["continuation"]["want"] == "partial"
-    clock["now"] = 1_059
-    before = len(edits)
-    assert run.fix("cursor")["rc"] == 75
-    assert len(edits) == before and len(run.agent_calls) == 1
-    clock["now"] = 1_060
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1
+    _replay_when_due(run, clock, edits)
     assert "completion=partial" in run.body() and section(run.body(), "Checks to verify") == "- /billing: badge"
     assert 1_000 in edits and 1_060 in edits
     assert handoff.load_retry(env, "419", "fix_task_write_failed", str(PR)) is None
@@ -1445,20 +1414,20 @@ def test_a_transient_task_write_defers_then_recovers_without_a_second_worker(run
 def test_a_permanent_task_write_failure_hands_off_without_a_deferral(run, gh):
     initial = COMPLETE.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: badge")
     gh.set(body=initial, headRefName="cursor/issue-419")
-    run.agent(cursor_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
+    run.agent(grok_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
     gh.fail("edit-before-write")
-    assert run.fix("cursor")["rc"] == 1 and run.labelled() and len(run.agent_calls) == 1
+    assert run.fix("grok")["rc"] == 1 and run.labelled() and len(run.agent_calls) == 1
     assert run.body() == initial
     assert any("task completion change failed" in line for line in run.runner_log())
 
 
-def test_cursor_discards_a_request_it_cannot_read_the_body_for_then_hands_off_no_commit(run, gh, monkeypatch):
+def test_grok_discards_a_request_it_cannot_read_the_body_for_then_hands_off_no_commit(run, gh, monkeypatch):
     # Section 5: nothing was captured to replay, so the request is discarded and the
     # no-commit fix hands off under its own reason, not a description reason.
-    run.agent(cursor_plan("RESULT: fixed", request=BODY, commit=False))
+    run.agent(grok_plan("RESULT: fixed", request=BODY, commit=False))
     real_view = fix.pr_helpers.view
     monkeypatch.setattr(fix.pr_helpers, "view", lambda pr, fields: None if "body" in fields else real_view(pr, fields))
-    assert run.fix("cursor")["rc"] == 1 and len(run.agent_calls) == 1 and run.labelled()
+    assert run.fix("grok")["rc"] == 1 and len(run.agent_calls) == 1 and run.labelled()
     assert run.body() == BODY
     assert any("made no commit" in line for line in run.runner_log())
 
@@ -1476,7 +1445,7 @@ def test_a_deferred_task_change_preserves_the_owners_issue_correction(run, monke
     run.fake_gh.set(body=COMPLETE, headRefName="owner-branch")
     request = None if request_kind == "task-only" else COMPLETE.replace("issue=419", "issue=999")
     reply = "## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed"
-    run.agent(cursor_plan(reply, request=request, commit=False))
+    run.agent(grok_plan(reply, request=request, commit=False))
 
     def flaky(*args, input=None, limit=None):
         if args[:2] == ("pr", "edit") and "--body-file" in args and clock["now"] < 1_060:
@@ -1484,74 +1453,69 @@ def test_a_deferred_task_change_preserves_the_owners_issue_correction(run, monke
         return call(*args, input=input, limit=limit)
 
     monkeypatch.setattr(fix.pr_helpers, "call", flaky)
-    assert run.fix("cursor")["rc"] == 75
+    assert run.fix("grok")["rc"] == 75
 
     corrected = COMPLETE.replace("419", "420").replace("## Checks to verify\nnone", "## Checks to verify\n- Owner check")
     run.fake_gh.set(body=corrected)
     clock["now"] = 1_060
-    assert run.fix("cursor")["rc"] == 1 and run.labelled()
+    assert run.fix("grok")["rc"] == 1 and run.labelled()
     assert run.body() == corrected
     assert len(run.agent_calls) == 1
 
 
 @pytest.mark.parametrize("outcome", ["RESULT: failed boom", "RESULT: needs-info", "RESULT: fixed"])
-def test_cursor_does_not_resume_a_run_interrupted_before_checks_are_saved(run, gh, monkeypatch, outcome):
+def test_grok_does_not_resume_a_run_interrupted_before_checks_are_saved(run, gh, monkeypatch, outcome):
     from baton import pr as pr_helpers
     request = BODY.replace("Disabled buttons.", "Stale description.")
-    first = cursor_plan(f"## Checks to verify\n- /old: badge\n\n{outcome}", request=request, commit=False)
+    first = grok_plan(f"## Checks to verify\n- /old: badge\n\n{outcome}", request=request, commit=False)
     run.agent({**first, "outcome": outcome},
-              cursor_plan("## Checks to verify\n- /new: badge\n\nRESULT: fixed", commit=False))
+              grok_plan("## Checks to verify\n- /new: badge\n\nRESULT: fixed", commit=False))
     with monkeypatch.context() as patch:
         def interrupt(*args):
             raise KeyboardInterrupt
         patch.setattr(pr_helpers, "split_checks", interrupt)
         with pytest.raises(KeyboardInterrupt):
-            run.fix("cursor")
+            run.fix("grok")
     assert run.body() == BODY
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 2
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 2
     assert section(run.body(), "Checks to verify") == "- /new: badge"
     assert "Stale description." not in run.body()
 
 
-def test_cursor_applies_task_after_a_rejected_body_when_the_write_lands(run, gh):
+def test_grok_applies_task_after_a_rejected_body_when_the_write_lands(run, gh):
     """Invalid description is discarded; a lost TASK: response still counts as success (#151)."""
     gh.set(body=COMPLETE, headRefName="cursor/issue-419")
     bad = "Task completion: partial\nTask completion: complete\n\n## What changed\nNope.\n"
-    run.agent(cursor_plan("TASK: partial\nRESULT: fixed", request=bad, commit=False))
+    run.agent(grok_plan("TASK: partial\nRESULT: fixed", request=bad, commit=False))
     gh.fail("edit")
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1 and not run.labelled()
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1 and not run.labelled()
     assert "Nope." not in run.body() and "completion=partial" in run.body() and "Refs #419" in run.body()
     assert any("description request not applied" in line for line in run.runner_log())
 
 
-def test_cursor_lost_body_response_still_counts_on_resume(run, gh):
+def test_grok_lost_body_response_still_counts_on_resume(run, gh):
     # Lost success response: fake gh writes then fails; look-before-decide finishes without a wait.
     gh.set(body=COMPLETE, headRefName="cursor/issue-419")
     text = COMPLETE.replace("Disabled buttons.", "Fixed all items.")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed",
+    run.agent(grok_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed",
                           request=text, commit=False))
     gh.fail("edit")
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1 and not run.labelled()
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1 and not run.labelled()
     assert "Fixed all items." in run.body() and "completion=partial" in run.body()
     assert len([c for c in gh.calls() if c[:2] == ["pr", "edit"] and "--body-file" in c]) == 1
 
 
 def test_a_transient_description_edit_defers_then_recovers_without_a_second_worker(run, monkeypatch):
-    """Cursor description edits wait for the shared 60s budget, then recover without a second worker (#151)."""
+    """Grok description edits wait for the shared 60s budget, then recover without a second worker (#151)."""
     from baton import handoff, session
 
     clock, edits = _flaky_edits(monkeypatch)
     request = BODY.replace("Disabled buttons.", "Corrected description")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request, commit=False))
-    assert run.fix("cursor")["rc"] == 75 and len(run.agent_calls) == 1 and not run.labelled()
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request, commit=False))
+    assert run.fix("grok")["rc"] == 75 and len(run.agent_calls) == 1 and not run.labelled()
     saved = handoff.load_retry(session.resolve(), "419", "fix_description_write_failed", str(PR))
     assert saved["attempts"] == 0 and saved["due"] == 1_060
-    clock["now"] = 1_059
-    before = len(edits)
-    assert run.fix("cursor")["rc"] == 75
-    assert len(edits) == before and len(run.agent_calls) == 1
-    clock["now"] = 1_060
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1
+    _replay_when_due(run, clock, edits)
     assert "Corrected description" in run.body() and "Disabled buttons." not in run.body()
     assert not run.labelled()
     assert not list((run.root / "state").glob("handoff-*-*fix_description_write_failed.json"))
@@ -1927,7 +1891,7 @@ def test_a_rejected_push_with_an_unreadable_lookup_hands_off_without_replay(run,
 
 @pytest.mark.parametrize("outcome", ["RESULT: failed timed out", "RESULT: needs-info a question"])
 @pytest.mark.parametrize("recover", [True, False])
-def test_cursor_partial_commits_use_the_saved_push(run, monkeypatch, outcome, recover):
+def test_grok_partial_commits_use_the_saved_push(run, monkeypatch, outcome, recover):
     from baton import common, handoff
 
     now, pushes = [1_000], []
@@ -1944,9 +1908,9 @@ def test_cursor_partial_commits_use_the_saved_push(run, monkeypatch, outcome, re
     monkeypatch.setattr(fix, "push", push)
     run.agent({"outcome": outcome})
     if recover:
-        assert run.fix("cursor")["rc"] == 75 and not run.labelled()
+        assert run.fix("grok")["rc"] == 75 and not run.labelled()
         now[0] = 1_060
-    assert run.fix("cursor")["rc"] == 1 and run.labelled()
+    assert run.fix("grok")["rc"] == 1 and run.labelled()
     assert run.pushed() is recover
     assert pushes == ([1_000, 1_060] if recover else [1_000])
     assert len(run.agent_calls) == len(notices) == 1 and outcome in notices[0]
@@ -2115,11 +2079,11 @@ def review_round_fix(run, fixer="claude"):
 
 
 def other_vendor_setup(run):
-    """Claude is to fail; contribution counts favour Codex, burn rates favour Cursor."""
+    """Claude is to fail; contribution counts favour Codex, burn rates favour Grok."""
     run.advice = [{"action": "retry_step_other_vendor", "reason": "try another fixer",
                    "evidence": ["Decision point: fix_run_failed"]}]
-    Path(os.environ["STATE"], f"pr-{PR}-contrib").write_text("claude 5\ncursor 100\n")
-    headroom(claude=0.9, codex=0.1, cursor=0.6)
+    Path(os.environ["STATE"], f"pr-{PR}-contrib").write_text("claude 5\ngrok 100\n")
+    headroom(claude=0.9, codex=0.1, grok=0.6)
 
 
 FAILED = {"outcome": "RESULT: failed boom", "commit": False}
@@ -2132,9 +2096,9 @@ def vendors_run(run):
 
 def test_a_review_round_alternate_is_the_burn_rate_leader(advised_fix):
     other_vendor_setup(advised_fix)
-    advised_fix.agent(FAILED, cursor_plan("RESULT: fixed", commit=True))
+    advised_fix.agent(FAILED, grok_plan("RESULT: fixed", commit=True))
     assert review_round_fix(advised_fix) == 0
-    assert vendors_run(advised_fix) == ["claude", "cursor"]
+    assert vendors_run(advised_fix) == ["claude", "grok"]
 
 
 def test_a_non_review_alternate_is_still_the_contribution_leader(advised_fix):
@@ -2146,11 +2110,11 @@ def test_a_non_review_alternate_is_still_the_contribution_leader(advised_fix):
 
 def test_a_review_round_retry_keeps_its_saved_alternate_after_rates_change(advised_fix):
     other_vendor_setup(advised_fix)
-    advised_fix.agent(FAILED, {"rc": 75}, cursor_plan("RESULT: fixed", commit=True))
+    advised_fix.agent(FAILED, {"rc": 75}, grok_plan("RESULT: fixed", commit=True))
     assert review_round_fix(advised_fix) == 75
-    headroom(codex=0.9, cursor=0.1)
+    headroom(codex=0.9, grok=0.1)
     assert review_round_fix(advised_fix) == 0
-    assert vendors_run(advised_fix) == ["claude", "cursor", "cursor"]
+    assert vendors_run(advised_fix) == ["claude", "grok", "grok"]
     assert len(advised_fix.advice_calls) == 1
 
 
@@ -2175,7 +2139,7 @@ def reviewed_by(run, vendor, reviewed_model="", fixer="claude"):
 def test_a_review_round_alternate_is_not_the_rounds_reviewer(advised_fix):
     other_vendor_setup(advised_fix)
     advised_fix.agent(FAILED, FIXED)
-    assert reviewed_by(advised_fix, "cursor") == 0
+    assert reviewed_by(advised_fix, "grok") == 0
     assert vendors_run(advised_fix) == ["claude", "codex"]
 
 
@@ -2241,7 +2205,7 @@ def test_a_review_round_partial_push_replays_under_its_recorded_fixer(advised_fi
         return result
 
     monkeypatch.setattr(fix, "push", flaky_push)
-    headroom(claude=0.9, codex=0.1, cursor=0.05)
+    headroom(claude=0.9, codex=0.1, grok=0.05)
     advised_fix.advice = [{"action": "retry_step", "reason": "transient worker failure",
                            "evidence": ["Decision point: fix_run_failed"]}]
     advised_fix.agent({"outcome": "RESULT: failed boom"}, {})
@@ -2287,7 +2251,7 @@ def test_a_due_partial_push_resumes_live_recovery(advised_fix, monkeypatch, fixe
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
-def test_a_landed_cursor_partial_push_runs_live_recovery(advised_fix, monkeypatch, interrupted):
+def test_a_landed_grok_partial_push_runs_live_recovery(advised_fix, monkeypatch, interrupted):
     from baton import common, handoff
 
     pushes = []
@@ -2301,8 +2265,8 @@ def test_a_landed_cursor_partial_push_runs_live_recovery(advised_fix, monkeypatc
     monkeypatch.setattr(fix, "push", push)
     advised_fix.advice = [{"action": "retry_step", "reason": "transient worker failure",
                            "evidence": ["Decision point: fix_run_failed"]}]
-    advised_fix.agent(cursor_plan("RESULT: failed boom", outcome="RESULT: failed boom"),
-                      cursor_plan("RESULT: fixed"))
+    advised_fix.agent(grok_plan("RESULT: failed boom", outcome="RESULT: failed boom"),
+                      grok_plan("RESULT: fixed"))
     if interrupted:
         restore = handoff.restore_retry
 
@@ -2314,27 +2278,27 @@ def test_a_landed_cursor_partial_push_runs_live_recovery(advised_fix, monkeypatc
         with monkeypatch.context() as patch:
             patch.setattr(handoff, "restore_retry", stop_after_landing)
             with pytest.raises(InterruptedError, match="stopped after landing"):
-                advised_fix.fix("cursor")
+                advised_fix.fix("grok")
         assert advised_fix.pushed() and len(pushes) == 1 and not advised_fix.advice_calls
 
-    assert advised_fix.fix("cursor")["rc"] == 0 and advised_fix.pushed() and not advised_fix.labelled()
-    assert [call[0] for call in advised_fix.agent_calls] == ["cursor", "cursor"]
+    assert advised_fix.fix("grok")["rc"] == 0 and advised_fix.pushed() and not advised_fix.labelled()
+    assert [call[0] for call in advised_fix.agent_calls] == ["grok", "grok"]
     assert len(pushes) == 2 and len(advised_fix.advice_calls) == 1
-    advised_fix.agent(cursor_plan("RESULT: fixed"))
-    assert advised_fix.fix("cursor", feedback="Next review round")["rc"] == 0
+    advised_fix.agent(grok_plan("RESULT: fixed"))
+    assert advised_fix.fix("grok", feedback="Next review round")["rc"] == 0
     assert len(advised_fix.agent_calls) == 3 and not advised_fix.labelled()
 
 
-def test_alternate_fixer_uses_the_cursor_adapter(advised_fix, monkeypatch):
+def test_alternate_fixer_uses_the_grok_adapter(advised_fix, monkeypatch):
     monkeypatch.setenv("VENDOR_POOL", "claude")
-    advised_fix.advice = [{"action": "retry_step_other_vendor", "reason": "try Cursor",
+    advised_fix.advice = [{"action": "retry_step_other_vendor", "reason": "try Grok",
                            "evidence": ["Decision point: fix_run_failed"]}]
     advised_fix.agent({"outcome": "RESULT: failed boom", "commit": False},
-                      cursor_plan("RESULT: fixed", commit=True))
+                      grok_plan("RESULT: fixed", commit=True))
     result = advised_fix.fix("claude")
-    assert result["rc"] == 0 and result["fixer"] == "cursor"
-    assert [call[0] for call in advised_fix.agent_calls] == ["claude", "cursor"]
-    assert "cursor-fix" in advised_fix.agent_calls[1][2]
+    assert result["rc"] == 0 and result["fixer"] == "grok"
+    assert [call[0] for call in advised_fix.agent_calls] == ["claude", "grok"]
+    assert "grok-fix" in advised_fix.agent_calls[1][2]
 
 
 def test_a_verification_retry_after_deferral_uses_the_saved_budget(advised_fix, monkeypatch):
@@ -2485,21 +2449,21 @@ def test_a_verification_retry_checks_the_base_it_failed_on(advised_fix, monkeypa
 
 
 @pytest.mark.parametrize("reason", ["fix_no_commit", "fix_task_invalid"])
-def test_cursor_retry_replaces_the_saved_request(advised_fix, monkeypatch, reason):
+def test_grok_retry_replaces_the_saved_request(advised_fix, monkeypatch, reason):
     advised_fix.advice = [{"action": "retry_step", "reason": "correct the request",
                            "evidence": [f"Decision point: {reason}"]}]
     if reason == "fix_task_invalid":
         calls = iter([(2, False, "invalid task relation"), (0, False, "")])
         monkeypatch.setattr(fix.Runner, "write_task", lambda *a, **k: next(calls))
-        attempt = cursor_plan("TASK: partial\nRESULT: fixed", commit=False)
+        attempt = grok_plan("TASK: partial\nRESULT: fixed", commit=False)
     else:
-        attempt = cursor_plan("RESULT: fixed", request=BODY, commit=False)
-    advised_fix.agent(attempt, cursor_plan("RESULT: fixed", commit=True))
-    assert advised_fix.fix("cursor")["rc"] == 0
-    assert [call[0] for call in advised_fix.agent_calls] == ["cursor", "cursor"]
+        attempt = grok_plan("RESULT: fixed", request=BODY, commit=False)
+    advised_fix.agent(attempt, grok_plan("RESULT: fixed", commit=True))
+    assert advised_fix.fix("grok")["rc"] == 0
+    assert [call[0] for call in advised_fix.agent_calls] == ["grok", "grok"]
     if reason == "fix_task_invalid":
         assert "Validation error: invalid task relation" in next(
-            (p.read_text() for p in (advised_fix.root / "ctx").glob(f"pr-{PR}-cursor-fix-*.md")
+            (p.read_text() for p in (advised_fix.root / "ctx").glob(f"pr-{PR}-grok-fix-*.md")
              if "Validation error" in p.read_text()), "")
 
 
@@ -2602,10 +2566,10 @@ def verify_handoff(advised_fix, monkeypatch):
     return advised_fix
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_verify_retry_still_red_comments_only_the_failure(verify_handoff, fixer):
     reply = "## Checks to verify\nnone\n\nRESULT: fixed"
-    verify_handoff.agent(cursor_plan(reply) if fixer == "cursor" else {"reply": "RESULT: fixed"}, {}, {})
+    verify_handoff.agent(grok_plan(reply) if fixer == "grok" else {"reply": "RESULT: fixed"}, {}, {})
     assert verify_handoff.fix(fixer)["rc"] == 1
     assert_only_the_verify_failure_explains(verify_handoff)
 
@@ -2669,25 +2633,20 @@ def test_a_checks_only_reply_posts_no_fix_comment(run, fixer):
 
 
 # --- deferred TASK: writes keep the rest of the fix (#151) ---
+def _replay_when_due(run, clock, edits):
+    """One tick before the deferral is due writes nothing; the tick at 1_060 lands it with the same worker."""
+    clock["now"] = 1_059
+    before = len(edits)
+    assert run.fix("grok")["rc"] == 75
+    assert len(edits) == before and len(run.agent_calls) == 1
+    clock["now"] = 1_060
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1
+
+
 def _flaky_edits(monkeypatch, fail_until=1_060):
     """A GitHub whose body edits answer 503 until the clock reaches FAIL_UNTIL; returns (clock, edits)."""
-    import subprocess
-    from baton import handoff
-
-    clock, edits = {"now": 1_000}, []
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    monkeypatch.setattr(fix.pr_helpers, "sleep", lambda *_: None)
-    call = fix.pr_helpers.call
-
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("pr", "edit") and "--body-file" in args:
-            edits.append(clock["now"])
-            if clock["now"] < fail_until:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(fix.pr_helpers, "call", flaky)
-    return clock, edits
+    return gh_outage(monkeypatch, fix.pr_helpers,
+                     lambda args: args[:2] == ("pr", "edit") and "--body-file" in args, fail_until)
 
 
 _TASK_REPLY = {"reply": "TASK: partial\nRESULT: fixed", "file": "## Must fix\nnone\n\nRESULT: fixed\n"}
@@ -2761,11 +2720,11 @@ def test_a_damaged_task_continuation_hands_off_before_reconciling(run, monkeypat
     assert not any("state,labels,headRefOid,body" in call for call in run.fake_gh.calls()[calls_before:])
 
 
-def test_a_cursor_continuation_without_resume_hands_off_before_reconciling(run, monkeypatch):
+def test_a_grok_continuation_without_resume_hands_off_before_reconciling(run, monkeypatch):
     clock, edits = _flaky_edits(monkeypatch, fail_until=1_060)
     run.fake_gh.set(body=COMPLETE, headRefName="cursor/issue-419")
-    run.agent(cursor_plan("TASK: partial\nRESULT: fixed", commit=False))
-    assert run.fix("cursor")["rc"] == 75
+    run.agent(grok_plan("TASK: partial\nRESULT: fixed", commit=False))
+    assert run.fix("grok")["rc"] == 75
     paths = list((run.root / "state").glob("handoff-*-fix_task_write_failed.json"))
     assert paths
     for path in paths:
@@ -2774,7 +2733,7 @@ def test_a_cursor_continuation_without_resume_hands_off_before_reconciling(run, 
         path.write_text(json.dumps(record))
     clock["now"] = 1_060
     edit_count = len(edits)
-    assert run.fix("cursor")["rc"] == 1 and run.labelled()
+    assert run.fix("grok")["rc"] == 1 and run.labelled()
     assert len(edits) == edit_count and len(run.agent_calls) == 1
     assert run.body() == COMPLETE
 
@@ -2793,13 +2752,13 @@ def test_a_deferred_task_write_still_refreshes_the_fixers_checks(run, monkeypatc
     assert not run.labelled()
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_deferred_task_write_posts_the_discard_comment_once(run, monkeypatch, fixer):
     clock, _ = _flaky_edits(monkeypatch)
     run.fake_gh.set(body=COMPLETE, headRefName="cursor/issue-419")
     bad = "Task completion: partial\nTask completion: complete\n\n## What changed\nNope.\n"
-    if fixer == "cursor":
-        run.agent(cursor_plan("TASK: partial\nRESULT: fixed", request=bad, commit=False))
+    if fixer == "grok":
+        run.agent(grok_plan("TASK: partial\nRESULT: fixed", request=bad, commit=False))
     else:
         run.agent({**_TASK_REPLY, "description": bad, "commit": False})
     assert run.fix(fixer)["rc"] == 75
@@ -2810,23 +2769,23 @@ def test_a_deferred_task_write_posts_the_discard_comment_once(run, monkeypatch, 
     assert "Nope." not in run.body() and "completion=partial" in run.body()
 
 
-def test_a_deferred_cursor_task_write_still_pushes_its_commit(run, monkeypatch):
+def test_a_deferred_grok_task_write_still_pushes_its_commit(run, monkeypatch):
     clock, _ = _flaky_edits(monkeypatch)
     run.fake_gh.set(body=COMPLETE, headRefName="cursor/issue-419")
     run.verify_gate_script("")
-    run.agent(cursor_plan("TASK: partial\nRESULT: fixed"))
+    run.agent(grok_plan("TASK: partial\nRESULT: fixed"))
     main = advance_main(run)
-    assert run.fix("cursor")["rc"] == 75 and run.pushed_new and not run.gate_ran()
-    (run.root / "state" / f"cursor-fix-task-{PR}").unlink()
-    (run.root / "state" / f"cursor-fix-base-{PR}").unlink()
+    assert run.fix("grok")["rc"] == 75 and run.pushed_new and not run.gate_ran()
+    (run.root / "state" / f"grok-fix-task-{PR}").unlink()
+    (run.root / "state" / f"grok-fix-base-{PR}").unlink()
     assert move_main(run) != main
     clock["now"] = 1_060
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1
     assert run.gate_ran() and run.pushed() and "completion=partial" in run.body()
     assert_writer_base(run, main)
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_discard_survives_deferred_task_and_checks_writes(run, monkeypatch, fixer):
     import subprocess
 
@@ -2843,8 +2802,8 @@ def test_a_discard_survives_deferred_task_and_checks_writes(run, monkeypatch, fi
     run.fake_gh.set(body=COMPLETE, headRefName="cursor/issue-419")
     bad = "Task completion: partial\nTask completion: complete\n\n## What changed\nNope.\n"
     checks = "## Checks to verify\n- /billing: brand colour\n"
-    if fixer == "cursor":
-        run.agent(cursor_plan(f"TASK: partial\n{checks}\nRESULT: fixed", request=bad, commit=False))
+    if fixer == "grok":
+        run.agent(grok_plan(f"TASK: partial\n{checks}\nRESULT: fixed", request=bad, commit=False))
     else:
         run.agent({**_TASK_REPLY, "file": checks, "description": bad, "commit": False})
     assert run.fix(fixer)["rc"] == 75
@@ -2861,7 +2820,7 @@ def test_a_discard_survives_deferred_task_and_checks_writes(run, monkeypatch, fi
     assert sum("baton-description-discarded" in c for c in run.comments()) == 1
     assert len(run.agent_calls) == 1
     assert not list((run.root / "state").glob("handoff-*-fix_*_failed.json"))
-    assert not (run.root / "state" / f"cursor-fix-task-{PR}").exists()
+    assert not (run.root / "state" / f"grok-fix-task-{PR}").exists()
 
 
 @pytest.mark.parametrize("operation", ["task", "checks"])
@@ -2953,26 +2912,26 @@ def test_a_deferred_replacement_description_preserves_the_owners_issue_correctio
     clock, _ = _flaky_edits(monkeypatch)
     run.fake_gh.set(body=COMPLETE, headRefName="owner-branch")
     request = COMPLETE.replace("Disabled buttons.", "Revised description.")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed", request=request, commit=False))
-    assert run.fix("cursor")["rc"] == 75
+    run.agent(grok_plan("## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed", request=request, commit=False))
+    assert run.fix("grok")["rc"] == 75
     corrected = COMPLETE.replace("419", "420").replace("## Checks to verify\nnone", "## Checks to verify\n- Owner check")
     run.fake_gh.set(body=corrected)
     clock["now"] = 1_060
     # Section 5: a changed body during the wait discards the description; the TASK: write then
     # sees the owner's issue correction and hands off.
-    assert run.fix("cursor")["rc"] == 1 and run.labelled()
+    assert run.fix("grok")["rc"] == 1 and run.labelled()
     assert run.body() == corrected and len(run.agent_calls) == 1
 
 
-def test_an_exhausted_cursor_description_edit_discards_once_without_a_description_handoff(run, monkeypatch):
+def test_an_exhausted_grok_description_edit_discards_once_without_a_description_handoff(run, monkeypatch):
     clock, edits = _flaky_edits(monkeypatch, fail_until=10_000)
     request = BODY.replace("Disabled buttons.", "Corrected description")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request))
-    assert run.fix("cursor")["rc"] == 75
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request))
+    assert run.fix("grok")["rc"] == 75
     clock["now"] = 1_060
-    assert run.fix("cursor")["rc"] == 75
+    assert run.fix("grok")["rc"] == 75
     clock["now"] = 1_360
-    assert run.fix("cursor")["rc"] == 0 and len(run.agent_calls) == 1
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1
     assert {1_000, 1_060, 1_360} == set(edits) and edits.count(1_360) == edits.count(1_000)
     assert "Corrected description" not in run.body() and not run.labelled()
     assert sum("baton-description-discarded" in c for c in run.comments()) == 1
@@ -3020,8 +2979,9 @@ _CLAUDE_DESCRIPTION = {"commit": False, "description": BODY.replace("Disabled bu
                        "file": "## Must fix\n1. adopted\n\n## Checks to verify\nnone\n\nRESULT: fixed\n"}
 
 
-def test_claude_does_not_resend_a_lost_description_edit_that_landed(run, monkeypatch):
-    _, edits = _body_view_fails(monkeypatch, landed=True, views_failing=0)
+@pytest.mark.parametrize("views_failing", [0, 2], ids=["readable", "unreadable-lookup"])
+def test_claude_does_not_resend_a_lost_description_edit_that_landed(run, monkeypatch, views_failing):
+    _, edits = _body_view_fails(monkeypatch, landed=True, views_failing=views_failing)
     run.agent(_CLAUDE_DESCRIPTION)
     assert run.fix("claude")["rc"] == 0
     assert edits == [1_000] and "Corrected description" in run.body()
@@ -3038,20 +2998,11 @@ def test_an_unreadable_description_lookup_discards_with_could_not_confirm(run, m
     assert len(discards) == 1 and "could not confirm" in discards[0]
 
 
-def test_an_unreadable_lookup_that_later_finds_the_edit_landed_counts_it(run, monkeypatch):
-    _, edits = _body_view_fails(monkeypatch, landed=True, views_failing=2)
-    run.agent(_CLAUDE_DESCRIPTION)
-    assert run.fix("claude")["rc"] == 0
-    assert edits == [1_000] and "Corrected description" in run.body()
-    assert not any("baton-description-discarded" in c for c in run.comments())
-    assert not any("made no commit" in line for line in run.runner_log())
-
-
-def test_a_consumed_cursor_description_attempt_is_not_repeated_after_an_interrupted_tick(run, monkeypatch):
+def test_a_consumed_grok_description_attempt_is_not_repeated_after_an_interrupted_tick(run, monkeypatch):
     clock, edits = _flaky_edits(monkeypatch, fail_until=10_000)
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed",
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed",
                           request=BODY.replace("Disabled buttons.", "Corrected description")))
-    assert run.fix("cursor")["rc"] == 75
+    assert run.fix("grok")["rc"] == 75
     first = len(edits)
     clock["now"] = 1_060
     call = fix.pr_helpers.call
@@ -3063,12 +3014,12 @@ def test_a_consumed_cursor_description_attempt_is_not_repeated_after_an_interrup
 
     monkeypatch.setattr(fix.pr_helpers, "call", boom)
     with pytest.raises(RuntimeError):
-        run.fix("cursor")
+        run.fix("grok")
     monkeypatch.setattr(fix.pr_helpers, "call", call)
-    assert run.fix("cursor")["rc"] == 75
+    assert run.fix("grok")["rc"] == 75
     assert len(edits) == first   # the consumed attempt made no edit and was not repeated
     clock["now"] = 1_360
-    assert run.fix("cursor")["rc"] == 0   # attempt two was the last: it discards
+    assert run.fix("grok")["rc"] == 0   # attempt two was the last: it discards
     assert edits.count(1_360) == first and len(edits) == 2 * first
 
 # --- stage 2 fix capability routing (#113) -------------------------------------------------
@@ -3078,7 +3029,7 @@ def test_adapters_declare_fix_capabilities():
     expected = {
         "claude": ("fix-prompt.md", "settings", False),
         "codex": ("codex-fix-prompt.md", "denied", False),
-        "cursor": ("cursor-fix-prompt.md", "runner", True),
+        "grok": ("grok-fix-prompt.md", "runner", True),
         "stub": ("stub-fix-prompt.md", "runner", True),
     }
     for vendor, (template, access, reply) in expected.items():
@@ -3120,7 +3071,7 @@ def _admit_stub_fixer(run, monkeypatch):
                " The runner posts it. Include no `<!-- baton-` markers."),
     ("codex", "4. Write one reply to `REPLY`; do not post it."
               " The runner posts it. Include no `<!-- baton-` markers."),
-    ("cursor", "5. The runner posts your final message on the PR."
+    ("grok", "5. The runner posts your final message on the PR."
                " Put the checks section above the `TASK:`/`RESULT:` lines."),
     ("stub", "5. The runner posts your final message on the PR."
              " Put the checks section above the `TASK:`/`RESULT:` lines."),
@@ -3128,12 +3079,12 @@ def _admit_stub_fixer(run, monkeypatch):
 def test_fix_templates_come_from_the_adapter(run, monkeypatch, fixer, template_line):
     _admit_stub_fixer(run, monkeypatch)
     reply = "## Must fix\nnone\n\n## Checks to verify\nnone\n\nRESULT: fixed\n"
-    run.agent(cursor_plan(reply) if fixer in ("cursor", "stub") else {"file": reply})
+    run.agent(grok_plan(reply) if fixer in ("grok", "stub") else {"file": reply})
     assert run.fix(fixer)["rc"] == 0
     prompt = run.prompts[0]
     output = str(scratch_file(f"fix-{PR}.md"))
     assert template_line.replace("REPLY", output) in prompt.splitlines()
-    if fixer in ("cursor", "stub"):
+    if fixer in ("grok", "stub"):
         assert f"pr-{PR}-body.md" in prompt
         assert not run.agent_calls[0][3]
     else:
@@ -3143,8 +3094,8 @@ def test_fix_templates_come_from_the_adapter(run, monkeypatch, fixer, template_l
     assert run.comments()[0].startswith(f"<!-- baton-fix by={fixer} -->")
 
 
-@pytest.mark.parametrize("fixer,ref,prefix", [("cursor", "HEAD", "Cursor "), ("claude", "HEAD", "")])
-def test_verification_resume_uses_the_fixer_protocol_and_clears_cursor_state(
+@pytest.mark.parametrize("fixer,ref,prefix", [("grok", "HEAD", "Grok "), ("claude", "HEAD", "")])
+def test_verification_resume_uses_the_fixer_protocol_and_clears_grok_state(
     advised_fix, monkeypatch, gh, fixer, ref, prefix,
 ):
     from baton import recovery, session
@@ -3152,22 +3103,22 @@ def test_verification_resume_uses_the_fixer_protocol_and_clears_cursor_state(
 
     run = advised_fix
     state = Path(os.environ["STATE"])
-    cursor_base = state / f"cursor-fix-base-{PR}"
-    cursor_task = state / f"cursor-fix-task-{PR}"
+    cursor_base = state / f"grok-fix-base-{PR}"
+    grok_task = state / f"grok-fix-task-{PR}"
     reply = "## Checks to verify\nnone\n\nRESULT: fixed"
     original_base = run.remote_head()
     if fixer == "claude":
-        request = BODY.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: cursor badge")
-        run.agent(cursor_plan(reply, request=request))
+        request = BODY.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: grok badge")
+        run.agent(grok_plan(reply, request=request))
         clock, _ = _flaky_edits(monkeypatch, fail_until=1_001)
-        assert run.fix("cursor")["rc"] == 75
-        assert cursor_base.exists() and cursor_task.exists()
-        clock["now"] = 1_001  # GitHub is back; Cursor's retry is still inside its budget
+        assert run.fix("grok")["rc"] == 75
+        assert cursor_base.exists() and grok_task.exists()
+        clock["now"] = 1_001  # GitHub is back; Grok's retry is still inside its budget
 
     run.verify_script("lint broke", "lint broke", "lint broke", "pass")
     run.advice = [{"action": "retry_step", "reason": "transient verification",
                    "evidence": ["Decision point: fix_verify_failed"]}]
-    run.agent(cursor_plan(reply) if fixer == "cursor" else {"file": reply},
+    run.agent(grok_plan(reply) if fixer == "grok" else {"file": reply},
               {"commit": True}, {"commit": True})
     verify = fix.Runner.verify
 
@@ -3182,8 +3133,8 @@ def test_verification_resume_uses_the_fixer_protocol_and_clears_cursor_state(
     assert run.fix(fixer)["rc"] == 75
     saved = recovery.load(session.resolve(os.environ), "419", PR)
     assert saved["reason"] == "fix_verify_failed"
-    # The base survives the deferral: Cursor's own file, or the owner record once Claude took over.
-    assert (cursor_base.exists() if fixer == "cursor"
+    # The base survives the deferral: Grok's own file, or the owner record once Claude took over.
+    assert (cursor_base.exists() if fixer == "grok"
             else _owner() == {"fixer": "claude", "base": original_base})
 
     pushes = []
@@ -3196,32 +3147,32 @@ def test_verification_resume_uses_the_fixer_protocol_and_clears_cursor_state(
     monkeypatch.setattr(fix.Runner, "push_with_retry", capture_push)
     calls = list(run.agent_calls)
     assert run.fix(fixer)["rc"] == 0
-    assert pushes == [(ref, prefix, fixer, fixer == "cursor")] and run.pushed()
-    assert not cursor_base.exists() and not cursor_task.exists()
+    assert pushes == [(ref, prefix, fixer, fixer == "grok")] and run.pushed()
+    assert not cursor_base.exists() and not grok_task.exists()
     assert run.agent_calls == calls
 
 
-def test_stub_reply_fix_discards_a_pending_cursor_request(run, monkeypatch, gh):
+def test_stub_reply_fix_discards_a_pending_grok_request(run, monkeypatch, gh):
     _admit_stub_fixer(run, monkeypatch)
-    request = BODY.replace("Disabled buttons.", "Cursor's superseded description.")
-    run.agent(cursor_plan("## Checks to verify\n- /billing: cursor badge\n\nRESULT: fixed", request=request))
+    request = BODY.replace("Disabled buttons.", "Grok's superseded description.")
+    run.agent(grok_plan("## Checks to verify\n- /billing: grok badge\n\nRESULT: fixed", request=request))
     clock, _ = _flaky_edits(monkeypatch, fail_until=1_001)
-    assert run.fix("cursor")["rc"] == 75
-    clock["now"] = 1_001  # GitHub is back, but Cursor's retry (due +60s) is not yet due
+    assert run.fix("grok")["rc"] == 75
+    clock["now"] = 1_001  # GitHub is back, but Grok's retry (due +60s) is not yet due
 
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
     assert run.fix("stub")["rc"] == 0
-    assert [call[0] for call in run.agent_calls] == ["cursor", "stub"]
+    assert [call[0] for call in run.agent_calls] == ["grok", "stub"]
     assert section(run.body(), "What changed") == "Disabled buttons."
     assert section(run.body(), "Checks to verify") == "none"
     assert not (Path(env_ctx()) / f"pr-{PR}-body.md").exists()
-    assert not (Path(os.environ["STATE"]) / f"cursor-fix-task-{PR}").exists()
+    assert not (Path(os.environ["STATE"]) / f"grok-fix-task-{PR}").exists()
 
     feedback = "Round two: explain when the button becomes available."
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
-    assert run.fix("cursor", feedback=feedback)["rc"] == 0
-    assert [call[0] for call in run.agent_calls] == ["cursor", "stub", "cursor"]
-    feedback_file = re.search(rf"`([^`]+/pr-{PR}-cursor-fix-[^`]+\.md)`", run.prompts[-1])
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
+    assert run.fix("grok", feedback=feedback)["rc"] == 0
+    assert [call[0] for call in run.agent_calls] == ["grok", "stub", "grok"]
+    feedback_file = re.search(rf"`([^`]+/pr-{PR}-grok-fix-[^`]+\.md)`", run.prompts[-1])
     assert feedback_file and Path(feedback_file[1]).read_text().startswith(feedback + "\n")
 
 
@@ -3262,7 +3213,7 @@ print(json.dumps({{"type": "result", "subtype": "success", "model": "stub-1", "r
     assert (state / f"pr-{PR}-authors").read_text().split() == ["stub"]
     assert not (state / f"stub-fix-base-{PR}").exists()
     assert not (state / f"stub-fix-task-{PR}").exists()
-    assert not (state / f"cursor-fix-base-{PR}").exists()
+    assert not (state / f"grok-fix-base-{PR}").exists()
     assert not (state / f"pr-{PR}-fix-owner").exists()
 
 
@@ -3271,14 +3222,14 @@ def _owner(pr=PR):
     return json.loads(path.read_text()) if path.exists() else None
 
 
-@pytest.mark.parametrize("fixer", ["cursor", "stub"])
+@pytest.mark.parametrize("fixer", ["grok", "stub"])
 def test_a_pending_request_without_an_owner_record_dispatches_instead_of_resuming(run, monkeypatch, fixer):
     _admit_stub_fixer(run, monkeypatch)
     state = Path(os.environ["STATE"])
     (state / f"pr-body-base-{PR}").write_text(BODY)
     Path(os.environ["CTX"], f"pr-{PR}-body.md").write_text(BODY)
-    (state / f"cursor-fix-base-{PR}").write_text(run.remote_head() + "\n")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
+    (state / f"grok-fix-base-{PR}").write_text(run.remote_head() + "\n")
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
     assert run.fix(fixer)["rc"] == 0
     assert [call[0] for call in run.agent_calls] == [fixer]
     assert (state / f"pr-{PR}-authors").read_text().split() == [fixer]
@@ -3286,13 +3237,13 @@ def test_a_pending_request_without_an_owner_record_dispatches_instead_of_resumin
 
 def test_a_deferred_reply_fix_records_its_owner_and_clears_it_on_success(run, monkeypatch):
     base = run.remote_head()
-    request = BODY.replace("Disabled buttons.", "Cursor's description.")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request))
+    request = BODY.replace("Disabled buttons.", "Grok's description.")
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request))
     clock, _ = _flaky_edits(monkeypatch, fail_until=1_060)
-    assert run.fix("cursor")["rc"] == 75
-    assert _owner() == {"fixer": "cursor", "base": base}
+    assert run.fix("grok")["rc"] == 75
+    assert _owner() == {"fixer": "grok", "base": base}
     clock["now"] = 1_060
-    assert run.fix("cursor")["rc"] == 0
+    assert run.fix("grok")["rc"] == 0
     assert len(run.agent_calls) == 1
     assert _owner() is None
 
@@ -3301,43 +3252,43 @@ def test_a_switched_fixer_verifies_and_pushes_the_earlier_commits_from_the_origi
     _admit_stub_fixer(run, monkeypatch)
     state = Path(os.environ["STATE"])
     base = run.remote_head()
-    request = BODY.replace("Disabled buttons.", "Cursor's superseded description.")
-    run.agent(cursor_plan("## Checks to verify\n- /billing: cursor badge\n\nRESULT: fixed", request=request))
+    request = BODY.replace("Disabled buttons.", "Grok's superseded description.")
+    run.agent(grok_plan("## Checks to verify\n- /billing: grok badge\n\nRESULT: fixed", request=request))
     clock, _ = _flaky_edits(monkeypatch, fail_until=1_001)
-    assert run.fix("cursor")["rc"] == 75
+    assert run.fix("grok")["rc"] == 75
     assert not run.pushed()
     clock["now"] = 1_001
 
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed", commit=False))
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed", commit=False))
     assert run.fix("stub")["rc"] == 0
-    assert [call[0] for call in run.agent_calls] == ["cursor", "stub"]
+    assert [call[0] for call in run.agent_calls] == ["grok", "stub"]
     assert run.pushed() and run.remote_head() != base
-    assert "Cursor's superseded description." not in run.body()
+    assert "Grok's superseded description." not in run.body()
     assert _owner() is None
-    assert (state / f"pr-{PR}-authors").read_text().split() == ["cursor", "stub"]
+    assert (state / f"pr-{PR}-authors").read_text().split() == ["grok", "stub"]
     contrib = (state / f"pr-{PR}-contrib").read_text().split("\n")
-    assert any(row.startswith("cursor ") for row in contrib)
-    assert not (state / f"cursor-fix-base-{PR}").exists() and not (state / f"stub-fix-base-{PR}").exists()
-    assert not (state / f"cursor-fix-task-{PR}").exists()
+    assert any(row.startswith("grok ") for row in contrib)
+    assert not (state / f"grok-fix-base-{PR}").exists() and not (state / f"stub-fix-base-{PR}").exists()
+    assert not (state / f"grok-fix-task-{PR}").exists()
 
 
 def test_a_fixer_switch_chain_keeps_the_original_base_and_reaches_an_artifact_fixer(run, monkeypatch):
     _admit_stub_fixer(run, monkeypatch)
     base = run.remote_head()
-    request = BODY.replace("Disabled buttons.", "Cursor's superseded description.")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request))
+    request = BODY.replace("Disabled buttons.", "Grok's superseded description.")
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request))
     clock, _ = _flaky_edits(monkeypatch, fail_until=2_000)
-    assert run.fix("cursor")["rc"] == 75
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request, commit=False))
+    assert run.fix("grok")["rc"] == 75
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request, commit=False))
     assert run.fix("stub")["rc"] == 75
     assert _owner() == {"fixer": "stub", "base": base}
-    assert not (Path(os.environ["STATE"]) / f"cursor-fix-task-{PR}").exists()
+    assert not (Path(os.environ["STATE"]) / f"grok-fix-task-{PR}").exists()
 
     run.agent({"commit": False, "file": "## Must fix\nnone\n\n## Checks to verify\nnone\n\nRESULT: fixed\n"})
     assert run.fix("claude")["rc"] == 0
-    assert [call[0] for call in run.agent_calls] == ["cursor", "stub", "claude"]
+    assert [call[0] for call in run.agent_calls] == ["grok", "stub", "claude"]
     assert run.pushed() and run.remote_head() != base
-    assert "Cursor's superseded description." not in run.body()
+    assert "Grok's superseded description." not in run.body()
     assert _owner() is None
     assert not (Path(os.environ["STATE"]) / f"stub-fix-base-{PR}").exists()
 
@@ -3347,12 +3298,12 @@ def test_a_stale_request_without_an_owner_record_is_cleared_on_a_fresh_dispatch(
     state, ctx = Path(os.environ["STATE"]), Path(env_ctx())
     base = run.remote_head()
     (state / f"pr-body-base-{PR}").write_text(BODY + "\n")
-    (ctx / f"pr-{PR}-body.md").write_text(BODY.replace("Disabled buttons.", "Legacy Cursor text."))
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
+    (ctx / f"pr-{PR}-body.md").write_text(BODY.replace("Disabled buttons.", "Legacy Grok text."))
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
     assert run.fix("stub", head=base)["rc"] == 0
     assert run.pushed() and run.remote_head() != base
     assert [call[0] for call in run.agent_calls] == ["stub"]
-    assert "Legacy Cursor text." not in run.body()
+    assert "Legacy Grok text." not in run.body()
     assert (state / f"pr-{PR}-authors").read_text().split() == ["stub"]
 
 
@@ -3365,14 +3316,14 @@ def test_a_switched_fixer_drops_the_former_producers_pending_task_write(run, mon
     clock, _ = _flaky_edits(monkeypatch, fail_until=1_060)
     initial = COMPLETE.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: badge")
     run.fake_gh.set(body=initial, headRefName="cursor/issue-419")
-    run.agent(cursor_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
-    assert run.fix("cursor")["rc"] == 75
+    run.agent(grok_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
+    assert run.fix("grok")["rc"] == 75
     assert _retry_files("fix_task_write_failed")
 
-    clock["now"] = 1_060   # a same-fixer re-entry would now replay Cursor's task write
-    run.agent(cursor_plan("## Checks to verify\n- /billing: badge\n\nRESULT: fixed"))
+    clock["now"] = 1_060   # a same-fixer re-entry would now replay Grok's task write
+    run.agent(grok_plan("## Checks to verify\n- /billing: badge\n\nRESULT: fixed"))
     assert run.fix("stub")["rc"] == 0
-    assert [call[0] for call in run.agent_calls] == ["cursor", "stub"]
+    assert [call[0] for call in run.agent_calls] == ["grok", "stub"]
     assert "completion=partial" not in run.body()
     assert not _retry_files("fix_task_write_failed")
 
@@ -3380,14 +3331,14 @@ def test_a_switched_fixer_drops_the_former_producers_pending_task_write(run, mon
 def test_a_switched_fixer_drops_the_former_producers_pending_checks_refresh(run, monkeypatch):
     _admit_stub_fixer(run, monkeypatch)
     clock, _ = _flaky_edits(monkeypatch, fail_until=1_060)
-    run.agent(cursor_plan("## Checks to verify\n- /billing: brand colour\n\nRESULT: fixed", commit=False))
-    assert run.fix("cursor")["rc"] == 75
+    run.agent(grok_plan("## Checks to verify\n- /billing: brand colour\n\nRESULT: fixed", commit=False))
+    assert run.fix("grok")["rc"] == 75
     assert _retry_files("fix_checks_refresh_failed")
 
     clock["now"] = 1_060
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed"))
     assert run.fix("stub")["rc"] == 0
-    assert [call[0] for call in run.agent_calls] == ["cursor", "stub"]
+    assert [call[0] for call in run.agent_calls] == ["grok", "stub"]
     assert "brand colour" not in run.body()
     assert not _retry_files("fix_checks_refresh_failed")
     assert not (Path(env_ctx()) / f"pr-{PR}-fix-checks.json").exists()
@@ -3397,21 +3348,21 @@ def test_a_switched_fixer_whose_verify_fails_then_retries_still_credits_the_earl
     run = advised_fix
     _admit_stub_fixer(run, monkeypatch)
     state = Path(os.environ["STATE"])
-    request = BODY.replace("Disabled buttons.", "Cursor's superseded description.")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request))
+    request = BODY.replace("Disabled buttons.", "Grok's superseded description.")
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed", request=request))
     clock, _ = _flaky_edits(monkeypatch, fail_until=1_001)
-    assert run.fix("cursor")["rc"] == 75
+    assert run.fix("grok")["rc"] == 75
     clock["now"] = 1_001
     run.advice = [{"action": "retry_step", "reason": "flaky local check",
                    "evidence": ["Decision point: fix_verify_failed"]}]
     run.verify_script("lint broke", "lint broke", "lint broke", "pass")
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed", commit=False),
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed", commit=False),
               {"outcome": "RESULT: fixed", "commit": True},
               {"outcome": "RESULT: fixed", "commit": True})
     assert run.fix("stub")["rc"] == 0
-    assert (state / f"pr-{PR}-authors").read_text().split() == ["cursor", "stub"]
+    assert (state / f"pr-{PR}-authors").read_text().split() == ["grok", "stub"]
     contrib = (state / f"pr-{PR}-contrib").read_text().split("\n")
-    assert any(row.startswith("cursor ") for row in contrib)
+    assert any(row.startswith("grok ") for row in contrib)
 
 
 def test_a_stub_fix_that_fails_a_task_write_leaves_no_reply_files(run, monkeypatch, gh):
@@ -3419,40 +3370,40 @@ def test_a_stub_fix_that_fails_a_task_write_leaves_no_reply_files(run, monkeypat
     state = Path(os.environ["STATE"])
     initial = COMPLETE.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: badge")
     gh.set(body=initial, headRefName="cursor/issue-419")
-    run.agent(cursor_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
+    run.agent(grok_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
     gh.fail("edit-before-write")
     assert run.fix("stub")["rc"] == 1
     for name in (f"stub-fix-base-{PR}", f"stub-fix-task-{PR}", f"pr-{PR}-fix-owner", f"pr-body-base-{PR}"):
         assert not (state / name).exists(), name
 
 
-def test_a_fixer_switch_over_a_pending_cursor_request_applies_none_of_it_and_pushes_its_commits(run, monkeypatch):
+def test_a_fixer_switch_over_a_pending_grok_request_applies_none_of_it_and_pushes_its_commits(run, monkeypatch):
     _admit_stub_fixer(run, monkeypatch)
     state, ctx = Path(os.environ["STATE"]), Path(env_ctx())
     base = run.remote_head()
     clock, _ = _flaky_edits(monkeypatch, fail_until=1_060)
     run.fake_gh.set(body=COMPLETE)
-    request = COMPLETE.replace("Disabled buttons.", "Cursor's superseded description.")
-    run.agent(cursor_plan("## Checks to verify\n- /billing: brand colour\nTASK: partial\nRESULT: fixed", request=request))
-    assert run.fix("cursor")["rc"] == 75
-    assert run.pushed_new and run.remote_head() == base   # Cursor's commit is local only
-    # Pending Cursor state with no deferred write to replay: request, baseline, task, checks, owner.
+    request = COMPLETE.replace("Disabled buttons.", "Grok's superseded description.")
+    run.agent(grok_plan("## Checks to verify\n- /billing: brand colour\nTASK: partial\nRESULT: fixed", request=request))
+    assert run.fix("grok")["rc"] == 75
+    assert run.pushed_new and run.remote_head() == base   # Grok's commit is local only
+    # Pending Grok state with no deferred write to replay: request, baseline, task, checks, owner.
     for pending in _retry_files("fix_description_write_failed"):
         pending.unlink()
     assert (ctx / f"pr-{PR}-body.md").is_file() and (state / f"pr-body-base-{PR}").is_file()
-    assert (state / f"cursor-fix-task-{PR}").is_file() and (state / f"cursor-fix-base-{PR}").is_file()
-    assert _owner()["fixer"] == "cursor"
+    assert (state / f"grok-fix-task-{PR}").is_file() and (state / f"grok-fix-base-{PR}").is_file()
+    assert _owner()["fixer"] == "grok"
 
-    clock["now"] = 1_060   # a same-fixer re-entry would now apply Cursor's description
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed", commit=False))
+    clock["now"] = 1_060   # a same-fixer re-entry would now apply Grok's description
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed", commit=False))
     assert run.fix("stub")["rc"] == 0
-    assert [call[0] for call in run.agent_calls] == ["cursor", "stub"]
-    assert "Cursor's superseded description." not in run.body() and "brand colour" not in run.body()
+    assert [call[0] for call in run.agent_calls] == ["grok", "stub"]
+    assert "Grok's superseded description." not in run.body() and "brand colour" not in run.body()
     assert "completion=partial" not in run.body()
-    # Stub committed nothing, so the pushed head is Cursor's earlier local commit.
+    # Stub committed nothing, so the pushed head is Grok's earlier local commit.
     assert run.pushed() and run.remote_head() != base
     assert _owner() is None
-    for name in (f"cursor-fix-base-{PR}", f"cursor-fix-task-{PR}", f"pr-body-base-{PR}"):
+    for name in (f"grok-fix-base-{PR}", f"grok-fix-task-{PR}", f"pr-body-base-{PR}"):
         assert not (state / name).exists(), name
     assert not (ctx / f"pr-{PR}-body.md").exists() and not (ctx / f"pr-{PR}-fix-checks.json").exists()
 
@@ -3467,18 +3418,18 @@ def _detach_on_pr_branch(run, branch="cursor/issue-419"):
     return branch
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_detached_worktree_verified_fix_pushes_to_pr_head_branch(run, fixer):
     branch = _detach_on_pr_branch(run)
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed") if fixer == "cursor" else {})
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed") if fixer == "grok" else {})
     assert run.fix(fixer)["rc"] == 0 and not run.labelled()
     head = sh(run.worktree, "git", "rev-parse", "HEAD")
     assert sh(run.root / "origin.git", "git", "rev-parse", branch) == head
-    if fixer == "cursor":
+    if fixer == "grok":
         assert branch in run.prompts[0]
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_detached_worktree_partial_fix_pushes_then_hands_off_fix_run_failed(run, fixer):
     branch = _detach_on_pr_branch(run)
     run.agent({"outcome": "RESULT: failed ran out of time", "commit": True})
@@ -3490,7 +3441,7 @@ def test_detached_worktree_partial_fix_pushes_then_hands_off_fix_run_failed(run,
     assert not any("handoff fix_push_failed" in line for line in log)
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_detached_worktree_needs_info_fix_with_commit_pushes_then_hands_off_fix_needs_info(run, fixer):
     branch = _detach_on_pr_branch(run)
     run.agent({"outcome": "RESULT: needs-info clarify spec", "commit": True})
@@ -3527,19 +3478,19 @@ def test_detached_worktree_non_fast_forward_push_is_rejected(run, monkeypatch):
     assert sent and "fast-forward" in sent[0][1]
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_unreadable_head_branch_hands_off_without_push_or_reply_agent(run, monkeypatch, fixer):
     branch = "cursor/issue-419"
     before = sh(run.root / "origin.git", "git", "rev-parse", branch)
     run.watch_pushes()
     real_view = fix.pr_helpers.view
     monkeypatch.setattr(fix.pr_helpers, "view", lambda pr, fields: None if fields == "headRefName" else real_view(pr, fields))
-    run.agent(cursor_plan("## Checks to verify\nnone\n\nRESULT: fixed") if fixer == "cursor" else {})
+    run.agent(grok_plan("## Checks to verify\nnone\n\nRESULT: fixed") if fixer == "grok" else {})
     assert run.fix(fixer)["rc"] == 1 and run.labelled()
     assert run.push_attempts() == []
     assert sh(run.root / "origin.git", "git", "rev-parse", branch) == before
     assert any("handoff fix_push_failed" in line for line in run.runner_log())
-    if fixer == "cursor":
+    if fixer == "grok":
         assert run.agent_calls == []
 
 
@@ -3631,8 +3582,8 @@ OWNER_COMMENT = {"author": {"login": "o"}, "body": "please do it differently", "
 HUMAN = [{"name": "ready-for-human"}]
 
 
-def _failed_cursor(reply=PARTIAL):
-    return cursor_plan(reply, outcome="RESULT: failed rc=1 (log x)", commit=False)
+def _failed_grok(reply=PARTIAL):
+    return grok_plan(reply, outcome="RESULT: failed rc=1 (log x)", commit=False)
 
 
 def _fixed():
@@ -3676,9 +3627,9 @@ def _owner_comments(run):
 
 def test_a_run_without_a_result_line_posts_nothing_and_the_alternate_fixer_runs(advised_fix, monkeypatch):
     _advise(monkeypatch)
-    advised_fix.agent(_failed_cursor(), _fixed())
-    assert advised_fix.fix("cursor")["rc"] == 0 and not advised_fix.labelled()
-    assert len(advised_fix.agent_calls) == 2 and advised_fix.agent_calls[1][0] != "cursor"
+    advised_fix.agent(_failed_grok(), _fixed())
+    assert advised_fix.fix("grok")["rc"] == 0 and not advised_fix.labelled()
+    assert len(advised_fix.agent_calls) == 2 and advised_fix.agent_calls[1][0] != "grok"
     assert not any(PARTIAL in body for body in advised_fix.comments())
     assert not any(PARTIAL in line for line in advised_fix.runner_log())
 
@@ -3694,16 +3645,16 @@ def test_a_handoff_after_a_run_without_a_result_line_carries_the_partial_reply(a
         monkeypatch.setattr(advisor, "settings", lambda env: Advisor(env_file=None, mode="off"))
     else:
         _advise(monkeypatch, "handoff")
-    advised_fix.agent({**_failed_cursor(f"{PARTIAL}\nusing {secret}\n" + "x" * 5000), "commit": commit})
-    assert advised_fix.fix("cursor")["rc"] == 1 and advised_fix.labelled()
+    advised_fix.agent({**_failed_grok(f"{PARTIAL}\nusing {secret}\n" + "x" * 5000), "commit": commit})
+    assert advised_fix.fix("grok")["rc"] == 1 and advised_fix.labelled()
     assert not any("baton-fix" in body for body in advised_fix.comments())
     [note] = [line for line in advised_fix.runner_log() if "Reason fix_run_failed" in line]
     assert PARTIAL in note and "[redacted]" in note and secret not in note and len(note) < 2000
 
 
 def test_a_reply_with_an_explicit_failed_result_is_still_posted(run):
-    run.agent(_failed_cursor("I could not do it.\n\nRESULT: failed tests broke"))
-    assert run.fix("cursor")["rc"] == 1
+    run.agent(_failed_grok("I could not do it.\n\nRESULT: failed tests broke"))
+    assert run.fix("grok")["rc"] == 1
     [body] = run.comments()
     assert "baton-fix" in body.split("\n")[0] and body.split("\n")[1:] == ["I could not do it."]
 
@@ -3716,8 +3667,8 @@ def test_an_owner_comment_is_a_stale_snapshot(advised_fix, monkeypatch, when):
         _advise(monkeypatch)
     else:
         _advise(monkeypatch, during=comment)
-    advised_fix.agent(_failed_cursor())
-    assert advised_fix.fix("cursor")["rc"] == 1
+    advised_fix.agent(_failed_grok())
+    assert advised_fix.fix("grok")["rc"] == 1
     _assert_handoff(advised_fix, STALE)
 
 
@@ -3729,8 +3680,8 @@ def test_a_handoff_label_is_a_stale_snapshot(advised_fix, monkeypatch, when):
         _advise(monkeypatch)
     else:
         _advise(monkeypatch, during=add)
-    advised_fix.agent(_failed_cursor())
-    assert advised_fix.fix("cursor")["rc"] == 1
+    advised_fix.agent(_failed_grok())
+    assert advised_fix.fix("grok")["rc"] == 1
     _assert_handoff(advised_fix, STALE)
 
 
@@ -3757,8 +3708,8 @@ def test_an_unreadable_or_raising_revalidation_is_not_a_stale_snapshot(advised_f
     broken = []
     _break_reads(monkeypatch, broken, how)
     _advise(monkeypatch, during=lambda: broken.append(True))
-    advised_fix.agent(_failed_cursor())
-    assert advised_fix.fix("cursor")["rc"] == 1
+    advised_fix.agent(_failed_grok())
+    assert advised_fix.fix("grok")["rc"] == 1
     _assert_handoff(advised_fix, failure)
 
 
@@ -3771,8 +3722,8 @@ def test_a_found_difference_wins_over_a_dirty_worktree(advised_fix, monkeypatch,
         (advised_fix.worktree / "stray.txt").write_text("x\n")
         advised_fix.fake_gh.set(labels=labels)
     _advise(monkeypatch, during=during)
-    advised_fix.agent(_failed_cursor())
-    assert advised_fix.fix("cursor")["rc"] == 1
+    advised_fix.agent(_failed_grok())
+    assert advised_fix.fix("grok")["rc"] == 1
     _assert_handoff(advised_fix, failure)
 
 
@@ -3781,8 +3732,8 @@ def test_a_failed_read_at_run_start_is_unavailable(advised_fix, monkeypatch):
     _break_reads(monkeypatch, broken, "exit")
     _while_running(advised_fix, monkeypatch, broken.clear)
     _advise(monkeypatch)
-    advised_fix.agent(_failed_cursor())
-    assert advised_fix.fix("cursor")["rc"] == 1
+    advised_fix.agent(_failed_grok())
+    assert advised_fix.fix("grok")["rc"] == 1
     _assert_handoff(advised_fix, "revalidation unavailable: no retry start to compare with")
 
 
@@ -3794,8 +3745,8 @@ def test_the_runners_own_late_comment_does_not_hide_why_nothing_could_be_compare
         visible.append(True)
         (advised_fix.worktree / "stray.txt").write_text("x\n")
     _advise(monkeypatch, during=during)
-    advised_fix.agent(_failed_cursor("No luck.\n\nRESULT: failed tests broke"))
-    assert advised_fix.fix("cursor")["rc"] == 1
+    advised_fix.agent(_failed_grok("No luck.\n\nRESULT: failed tests broke"))
+    assert advised_fix.fix("grok")["rc"] == 1
     _assert_handoff(advised_fix, "revalidation unavailable: the worktree is dirty")
 
 
@@ -3827,8 +3778,8 @@ def test_the_runners_own_late_comment_is_not_stale_but_anything_beside_it_is(adv
             comments = advised_fix.fake_gh.pr["comments"]
             advised_fix.fake_gh.set(comments=[*comments, {**comments[-1], "createdAt": "2026-11-29T11:00:00Z"}])
     _advise(monkeypatch, during=during)
-    advised_fix.agent(_failed_cursor("No luck.\n\nRESULT: failed tests broke"), _fixed())
-    result = advised_fix.fix("cursor")
+    advised_fix.agent(_failed_grok("No luck.\n\nRESULT: failed tests broke"), _fixed())
+    result = advised_fix.fix("grok")
     if beside == "nothing":
         assert result["rc"] == 0 and not advised_fix.labelled() and len(advised_fix.agent_calls) == 2
     else:
@@ -3860,20 +3811,20 @@ def defer_task_write(run, monkeypatch, fixer):
     """A no-commit fix whose TASK write GitHub refuses (rc 75); returns the clock."""
     clock, _ = _flaky_edits(monkeypatch)
     run.fake_gh.set(body=COMPLETE)
-    run.agent(cursor_plan("TASK: partial\nRESULT: fixed", commit=False) if fixer == "cursor"
+    run.agent(grok_plan("TASK: partial\nRESULT: fixed", commit=False) if fixer == "grok"
               else {**_TASK_REPLY, "commit": False})
     assert run.fix(fixer)["rc"] == 75
     return clock
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_deferred_task_write_is_dropped_when_the_tree_turns_dirty(run, monkeypatch, fixer):
     clock = defer_task_write(run, monkeypatch, fixer)
     refuse_dirty_resume(run, clock, fixer, "fix_task_write_failed")
     assert run.body() == COMPLETE
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_deferred_checks_refresh_is_dropped_when_the_tree_turns_dirty(run, monkeypatch, fixer):
     clock, _ = _flaky_edits(monkeypatch)
     run.agent(recheck_plan(fixer))
@@ -3898,32 +3849,32 @@ def test_a_deferred_description_write_is_dropped_when_the_tree_turns_dirty(run, 
     from baton import handoff
     clock, _ = _flaky_edits(monkeypatch)
     request = BODY.replace("Disabled buttons.", "Corrected description")
-    run.agent(cursor_plan("RESULT: fixed", request=request, commit=False))
-    assert run.fix("cursor")["rc"] == 75
-    refuse_dirty_resume(run, clock, "cursor", handoff.FIX_DESCRIPTION)
+    run.agent(grok_plan("RESULT: fixed", request=request, commit=False))
+    assert run.fix("grok")["rc"] == 75
+    refuse_dirty_resume(run, clock, "grok", handoff.FIX_DESCRIPTION)
     assert run.body() == BODY and not (run.root / "ctx" / f"pr-{PR}-body.md").exists()
-    assert not (run.root / "state" / f"cursor-fix-task-{PR}").exists()
+    assert not (run.root / "state" / f"grok-fix-task-{PR}").exists()
 
 
 def test_a_saved_reply_request_is_dropped_when_the_tree_turns_dirty(run, monkeypatch):
     from baton import handoff
     request = BODY.replace("Disabled buttons.", "Corrected description")
-    run.agent(cursor_plan("RESULT: fixed", request=request, commit=False))
+    run.agent(grok_plan("RESULT: fixed", request=request, commit=False))
     with monkeypatch.context() as stopped:
         stopped.setattr(fix.Runner, "write_description", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
         with pytest.raises(KeyboardInterrupt):
-            run.fix("cursor")
+            run.fix("grok")
     from baton import session
-    task_file = run.root / "state" / f"cursor-fix-task-{PR}"
+    task_file = run.root / "state" / f"grok-fix-task-{PR}"
     assert task_file.is_file()
     for reason in (handoff.FIX_DESCRIPTION, handoff.FIX_TASK, handoff.FIX_CHECKS):   # no retry of any kind saved
         assert handoff.load_retry(session.resolve(), "419", reason, str(PR)) is None
-    refuse_dirty_resume(run, {"now": 1_000}, "cursor", handoff.FIX_DESCRIPTION,
+    refuse_dirty_resume(run, {"now": 1_000}, "grok", handoff.FIX_DESCRIPTION,
                         after_refusal=lambda: (not task_file.exists()) or pytest.fail("the task file survived"))
     assert run.body() == BODY and not (run.root / "ctx" / f"pr-{PR}-body.md").exists()
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_git_status_that_cannot_start_fails_the_no_commit_fix(run, fixer):
     real = fix.subprocess.run
 
@@ -3940,15 +3891,15 @@ def test_a_git_status_that_cannot_start_fails_the_no_commit_fix(run, fixer):
     assert any("git vanished" in line for line in run.runner_log()), run.runner_log()
 
 
-def test_a_cursor_fix_with_an_unreadable_head_fails_through_the_handler(run, make_head_unreadable):
+def test_a_grok_fix_with_an_unreadable_head_fails_through_the_handler(run, make_head_unreadable):
     make_head_unreadable()
     run.agent({"commit": False, "outcome": "RESULT: failed nothing"})
-    assert run.fix("cursor")["rc"] not in (0, 75)
+    assert run.fix("grok")["rc"] not in (0, 75)
     assert any("git HEAD could not be read" in line for line in run.runner_log()), run.runner_log()
     assert not run.agent_calls
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_deferred_task_write_is_dropped_when_head_cannot_be_read_on_resume(run, monkeypatch, fixer, make_head_unreadable):
     clock = defer_task_write(run, monkeypatch, fixer)
     edits = body_edits(run)
@@ -3986,8 +3937,8 @@ def test_an_artifact_fix_reply_keeps_an_inline_quoted_marker_defanged(run):
 
 
 def test_a_final_message_fix_reply_keeps_an_inline_quoted_marker_defanged(run):
-    run.agent(cursor_plan(marker_reply()))
-    assert run.fix("cursor")["rc"] == 0
+    run.agent(grok_plan(marker_reply()))
+    assert run.fix("grok")["rc"] == 0
     assert_quotes_are_defanged(run)
 
 

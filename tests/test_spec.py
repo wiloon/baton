@@ -20,7 +20,7 @@ from baton.config import load
 from baton.common import Deferred, RestoreFailed
 from baton.dispatch import dispatch
 from baton.session import resolve as resolve_session
-from conftest import issue_snapshot_pages, push_other_commit, sh
+from conftest import flaky_gh, issue_snapshot_pages, push_other_commit, sh
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 REAL_CI_GREEN = merge.Merger.ci_green
@@ -149,10 +149,10 @@ class FakeGH:
             assert f"{next(a.removeprefix('owner=') for a in args if a.startswith('owner='))}/{name}" \
                 == self.blocker_repos.get(number, "owner/app")   # the blocker's own repository is asked
             prs = next(prs for n, _, _, _, prs in self.blockers if n == number)
-            cursor = next((a.removeprefix("endCursor=") for a in args if a.startswith("endCursor=")), None)
-            page = prs[:1] if cursor is None and self.closer_pages else prs[1:] if cursor else prs
+            grok = next((a.removeprefix("endCursor=") for a in args if a.startswith("endCursor=")), None)
+            page = prs[:1] if grok is None and self.closer_pages else prs[1:] if grok else prs
             repo = self.closer_repos.get(number, self.blocker_repos.get(number, "owner/app"))
-            more = cursor is None and self.closer_pages and len(prs) > 1
+            more = grok is None and self.closer_pages and len(prs) > 1
             return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": {"issue": {
                 "closedByPullRequestsReferences": {
                     "nodes": [{"number": p, "title": pt, "url": f"https://x/{p}", "merged": p not in self.unmerged_prs,
@@ -258,7 +258,7 @@ def loop(worktree, tmp_path, monkeypatch):
         (tmp_path / name).mkdir(exist_ok=True)
     env = {"STATE": str(tmp_path / "state"), "CTX": str(tmp_path / "ctx"), "LOGS": str(tmp_path / "logs"), "GH_REPO": "owner/app",
            "OWNER": "owner", "SELF_DIR": str(BIN), "VENDOR_POOL": "claude codex", "CURSOR_BRANCH_RE": "^cursor/",
-           "CURSOR_LOGIN_RE": "^cursor$", "WT_ROOT": str(tmp_path / "worktrees"), "REPO_DIR": str(worktree.repo),
+           "CURSOR_LOGIN_RE": "^grok$", "WT_ROOT": str(tmp_path / "worktrees"), "REPO_DIR": str(worktree.repo),
            "MAX_SPEC_ROUNDS": "3", "ISSUE": N, "MODEL_CODEX_SPEC": "gpt-a", "MODEL_CODEX_SPEC_REVIEW": "gpt-b"}
     monkeypatch.setenv("HOME", str(tmp_path / "home"))   # no telegram.env: no network
     monkeypatch.setenv("LOGS", env["LOGS"])
@@ -315,7 +315,7 @@ def test_the_state_is_the_latest_spec_comment_of_the_owner(loop):
     assert spec.last_by(loop.gh.comments, "owner", "review") == "codex" and spec.last_by(loop.gh.comments, "owner", "reply") == "claude"
 
 
-@pytest.mark.parametrize("login", ["cursor", "cursor[bot]", "app/cursor"])
+@pytest.mark.parametrize("login", ["grok", "grok[bot]", "app/grok"])
 def test_the_plan_is_the_latest_verdict_of_the_owner_only(loop, login):
     loop.gh.comments += [
         {"author": {"login": "owner"}, "body": "<!-- baton-verdict: accept by=codex -->\nplan 1"},
@@ -327,8 +327,8 @@ def test_the_plan_is_the_latest_verdict_of_the_owner_only(loop, login):
     assert spec.verdict_plan(loop.env, N) == "<!-- baton-verdict: revise -->\nplan 3"
 
 
-@pytest.mark.parametrize("login", ["cursor", "cursor[bot]", "app/cursor"])
-def test_a_cursor_verdict_does_not_supersede_a_pending_accept(loop, login):
+@pytest.mark.parametrize("login", ["grok", "grok[bot]", "app/grok"])
+def test_a_grok_verdict_does_not_supersede_a_pending_accept(loop, login):
     loop.gh.comments = [{"author": {"login": "owner"}, "body": f"{PENDING} -->\n{STUB_VERDICT}"},
                         {"author": {"login": login}, "body": STUB_VERDICT}]
     assert spec.accept_pending(loop.env, N)["verdict"] == STUB_VERDICT
@@ -529,21 +529,25 @@ def test_a_gh_failure_that_outlasts_the_retries_is_in_runner_log(loop, monkeypat
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec", "spec_review"]
 
 
+def _flaky_calls(monkeypatch, clock, hits, command, *needles, body=None):
+    """Fail each matching gh call with a 503 until the clock reaches 1_060, noting the clock of each hit.
+
+    `body` narrows the match to calls whose --body text it accepts."""
+    def match(args):
+        text = args[args.index("--body") + 1] if "--body" in args else ""
+        return args[:2] == command and all(n in args for n in needles) and (body is None or body(text))
+
+    flaky_gh(monkeypatch, spec.pr_helpers, clock, hits, match)
+
+
 def test_a_transient_body_edit_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
     """spec_body_edit_failed: no early replay, one reviser, body applied after 60s (#151)."""
     clock = _spec_clock(monkeypatch)
-    call, edits = spec.pr_helpers.call, []
+    edits = []
     loop.gh.comments = []
     loop.script = [CHANGES, reviser(body="Goal\nNew step\n"), ACCEPT]
 
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "edit") and "--body-file" in args:
-            edits.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, edits, ("issue", "edit"), "--body-file")
     with pytest.raises(Deferred, match="spec_body_edit_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec"]
@@ -646,14 +650,7 @@ def test_a_transient_adr_open_defers_then_recovers_without_a_second_worker(loop,
     call, creates = spec.pr_helpers.call, []
     loop.script = [CHANGES, reviser(commit=True), ACCEPT]
 
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("pr", "create"):
-            creates.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, creates, ("pr", "create"))
     with pytest.raises(Deferred, match="spec_adr_open_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec"]
@@ -1559,7 +1556,7 @@ def test_same_vendor_denial_retry_publishes_only_the_verified_attempt(loop, monk
     from baton import claude_cli
 
     s, context = live_spec(loop, monkeypatch, session.resolve(loop.env).config.source.read_text())
-    for vendor in ("codex", "cursor"):
+    for vendor in ("codex", "grok"):
         Path(s.env.config.paths.state, f"{vendor}-cooldown-until").write_text(str(int(time.time()) + 86400))
     attempts = iter([
         ("claude-opus-4-8", CHANGES_REPLY, 0),
@@ -1606,7 +1603,7 @@ def test_claude_spec_revision_verifies_main_session_models(loop, monkeypatch, sp
                                 '[models.routes.spec_followup]')
     s, path = live_spec(loop, monkeypatch, source)
     env = s.env
-    for vendor in ("codex", "cursor"):
+    for vendor in ("codex", "grok"):
         Path(env.config.paths.state, f"{vendor}-cooldown-until").write_text(str(int(time.time()) + 86400))
     calls = []
     opus, sonnet = "claude-opus-4-8", "claude-sonnet-4-6"
@@ -1783,7 +1780,7 @@ def test_a_revision_after_a_retried_review_runs_on_the_reviewers_other_model(loo
 
     s, path = live_spec(loop, monkeypatch, session.resolve(loop.env).config.source.read_text())
     env = s.env
-    Path(env.config.paths.state, "cursor-cooldown-until").write_text(str(int(time.time()) + 86400))
+    Path(env.config.paths.state, "grok-cooldown-until").write_text(str(int(time.time()) + 86400))
     now = int(time.time())
     Path(env.config.paths.state, "quota-codex.json").write_text(json.dumps({
         "observed_at": now, "windows": {"seven_day": {"used": 0.99, "resets_at": now + 302400, "observed_at": now},
@@ -1842,7 +1839,7 @@ def test_codex_spec_fallback_verifies_actual_model_at_cli(loop, monkeypatch, spe
     tag = f"issue-{N}-spec-2" if revision else f"issue-{N}-spec-reply-1"
     Path(loop.env["LOGS"], "runner.log").write_text(
         f"2026-10-27 10:00:00 [owner/app] end {tag} rc=0 model={other}\n")
-    for vendor in ("claude", "cursor"):
+    for vendor in ("claude", "grok"):
         delay = 60 if vendor == "claude" and scenario == "short block" else 86400
         Path(s.env.config.paths.state, f"{vendor}-cooldown-until").write_text(str(int(time.time()) + delay))
     monkeypatch.setattr(codex_cli, "preflight", lambda *_: "")
@@ -3038,7 +3035,7 @@ def test_round_two_retry_cannot_switch_to_the_latest_reviser(advised):
     advised.advice = [{"action": "retry_step_other_vendor", "reason": "try the reviser",
                        "evidence": ["Decision point: spec_review_run_failed"]}]
     assert advised.run() is True
-    assert [run["vendor"] for run in advised.runs[1:]] == ["codex", "claude", "cursor"]
+    assert [run["vendor"] for run in advised.runs[1:]] == ["codex", "claude", "grok"]
 
 
 def test_spec_retry_rejects_an_owner_edit_during_advice(advised, monkeypatch):
@@ -3062,7 +3059,7 @@ def test_spec_retry_rejects_an_owner_edit_during_advice(advised, monkeypatch):
 
 def test_alternate_reviser_renders_its_prompt_and_clears_failed_artifacts(advised):
     advised.gh.comments = [{"author": {"login": "owner"},
-                            "body": "<!-- baton-spec-review round=1 by=cursor -->\nChange the goal"}]
+                            "body": "<!-- baton-spec-review round=1 by=grok -->\nChange the goal"}]
     advised.script = [reviser(comment="stale reply", body="stale body", outcome="RESULT: failed"),
                       dict(REVISED)]
     advised.advice = [{"action": "retry_step_other_vendor", "reason": "try a different reviser",
@@ -3099,18 +3096,11 @@ def test_a_transient_spec_review_comment_post_defers_then_recovers_without_a_sec
     from baton import handoff
 
     clock = _spec_clock(monkeypatch)
-    call, posts = spec.pr_helpers.call, []
+    posts = []
     loop.gh.comments = []
     loop.script = [CHANGES, reviser(), ACCEPT]
 
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment"):
-            posts.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, posts, ("issue", "comment"))
     with pytest.raises(Deferred, match="spec_review_comment_post_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review"]
@@ -3243,20 +3233,11 @@ def test_a_transient_spec_reply_post_defers_then_recovers_without_a_second_worke
     from baton import handoff
 
     clock = _spec_clock(monkeypatch)
-    call, posts = spec.pr_helpers.call, []
+    posts = []
     loop.gh.comments = []
     loop.script = [CHANGES, reviser(), ACCEPT]
 
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment"):
-            body = args[args.index("--body") + 1] if "--body" in args else ""
-            if "<!-- baton-spec-reply" in body:
-                posts.append(clock["now"])
-                if clock["now"] < 1_060:
-                    return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, posts, ("issue", "comment"), body=lambda text: "<!-- baton-spec-reply" in text)
     with pytest.raises(Deferred, match="spec_reply_post_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec"]
@@ -3761,19 +3742,10 @@ def test_a_restart_after_the_last_failed_read_hands_off_without_another_read(loo
 def test_a_transient_accept_post_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
     """spec_accept_post_failed: no early replay, one worker, landed after 60s (#151)."""
     clock = _spec_clock(monkeypatch)
-    call, posts = spec.pr_helpers.call, []
+    posts = []
     loop.script = [ACCEPT]
 
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment"):
-            body = args[args.index("--body") + 1] if "--body" in args else ""
-            if body.startswith("<!-- baton-verdict: accept"):
-                posts.append(clock["now"])
-                if clock["now"] < 1_060:
-                    return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, posts, ("issue", "comment"), body=lambda text: text.startswith("<!-- baton-verdict: accept"))
     with pytest.raises(Deferred, match="spec_accept_post_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review"]
@@ -3797,20 +3769,11 @@ def test_a_transient_accept_post_defers_then_recovers_without_a_second_worker(lo
 def test_a_transient_pending_accept_post_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
     """spec_pending_accept_post_failed: no early replay, one worker, merge after 60s (#151)."""
     clock = _spec_clock(monkeypatch)
-    call, posts = spec.pr_helpers.call, []
+    posts = []
     loop.script = [CHANGES, reviser(commit=True), ACCEPT]
     wall_clock(monkeypatch)
-
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment"):
-            body = args[args.index("--body") + 1] if "--body" in args else ""
-            if "baton-spec-accept-pending" in body:
-                posts.append(clock["now"])
-                if clock["now"] < 1_060:
-                    return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, posts, ("issue", "comment"),
+                 body=lambda text: "baton-spec-accept-pending" in text)
     with pytest.raises(Deferred, match="spec_pending_accept_post_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec", "spec_review"]
@@ -3952,17 +3915,10 @@ def test_acceptance_of_a_detached_runner_created_sub_issue_adds_no_ready_for_age
 
 def test_a_landed_verdict_retries_the_label_transition_under_the_same_budget(loop, monkeypatch):
     clock = _spec_clock(monkeypatch)
-    call, edits = spec.pr_helpers.call, []
+    edits = []
     loop.script = [ACCEPT]
 
-    def flaky_labels(*args, input=None, limit=None):
-        if args[:2] == ("issue", "edit") and "--add-label" in args and "ready-for-agent" in args:
-            edits.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky_labels)
+    _flaky_calls(monkeypatch, clock, edits, ("issue", "edit"), "--add-label", "ready-for-agent")
     with pytest.raises(Deferred, match="spec_accept_post_failed"):
         loop.run()
     assert len(loop.gh.posted("<!-- baton-verdict: accept")) == 1
@@ -4281,8 +4237,8 @@ def test_an_independently_completed_acceptance_clears_a_saved_accept(loop, monke
     spec_handoffs()
 
 
-@pytest.mark.parametrize("login", ["cursor", "cursor[bot]", "app/cursor"])
-def test_a_cursor_accept_verdict_neither_clears_nor_blocks_a_saved_accept(loop, monkeypatch, login):
+@pytest.mark.parametrize("login", ["grok", "grok[bot]", "app/grok"])
+def test_a_grok_accept_verdict_neither_clears_nor_blocks_a_saved_accept(loop, monkeypatch, login):
     clock = _defer_accept_verdict(loop, monkeypatch)
     loop.gh._comment("<!-- baton-verdict: accept -->\nA separate acceptance", author=login)
     loop.gh.labels.discard("needs-triage")
@@ -5305,24 +5261,35 @@ def test_author_marker_waits_for_short_blocked_other_vendor_adr_0002(loop):
 def test_author_marker_never_stalls_for_vendor_without_spec_same_vendor_or_unknown_model(loop):
     state = loop.env["STATE"]
     loop.env["VENDOR_POOL"] = "claude codex"
-    loop.env["VENDOR_EXTRA"] = "cursor"
+    loop.env["VENDOR_EXTRA"] = "grok"
     _write_quota(state, "claude", five_hour=0.1, seven_day=0.99)   # long block
     _write_quota(state, "codex", five_hour=0.1, seven_day=0.99)    # long block
-    _write_quota(state, "cursor", five_hour=0.1, seven_day=0.1)
-    loop.gh.body = "<!-- baton-author: vendor=cursor model=unknown -->\nGoal\n"
+    _write_quota(state, "grok", five_hour=0.1, seven_day=0.1)
+    loop.gh.body = "<!-- baton-author: vendor=grok model=unknown -->\nGoal\n"
     loop.script = [ACCEPT]
     assert loop.run() is True
-    assert loop.runs[0]["vendor"] == "cursor"
-    [verdict] = loop.gh.posted("<!-- baton-verdict: accept by=cursor -->")
-    assert "Review mode:" in verdict and "author cursor" in verdict
+    assert loop.runs[0]["vendor"] == "grok"
+    [verdict] = loop.gh.posted("<!-- baton-verdict: accept by=grok -->")
+    assert "Review mode:" in verdict and "author grok" in verdict
+
+
+def _three_idle_vendors(loop):
+    """Pool claude and codex, extra grok, all with plenty of quota."""
+    state = loop.env["STATE"]
+    loop.env["VENDOR_POOL"] = "claude codex"
+    loop.env["VENDOR_EXTRA"] = "grok"
+    for v in ("claude", "codex", "grok"):
+        _write_quota(state, v, five_hour=0.1, seven_day=0.1)
+
+
+def _claude_authored_owner_body(loop):
+    marker = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->"
+    loop.gh.body = f"{marker}\nGoal\n"
+    loop.path("spec-owner-body").write_text(f"{marker}\nGoal\n")
 
 
 def test_owner_edit_in_later_round_and_between_review_and_revision_avoids_author(loop):
-    state = loop.env["STATE"]
-    loop.env["VENDOR_POOL"] = "claude codex"
-    loop.env["VENDOR_EXTRA"] = "cursor"
-    for v in ("claude", "codex", "cursor"):
-        _write_quota(state, v, five_hour=0.1, seven_day=0.1)
+    _three_idle_vendors(loop)
     # Round 1 already reviewed by claude, revised by codex; then owner session rewrote body with vendor=claude.
     loop.gh.body = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->\nRewritten goal\n"
     loop.gh.last_edited_at = "2026-11-26T10:05:00Z"
@@ -5332,8 +5299,8 @@ def test_owner_edit_in_later_round_and_between_review_and_revision_avoids_author
     ]
     loop.script = [ACCEPT]
     assert loop.run() is True
-    # Must avoid both claude (author marker) and codex (last_vendor) -> picks cursor!
-    assert loop.runs[0]["vendor"] == "cursor"
+    # Must avoid both claude (author marker) and codex (last_vendor) -> picks grok!
+    assert loop.runs[0]["vendor"] == "grok"
 
     # Now test edit between review and revision -> reply gets baton-spec-author-edit -> round 2 avoids both
     loop.runs.clear()
@@ -5347,8 +5314,8 @@ def test_owner_edit_in_later_round_and_between_review_and_revision_avoids_author
     replies = loop.gh.posted("<!-- baton-spec-reply round=1")
     assert len(replies) == 1
     assert replies[0].splitlines()[1] == "<!-- baton-spec-author-edit -->"
-    # Round 2 review must avoid both codex (reviser) and claude (author) -> cursor
-    assert loop.runs[1]["vendor"] == "cursor"
+    # Round 2 review must avoid both codex (reviser) and claude (author) -> grok
+    assert loop.runs[1]["vendor"] == "grok"
     # And the reviser's edit preserved the original author marker!
     assert loop.gh.body.startswith("<!-- baton-author: vendor=claude model=claude-opus-5-5 -->\n")
 
@@ -5370,14 +5337,8 @@ def test_unchanged_body_keeps_last_vendor_only_rule(loop):
 
 
 def test_stale_marker_after_owner_edit_avoids_both_and_says_unknown(loop):
-    state = loop.env["STATE"]
-    loop.env["VENDOR_POOL"] = "claude codex"
-    loop.env["VENDOR_EXTRA"] = "cursor"
-    for v in ("claude", "codex", "cursor"):
-        _write_quota(state, v, five_hour=0.1, seven_day=0.1)
-    marker = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->"
-    loop.gh.body = f"{marker}\nGoal\n"
-    loop.path("spec-owner-body").write_text(f"{marker}\nGoal\n")
+    _three_idle_vendors(loop)
+    _claude_authored_owner_body(loop)
     loop.gh.last_edited_at = "2026-11-26T10:05:00Z"
     loop.gh.comments = [
         {"author": {"login": "owner"}, "body": "<!-- baton-spec-review round=1 by=codex -->\nfix", "createdAt": "2026-11-26T10:00:00Z"},
@@ -5385,20 +5346,14 @@ def test_stale_marker_after_owner_edit_avoids_both_and_says_unknown(loop):
     ]
     loop.script = [ACCEPT]
     assert loop.run() is True
-    assert loop.runs[0]["vendor"] == "cursor"
+    assert loop.runs[0]["vendor"] == "grok"
     assert "unknown" in loop.runs[0]["prompt"].lower()
 
 
 @pytest.mark.parametrize("edit_before_first_revision", [False, True])
 def test_revision_after_an_owner_answer_ignores_the_revisers_own_body_edit(loop, edit_before_first_revision):
-    state = loop.env["STATE"]
-    loop.env["VENDOR_POOL"] = "claude codex"
-    loop.env["VENDOR_EXTRA"] = "cursor"
-    for v in ("claude", "codex", "cursor"):
-        _write_quota(state, v, five_hour=0.1, seven_day=0.1)
-    marker = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->"
-    loop.gh.body = f"{marker}\nGoal\n"
-    loop.path("spec-owner-body").write_text(f"{marker}\nGoal\n")
+    _three_idle_vendors(loop)
+    _claude_authored_owner_body(loop)
     loop.gh.comments = [{"author": {"login": "owner"}, "createdAt": "2026-11-26T10:00:00Z",
                          "body": "<!-- baton-spec-review round=1 by=claude -->\nfix"}]
     if edit_before_first_revision:
@@ -5472,11 +5427,7 @@ def test_accept_problems_ignores_author_marker_after_checks_and_e2e_gate(loop):
 
 def test_retried_spec_review_applies_author_preference(loop, monkeypatch):
     from baton import advisor
-    state = loop.env["STATE"]
-    loop.env["VENDOR_POOL"] = "claude codex"
-    loop.env["VENDOR_EXTRA"] = "cursor"
-    for v in ("claude", "codex", "cursor"):
-        _write_quota(state, v, five_hour=0.1, seven_day=0.1)
+    _three_idle_vendors(loop)
     loop.gh.body = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->\nGoal\n"
     monkeypatch.setattr(advisor, "enabled", lambda env: True)
     monkeypatch.setattr(advisor, "settings", lambda env: SimpleNamespace(mode="live"))
@@ -5485,13 +5436,13 @@ def test_retried_spec_review_applies_author_preference(loop, monkeypatch):
         spec.owner_handoff, "perform",
         lambda *a, **kw: SimpleNamespace(action="retry_step_other_vendor", handed_off=False, decision=None),
     )
-    # First run (codex) fails; retry_step_other_vendor must prefer cursor over claude (author)!
+    # First run (codex) fails; retry_step_other_vendor must prefer grok over claude (author)!
     loop.script = [
         {"rc": 1, "status": "error", "outcome": "RESULT: failed crash", "reply": "", "model": "", "defer": ""},
         ACCEPT,
     ]
     assert loop.run() is True
-    assert [r["vendor"] for r in loop.runs] == ["codex", "cursor"]
+    assert [r["vendor"] for r in loop.runs] == ["codex", "grok"]
 
 
 # --- the saved other-vendor retry keeps the same-vendor last resort (#329) ----------------------
@@ -5574,7 +5525,7 @@ def test_the_granted_other_vendor_review_runs_on_the_last_resort_in_the_same_tic
     advised.script = [retry.worker(FAILED), retry.worker()]
     advised.advice = [other_vendor()]
     assert retry.review() == "changes"
-    assert retry.ran() == ["cursor", "claude"]
+    assert retry.ran() == ["grok", "claude"]
     assert_same_vendor_review(retry)
     spec_handoffs(None)
 
@@ -5587,11 +5538,11 @@ def deferred_retry(advised, retry):
     advised.advice = [other_vendor()]
     with pytest.raises(Deferred):
         retry.review()
-    assert retry.ran() == ["cursor"]
+    assert retry.ran() == ["grok"]
     record = retry.saved()
     assert (record["action"], record["failed_vendor"], record["exclusions"], record["role"], record["reason"],
             record["fingerprint"]["round"], record["state"]) == (
-        "retry_step_other_vendor", "cursor", ["claude"], "spec_reviewer", "spec_review_run_failed", "2", "granted")
+        "retry_step_other_vendor", "grok", ["claude"], "spec_reviewer", "spec_review_run_failed", "2", "granted")
     assert "selected_vendor" not in record
     retry.free("claude")
 
@@ -5601,7 +5552,7 @@ def test_a_saved_other_vendor_review_resumes_on_the_last_resort(advised, spec_ha
     deferred_retry(advised, retry)
     advised.script = [retry.worker()]
     assert retry.review() == "changes"
-    assert retry.ran() == ["cursor", "claude"] and len(advised.advice_calls) == 1
+    assert retry.ran() == ["grok", "claude"] and len(advised.advice_calls) == 1
     assert_same_vendor_review(retry)
     spec_handoffs(None)
 
@@ -5611,7 +5562,7 @@ def test_a_resumed_last_resort_review_takes_the_followup_route(advised, spec_han
     deferred_retry(advised, retry)
     advised.script = [retry.worker()]
     assert retry.review() == "changes"
-    assert retry.ran() == ["cursor", "claude"] and retry.model() == "sonnet"
+    assert retry.ran() == ["grok", "claude"] and retry.model() == "sonnet"
     assert advised.gh.posted("<!-- baton-spec-review round=2 by=claude -->")
     spec_handoffs(None)
 
@@ -5626,7 +5577,7 @@ def test_a_last_resort_review_interrupted_by_a_short_block_resumes_on_it(advised
     assert retry.saved()["selected_vendor"] == "claude"
     advised.script = [retry.worker()]
     assert retry.review() == "changes"
-    assert retry.ran() == ["cursor", "claude", "claude"]
+    assert retry.ran() == ["grok", "claude", "claude"]
     assert_same_vendor_review(retry)
     spec_handoffs(None)
 
@@ -5638,7 +5589,7 @@ def test_a_saved_retry_with_an_unknown_revision_model_is_deferred(advised, spec_
     advised.advice = [other_vendor()]
     with pytest.raises(Deferred, match="no vendor can run now"):
         retry.review()
-    assert retry.ran() == ["cursor"] and not advised.gh.posted("<!-- baton-spec-review round=2")
+    assert retry.ran() == ["grok"] and not advised.gh.posted("<!-- baton-spec-review round=2")
     spec_handoffs(None)
 
 
@@ -5648,7 +5599,7 @@ def test_a_saved_retry_prefers_a_free_independent_vendor(advised, spec_handoffs)
     advised.script = [retry.worker(FAILED, before=lambda: retry.free("codex")), retry.worker()]
     advised.advice = [other_vendor()]
     assert retry.review() == "changes"
-    assert retry.ran() == ["cursor", "codex"]
+    assert retry.ran() == ["grok", "codex"]
     posted, = advised.gh.posted("<!-- baton-spec-review round=2 by=codex -->")
     assert "same-vendor" not in posted
     spec_handoffs(None)
@@ -5661,13 +5612,13 @@ def test_a_saved_retry_waits_for_a_short_blocked_vendor(advised, spec_handoffs):
     advised.advice = [other_vendor()]
     with pytest.raises(Deferred, match="waiting for codex .* instead of same-vendor claude"):
         retry.review()
-    assert retry.ran() == ["cursor"]
+    assert retry.ran() == ["grok"]
     spec_handoffs(None)
 
 
 def test_a_saved_retry_never_picks_the_failed_vendor_also_when_excluded(advised, spec_handoffs):
     retry = SavedRetry(advised)
-    retry.block("codex", "cursor")
+    retry.block("codex", "grok")
     advised.script = [retry.worker(FAILED)]   # Claude, already the last resort
     advised.advice = [other_vendor()]
     with pytest.raises(Deferred, match="no vendor can run now"):
@@ -5683,10 +5634,10 @@ def test_a_saved_retry_never_picks_the_failed_vendor_also_when_excluded(advised,
 def test_a_saved_retry_with_no_independent_vendor_left_hands_off(advised, spec_handoffs):
     retry = SavedRetry(advised)
     deferred_retry(advised, retry)
-    advised.env["VENDOR_POOL"] = "claude"   # Codex has left the config; Cursor is the failed vendor
+    advised.env["VENDOR_POOL"] = "claude"   # Codex has left the config; Grok is the failed vendor
     advised.advice = [{"action": "handoff", "reason": "needs the owner", "evidence": []}]
     assert retry.review() == "stop"
-    assert retry.ran() == ["cursor"]
+    assert retry.ran() == ["grok"]
     spec_handoffs("spec_review_run_failed")
 
 
@@ -5815,7 +5766,7 @@ def test_agy_is_not_chosen_to_revise_its_own_review_with_an_unknown_model(loop, 
 
 def test_an_extra_vendor_without_reviser_is_never_picked_to_revise(loop, monkeypatch):
     sess = install_agy_reviser(loop, monkeypatch)
-    # Drop reviser from agy; cursor already lacks it. Only pool vendors remain eligible.
+    # Drop reviser from agy; grok already lacks it. Only pool vendors remain eligible.
     from dataclasses import replace
     vendors = tuple(replace(v, roles=tuple(r for r in v.roles if r != "reviser")) if v.id == "agy" else v
                     for v in sess.config.vendors)
@@ -6000,34 +5951,23 @@ def owner_comment(kind, by, round=1):
     return [{"author": {"login": "owner"}, "body": f"<!-- baton-spec-{kind} round={round} by={by} -->\nx"}]
 
 
-@pytest.fixture
-def grok_registry(monkeypatch):
-    """The test registry of tests/test_vendors.py: ids `grok` and `claude`; `cursor` aliases `grok`."""
-    from baton import agents
-    monkeypatch.setattr(agents, "ADAPTERS", {"grok": SimpleNamespace(ID="grok"), "claude": SimpleNamespace(ID="claude")})
-
-
-@pytest.mark.parametrize("by, kept", [(" by=claude", "claude"), (" by=cursor", "cursor"), ("", None)])
-def test_verdict_match_accepts_a_registered_id_an_alias_or_no_vendor(grok_registry, by, kept):
+@pytest.mark.parametrize("by, kept", [(" by=claude", "claude"), (" by=grok", "grok"), (" by=cursor", "cursor"), ("", None)])
+def test_verdict_match_accepts_a_registered_id_an_alias_or_no_vendor(by, kept):
     match = spec.verdict_match(accept_marker(by))
     assert match and match[1] == "accept" and match[3] == kept
 
 
-def test_verdict_match_rejects_an_unknown_vendor_token(grok_registry):
+def test_verdict_match_rejects_an_unknown_vendor_token():
     assert spec.verdict_match(accept_marker(" by=nosuch")) is None
     assert spec.verdict_match("<!-- baton-verdict: revise by=nosuch -->") is None
 
 
 def test_the_verdict_pattern_holds_no_vendor_list():
-    assert "cursor" not in spec.VERDICT.pattern
+    assert "grok" not in spec.VERDICT.pattern
 
 
-def test_last_by_resolves_an_old_vendor_name(grok_registry):
+def test_last_by_resolves_an_old_vendor_name():
     assert spec.last_by(owner_comment("review", "cursor"), "owner", "review") == "grok"
-
-
-def test_last_by_keeps_cursor_under_the_production_registry():
-    assert spec.last_by(owner_comment("review", "cursor"), "owner", "review") == "cursor"
 
 
 def test_last_by_reads_an_id_with_digits_and_hyphens(monkeypatch):
@@ -6036,7 +5976,7 @@ def test_last_by_reads_an_id_with_digits_and_hyphens(monkeypatch):
     assert spec.last_by(owner_comment("reply", "grok-4"), "owner", "reply") == "grok-4"
 
 
-def test_a_cursor_accept_verdict_is_read_back_as_the_plan(grok_registry):
+def test_an_old_name_accept_verdict_is_read_back_as_the_plan():
     verdict = accept_marker(" by=cursor")
     listed = [{"author": {"login": "owner"}, "body": verdict}]
     assert spec.plan_from(listed, "owner") == verdict
@@ -6044,7 +5984,7 @@ def test_a_cursor_accept_verdict_is_read_back_as_the_plan(grok_registry):
     assert spec.pending_accept_in(listed, "owner")["verdict"] == verdict
 
 
-def test_an_unknown_vendor_accept_verdict_is_not_the_plan(grok_registry):
+def test_an_unknown_vendor_accept_verdict_is_not_the_plan():
     verdict = accept_marker(" by=nosuch")
     listed = [{"author": {"login": "owner"}, "body": verdict}]
     assert spec.plan_from(listed, "owner") != verdict

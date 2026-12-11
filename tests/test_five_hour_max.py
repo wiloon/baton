@@ -22,17 +22,17 @@ def write(tmp_path, text):
     return path
 
 
-def with_overrides(text, *, codex=None, cursor=None):
+def with_overrides(text, *, codex=None, grok=None):
     if codex is not None:
         text = text.replace(
             '[vendors.codex]\nadapter = "codex"\n',
             f'[vendors.codex]\nadapter = "codex"\nfive_hour_max = {codex}\n',
             1,
         )
-    if cursor is not None:
+    if grok is not None:
         text = text.replace(
-            '[vendors.cursor]\nadapter = "cursor"\n',
-            f'[vendors.cursor]\nadapter = "cursor"\nfive_hour_max = {cursor}\n',
+            '[vendors.grok]\nadapter = "grok"\n',
+            f'[vendors.grok]\nadapter = "grok"\nfive_hour_max = {grok}\n',
             1,
         )
     return text
@@ -44,7 +44,7 @@ def test_example_and_explicit_overrides_validate(tmp_path):
         [sys.executable, "-m", "baton", "--config", str(example), "--validate"],
         cwd=ROOT, capture_output=True, text=True,
     ).returncode == 0
-    path = write(tmp_path, with_overrides(TEXT, codex=1.0, cursor=1.0))
+    path = write(tmp_path, with_overrides(TEXT, codex=1.0, grok=1.0))
     done = subprocess.run(
         [sys.executable, "-m", "baton", "--config", str(path), "--validate"],
         cwd=ROOT, capture_output=True, text=True,
@@ -52,11 +52,11 @@ def test_example_and_explicit_overrides_validate(tmp_path):
     assert done.returncode == 0, done.stderr
     c = config.load(path, home=tmp_path)
     assert c.vendor("codex").five_hour_max == 1.0
-    assert c.vendor("cursor").five_hour_max == 1.0
+    assert c.vendor("grok").five_hour_max == 1.0
     assert c.vendor("claude").five_hour_max is None
     assert c.quota.five_hour_max_of("codex") == 1.0
     assert c.quota.five_hour_max_of("claude") == 0.9
-    assert c.quota.five_hour_max_of("cursor") == 1.0
+    assert c.quota.five_hour_max_of("grok") == 1.0
 
 
 @pytest.mark.parametrize("value", [
@@ -80,8 +80,8 @@ def snap(state, vendor, *, week=0.1, five=None):
         "observed_at": NOW, "windows": windows}))
 
 
-def load_override_config(tmp_path, *, codex=1.0, cursor=1.0):
-    return config.load(write(tmp_path, with_overrides(TEXT, codex=codex, cursor=cursor)),
+def load_override_config(tmp_path, *, codex=1.0, grok=1.0):
+    return config.load(write(tmp_path, with_overrides(TEXT, codex=codex, grok=grok)),
                        home=tmp_path)
 
 
@@ -111,17 +111,17 @@ def test_choose_uses_per_vendor_five_hour_max(tmp_path, extras):
     assert "codex=blocked(5h 95% >= 90%)" in summary
 
 
-def test_cursor_weekly_only_ignores_five_hour_override(tmp_path):
+def test_grok_weekly_only_ignores_five_hour_override(tmp_path):
     settings = load_override_config(tmp_path).quota
     state = tmp_path / "state"
     state.mkdir()
-    snap(state, "cursor", week=0.50)
-    chosen, summary = vendor_policy.choose(state, settings, (), ["cursor"], NOW)
-    assert chosen == "cursor"
-    snap(state, "cursor", week=0.95)
-    chosen, summary = vendor_policy.choose(state, settings, (), ["cursor"], NOW)
+    snap(state, "grok", week=0.50)
+    chosen, summary = vendor_policy.choose(state, settings, (), ["grok"], NOW)
+    assert chosen == "grok"
+    snap(state, "grok", week=0.95)
+    chosen, summary = vendor_policy.choose(state, settings, (), ["grok"], NOW)
     assert chosen is None
-    assert "cursor=blocked(week 95% >= cap 95%)" in summary
+    assert "grok=blocked(week 95% >= cap 95%)" in summary
 
 
 def test_quota_pick_cli_uses_per_vendor_limits(tmp_path, monkeypatch, capsys):
@@ -192,10 +192,10 @@ def test_telemetry_quota_metrics_use_effective_five_hour_max(tmp_path):
     spec.loader.exec_module(t)
     state = tmp_path / "state"
     state.mkdir()
-    path = write(tmp_path, with_overrides(TEXT, codex=1.0, cursor=1.0))
+    path = write(tmp_path, with_overrides(TEXT, codex=1.0, grok=1.0))
     snap(state, "codex", week=0.2, five=0.95)
     snap(state, "claude", week=0.2, five=0.90)
-    snap(state, "cursor", week=0.4)
+    snap(state, "grok", week=0.4)
     values = {}
     effective = t._runner_config(path)
     t.quota_metrics(state, effective,
@@ -211,7 +211,7 @@ def test_telemetry_quota_metrics_use_effective_five_hour_max(tmp_path):
     assert value("quota_gate", "claude") == 2
     assert value("quota_runner_cap_ratio", "claude", "five_hour") == 0.9
     assert value("quota_runner_headroom_ratio", "claude", "five_hour") == 0
-    assert value("quota_window_state", "cursor", "five_hour") == 4
+    assert value("quota_window_state", "grok", "five_hour") == 4
 
 
 def test_spec_revision_waits_for_codex_at_effective_cap(tmp_path, monkeypatch):

@@ -69,8 +69,8 @@ class Request:
     subagent_model: str = ""
     repo: str = ""          # the agent's clone of the repository, for guard.sh
     add_dirs: list[str] = field(default_factory=list)   # Codex dev/fix: shared caches
-    shots_dir: str = ""     # screenshots outside the worktree: Codex dev writes, Cursor screenshot review reads
-    context_file: str = ""  # Cursor screenshot review: the context file its prompt names
+    shots_dir: str = ""     # screenshots outside the worktree: Codex dev writes, Grok screenshot review reads
+    context_file: str = ""  # Grok screenshot review: the context file its prompt names
     context_dir: str = ""   # Claude: the runner's ctx directory, where prompts point at context files (#53)
     scratch: str = ""       # Claude: the repository's scratch directory, for guard.sh
     skills_dir: str = ""    # Codex: the Matt skills as plain files
@@ -270,7 +270,7 @@ def events(text):
 
 def resumable(session_id, model, allow_auto=False):
     """Use only explicit CLI ids and pinned models, never flags or a latest-session lookup.
-    ALLOW_AUTO admits Cursor's own "auto" route, which names no model to pin."""
+    ALLOW_AUTO admits Grok's own "auto" route, which names no model to pin."""
     if (isinstance(session_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id)
             and isinstance(model, str) and model.lower() != "unknown"
             and ((allow_auto and model == "auto") or (model.lower() != "auto" and AUTHOR_MODEL.fullmatch(model)))):
@@ -279,7 +279,7 @@ def resumable(session_id, model, allow_auto=False):
 
 
 def last_result(text):
-    """The last `"type":"result"` event of a Claude or Cursor log, or {}."""
+    """The last `"type":"result"` event of a Claude or Grok log, or {}."""
     found = {}
     for _, obj in events(text):
         if isinstance(obj, dict) and obj.get("type") == "result":

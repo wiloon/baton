@@ -1,7 +1,7 @@
 """baton.agents: every vendor adapter against fake CLIs replaying stream-json.
 
 The streams follow logs recorded on a runner host (2026-10): Claude and Codex quota probes, a
-Cursor dev run, a Cursor weekly-limit error. Claude/Codex quota and auth errors have
+Grok dev run, a Grok weekly-limit error. Claude/Codex quota and auth errors have
 not happened there yet; those use the shapes cooldown.sh already relies on.
 """
 from dataclasses import replace
@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from baton import agents, claude_cli, config, cursor_cli, prompts, scratch, session
+from baton import agents, claude_cli, config, grok_cli, prompts, scratch, session
 from baton.common import MARKER_PREFIX, Request, defang_markers
-from conftest import FULL as FULL_CONFIG, cursor_stream, lines
+from conftest import FULL as FULL_CONFIG, grok_stream, lines
 
 REVIEW_SETTINGS = str(Path(agents.__file__).resolve().parents[1] / "bin" / "review-settings.json")
 
@@ -102,7 +102,7 @@ def env(tmp_path, monkeypatch):
 
         def run(self, vendor, role, prompt="do it", **options):
             defaults = {"claude": dict(model="opus", budget="4", settings=REVIEW_SETTINGS, repo="/r/app"),
-                        "cursor": dict(model="auto"), "codex": dict()}[vendor]
+                        "grok": dict(model="auto"), "codex": dict()}[vendor]
             return agents.run(Request(vendor=vendor, role=role, prompt=prompt, cwd=wt, minutes=1,
                                       log=tmp_path / "logs" / f"run-{vendor}.jsonl", **{**defaults, **options}))
 
@@ -252,31 +252,31 @@ def test_timeout_wins_over_everything(env):
     assert (r.status, r.killed) == ("timeout", True)
 
 
-# --- Cursor ----------------------------------------------------------------------------
+# --- Grok ----------------------------------------------------------------------------
 
-def test_cursor_reply_is_the_last_assistant_message(env):
-    env.plan(stream=cursor_stream("Now the PR description.", "Committed on cursor/issue-297.\nRESULT: ready"))
-    r = env.run("cursor", "dev")
+def test_grok_reply_is_the_last_assistant_message(env):
+    env.plan(stream=grok_stream("Now the PR description.", "Committed on cursor/issue-297.\nRESULT: ready"))
+    r = env.run("grok", "dev")
     assert (r.status, r.outcome) == ("success", "RESULT: ready")
     assert r.reply == "Committed on cursor/issue-297.\nRESULT: ready"
     assert r.usage == "262s in=86 out=42941 cache_read=5119599 cache_write=187325"
     args, child = env.args(), env.child_env()
     assert args[:4] == ["-p", "--force", "--trust", "--model"] and args[-1] == "do it"
-    assert (child["GH_TOKEN"], child["GITHUB_TOKEN"], child["GIT_SSH_COMMAND"]) == ("no-github-for-cursor", "", "/bin/false")
+    assert (child["GH_TOKEN"], child["GITHUB_TOKEN"], child["GIT_SSH_COMMAND"]) == ("no-github-for-grok", "", "/bin/false")
 
 
 @pytest.mark.parametrize("requested, recorded", [("grok-4.7-high", "grok-4.7-high"), ("auto", "unknown")])
-def test_cursor_run_model_is_the_requested_one(env, requested, recorded):
+def test_grok_run_model_is_the_requested_one(env, requested, recorded):
     """#221, ADR 0004: cursor-agent names no model, so the request does; `auto` is unknown."""
-    env.plan(stream=cursor_stream("REVIEW: pass"))
-    assert env.run("cursor", "review", model=requested).model == recorded
+    env.plan(stream=grok_stream("REVIEW: pass"))
+    assert env.run("grok", "review", model=requested).model == recorded
 
 
-def test_cursor_weekly_limit(env):
+def test_grok_weekly_limit(env):
     env.plan(stream=lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
                           "ActionRequiredError: Weekly usage limit reached. It resets in 4 days. Buy credits to "
                           "keep going now, or upgrade your plan for more weekly usage."), rc=1)
-    r = env.run("cursor", "review")
+    r = env.run("grok", "review")
     assert r.status == "quota"
     assert abs(r.cooldown_until - (time.time() + 4 * 86400)) < 10
 
@@ -284,35 +284,35 @@ def test_cursor_weekly_limit(env):
 RESOURCE_EXHAUSTED = "RetriableError: [resource_exhausted] Error"
 
 
-def test_cursor_resource_exhausted_without_a_verdict_is_busy(env):
+def test_grok_resource_exhausted_without_a_verdict_is_busy(env):
     env.plan(stream=lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
                           "Connection lost, reconnecting...", RESOURCE_EXHAUSTED), rc=1)
-    r = env.run("cursor", "review")
+    r = env.run("grok", "review")
     assert (r.status, r.exit_code) == ("busy", 75)
     assert abs(r.cooldown_until - (time.time() + agents.BUSY_MINUTES * 60)) < 10
 
 
-def test_cursor_retriable_error_without_resource_exhausted_is_a_failure(env):
+def test_grok_retriable_error_without_resource_exhausted_is_a_failure(env):
     env.plan(stream=lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
                           "RetriableError: Error"), rc=1)
-    assert env.run("cursor", "review").status == "failure"
+    assert env.run("grok", "review").status == "failure"
 
 
-def test_cursor_resource_exhausted_with_a_verdict_is_success(env):
-    env.plan(stream=lines(RESOURCE_EXHAUSTED) + cursor_stream("REVIEW: pass"))
-    assert env.run("cursor", "review").status == "success"
+def test_grok_resource_exhausted_with_a_verdict_is_success(env):
+    env.plan(stream=lines(RESOURCE_EXHAUSTED) + grok_stream("REVIEW: pass"))
+    assert env.run("grok", "review").status == "success"
 
 
-def test_cursor_resource_exhausted_with_an_explicit_failure_verdict_is_a_failure(env):
-    env.plan(stream=lines(RESOURCE_EXHAUSTED) + cursor_stream("RESULT: failed rc=1 while checking the diff"), rc=1)
-    assert env.run("cursor", "review").status == "failure"
+def test_grok_resource_exhausted_with_an_explicit_failure_verdict_is_a_failure(env):
+    env.plan(stream=lines(RESOURCE_EXHAUSTED) + grok_stream("RESULT: failed rc=1 while checking the diff"), rc=1)
+    assert env.run("grok", "review").status == "failure"
 
 
-def test_cursor_read_only_run_is_reset(env):
+def test_grok_read_only_run_is_reset(env):
     head = env.head()
-    env.plan(stream=cursor_stream("REVIEW: pass"), dirty=True)
-    r = env.run("cursor", "review")
-    assert r.outcome == "RESULT: failed Cursor changed files in a read-only review"
+    env.plan(stream=grok_stream("REVIEW: pass"), dirty=True)
+    r = env.run("grok", "review")
+    assert r.outcome == "RESULT: failed Grok changed files in a read-only review"
     assert r.status == "failure"
     assert env.dirty() == "" and env.head() == head
 
@@ -619,12 +619,12 @@ def test_render_replaces_in_order_and_drops_trailing_newlines(tmp_path):
     assert prompts.render(template, [("ISSUE", "#7 {{WORKTREE}}"), ("WORKTREE", "/wt")]) == "Issue #7 /wt in /wt."
 
 
-def test_cursor_end_line_says_when_a_reconnect_lost_usage(env):
-    plain = cursor_stream("RESULT: ready")
+def test_grok_end_line_says_when_a_reconnect_lost_usage(env):
+    plain = grok_stream("RESULT: ready")
     env.plan(stream=plain)
-    assert "usage=partial" not in env.run("cursor", "dev").summary
+    assert "usage=partial" not in env.run("grok", "dev").summary
     env.plan(stream='{"type":"connection","subtype":"reconnecting"}\n' + plain)
-    assert env.run("cursor", "dev").summary.endswith("usage=partial")
+    assert env.run("grok", "dev").summary.endswith("usage=partial")
 
 
 def test_codex_fix_can_write_the_screenshots_dir(env):
@@ -640,7 +640,7 @@ def test_codex_fix_can_write_the_screenshots_dir(env):
     ("REVIEW: pass\n", None),
     ("\nREVIEW: pass", None),
 ], ids=["long", "empty", "trailing-newline", "leading-newline"])
-def test_cursor_screenshot_run_is_read_only_by_its_invocation(env, monkeypatch, reply, written):
+def test_grok_screenshot_run_is_read_only_by_its_invocation(env, monkeypatch, reply, written):
     """#383: ask mode, deny by default, no --force, and nothing runner-made in the worktree."""
     shots, context = env.root / "ctx" / "pr-1-shots", env.root / "ctx" / "pr-1-context.md"
     out = env.root / "shots-review.md"
@@ -653,11 +653,11 @@ def test_cursor_screenshot_run_is_read_only_by_its_invocation(env, monkeypatch, 
                     mcp=json.loads((config_dir / "mcp.json").read_text()),
                     project_config=json.loads((project / ".cursor" / "cli.json").read_text()),
                     project_files=sorted(str(p.relative_to(project)) for p in project.rglob("*")))
-        log.write_text(cursor_stream(reply))
+        log.write_text(grok_stream(reply))
         return 0
 
-    monkeypatch.setattr(cursor_cli, "run_cli", cli)
-    r = env.run("cursor", "screenshot_review", model="grok-4.7-high", shots_dir=str(shots),
+    monkeypatch.setattr(grok_cli, "run_cli", cli)
+    r = env.run("grok", "screenshot_review", model="grok-4.7-high", shots_dir=str(shots),
                 context_file=str(context), output=str(out))
     assert r.outcome == reply.strip().split("\n")[-1]
     assert seen["args"] == ["cursor-agent", "-p", "--mode", "ask", "--trust", "--model", "grok-4.7-high",
@@ -676,15 +676,15 @@ def test_cursor_screenshot_run_is_read_only_by_its_invocation(env, monkeypatch, 
     assert (out.read_text() if out.exists() else None) == written
 
 
-def test_a_cursor_screenshot_run_that_changed_the_worktree_writes_no_review(env, monkeypatch):
+def test_a_grok_screenshot_run_that_changed_the_worktree_writes_no_review(env, monkeypatch):
     out, head = env.root / "shots-review.md", env.head()
 
     def cli(args, log, minutes, child, cwd=None):
         (env.worktree / "stray.txt").write_text("written by a read-only run")
-        log.write_text(cursor_stream("findings\nREVIEW: pass"))
+        log.write_text(grok_stream("findings\nREVIEW: pass"))
         return 0
 
-    monkeypatch.setattr(cursor_cli, "run_cli", cli)
-    r = env.run("cursor", "screenshot_review", model="grok-4.7-high", output=str(out))
-    assert r.outcome == "RESULT: failed Cursor changed files in a read-only screenshot_review"
+    monkeypatch.setattr(grok_cli, "run_cli", cli)
+    r = env.run("grok", "screenshot_review", model="grok-4.7-high", output=str(out))
+    assert r.outcome == "RESULT: failed Grok changed files in a read-only screenshot_review"
     assert not out.exists() and env.dirty() == "" and env.head() == head

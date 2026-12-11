@@ -60,11 +60,11 @@ def test_a_checkpoint_the_old_runner_wrote(tmp_path):
     path = tmp_path / "review-pending-11"
     path.write_text(
         "pr=11\nwt=/srv/agent/baton/worktrees/cursor-9\n"
-        "note=cursor\\ just\\ addressed\\ this\\ review\\ feedback\\ from\\ acme-owner.\\ Check\\ it.\n"
-        "fixer=cursor\nreviewer=codex\nround=2\nstep=fix\nfix_head=6f1a3c0\nfixed_by=''\nISSUE=9\n")
+        "note=grok\\ just\\ addressed\\ this\\ review\\ feedback\\ from\\ acme-owner.\\ Check\\ it.\n"
+        "fixer=grok\nreviewer=codex\nround=2\nstep=fix\nfix_head=6f1a3c0\nfixed_by=''\nISSUE=9\n")
     got = checkpoint.read(path)
     assert got["pr"] == "11" and got["round"] == "2" and got["step"] == "fix" and got["ISSUE"] == "9"
-    assert got["note"] == "cursor just addressed this review feedback from acme-owner. Check it."
+    assert got["note"] == "grok just addressed this review feedback from acme-owner. Check it."
     assert got["fixed_by"] == ""
 
 
@@ -108,8 +108,8 @@ def test_a_checkpoint_written_by_the_old_runner():
     path = Path(__file__).parent / "fixtures" / "review-pending"
     got = checkpoint.read(path)
     assert (got["pr"], got["round"], got["step"], got["fixer"], got["reviewer"], got["fix_head"], got["fixed_by"],
-            got["ISSUE"]) == ("4242", "2", "fix", "cursor", "codex", "6f1a3c0", "claude", "9")
-    assert got["note"].startswith("cursor just addressed this review feedback from acme-owner. Check it.\n\n<feedback>\n")
+            got["ISSUE"]) == ("4242", "2", "fix", "grok", "codex", "6f1a3c0", "claude", "9")
+    assert got["note"].startswith("grok just addressed this review feedback from acme-owner. Check it.\n\n<feedback>\n")
     assert "please rename `foo` to \"bar\" — it's $HOME-safe?" in got["note"]
     assert "ünïcödé 日本語 \\ back\n</feedback>" in got["note"]
     # What bash itself reads from the file is the same.

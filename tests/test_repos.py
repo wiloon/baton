@@ -81,7 +81,7 @@ def test_no_repository_is_refused(tmp_path):
 
 
 def test_preference_areas_may_be_any_repositorys(tmp_path):
-    c = load(tmp_path, TWO.replace('reviewer = ["claude", "codex"]', 'dev_frontend = ["codex"]\ndev_ui = ["cursor"]'))
+    c = load(tmp_path, TWO.replace('reviewer = ["claude", "codex"]', 'dev_frontend = ["codex"]\ndev_ui = ["grok"]'))
     assert {"dev_frontend", "dev_ui"} <= {key for key, _ in c.preferences}
 
 
@@ -298,7 +298,7 @@ def legacy(tmp_path, monkeypatch):
         d.mkdir(parents=True, exist_ok=True)
     files = {
         "review-pending-11": f"pr=11\nwt={wt_root}/agent-5\nnote={c.paths.ctx}/pr-11-note.md\n",
-        "pr-11-authors": "cursor\n", "scan-area": "3\n", "spec-paused-5": "",
+        "pr-11-authors": "grok\n", "scan-area": "3\n", "spec-paused-5": "",
         "quota-claude.json": "{}", "credential-codex.json": "{}", "claude-cooldown-until": "1\n",
         "runs-2026-11-03": "4\n", "codex-runs-2026-11-03": "2\n", "telemetry/runs/r.json": "{}", "lock": "",
         "telemetry-enabled": "",
@@ -364,7 +364,7 @@ def test_the_move_leaves_the_legacy_runner_log_daily_logs_and_probe_logs_at_the_
               "runner-2026-11-03.log.gz": gzip.compress(b"2026-11-03 10:00:00 start issue-5\n"),
               "2026-11-04-100000-quota-probe-claude.jsonl": b"{}\n",
               "2026-11-04-100100-quota-probe-codex.jsonl.gz": gzip.compress(b"{}\n"),
-              "2026-11-04-100200-retrospective-cursor.log": b"stderr\n"}
+              "2026-11-04-100200-retrospective-grok.log": b"stderr\n"}
     for name, data in shared.items():
         (c.paths.logs / name).write_bytes(data)
     legacy_text = (c.paths.logs / "runner.log").read_text()

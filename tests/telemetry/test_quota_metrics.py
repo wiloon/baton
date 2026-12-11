@@ -85,7 +85,7 @@ class QuotaMetricsTests(unittest.TestCase):
     def test_unknown_unsupported_and_legacy_are_not_fresh(self):
         values=self.metrics()
         self.assertEqual(self.value(values,'quota_window_state',window='five_hour'),0)
-        self.assertEqual(self.value(values,'quota_window_state','cursor','five_hour'),4)
+        self.assertEqual(self.value(values,'quota_window_state','grok','five_hour'),4)
         (self.state/'quota-claude.json').write_text(json.dumps({'observed_at':NOW,'windows':{
             'seven_day':{'used':.2,'resets_at':NOW+1000}}}))
         q.record(self.state,'claude',{'five_hour':{'used':.1,'resets_at':NOW+1000}},NOW)
@@ -93,15 +93,15 @@ class QuotaMetricsTests(unittest.TestCase):
         self.assertEqual(self.value(values,'quota_window_state',window='seven_day'),0)
         self.assertTrue(math.isnan(self.value(values,'quota_remaining_ratio',window='seven_day')))
 
-    def test_cursor_weekly_usage_is_visible_and_its_cap_blocks(self):
-        q.record(self.state,'cursor',{'seven_day':{'used':.4,'resets_at':NOW+1000}},NOW)
+    def test_grok_weekly_usage_is_visible_and_its_cap_blocks(self):
+        q.record(self.state,'grok',{'seven_day':{'used':.4,'resets_at':NOW+1000}},NOW)
         values=self.metrics()
-        self.assertEqual(self.value(values,'quota_window_state','cursor','seven_day'),1)
-        self.assertEqual(self.value(values,'quota_used_ratio','cursor','seven_day'),.4)
-        self.assertEqual(self.value(values,'quota_window_state','cursor','five_hour'),4)
-        self.assertEqual(self.value(values,'quota_gate','cursor'),1)
-        q.record(self.state,'cursor',{'seven_day':{'used':.96,'resets_at':NOW+1000}},NOW)
-        self.assertEqual(self.value(self.metrics(),'quota_gate','cursor'),3)
+        self.assertEqual(self.value(values,'quota_window_state','grok','seven_day'),1)
+        self.assertEqual(self.value(values,'quota_used_ratio','grok','seven_day'),.4)
+        self.assertEqual(self.value(values,'quota_window_state','grok','five_hour'),4)
+        self.assertEqual(self.value(values,'quota_gate','grok'),1)
+        q.record(self.state,'grok',{'seven_day':{'used':.96,'resets_at':NOW+1000}},NOW)
+        self.assertEqual(self.value(self.metrics(),'quota_gate','grok'),3)
 
     def test_five_hour_block_and_cooldown(self):
         self.record(five=.90)

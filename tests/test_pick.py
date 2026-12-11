@@ -68,9 +68,9 @@ def test_nobody_able_to_run_defers_the_pool(env):
 
 
 def test_a_contribution_pick_names_the_pr_in_its_log(env):
-    assert pick.choose(env, "fixer", "agent", "contrib", ["claude", "codex", "cursor"], pr="7") == "claude"
-    assert log(env)[-1] == "contrib: fixer -> claude for PR #7 (was agent; lines: claude=0 codex=0 cursor=0)"
-    assert "cursor[extra]" in log(env)[0]
+    assert pick.choose(env, "fixer", "agent", "contrib", ["claude", "codex", "grok"], pr="7") == "claude"
+    assert log(env)[-1] == "contrib: fixer -> claude for PR #7 (was agent; lines: claude=0 codex=0 grok=0)"
+    assert "grok[extra]" in log(env)[0]
 
 
 def test_a_codex_pr_may_be_reviewed_by_codex_on_a_proven_model(env, monkeypatch):
@@ -79,9 +79,9 @@ def test_a_codex_pr_may_be_reviewed_by_codex_on_a_proven_model(env, monkeypatch)
     monkeypatch.setenv("MODEL_CODEX_REVIEW", "gpt-6.1-sol")
     vendors.record_author(env["STATE"], 15, "codex")
     vendors.record_author_model(env["STATE"], 15, "codex", "gpt-6.1-terra")
-    for vendor in ("claude", "cursor"):
+    for vendor in ("claude", "grok"):
         Path(env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
-    assert pick.choose(env, "reviewer", "agent", "review", ["claude", "codex", "cursor"], pr="15") == "codex"
+    assert pick.choose(env, "reviewer", "agent", "review", ["claude", "codex", "grok"], pr="15") == "codex"
     assert vendors.review_allowed(env["STATE"], 15, "codex", "gpt-6.1-sol")
     assert vendors.same_vendor_review_mode(env["STATE"], 15, "codex", "unknown") == "same-model-fresh-context"
 
@@ -89,9 +89,9 @@ def test_a_same_vendor_pick_names_the_mode_and_model_on_its_selection_line(env):
     """#221: Claude wrote on Opus, its review route; the line shows what the review will run on."""
     vendors.record_author(env["STATE"], 17, "claude")
     vendors.record_author_model(env["STATE"], 17, "claude", "claude-opus-5-5")
-    for vendor in ("codex", "cursor"):
+    for vendor in ("codex", "grok"):
         Path(env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
-    assert pick.choose(env, "reviewer", "agent", "review", ["claude", "codex", "cursor"], pr="17") == "claude"
+    assert pick.choose(env, "reviewer", "agent", "review", ["claude", "codex", "grok"], pr="17") == "claude"
     line = next(line for line in log(env) if line.startswith("selection:"))
     assert line.endswith(" review_mode=same-vendor-different-model model=sonnet")
 
@@ -114,14 +114,14 @@ def test_same_vendor_review_follows_the_adapter_capability(env, monkeypatch):
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_a_pick_never_refreshes_a_stale_cursor(tmp_path, monkeypatch, enabled):
+def test_a_pick_never_refreshes_a_stale_grok(tmp_path, monkeypatch, enabled):
     from dataclasses import replace
     from baton import config, session
     from conftest import FULL
 
     cfg = config.load(FULL, home=tmp_path)
     if not enabled:
-        cfg = replace(cfg, vendors=tuple(v for v in cfg.vendors if v.id != "cursor"))
+        cfg = replace(cfg, vendors=tuple(v for v in cfg.vendors if v.id != "grok"))
     sess = session.create(cfg, repo=cfg.repos[0])
     monkeypatch.setattr(session, "resolve", lambda value=None: sess if value is None else value)
     cfg.paths.logs.mkdir(parents=True)
@@ -130,10 +130,10 @@ def test_a_pick_never_refreshes_a_stale_cursor(tmp_path, monkeypatch, enabled):
     from baton import settle
     monkeypatch.setattr(settle, "refresh_api", lambda state, vendor: refreshed.append((state, vendor)))
     if enabled:
-        assert pick.choose(sess, "dev", "cursor", "contrib", ["cursor"]) == "cursor"
+        assert pick.choose(sess, "dev", "grok", "contrib", ["grok"]) == "grok"
         assert refreshed == []
     else:
         with pytest.raises(Deferred, match="no vendor can run now"):
-            pick.choose(sess, "dev", "cursor", "contrib", ["cursor"])
+            pick.choose(sess, "dev", "grok", "contrib", ["grok"])
         assert refreshed == []
         assert sorted(cfg.paths.state.rglob("*")) == before

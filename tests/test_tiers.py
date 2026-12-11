@@ -156,7 +156,7 @@ def test_a_saved_retry_keeps_a_same_vendor_reviewer_on_any_tier(env, tmp_path, m
 def test_the_known_distinct_spec_policy_keeps_the_tier_route(env, tmp_path, monkeypatch):
     env = with_routes(env, tmp_path, monkeypatch,
                       '\n[models.routes.spec_review_light]\ncodex = { model = "codex_fast" }\n')
-    for vendor in ("claude", "cursor"):
+    for vendor in ("claude", "grok"):
         (env.config.paths.state / f"{vendor}-cooldown-until").write_text("1999999999\n")
 
     def choose():

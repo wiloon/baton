@@ -2,7 +2,7 @@
 
 Loading and validation only: no environment mutation, subprocesses, directory creation,
 secret reads, or scheduler initialization. The existing launch path migrates separately.
-Fields are required except optional Cursor role overrides, which fall back to model_cursor.
+Fields are required except optional Grok role overrides, which fall back to model_grok.
 """
 from dataclasses import MISSING, dataclass, fields, replace
 from pathlib import Path
@@ -160,7 +160,7 @@ EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 BUILTIN_ALIASES = {
     "claude_strong": "opus",
     "codex_fast": "gpt-6.2-sol",
-    "cursor_analyst": "grok-4.7-high",
+    "grok_analyst": "grok-4.7-high",
 }
 
 
@@ -347,7 +347,7 @@ class Retrospectives:
     enabled: bool = False
     model_claude: str = BUILTIN_ALIASES[agents.ADAPTERS["claude"].ANALYST_ALIAS]
     model_codex: str = BUILTIN_ALIASES[agents.ADAPTERS["codex"].ANALYST_ALIAS]
-    model_cursor: str = BUILTIN_ALIASES[agents.ADAPTERS["cursor"].ANALYST_ALIAS]
+    model_grok: str = BUILTIN_ALIASES[agents.ADAPTERS["grok"].ANALYST_ALIAS]
     effort: str = "high"
     paused: bool = False
     settle_seconds: int = 300
@@ -446,12 +446,12 @@ MOVED_QUOTA = {
     "vendor_extra": 'declare vendors in [vendors] with quota = "extra"',
     "quota_cap_claude": "vendors.claude.cap",
     "quota_cap_codex": "vendors.codex.cap",
-    "quota_cap_cursor": "vendors.cursor.cap",
+    "quota_cap_cursor": "vendors.grok.cap",
     "quota_probe_model_claude": "vendors.claude.quota_probe_model",
 }
 MOVED_MODELS = {
     "max_minutes": "vendors.<id>.max_minutes",
-    "cursor_max_minutes": "vendors.cursor.max_minutes",
+    "cursor_max_minutes": "vendors.grok.max_minutes",
     "codex_max_minutes": "vendors.codex.max_minutes",
     "fallback_models_claude": "vendors.claude.fallback_models",
     "fallback_models_codex": "vendors.codex.fallback_models",

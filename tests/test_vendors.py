@@ -67,7 +67,7 @@ class VendorTests(unittest.TestCase):
 
     def pick(self, by="pool", current="", pr="", exclude=(), candidates=None):
         return vendors.pick(self.state, POOL, "review", candidates or
-                            (POOL if by == "pool" else [*POOL, "cursor"]),
+                            (POOL if by == "pool" else [*POOL, "grok"]),
                             current, pr, exclude, by, now=NOW)
 
     def test_pool_keep_switch_cooldown_and_quota_limits(self):
@@ -172,44 +172,44 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(self.pick()[0]["vendor"], "claude")   # the week reset: eligible again
 
     def test_contribution_ties_exclusions_and_defer(self):
-        Path(self.state, "pr-7-contrib").write_text("cursor 764\ncodex 111\n")
+        Path(self.state, "pr-7-contrib").write_text("grok 764\ncodex 111\n")
         result, _ = self.pick("contrib", pr="7")
         self.assertEqual(result["vendor"], "claude")
-        self.assertEqual(result["reason"], "lines: claude=0 codex=111 cursor=764")
+        self.assertEqual(result["reason"], "lines: claude=0 codex=111 grok=764")
         self.assertEqual(self.pick("contrib", pr="7", exclude=["claude"])[0]["vendor"], "codex")
         self.snap("claude", 0.80)
         self.assertEqual(self.pick("contrib", pr="7")[0]["vendor"], "codex")
         Path(self.state, "pr-7-contrib").unlink()
-        self.assertEqual(self.pick("contrib", current="cursor")[0]["vendor"], "cursor")
+        self.assertEqual(self.pick("contrib", current="grok")[0]["vendor"], "grok")
         self.snap("claude", 0.40)
         self.snap("codex", 0.10)
         result, _ = self.pick("contrib")
         self.assertEqual(result["vendor"], "codex")
         # The quota tie-break names no preference: the reason stays "lines: ...".
-        self.assertEqual(result["reason"], "lines: claude=0 codex=0 cursor=0")
-        for vendor in [*POOL, "cursor"]:
+        self.assertEqual(result["reason"], "lines: claude=0 codex=0 grok=0")
+        for vendor in [*POOL, "grok"]:
             Path(self.state, f"{vendor}-cooldown-until").write_text(str(NOW + 3600))
         self.assertEqual(self.pick("contrib")[1], 75)
 
     def test_preference_breaks_contribution_ties_only(self):
-        with patch.dict(os.environ, {"PREFER_REVIEW": "cursor codex"}):
+        with patch.dict(os.environ, {"PREFER_REVIEW": "grok codex"}):
             result, _ = self.pick("contrib")
-            self.assertEqual(result["vendor"], "cursor")
+            self.assertEqual(result["vendor"], "grok")
             self.assertEqual(result["reason"],
-                             "preferred for review: cursor codex; lines: claude=0 codex=0 cursor=0")
+                             "preferred for review: grok codex; lines: claude=0 codex=0 grok=0")
             # Fewer lines and the current vendor still come first.
-            Path(self.state, "pr-7-contrib").write_text("cursor 5\n")
+            Path(self.state, "pr-7-contrib").write_text("grok 5\n")
             self.assertEqual(self.pick("contrib", pr="7")[0]["vendor"], "codex")
             self.assertEqual(self.pick("contrib", current="claude")[0]["vendor"], "claude")
             # Exclusions, cooldowns and quota caps block a preferred vendor.
-            self.assertEqual(self.pick("contrib", exclude=["cursor"])[0]["vendor"], "codex")
-            Path(self.state, "cursor-cooldown-until").write_text(str(NOW + 3600))
+            self.assertEqual(self.pick("contrib", exclude=["grok"])[0]["vendor"], "codex")
+            Path(self.state, "grok-cooldown-until").write_text(str(NOW + 3600))
             self.snap("codex", 0.95)
             result, _ = self.pick("contrib")
             self.assertEqual(result["vendor"], "claude")
             self.assertNotIn("preferred", result["reason"])
             # Outside quota.TIE headroom beats preference among pool vendors.
-            Path(self.state, "cursor-cooldown-until").unlink()
+            Path(self.state, "grok-cooldown-until").unlink()
             self.snap("codex", 0.60)
             self.snap("claude", 0.05)
             with patch.dict(os.environ, {"PREFER_REVIEW": "codex claude"}):
@@ -238,11 +238,11 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(vendors.preference(role, "ui", omitted), (["codex", "claude"], "reviewer/ui"))
         self.assertEqual(vendors.preference(role, "api", omitted), (["claude", "codex"], "reviewer"))
 
-    def test_screenshot_preference_breaks_ties_and_may_name_cursor(self):
+    def test_screenshot_preference_breaks_ties_and_may_name_grok(self):
         os.environ["QUOTA_CAP_CLAUDE"] = "0.95"   # equal caps: claude and codex tie (setUp restores)
-        with patch.dict(os.environ, {"PREFER_SCREENSHOT_REVIEWER": "cursor codex claude",
-                                    "PREFER_SCREENSHOT_REVIEWER_OTHER": "cursor claude codex"}):
-            self.assertEqual(self.shots(extra=["cursor"])[0]["vendor"], "cursor")
+        with patch.dict(os.environ, {"PREFER_SCREENSHOT_REVIEWER": "grok codex claude",
+                                    "PREFER_SCREENSHOT_REVIEWER_OTHER": "grok claude codex"}):
+            self.assertEqual(self.shots(extra=["grok"])[0]["vendor"], "grok")
             self.assertEqual(self.shots()[0]["vendor"], "codex")
             result, rc = self.shots(area="other")
             self.assertEqual((result["vendor"], rc), ("claude", 0))
@@ -323,19 +323,19 @@ class VendorTests(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(vendors, "task_area", return_value="ui") as area:
             with redirect_stdout(StringIO()):
                 vendors.main(["pick", "--role", "dev", "--by", "contrib", "--issue", "3",
-                              "claude", "codex", "cursor"])
+                              "claude", "codex", "grok"])
             area.assert_not_called()
             output = StringIO()
             with patch.dict(os.environ, {"PREFER_DEV_UI": "codex"}), redirect_stdout(output):
                 vendors.main(["pick", "--role", "dev", "--by", "contrib", "--issue", "3",
-                              "claude", "codex", "cursor"])
+                              "claude", "codex", "grok"])
             area.assert_called_once_with("o/r", "", "3")
             self.assertEqual(json.loads(output.getvalue())["vendor"], "codex")
 
     def test_review_exclusions_and_all_excluded_owner_handoff(self):
-        for vendor in ("cursor", "claude"):
+        for vendor in ("grok", "claude"):
             vendors.record_author(self.state, "7", vendor)
-        self.assertEqual(vendors.review_excluded(self.state, "7"), ["cursor", "claude"])
+        self.assertEqual(vendors.review_excluded(self.state, "7"), ["grok", "claude"])
         self.assertEqual(self.pick("contrib", pr="7", exclude=vendors.review_excluded(self.state, "7"))[0]["vendor"],
                          "codex")
         vendors.record_author(self.state, "7", "codex")
@@ -343,7 +343,7 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(vendors.review_excluded(self.state, "7").count("codex"), 1)
         self.assertEqual(set(vendors.review_excluded(self.state, "7")), set(vendors.all_vendors(POOL)))
         # A writer without a same-vendor review (only the stub) is handed to the owner.
-        for vendor in ("cursor", "stub"):   # cursor: the extra vendor outside the candidates
+        for vendor in ("grok", "stub"):   # grok: the extra vendor outside the candidates
             vendors.record_author(self.state, "70", vendor)
         path = self.state / "stub.toml"
         path.write_text(with_stub(full_text()))
@@ -354,7 +354,7 @@ class VendorTests(unittest.TestCase):
                                       pr="70", by="contrib", now=NOW, review=True)
         self.assertEqual((result.get("exhausted"), rc), (True, 0))
         self.assertEqual(vendors.review_excluded(self.state, "7", "claude"), ["claude"])
-        result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
+        result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "grok"],
                                   pr="7", by="contrib", now=NOW, review=True,
                                   fixed_by="claude")
         self.assertEqual((result["vendor"], rc), ("codex", 0))
@@ -363,12 +363,12 @@ class VendorTests(unittest.TestCase):
         vendors.record_author(self.state, "9", "codex")
         vendors.record_author_model(self.state, "9", "codex", "gpt-6.1-terra")
         with patch.dict(os.environ, {"MODEL_CODEX_REVIEW": "gpt-6.1-sol"}):
-            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
+            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "grok"],
                                       pr="9", by="contrib", now=NOW, review=True)
             self.assertEqual((result["vendor"], rc), ("claude", 0))
-            for vendor in ("claude", "cursor"):
+            for vendor in ("claude", "grok"):
                 Path(self.state, f"{vendor}-cooldown-until").write_text(str(NOW + LONG_REST))
-            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
+            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "grok"],
                                       pr="9", by="contrib", now=NOW, review=True)
             self.assertEqual((result["vendor"], rc), ("codex", 0))
             self.assertEqual(result["review_mode"], "same-vendor-different-model")
@@ -380,33 +380,33 @@ class VendorTests(unittest.TestCase):
         self.snap("claude", 0.20)
         codex_cooldown = Path(self.state, "codex-cooldown-until")
         codex_cooldown.write_text(str(NOW + LONG_REST))
-        cursor_cooldown = Path(self.state, "cursor-cooldown-until")
-        cursor_cooldown.write_text(str(NOW + LONG_REST))
+        grok_cooldown = Path(self.state, "grok-cooldown-until")
+        grok_cooldown.write_text(str(NOW + LONG_REST))
         vendors.record_author_model(self.state, "9", "claude", "sonnet")   # every configured one
-        result, rc = vendors.pick(self.state, POOL, "review", ["codex", "claude", "cursor"],
+        result, rc = vendors.pick(self.state, POOL, "review", ["codex", "claude", "grok"],
                                   pr="9", by="contrib", now=NOW, review=True)
         self.assertEqual((result["vendor"], rc), ("claude", 0))
         self.assertEqual(result["review_mode"], "same-model-fresh-context")
         self.assertIn("codex", result["blocked"])
         codex_cooldown.unlink()
         self.snap("codex", 0.20)
-        cursor_cooldown.write_text(str(NOW + 60))
-        result, rc = vendors.pick(self.state, POOL, "review", ["codex", "claude", "cursor"],
+        grok_cooldown.write_text(str(NOW + 60))
+        result, rc = vendors.pick(self.state, POOL, "review", ["codex", "claude", "grok"],
                                   pr="9", by="contrib", now=NOW, review=True)
         self.assertEqual((result["vendor"], rc), ("", 75))
-        self.assertIn("waiting for cursor", result["reason"])
+        self.assertIn("waiting for grok", result["reason"])
 
     def test_review_falls_back_to_the_same_codex_model_in_a_fresh_session(self):
         vendors.record_author(self.state, "16", "codex")
         for model in ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"):   # every one
             vendors.record_author_model(self.state, "16", "codex", model)
         with patch.dict(os.environ, {"MODEL_CODEX_REVIEW": "gpt-6.1-sol"}):
-            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
+            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "grok"],
                                       pr="16", by="contrib", now=NOW, review=True)
             self.assertEqual((result["vendor"], rc), ("claude", 0))   # another vendor first
-            for vendor in ("claude", "cursor"):
+            for vendor in ("claude", "grok"):
                 Path(self.state, f"{vendor}-cooldown-until").write_text(str(NOW + LONG_REST))
-            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
+            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "grok"],
                                       pr="16", by="contrib", now=NOW, review=True)
             self.assertEqual((result["vendor"], rc), ("codex", 0))
             self.assertEqual(result["review_mode"], "same-model-fresh-context")
@@ -426,9 +426,9 @@ class VendorTests(unittest.TestCase):
             self.assertEqual(vendors.same_vendor_review_mode(self.state, "17", "claude", same),
                              "same-model-fresh-context", same)
             self.assertFalse(vendors.screenshot_allowed(self.state, "17", "claude", same), same)
-        for vendor in ("codex", "cursor"):
+        for vendor in ("codex", "grok"):
             Path(self.state, f"{vendor}-cooldown-until").write_text(str(NOW + LONG_REST))
-        result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
+        result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "grok"],
                                   pr="17", by="contrib", now=NOW, review=True)
         self.assertEqual((result["vendor"], rc), ("claude", 0))
         self.assertEqual(result["review_mode"], "same-vendor-different-model")
@@ -447,14 +447,14 @@ class VendorTests(unittest.TestCase):
     def test_fable_reviews_claude_code_written_on_sonnet(self):
         vendors.record_author(self.state, "19", "claude")
         vendors.record_author_model(self.state, "19", "claude", "claude-sonnet-5-5")
-        for vendor in ("codex", "cursor"):
+        for vendor in ("codex", "grok"):
             Path(self.state, f"{vendor}-cooldown-until").write_text(str(NOW + LONG_REST))
         env = vendors.session.resolve()
         routes = tuple((name, vendor, replace(route, model="fable") if (name, vendor) == ("review", "claude") else route)
                        for name, vendor, route in env.config.models.routes)
         env.config = replace(env.config, models=replace(env.config.models, routes=routes))
         with patch.object(vendors.session, "resolve", return_value=env):
-            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
+            result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "grok"],
                                       pr="19", by="contrib", now=NOW, review=True)
         self.assertEqual((result["vendor"], rc), ("claude", 0))
         self.assertEqual(result["review_mode"], "same-vendor-different-model")
@@ -469,14 +469,14 @@ class VendorTests(unittest.TestCase):
                              "same-model-fresh-context", own)
 
     def test_review_of_an_unknown_codex_model_is_fresh_context(self):
-        for vendor in ("claude", "cursor"):
+        for vendor in ("claude", "grok"):
             Path(self.state, f"{vendor}-cooldown-until").write_text(str(NOW + LONG_REST))
         with patch.dict(os.environ, {"MODEL_CODEX_REVIEW": "gpt-6.1-sol"}):
             for pr, model in (("11", "unknown"), ("12", "")):
                 vendors.record_author(self.state, pr, "codex")
                 if model:
                     vendors.record_author_model(self.state, pr, "codex", model)
-                result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
+                result, rc = vendors.pick(self.state, POOL, "review", [*POOL, "grok"],
                                           pr=pr, by="contrib", now=NOW, review=True)
                 self.assertEqual((result["vendor"], rc, result["review_mode"]),
                                  ("codex", 0, "same-model-fresh-context"))
@@ -513,9 +513,9 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(Path(self.state, f"pr-{pr}-author-models").read_text().splitlines(),
                          ["claude opus", "codex unknown", "codex gpt-6.1-terra"])
 
-    def test_first_codex_fix_of_cursor_pr_has_known_model(self):
-        vendors.record_author(self.state, "15", "cursor")
-        Path(self.state, "pr-15-contrib").write_text("cursor 17\n")
+    def test_first_codex_fix_of_grok_pr_has_known_model(self):
+        vendors.record_author(self.state, "15", "grok")
+        Path(self.state, "pr-15-contrib").write_text("grok 17\n")
         vendors.record_author_model(self.state, "15", "codex", "gpt-6.1-terra")
         vendors.record_author(self.state, "15", "codex")
         self.assertTrue(vendors.review_allowed(self.state, "15", "codex", "gpt-6.1-sol",
@@ -559,14 +559,14 @@ class VendorTests(unittest.TestCase):
         self.assertNotEqual(review(True)[0]["vendor"], "claude")   # follow-up route is Sonnet: refused
 
     def test_spec_reviewer_falls_back_only_with_distinct_model(self):
-        for vendor in ("claude", "cursor"):
+        for vendor in ("claude", "grok"):
             Path(self.state, f"{vendor}-cooldown-until").write_text(str(NOW + LONG_REST))
         with patch.dict(os.environ, {"MODEL_CODEX_SPEC_REVIEW": "gpt-6.1-sol"}):
-            result, rc = vendors.pick(self.state, POOL, "spec_reviewer", [*POOL, "cursor"],
+            result, rc = vendors.pick(self.state, POOL, "spec_reviewer", [*POOL, "grok"],
                                       exclude=["codex"], by="contrib", now=NOW,
                                       other_model="gpt-6.1-terra")
             self.assertEqual((result["vendor"], rc), ("codex", 0))
-            result, rc = vendors.pick(self.state, POOL, "spec_reviewer", [*POOL, "cursor"],
+            result, rc = vendors.pick(self.state, POOL, "spec_reviewer", [*POOL, "grok"],
                                       exclude=["codex"], by="contrib", now=NOW,
                                       other_model="gpt-6.2-astra")
             self.assertEqual((result["vendor"], rc), ("", 75))
@@ -578,12 +578,12 @@ class VendorTests(unittest.TestCase):
 
     def review(self, pr):
         with patch.dict(os.environ, {"MODEL_CODEX_REVIEW": "gpt-6.1-sol"}):
-            return vendors.pick(self.state, POOL, "review", [*POOL, "cursor"],
+            return vendors.pick(self.state, POOL, "review", [*POOL, "grok"],
                                 pr=pr, by="contrib", now=NOW, review=True)
 
     def test_codex_pr_waits_for_claude_5h_instead_of_codex_reviewing_itself(self):
         self.codex_pr("20")
-        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))   # cursor out for long
+        Path(self.state, "grok-cooldown-until").write_text(str(NOW + LONG_REST))   # grok out for long
         self.snap("claude", 0.30, five=0.95)
         result, rc = self.review("20")
         self.assertEqual((result["vendor"], rc), ("", 75))
@@ -598,16 +598,16 @@ class VendorTests(unittest.TestCase):
 
     def test_one_short_blocked_vendor_is_enough_to_wait(self):
         self.codex_pr("21")
-        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))
+        Path(self.state, "grok-cooldown-until").write_text(str(NOW + LONG_REST))
         Path(self.state, "claude-cooldown-until").write_text(str(NOW + 2 * 3600))
         result, rc = self.review("21")
         self.assertEqual((result["vendor"], rc), ("", 75))
         self.assertIn(f"waiting for claude (cooldown until epoch {NOW + 2 * 3600})", result["reason"])
-        self.assertNotIn("cursor (", result["reason"])
+        self.assertNotIn("grok (", result["reason"])
 
     def test_cooldown_horizon_follows_same_vendor_wait_max_minutes(self):
         self.codex_pr("22")
-        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))
+        Path(self.state, "grok-cooldown-until").write_text(str(NOW + LONG_REST))
         Path(self.state, "claude-cooldown-until").write_text(str(NOW + 2 * 3600))
         with patch.dict(os.environ, {"SAME_VENDOR_WAIT_MAX_MINUTES": "60"}):
             self.assertEqual(self.review("22")[0]["vendor"], "codex")
@@ -617,7 +617,7 @@ class VendorTests(unittest.TestCase):
     def test_an_auth_failure_cooldown_is_long_however_short(self):
         from baton import quota
         self.codex_pr("25")
-        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))
+        Path(self.state, "grok-cooldown-until").write_text(str(NOW + LONG_REST))
         Path(self.state, "claude-cooldown-until").write_text(str(NOW + 3600))
         self.assertEqual(self.review("25")[1], 75)
         quota.credential(self.state, "claude", "auth_expired", NOW)
@@ -627,14 +627,14 @@ class VendorTests(unittest.TestCase):
 
     def test_a_cross_vendor_reviewer_with_a_run_in_flight_is_picked(self):
         self.codex_pr("23")
-        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))
+        Path(self.state, "grok-cooldown-until").write_text(str(NOW + LONG_REST))
         with in_flight(self.state, "claude"):
             result, rc = self.review("23")
         self.assertEqual((rc, result["vendor"]), (0, "claude"))
 
     def test_stale_quota_is_waited_for_before_same_vendor_review(self):
         self.codex_pr("24")
-        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))
+        Path(self.state, "grok-cooldown-until").write_text(str(NOW + LONG_REST))
         old = NOW - 3600   # older than quota_stale_minutes; the week read at cap then
         Path(self.state, "quota-claude.json").write_text(json.dumps({
             "observed_at": old,
@@ -655,7 +655,7 @@ class VendorTests(unittest.TestCase):
 
     def test_a_stale_week_at_cap_that_a_probe_could_not_refresh_lets_same_vendor_review_run(self):
         self.codex_pr("26")
-        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))
+        Path(self.state, "grok-cooldown-until").write_text(str(NOW + LONG_REST))
         self.stale_claude_week(302400, probed=NOW - 60)   # probed since, still stale: exhausted
         result, rc = self.review("26")
         self.assertEqual((result["vendor"], rc), ("codex", 0))
@@ -664,7 +664,7 @@ class VendorTests(unittest.TestCase):
 
     def test_a_short_cooldown_is_long_while_the_saved_week_at_cap_resets_later(self):
         self.codex_pr("27")
-        Path(self.state, "cursor-cooldown-until").write_text(str(NOW + LONG_REST))
+        Path(self.state, "grok-cooldown-until").write_text(str(NOW + LONG_REST))
         Path(self.state, "claude-cooldown-until").write_text(str(NOW + 3600))
         self.assertEqual(self.review("27")[1], 75)
         self.snap("claude", 0.80)   # the week is at cap for days
@@ -714,16 +714,16 @@ class VendorTests(unittest.TestCase):
 
     def test_contribution_state_and_legacy_seed(self):
         repo, git = branch_repo(self.temp.name, "cursor/7")
-        (repo / "cursor").write_text("1\n2\n3\n")
+        (repo / "grok").write_text("1\n2\n3\n")
         git("add", ".")
-        git("commit", "-qm", "impl", "-m", "Co-authored-by: Cursor <cursoragent@cursor.com>")
+        git("commit", "-qm", "impl", "-m", "Co-authored-by: Grok <cursoragent@cursor.com>")
         (repo / "codex").write_text("1\n")
         git("add", ".")
         git("commit", "-qm", "fix")
-        vendors.record_author(self.state, "7", "cursor")
+        vendors.record_author(self.state, "7", "grok")
         vendors.record_author(self.state, "7", "codex")
         self.assertEqual(vendors.seed_contrib(self.state, "7", str(repo)), [])
-        self.assertEqual(vendors.contrib_of(self.state, "7", "cursor"), 3)
+        self.assertEqual(vendors.contrib_of(self.state, "7", "grok"), 3)
         self.assertEqual(vendors.contrib_of(self.state, "7", "codex"), 1)
         base = git("rev-parse", "HEAD")
         (repo / "more").write_text("1\n2\n")
@@ -731,21 +731,21 @@ class VendorTests(unittest.TestCase):
         git("commit", "-qm", "more")
         vendors.record_contrib(self.state, "7", "claude", str(repo), base)
         self.assertEqual(vendors.contrib_of(self.state, "7", "claude"), 2)
-        vendors.record_author(self.state, "8", "cursor")
+        vendors.record_author(self.state, "8", "grok")
         vendors.record_author(self.state, "8", "claude")
         vendors.record_author(self.state, "8", "codex")
         self.assertTrue(vendors.seed_contrib(self.state, "8", str(repo)))
         self.assertEqual(vendors.contrib_of(self.state, "8", "codex"), 0)
 
 
-    def test_cursor_over_its_cap_is_not_picked(self):
-        self.snap("cursor", 0.96)
+    def test_grok_over_its_cap_is_not_picked(self):
+        self.snap("grok", 0.96)
         self.snap("claude", 0.1)
         self.snap("codex", 0.1)
-        result, rc = self.pick("contrib", candidates=["cursor", *POOL])
+        result, rc = self.pick("contrib", candidates=["grok", *POOL])
         self.assertEqual(rc, 0)
-        self.assertNotEqual(result["vendor"], "cursor")
-        self.assertIn("cursor", result["blocked"])
+        self.assertNotEqual(result["vendor"], "grok")
+        self.assertIn("grok", result["blocked"])
 
 
 class SeedAuthorsTests(unittest.TestCase):
@@ -764,9 +764,9 @@ class SeedAuthorsTests(unittest.TestCase):
         return Path(self.state, "pr-7-authors").read_text().split()
 
     def test_a_recorded_writer_stays_the_only_author_of_an_agent_branch(self):
-        vendors.record_author(self.state, 7, "cursor")
+        vendors.record_author(self.state, 7, "grok")
         self.assertEqual(self.seed("agent/issue-471"), 0)
-        self.assertEqual(self.authors(), ["cursor"])
+        self.assertEqual(self.authors(), ["grok"])
 
     def test_claude_may_review_an_agent_pr_it_did_not_write(self):
         vendors.record_author(self.state, 7, "codex")
@@ -777,12 +777,12 @@ class SeedAuthorsTests(unittest.TestCase):
         self.assertEqual(self.seed("fix/something"), 0)
         self.assertEqual(self.authors(), ["owner", "claude"])
 
-    def test_a_cursor_branch_or_login_with_no_record_is_the_owner_with_claude(self):
+    def test_a_grok_branch_or_login_with_no_record_is_the_owner_with_claude(self):
         self.assertEqual(self.seed("cursor/issue-9"), 0)
         self.assertEqual(self.authors(), ["owner", "claude"])
 
-    def test_a_cursor_bot_author_with_no_record_is_the_owner_with_claude(self):
-        self.assertEqual(self.seed("cursor/x", "cursor[bot]"), 0)
+    def test_a_grok_bot_author_with_no_record_is_the_owner_with_claude(self):
+        self.assertEqual(self.seed("cursor/x", "grok[bot]"), 0)
         self.assertEqual(self.authors(), ["owner", "claude"])
 
 
@@ -793,8 +793,9 @@ class VendorAliasTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.state = Path(self.temp.name)
 
-    def registry(self, **grok):
-        """The test registry: `grok` and `claude` stubs in place of agents.ADAPTERS."""
+    def stub_registry(self, **grok):
+        """Only the seed_contrib test stubs agents.ADAPTERS: the production `grok` adapter has
+        UNMARKED_AUTHOR_INFERENCE off, and that flag is what the test turns on."""
         def stub(name, **attrs):
             base = dict(ID=name, RECORDS_AUTHOR_MODEL=False, UNMARKED_AUTHOR_INFERENCE=False,
                         COMMIT_MARKERS=(), SAME_VENDOR_REVIEW=True)
@@ -813,15 +814,10 @@ class VendorAliasTests(unittest.TestCase):
         return vendors.state_path(self.state, "7", kind).read_text()
 
     def test_resolve_vendor(self):
-        self.registry()
         self.assertEqual([agents.resolve_vendor(n) for n in ("cursor", "grok", "unknown")],
                          ["grok", "grok", "unknown"])
 
-    def test_resolve_vendor_is_a_no_op_while_the_adapter_is_cursor(self):
-        self.assertEqual(agents.resolve_vendor("cursor"), "cursor")
-
     def test_review_excluded_and_pick_resolve_an_old_name(self):
-        self.registry()
         self.write("authors", "cursor")
         self.assertEqual(vendors.review_excluded(self.state, "7"), ["grok"])
         self.assertEqual(vendors.review_excluded(self.state, "7", fixed_by="cursor"), ["grok"])
@@ -839,14 +835,12 @@ class VendorAliasTests(unittest.TestCase):
                                      now=NOW, review=True)
             self.assertNotEqual((result.get("vendor"), result.get("review_mode")), ("grok", "cross-vendor"))
 
-    def test_production_registry_keeps_cursor(self):
+    def test_production_registry_resolves_cursor_to_grok(self):
         self.write("authors", "cursor")
-        self.assertEqual(vendors.review_excluded(self.state, "7"), ["cursor"])
-        self.assertEqual(common.parse_author_marker("<!-- baton-author: vendor=cursor model=m -->", ["cursor"]),
-                         ("cursor", "m"))
+        self.assertEqual(vendors.review_excluded(self.state, "7"), ["grok"])
+        self.assertEqual(common.parse_author_marker(author_marker("cursor"), ["grok"]), ("grok", "m"))
 
     def test_contrib_models_and_authors_read_an_old_name(self):
-        self.registry(RECORDS_AUTHOR_MODEL=True)
         self.write("contrib", "cursor 120")
         self.assertEqual(vendors.contrib_of(self.state, "7", "grok"), 120)
         self.write("author-models", "cursor old-model")
@@ -854,33 +848,35 @@ class VendorAliasTests(unittest.TestCase):
                          "same-vendor-different-model")
         self.write("authors", "cursor")
         vendors.record_author(self.state, "7", "grok")
-        self.assertEqual(self.read("authors"), "cursor\n")
+        self.assertEqual(self.read("authors"), "cursor\n")   # already recorded under the old name: no second row
         vendors.record_author_model(self.state, "7", "grok", "m1")
         self.assertEqual(self.read("author-models"), "cursor old-model\ngrok m1\n")
 
     def test_record_author_model_keeps_the_pre_migration_guard(self):
-        self.registry(RECORDS_AUTHOR_MODEL=True)
         self.write("authors", "cursor")
         self.write("contrib", "cursor 5")
         vendors.record_author_model(self.state, "7", "grok", "m1")
         self.assertEqual(self.read("author-models"), "grok unknown\ngrok m1\n")
 
     def test_seed_contrib_attributes_to_the_resolved_id(self):
-        self.registry(UNMARKED_AUTHOR_INFERENCE=True)
+        self.stub_registry(UNMARKED_AUTHOR_INFERENCE=True)
         repo, git = branch_repo(self.temp.name, "work")
         (repo / "f").write_text("1\n2\n3\n")
         git("add", ".")
         git("commit", "-qm", "unmarked")
-        self.write("authors", "cursor", "claude", "grok")
+        self.write("authors", "cursor", "claude", "cursor")
         self.assertEqual(vendors.seed_contrib(self.state, "7", str(repo)), [])
         self.assertEqual(self.read("contrib"), "grok 3\n")
         self.assertEqual(vendors.contrib_of(self.state, "7", "grok"), 3)
 
     def test_parse_author_marker_resolves_the_vendor(self):
-        self.registry()
-        text = "<!-- baton-author: vendor=cursor model=m -->"
+        text = author_marker("cursor")
         self.assertEqual(common.parse_author_marker(text, ["grok"]), ("grok", "m"))
-        self.assertEqual(text, "<!-- baton-author: vendor=cursor model=m -->")
+        self.assertEqual(text, author_marker("cursor"))
+
+
+def author_marker(vendor):
+    return "<!-- " + "baton" + f"-author: vendor={vendor} model=m -->"
 
 
 if __name__ == "__main__":

@@ -114,7 +114,7 @@ def test_an_inherited_launcher_variable_never_stands_in(agent, host, monkeypatch
     assert "BATON_AGENT_VERIFY" not in seen["env"]
 
 
-@pytest.mark.parametrize("vendor", ["codex", "cursor"])
+@pytest.mark.parametrize("vendor", ["codex", "grok"])
 def test_other_adapters_write_no_request(host, vendor):  # noqa: F811
     env = host.session.with_runtime(issue="7", verify_base="abc")
     adapter = agents.ADAPTERS[vendor]

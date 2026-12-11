@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from baton import agents, config, cursor_cli, dispatch, pick, quota, session, settle
+from baton import agents, config, grok_cli, dispatch, pick, quota, session, settle
 from baton.common import Deferred
 from conftest import full_text
 from test_agents import FAKE_CLI, lines
@@ -28,8 +28,8 @@ STUB_QUOTA = json.dumps({"type": "stub_quota", "seven_day": {"used": 0.25, "rese
 def with_stub(text):
     """Admit stub with the four role grants and matching routes."""
     text = text.replace(
-        'cursor_analyst = "grok-4.7-high"\n',
-        'cursor_analyst = "grok-4.7-high"\nstub_fast = "stub-1"\n',
+        'grok_analyst = "grok-4.7-high"\n',
+        'grok_analyst = "grok-4.7-high"\nstub_fast = "stub-1"\n',
     )
     for role in ("dev", "fix", "review", "spec_review"):
         text = text.replace(
@@ -37,7 +37,7 @@ def with_stub(text):
             f"[models.routes.{role}]\nstub = {{ model = \"stub_fast\", effort = \"low\" }}\n",
         )
     text = text.replace(
-        "[vendors.cursor]\n",
+        "[vendors.grok]\n",
         '[vendors.stub]\n'
         'adapter = "stub"\n'
         'roles = ["dev", "fixer", "reviewer", "spec_reviewer"]\n'
@@ -46,9 +46,9 @@ def with_stub(text):
         'max_minutes = 30\n'
         'fallback_models = ["stub_fast"]\n'
         'quota_probe_model = "stub_fast"\n'
-        '\n[vendors.cursor]\n',
+        '\n[vendors.grok]\n',
     )
-    text = text.replace('dev = ["cursor", "codex", "claude"]', 'dev = ["stub", "cursor", "codex", "claude"]')
+    text = text.replace('dev = ["grok", "codex", "claude"]', 'dev = ["stub", "grok", "codex", "claude"]')
     return text
 
 
@@ -119,7 +119,7 @@ def test_stub_is_registered_with_declared_capabilities():
 
 def test_adapters_declare_same_vendor_review():
     assert {name: a.SAME_VENDOR_REVIEW for name, a in agents.ADAPTERS.items()} == {
-        "claude": True, "codex": True, "cursor": True, "agy": True, "stub": False}
+        "claude": True, "codex": True, "grok": True, "agy": True, "stub": False}
     assert not any(hasattr(a, "SAME_VENDOR_SAME_MODEL") for a in agents.ADAPTERS.values())
 
 
@@ -132,13 +132,13 @@ def test_every_reviewer_capable_adapter_has_a_same_vendor_review_policy():
 
 def test_adapters_declare_the_spec_same_vendor_policy():
     assert {name: a.SPEC_SAME_VENDOR for name, a in agents.ADAPTERS.items()} == {
-        "claude": "alternating-phase", "codex": "known-distinct-model", "cursor": "",
+        "claude": "alternating-phase", "codex": "known-distinct-model", "grok": "",
         "agy": "known-distinct-model", "stub": ""}
     assert {name: a.SPEC_TEMPLATE for name, a in agents.ADAPTERS.items()} == {
-        "claude": "spec-prompt.md", "codex": "codex-spec-prompt.md", "cursor": "spec-prompt.md",
+        "claude": "spec-prompt.md", "codex": "codex-spec-prompt.md", "grok": "spec-prompt.md",
         "agy": "agy-spec-prompt.md", "stub": "spec-prompt.md"}
     assert {name: a.SPEC_UNMARKED_REVIEWER for name, a in agents.ADAPTERS.items()} == {
-        "claude": True, "codex": False, "cursor": False, "agy": False, "stub": False}
+        "claude": True, "codex": False, "grok": False, "agy": False, "stub": False}
 
 
 def test_config_load_admits_stub_and_rejects_unsupported_role(tmp_path):
@@ -159,7 +159,7 @@ def test_config_load_admits_stub_and_rejects_unsupported_role(tmp_path):
 def test_config_example_still_loads_without_stub(tmp_path):
     root = Path(__file__).resolve().parents[1]
     cfg = config.load(root / "config.example.toml", home=tmp_path / "home")
-    assert set(cfg.declared()) == {"claude", "codex", "cursor"}
+    assert set(cfg.declared()) == {"claude", "codex", "grok"}
     assert "stub" not in cfg.declared()
 
 
@@ -205,43 +205,43 @@ def test_stub_probe_uses_own_command_and_persists_window(stub_runner):
 
 def test_api_probe_calls_adapter_refresh_hook(stub_runner, monkeypatch):
     calls = []
-    monkeypatch.setattr(agents.ADAPTERS["cursor"], "refresh_quota",
+    monkeypatch.setattr(agents.ADAPTERS["grok"], "refresh_quota",
                         lambda state, now, **kw: calls.append(state) or {
                             "seven_day": {"used": 0.1, "resets_at": 1999999999}})
-    settle.probe(str(stub_runner.state_dir), str(stub_runner.logs), "cursor", "")
+    settle.probe(str(stub_runner.state_dir), str(stub_runner.logs), "grok", "")
     assert calls == [str(stub_runner.state_dir)]
 
 
 def test_quota_cli_refresh_routes_through_adapter(stub_runner, monkeypatch, capsys):
-    monkeypatch.setattr(agents.ADAPTERS["cursor"], "refresh_quota",
+    monkeypatch.setattr(agents.ADAPTERS["grok"], "refresh_quota",
                         lambda state, now, **kw: {"seven_day": {"used": 0.5, "resets_at": 1999999999}})
-    assert quota.main(["refresh", "cursor"]) == 0
+    assert quota.main(["refresh", "grok"]) == 0
     assert json.loads(capsys.readouterr().out)["seven_day"]["used"] == 0.5
 
 
-def test_quota_cli_refresh_rejects_when_cursor_not_admitted(tmp_path, monkeypatch, capsys):
-    text = re.sub(r"\n\[vendors\.cursor\].*?(?=\n\[quota\])", "\n", full_text(), flags=re.S)
-    text = re.sub(r'\ncursor = \{[^\n]+\}\n', "\n", text)
-    text = text.replace('dev = ["cursor", "codex", "claude"]', 'dev = ["codex", "claude"]')
-    text = re.sub(r'\nmodel_cursor\s*=\s*"[^"]*"\s*\n', "\n", text)
+def test_quota_cli_refresh_rejects_when_grok_not_admitted(tmp_path, monkeypatch, capsys):
+    text = re.sub(r"\n\[vendors\.grok\].*?(?=\n\[quota\])", "\n", full_text(), flags=re.S)
+    text = re.sub(r'\ngrok = \{[^\n]+\}\n', "\n", text)
+    text = text.replace('dev = ["grok", "codex", "claude"]', 'dev = ["codex", "claude"]')
+    text = re.sub(r'\nmodel_grok\s*=\s*"[^"]*"\s*\n', "\n", text)
     path = tmp_path / "config.toml"
     path.write_text(text)
     cfg = config.load(path, home=tmp_path / "home")
     sess = session.create(cfg, repo=cfg.repos[0])
     monkeypatch.setattr(session, "resolve", lambda value=None: sess if value is None else value)
     refreshed = []
-    monkeypatch.setattr(agents.ADAPTERS["cursor"], "refresh_quota",
+    monkeypatch.setattr(agents.ADAPTERS["grok"], "refresh_quota",
                         lambda *a, **k: refreshed.append(1) or {})
-    assert quota.main(["refresh", "cursor"]) == 1
-    assert "cursor" in capsys.readouterr().err
+    assert quota.main(["refresh", "grok"]) == 1
+    assert "grok" in capsys.readouterr().err
     assert refreshed == []
 
 
-def test_raw_refresh_cursor_still_propagates_errors(tmp_path):
+def test_raw_refresh_grok_still_propagates_errors(tmp_path):
     auth = tmp_path / "auth.json"
     auth.write_text('{"accessToken": "tok"}')
     with pytest.raises(OSError, match="boom"):
-        cursor_cli.refresh_quota(str(tmp_path), time.time(), auth=auth,
+        grok_cli.refresh_quota(str(tmp_path), time.time(), auth=auth,
                              fetch=lambda token: (_ for _ in ()).throw(OSError("boom")))
 
 
@@ -254,17 +254,17 @@ def test_pick_defers_blocked_eligible_when_only_disallowed_vendor_is_free(stub_r
     sess = session.create(cfg, repo=cfg.repos[0])
     monkeypatch.setattr(session, "resolve", lambda value=None: sess if value is None else value)
     state = stub_runner.state_dir
-    for vendor in ("stub", "claude", "cursor"):
+    for vendor in ("stub", "claude", "grok"):
         (state / f"{vendor}-cooldown-until").write_text("1999999999\n")
     with pytest.raises(Deferred, match="no vendor can run now"):
-        pick.choose(sess, "reviewer", current, "contrib", ["stub", "claude", "codex", "cursor"], pinned=pinned)
+        pick.choose(sess, "reviewer", current, "contrib", ["stub", "claude", "codex", "grok"], pinned=pinned)
 
 
 def test_record_log_leaves_non_probe_run_vendor_state_untouched(stub_runner):
-    log = stub_runner.root / "cursor.log"
+    log = stub_runner.root / "grok.log"
     log.write_text('{"type":"result"}\n')
-    quota.record_log(str(stub_runner.state_dir), "cursor", log, time.time())
-    assert not (stub_runner.state_dir / "quota-cursor.json").exists()
+    quota.record_log(str(stub_runner.state_dir), "grok", log, time.time())
+    assert not (stub_runner.state_dir / "quota-grok.json").exists()
 
 
 def test_absent_followup_route_inherits_base_for_stub(tmp_path):
@@ -277,11 +277,11 @@ def test_absent_followup_route_inherits_base_for_stub(tmp_path):
     assert follow == base
 
 
-def test_claude_cursor_codex_configure_unchanged(stub_runner):
+def test_claude_grok_codex_configure_unchanged(stub_runner):
     env = stub_runner.env
     model, minutes, suffix, options = dispatch.configure("claude", "review", env)
     assert (model, suffix) == ("opus", "") and "budget" in options and "subagent_model" in options
-    model, minutes, suffix, options = dispatch.configure("cursor", "dev", env)
+    model, minutes, suffix, options = dispatch.configure("grok", "dev", env)
     assert (model, suffix, options) == ("auto", "", {"shots_dir": "", "context_file": ""})
     model, minutes, suffix, options = dispatch.configure("codex", "review", env)
     assert suffix == "-codex" and "effort" in options and "add_dirs" in options
