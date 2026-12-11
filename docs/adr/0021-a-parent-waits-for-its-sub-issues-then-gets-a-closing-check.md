@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0035 and ADR 0043)
+status: accepted (amended by ADR 0043 and ADR 0051)
 ---
 
 # A parent issue waits for its sub-issues, then gets a closing check
@@ -28,4 +28,4 @@ have not started; a sub-issue's own owner label still authorizes it as before. O
 applies `ready-for-agent`; the runner never does. The deciding code is an owner-review path
 (`baton/inherit.py`).
 
-ADR 0035 amends its inheritance rule: it states what proves a sub-issue was created by the owner or by the runner.
+ADR 0051 replaces the inheritance paragraph above: it states which sub-issues inherit, at every depth, and what proves the owner created one.
