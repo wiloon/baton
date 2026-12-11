@@ -32,6 +32,15 @@ def read(path):
     return json.loads(Path(path).read_text())
 
 
+def read_run(path):
+    """A run record with its vendor under today's name: ledgers keep the name a run started under,
+    so a renamed vendor (cursor -> grok, #799) continues its old runs' series."""
+    record = read(path)
+    if 'agent' in record:
+        record['agent'] = agents.resolve_vendor(record['agent'])
+    return record
+
+
 def atomic(path, value, mode=0o600):
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -607,7 +616,7 @@ class Ledger:
     def end(self, run_id, status, log=None):
         path = self.path(run_id)
         with locked(path.with_suffix('.lock')):
-            record = read(path)
+            record = read_run(path)
             if record['status'] != 'running':
                 return record
             record.update(status=status if status in STATUSES else 'failure', ended=time.time())
@@ -626,7 +635,7 @@ class Ledger:
     def reconcile(self):
         records = []
         for path in sorted((self.root / 'runs').glob('*.json')):
-            record = read(path)
+            record = read_run(path)
             if record['status'] == 'running' and health(record) != 'running':
                 record = self.end(record['run_id'], 'interrupted')
             if record['status'] != 'running' and record.get('pipeline_id'):
@@ -1042,7 +1051,7 @@ def contribution_metrics(state, emit, now, declared=VENDORS):
     display only: nothing in scheduling reads these. Every counter has its own n."""
     root = Path(state) / 'telemetry'
     since = now - CONTRIB_DAYS * 86400
-    runs = [read(p) for p in (root / 'runs').glob('*.json')]
+    runs = [read_run(p) for p in (root / 'runs').glob('*.json')]
     by_task = {}
     for run in runs:
         by_task.setdefault(run.get('pipeline_id'), []).append(run)
@@ -1050,6 +1059,8 @@ def contribution_metrics(state, emit, now, declared=VENDORS):
     for path in (root / 'events').glob('*.json'):
         record = read(path)
         if record['event_kind'] in ('review', 'fix'):
+            if 'agent' in record.get('attrs', {}):
+                record['attrs']['agent'] = agents.resolve_vendor(record['attrs']['agent'])
             (reviews if record['event_kind'] == 'review' else fixes).setdefault(
                 record['task']['pipeline_id'], []).append(record)
     counts = {}
