@@ -4093,6 +4093,12 @@ def _settlement_worktrees(ctx, monkeypatch):
     return wt_agent, wt_grok
 
 
+def _answer_settlement(ctx, head_branch, body):
+    ctx.gh.answers["pr view"] = {"headRefName": head_branch, "body": body}
+    ctx.gh.answers["issue view"] = lambda args: "OPEN\n" if "--jq" in args else {"title": "T", "body": "B", "comments": []}
+    ctx.gh.answers["issue list"] = []
+
+
 @pytest.mark.parametrize("head_branch", ["agent/issue-300", "cursor/issue-300"])
 def test_settlement_removes_only_merged_branches_worktree(ctx, monkeypatch, head_branch):
     wt_agent, wt_grok = _settlement_worktrees(ctx, monkeypatch)
@@ -4104,9 +4110,7 @@ def test_settlement_removes_only_merged_branches_worktree(ctx, monkeypatch, head
     set_branch_history(ctx, head_branch, [[rest_pr(7, head_branch, merged_at="2025-01-01T00:00:00Z", body=body)]])
     other_branch = "cursor/issue-300" if head_branch.startswith("agent/") else "agent/issue-300"
     set_branch_history(ctx, other_branch, [[]])
-    ctx.gh.answers["pr view"] = {"headRefName": head_branch, "body": body}
-    ctx.gh.answers["issue view"] = lambda args: "OPEN\n" if "--jq" in args else {"title": "T", "body": "B", "comments": []}
-    ctx.gh.answers["issue list"] = []
+    _answer_settlement(ctx, head_branch, body)
 
     assert ctx.make().run() == 0
     assert ctx.path("task-merged-pr-7").exists()
@@ -4121,9 +4125,7 @@ def test_open_pr_on_other_branch_prevents_settlement(ctx, monkeypatch):
     ctx.path("task-settle-pr-7.json").write_text(json.dumps({"pr": "7", "issue": "300"}) + "\n")
     set_branch_history(ctx, "cursor/issue-300", [[rest_pr(7, "cursor/issue-300", merged_at="2025-01-01T00:00:00Z", body=body)]])
     set_branch_history(ctx, "agent/issue-300", [[rest_pr(10, "agent/issue-300", state="open", merged_at=None, body=body)]])
-    ctx.gh.answers["pr view"] = {"headRefName": "cursor/issue-300", "body": body}
-    ctx.gh.answers["issue view"] = lambda args: "OPEN\n" if "--jq" in args else {"title": "T", "body": "B", "comments": []}
-    ctx.gh.answers["issue list"] = []
+    _answer_settlement(ctx, "cursor/issue-300", body)
 
     assert ctx.make().run() == 0
     assert wt_agent.is_dir() and wt_grok.is_dir()

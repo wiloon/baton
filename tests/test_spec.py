@@ -526,18 +526,22 @@ def test_a_gh_failure_that_outlasts_the_retries_is_in_runner_log(loop, monkeypat
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec", "spec_review"]
 
 
-def _flaky_issue_edits(monkeypatch, clock, edits, *needles):
-    """Fail each matching issue edit with a 503 until the clock reaches 1_060."""
+def _flaky_calls(monkeypatch, clock, hits, command, *needles):
+    """Fail each matching gh call with a 503 until the clock reaches 1_060, noting the clock of each hit."""
     call = spec.pr_helpers.call
 
     def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "edit") and all(n in args for n in needles):
-            edits.append(clock["now"])
+        if args[:2] == command and all(n in args for n in needles):
+            hits.append(clock["now"])
             if clock["now"] < 1_060:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, input=input, limit=limit)
 
     monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+
+
+def _flaky_issue_edits(monkeypatch, clock, edits, *needles):
+    _flaky_calls(monkeypatch, clock, edits, ("issue", "edit"), *needles)
 
 
 def test_a_transient_body_edit_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
@@ -650,14 +654,7 @@ def test_a_transient_adr_open_defers_then_recovers_without_a_second_worker(loop,
     call, creates = spec.pr_helpers.call, []
     loop.script = [CHANGES, reviser(commit=True), ACCEPT]
 
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("pr", "create"):
-            creates.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, creates, ("pr", "create"))
     with pytest.raises(Deferred, match="spec_adr_open_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec"]
@@ -3107,14 +3104,7 @@ def test_a_transient_spec_review_comment_post_defers_then_recovers_without_a_sec
     loop.gh.comments = []
     loop.script = [CHANGES, reviser(), ACCEPT]
 
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment"):
-            posts.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, posts, ("issue", "comment"))
     with pytest.raises(Deferred, match="spec_review_comment_post_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review"]
