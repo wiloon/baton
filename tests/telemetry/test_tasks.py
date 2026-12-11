@@ -173,6 +173,28 @@ class TaskTests(unittest.TestCase):
         ledger.reconcile()
         self.assertEqual(len(list((self.store.root / 'events').glob('*.json'))), 2)
 
+    def test_reconcile_reads_a_run_recorded_under_an_old_vendor_name(self):
+        # Ledgers written before the cursor -> grok rename (wiloon/baton#799) keep agent "cursor";
+        # a record that fails validation would fail every collection.
+        ledger = t.Ledger(self.state)
+        with patch.object(t, 'identity', return_value=OWNER), patch.object(t.subprocess, 'run', side_effect=OSError):
+            run = ledger.begin('codex', 'dev', 123, 60, 123, 456, repo='test/repo')
+        ledger.end(run['run_id'], 'success')
+        path = ledger.path(run['run_id'])
+        t.save(path, dict(t.read(path), agent='cursor'))
+        self.store.event(run['pipeline_id'], 'review', 'r1', agent='grok', verdict='pass', round=1)
+        [review] = [p for p in (self.store.root / 'events').glob('*.json') if t.read(p)['event_kind'] == 'review']
+        saved = t.read(review)
+        saved['attrs']['agent'] = 'cursor'
+        t.save(review, saved)
+        self.store.event(run['pipeline_id'], 'handoff', 'failed', reason='dev_run_failed')
+        [record] = ledger.reconcile()
+        self.assertEqual(record['agent'], 'grok')
+        rows = []
+        t.contribution_metrics(self.state, lambda name, value, labels='': rows.append((name, labels)), time.time())
+        self.assertFalse([r for r in rows if 'cursor' in r[1]])
+        self.assertIn(('contrib_reviews', t.label(reviewer='grok', verdict='pass')), rows)
+
     def test_ci_no_checks_timeout_cancel_pending_and_errors(self):
         for buckets, rc, expected in [([],0,'no_checks'), ([],2,'infra_error'),
             (['pass'],0,'pass'), (['pass'],1,'unknown'), (['fail'],1,'failure'),
