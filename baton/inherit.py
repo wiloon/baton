@@ -1,8 +1,12 @@
-"""Whether an open native sub-issue inherits its parent's authorization (ADR 0021 as amended by
-ADR 0035). Part of the security boundary: the decision only, read-only, owner-reviewed.
+"""Whether an open native sub-issue inherits an ancestor's authorization (ADR 0021, ADR 0051). Part of
+the security boundary: the decision only, read-only, owner-reviewed.
 
+`decide` tests one link, a sub-issue and its direct parent. A descendant inherits only when every link
+up to the issue that carries the owner's label passes; the callers walk the links (eligibility.py).
 The facts come from GitHub (`gh_json`); a fact that cannot be read never authorizes. Listing sub-issues
 lives elsewhere. The runner creates no sub-issues: a `baton-split-child` marker in a body is a veto."""
+
+MAX_DEPTH = 8   # links below the labelled issue that inheritance follows: GitHub nests sub-issues eight deep
 
 
 def _login(user):
@@ -43,14 +47,14 @@ def attached_by(gh_json, repo, child):
 
 
 def legacy_marked(body):
-    """Whether BODY carries a `baton-split-child` marker in any form: not owner-created (ADR 0035)."""
+    """Whether BODY carries a `baton-split-child` marker in any form: not owner-created (ADR 0051)."""
     return "<!-- baton-split-child" in (body or "")
 
 
 def decide(gh_json, repo, parent, child, owner, *, author, body, parent_ready):
-    """How CHILD is authorized to run under PARENT: "owner", or None (it waits).
-    AUTHOR is the child's author login and BODY its body (None when unread); PARENT_READY says the
-    parent's latest ready-for-agent event is the owner's."""
+    """Whether the link from CHILD up to PARENT is owner-created: "owner", or None (CHILD waits, and so
+    does everything below it). AUTHOR is the child's author login and BODY its body (None when unread);
+    PARENT_READY says PARENT is authorized, by the owner's label or by its own links."""
     if not parent_ready or body is None or parent_of(gh_json, repo, child) != parent:
         return None
     if legacy_marked(body):   # inherits nothing
