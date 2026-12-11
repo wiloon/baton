@@ -49,7 +49,7 @@ def seed(state, status='merged', repo='acme/app', issue=1):
 FAKE_CLAUDE = '''#!PYTHON
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
-vendor = 'grok' if pathlib.Path(__file__).name == 'cursor-agent' else pathlib.Path(__file__).name
+vendor = 'grok' if pathlib.Path(__file__).name == 'grok' else pathlib.Path(__file__).name
 if '--version' in sys.argv:
     print('2.1.100 (Claude Code)')
     sys.exit(0)
@@ -83,11 +83,12 @@ if vendor == 'codex':
     print(json.dumps(dict(type='item.completed', item={'type':'agent_message','text':reply})))
     print(json.dumps(dict(type='turn.completed', usage={'input_tokens':24,'cached_input_tokens':20,'output_tokens':3})))
 else:
-    usage = (dict(input_tokens=4, cache_read_input_tokens=20, cache_creation_input_tokens=0, output_tokens=3)
-             if vendor in ('claude', 'stub-agent') else dict(inputTokens=4, cacheReadTokens=20, cacheWriteTokens=0, outputTokens=3))
+    usage = dict(input_tokens=4, cache_read_input_tokens=20, cache_creation_input_tokens=0, output_tokens=3)
+    if vendor == 'grok':
+        print(json.dumps(dict(type='system', subtype='init', model=plan.get('actual','grok-4.7'))))
     print(json.dumps(dict(type='result', subtype='success', result=reply, usage=usage,
         modelUsage={plan.get('actual','claude-opus-test'): {}} if vendor=='claude' else {},
-        actual_model=plan.get('actual','grok-4.7') if vendor=='grok' else 'unknown', total_cost_usd=0.01,
+        total_cost_usd=0.01,
         **({'model': plan.get('actual','stub-1')} if vendor=='stub-agent' else {}))))
 sys.exit(plan.get('rc',0))
 '''
@@ -99,7 +100,7 @@ def host(tmp_path, monkeypatch):
     state.mkdir()
     cli = tmp_path / 'bin'
     cli.mkdir()
-    for executable in ('claude', 'codex', 'cursor-agent', 'stub-agent'):
+    for executable in ('claude', 'codex', 'grok', 'stub-agent'):
         (cli/executable).write_text(FAKE_CLAUDE.replace('PYTHON', sys.executable))
         (cli/executable).chmod(0o755)
     (cli/'timeout').write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
@@ -588,12 +589,12 @@ def test_unavailable_pool_selects_explicit_grok_not_auto(host):
     with in_flight(host.state,'claude'),in_flight(host.state,'codex'):
         assert host.run()[0]['state']=='success'
     attempt=host.report(pipe)['analysis_attempts'][0]
-    assert attempt['vendor']=='grok' and attempt['requested_model']=='grok-4.7-high'
+    assert attempt['vendor']=='grok' and attempt['requested_model']=='grok-4.7'
     assert attempt['actual_model']=='grok-4.7'
     call=host.calls()[0]
-    assert call['args'][call['args'].index('--model')+1]=='grok-4.7-high'
-    assert call['args'][call['args'].index('--mode')+1]=='ask'
-    assert '--force' not in call['args'] and call['env']['CURSOR_CONFIG_DIR'].startswith(str(host.root))
+    assert call['args'][call['args'].index('-m')+1]=='grok-4.7'
+    assert call['args'][call['args'].index('--effort')+1]=='high'
+    assert '--force' not in call['args'] and 'CURSOR_CONFIG_DIR' not in call['env']
 
 
 def test_failed_provider_switches_on_next_activation_without_resetting_budget(host):
@@ -696,7 +697,7 @@ def test_explicit_retrospective_preference_matches_review_extra_policy(host):
     host.config=replace(host.config,preferences=(*host.config.preferences,('retrospective',('grok','codex','claude'))))
     assert host.run()[0]['state']=='success'
     assert host.report(pipe)['analysis_attempts'][0]['vendor']=='grok'
-    assert host.calls()[0]['args'][host.calls()[0]['args'].index('--model')+1]=='grok-4.7-high'
+    assert host.calls()[0]['args'][host.calls()[0]['args'].index('-m')+1]=='grok-4.7'
 
 
 def test_daily_budget_is_shared_across_successful_vendors(host):
@@ -980,8 +981,10 @@ CODEX_FEATURE_ARGV = [
     '--disable', 'multi_agent', '--disable', 'hooks', '--disable', 'memories',
     '--disable', 'skill_mcp_dependency_install', '--disable', 'skill_search',
     '--disable', 'tool_suggest', '--disable', 'goals', '--disable', 'sleep_tool', '-']
-GROK_ARGV = ['-p', '--mode', 'ask', '--trust', '--model', 'grok-4.7-high', '--output-format', 'stream-json']
-DENIED = ['Shell(*)', 'Read(**)', 'Read(/**)', 'Write(**)', 'Write(/**)', 'WebFetch(*)', 'Mcp(*:*)']
+GROK_ARGV = ['--prompt-file', 'input.json', '--output-format', 'streaming-messages-json', '--no-auto-update',
+             '--no-memory', '-m', 'grok-4.7', '--effort', 'high', '--disallowed-tools',
+             'run_terminal_cmd,read_file,grep,list_dir,search_replace,write,web_search,web_fetch,task,Agent',
+             '--deny', 'MCPTool', '--disable-web-search', '--no-subagents']
 
 
 def analyst_environment(monkeypatch, tmp_path):
@@ -1036,22 +1039,13 @@ def test_grok_analyst_sandbox_is_pinned(host, monkeypatch, tmp_path):
     pipe = seed(host.state)
     enable_vendors(host, ('grok',))
     analyst_environment(monkeypatch, tmp_path)
-    login = tmp_path / 'login'
-    login.mkdir()
-    (login / 'auth.json').write_text('{}')
-    monkeypatch.setenv('CURSOR_CONFIG_DIR', str(login))
     monkeypatch.setattr('baton.grok_cli.refresh_quota',
                         lambda *a, **k: pytest.fail('an analyst call must not call the quota API'))
     assert host.run()[0]['state'] == 'success'
     call = host.calls()[0]
     assert call['vendor'] == 'grok' and call['args'] == GROK_ARGV
-    files = call['files']
-    assert json.loads(files['cursor-config/cli-config.json'][1]) == dict(
-        version=1, editor={'vimMode': False}, permissions={'allow': [], 'deny': DENIED})
-    assert json.loads(files['.cursor/cli.json'][1]) == {'permissions': {'allow': [], 'deny': DENIED}}
-    assert json.loads(files['cursor-config/mcp.json'][1]) == {'mcpServers': {}}
-    assert files['cursor-config/auth.json'] == ['link', str(login / 'auth.json')]
-    assert call['env']['CURSOR_CONFIG_DIR'] == str(Path(call['cwd']) / 'cursor-config')
+    assert 'input.json' in call['files'] and 'CURSOR_CONFIG_DIR' not in call['env']
+    assert not [name for name in call['files'] if 'cursor' in name]
     check_environment(call['env'], tmp_path)
     attempt = host.report(pipe)['analysis_attempts'][0]
     assert attempt['budget_enforcement'] == 'deadline_and_call_caps' and attempt['cli_version'] == '2.1.100'

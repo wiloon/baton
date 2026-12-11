@@ -52,12 +52,13 @@ fix                        reads both, answers Must fix and design findings, re-
 - Skip screenshot review on owner-authored PRs. Which vendor did the code review never decides
   whether it runs. Select from declared, role-allowed vendors with image input support (Claude,
   Codex and Cursor). The setting remains per repository and off by default.
-- An adapter without a guard hook (Cursor, #383) keeps the screenshot run read-only by its
-  invocation: `--mode ask`, never `--force`, and a runner-generated permission set that allows
-  `Read` only on the worktree, the PR's shots directory and the run's context file, and denies
-  Shell, Write, WebFetch and MCP. The permission config and the CLI's working directory are
-  runner-owned temporary directories outside the worktree, so no file is written into the PR
-  checkout and the PR's own `.cursor` files are not the run's project config. The reviewer
+- An adapter without a guard hook (Grok, #383) keeps the screenshot run read-only by its
+  invocation: `--permission-mode dontAsk`, scoped allow rules for `Read` and `Grep` on the
+  worktree, the PR's shots directory and the run's context file, denies for Shell, Edit,
+  WebFetch, WebSearch and MCP, and a project `PreToolUse` hook that allows a read tool only on
+  those paths. The hook lives in a runner-owned, trusted, `git init`ed empty project under the
+  runner's state directory, removed after the run, so no file is written into the PR
+  checkout and the PR's own `.grok` files are not the run's project config. The reviewer
   returns the comment as its final message and the adapter writes the review file; it is not cut
   by a reply cap. The post-run worktree check and reset (`READONLY_RESET`) stay as a second
   layer. The host enables the role only after the real CLI is shown to read a shot and refuse a

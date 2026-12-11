@@ -29,7 +29,9 @@ if args == ["login", "status"]:
 (fake / "calls").open("a").write(name + "\\n")
 (fake / "args.json").write_text(json.dumps(args))
 (fake / "env.json").write_text(json.dumps(dict(os.environ)))
-plan = json.loads((fake / "plan.json").read_text())
+(fake / "cwd.txt").write_text(os.getcwd())
+(fake / "stdin.txt").write_text(sys.stdin.read())
+plan =json.loads((fake / "plan.json").read_text())
 model = args[args.index("-m") + 1] if "-m" in args else ""
 plan.update(plan.get("by_model", {{}}).get(model, {{}}))
 sys.stdout.write(plan.get("stream", ""))
@@ -69,7 +71,7 @@ def env(tmp_path, monkeypatch):
     """Fake claude/cursor-agent/codex and timeout(1) first on PATH; a real git worktree."""
     fake = tmp_path / "fake"
     (fake / "bin").mkdir(parents=True)
-    for cli in ("claude", "cursor-agent", "codex"):
+    for cli in ("claude", "grok", "codex"):
         (fake / "bin" / cli).write_text(FAKE_CLI)
         (fake / "bin" / cli).chmod(0o755)
     (fake / "bin" / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
@@ -102,7 +104,7 @@ def env(tmp_path, monkeypatch):
 
         def run(self, vendor, role, prompt="do it", **options):
             defaults = {"claude": dict(model="opus", budget="4", settings=REVIEW_SETTINGS, repo="/r/app"),
-                        "grok": dict(model="auto"), "codex": dict()}[vendor]
+                        "grok": dict(model="grok-4.7", effort="high"), "codex": dict()}[vendor]
             return agents.run(Request(vendor=vendor, role=role, prompt=prompt, cwd=wt, minutes=1,
                                       log=tmp_path / "logs" / f"run-{vendor}.jsonl", **{**defaults, **options}))
 
@@ -261,50 +263,77 @@ def test_grok_reply_is_the_last_assistant_message(env):
     assert r.reply == "Committed on cursor/issue-297.\nRESULT: ready"
     assert r.usage == "262s in=86 out=42941 cache_read=5119599 cache_write=187325"
     args, child = env.args(), env.child_env()
-    assert args[:4] == ["-p", "--force", "--trust", "--model"] and args[-1] == "do it"
+    assert args[:2] == ["-p", "do it"]
     assert (child["GH_TOKEN"], child["GITHUB_TOKEN"], child["GIT_SSH_COMMAND"]) == ("no-github-for-grok", "", "/bin/false")
+    assert "CURSOR_CONFIG_DIR" not in child
 
 
-@pytest.mark.parametrize("requested, recorded", [("grok-4.7-high", "grok-4.7-high"), ("auto", "unknown")])
-def test_grok_run_model_is_the_requested_one(env, requested, recorded):
-    """#221, ADR 0004: cursor-agent names no model, so the request does; `auto` is unknown."""
+@pytest.mark.parametrize("role", ["dev", "fix"])
+def test_grok_write_roles_run_the_grok_cli_with_always_approve(env, role):
+    env.plan(stream=grok_stream("RESULT: ready"))
+    env.run("grok", role)
+    args = env.args()
+    assert args[:2] == ["-p", "do it"]
+    for flag in ("--always-approve", "--no-auto-update", "--no-memory"):
+        assert flag in args
+    for flag, value in (("--output-format", "streaming-messages-json"), ("--sandbox", "off"),
+                        ("-m", "grok-4.7"), ("--effort", "high")):
+        assert args[args.index(flag) + 1] == value
+    assert env.calls() == ["grok"]
+    assert (env.root / "fake" / "stdin.txt").read_text() == ""
+    assert Path((env.root / "fake" / "cwd.txt").read_text()).resolve() == env.worktree.resolve()
+
+
+@pytest.mark.parametrize("role", ["review", "spec_review"])
+def test_grok_review_roles_run_in_the_worktree_with_always_approve(env, role):
     env.plan(stream=grok_stream("REVIEW: pass"))
-    assert env.run("grok", "review", model=requested).model == recorded
+    env.run("grok", role)
+    args = env.args()
+    assert args[:2] == ["-p", "do it"] and "--always-approve" in args
+    assert Path((env.root / "fake" / "cwd.txt").read_text()).resolve() == env.worktree.resolve()
 
 
-def test_grok_weekly_limit(env):
-    env.plan(stream=lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
-                          "ActionRequiredError: Weekly usage limit reached. It resets in 4 days. Buy credits to "
-                          "keep going now, or upgrade your plan for more weekly usage."), rc=1)
-    r = env.run("grok", "review")
-    assert r.status == "quota"
-    assert abs(r.cooldown_until - (time.time() + 4 * 86400)) < 10
+def test_grok_run_model_is_the_one_init_reports(env):
+    """ADR 0004: grok names its real model in init; the request does not stand in for it."""
+    env.plan(stream=grok_stream("REVIEW: pass", model="grok-4.6"))
+    assert env.run("grok", "review", model="grok-4.7").model == "grok-4.6"
+    env.plan(stream="no stream at all\n")
+    assert env.run("grok", "review", model="grok-4.7").model == "grok-4.7"
 
 
-RESOURCE_EXHAUSTED = "RetriableError: [resource_exhausted] Error"
+def test_grok_usage_quota_error_is_a_quota_stop(env):
+    env.plan(stream=lines({"type": "system", "subtype": "init", "model": "grok-4.7"},
+                          "Error: usage_limit_reached"), rc=1)
+    assert env.run("grok", "review").status == "quota"
 
 
-def test_grok_resource_exhausted_without_a_verdict_is_busy(env):
-    env.plan(stream=lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
-                          "Connection lost, reconnecting...", RESOURCE_EXHAUSTED), rc=1)
+def test_grok_authentication_required_is_an_auth_stop(env):
+    env.plan(stream=lines("Authentication required"), rc=1)
+    assert env.run("grok", "review").status == "auth"
+
+
+BUSY_ERROR = "Error: global_rate_limit"
+
+
+def test_grok_busy_error_without_a_verdict_is_busy(env):
+    env.plan(stream=lines({"type": "system", "subtype": "init", "model": "grok-4.7"}, BUSY_ERROR), rc=1)
     r = env.run("grok", "review")
     assert (r.status, r.exit_code) == ("busy", 75)
     assert abs(r.cooldown_until - (time.time() + agents.BUSY_MINUTES * 60)) < 10
 
 
-def test_grok_retriable_error_without_resource_exhausted_is_a_failure(env):
-    env.plan(stream=lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
-                          "RetriableError: Error"), rc=1)
+def test_grok_other_error_without_a_busy_code_is_a_failure(env):
+    env.plan(stream=lines({"type": "system", "subtype": "init", "model": "grok-4.7"}, "Error: oops"), rc=1)
     assert env.run("grok", "review").status == "failure"
 
 
-def test_grok_resource_exhausted_with_a_verdict_is_success(env):
-    env.plan(stream=lines(RESOURCE_EXHAUSTED) + grok_stream("REVIEW: pass"))
+def test_grok_busy_error_with_a_verdict_is_success(env):
+    env.plan(stream=lines(BUSY_ERROR) + grok_stream("REVIEW: pass"))
     assert env.run("grok", "review").status == "success"
 
 
-def test_grok_resource_exhausted_with_an_explicit_failure_verdict_is_a_failure(env):
-    env.plan(stream=lines(RESOURCE_EXHAUSTED) + grok_stream("RESULT: failed rc=1 while checking the diff"), rc=1)
+def test_grok_busy_error_with_an_explicit_failure_verdict_is_a_failure(env):
+    env.plan(stream=lines(BUSY_ERROR) + grok_stream("RESULT: failed rc=1 while checking the diff"), rc=1)
     assert env.run("grok", "review").status == "failure"
 
 
@@ -619,14 +648,6 @@ def test_render_replaces_in_order_and_drops_trailing_newlines(tmp_path):
     assert prompts.render(template, [("ISSUE", "#7 {{WORKTREE}}"), ("WORKTREE", "/wt")]) == "Issue #7 /wt in /wt."
 
 
-def test_grok_end_line_says_when_a_reconnect_lost_usage(env):
-    plain = grok_stream("RESULT: ready")
-    env.plan(stream=plain)
-    assert "usage=partial" not in env.run("grok", "dev").summary
-    env.plan(stream='{"type":"connection","subtype":"reconnecting"}\n' + plain)
-    assert env.run("grok", "dev").summary.endswith("usage=partial")
-
-
 def test_codex_fix_can_write_the_screenshots_dir(env):
     env.plan(stream=CODEX_STREAM, last="RESULT: fixed")
     env.run("codex", "fix", prompt="fix it", shots_dir="/shots")
@@ -641,39 +662,64 @@ def test_codex_fix_can_write_the_screenshots_dir(env):
     ("\nREVIEW: pass", None),
 ], ids=["long", "empty", "trailing-newline", "leading-newline"])
 def test_grok_screenshot_run_is_read_only_by_its_invocation(env, monkeypatch, reply, written):
-    """#383: ask mode, deny by default, no --force, and nothing runner-made in the worktree."""
+    """#383, ADR 0005: read-only by invocation, a runner-owned trusted project, and a hook that limits reads."""
     shots, context = env.root / "ctx" / "pr-1-shots", env.root / "ctx" / "pr-1-context.md"
-    out = env.root / "shots-review.md"
+    out, state = env.root / "shots-review.md", env.root / "state"
     seen = {}
 
     def cli(args, log, minutes, child, cwd=None):
-        config_dir, project = Path(child["CURSOR_CONFIG_DIR"]), Path(cwd)
-        seen.update(args=args, config_dir=config_dir, project=project, dirty=env.dirty(),
-                    cli_config=json.loads((config_dir / "cli-config.json").read_text()),
-                    mcp=json.loads((config_dir / "mcp.json").read_text()),
-                    project_config=json.loads((project / ".cursor" / "cli.json").read_text()),
-                    project_files=sorted(str(p.relative_to(project)) for p in project.rglob("*")))
+        project = Path(cwd)
+        hook_file = project / ".grok" / "hooks" / "screenshot-paths.json"
+        seen.update(args=args, project=project, dirty=env.dirty(), child=child, git_root=(project / ".git").is_dir(),
+                    hook=json.loads(hook_file.read_text()))
         log.write_text(grok_stream(reply))
         return 0
 
     monkeypatch.setattr(grok_cli, "run_cli", cli)
-    r = env.run("grok", "screenshot_review", model="grok-4.7-high", shots_dir=str(shots),
-                context_file=str(context), output=str(out))
+    r = env.run("grok", "screenshot_review", shots_dir=str(shots), context_file=str(context), output=str(out),
+                project_root=str(state))
     assert r.outcome == reply.strip().split("\n")[-1]
-    assert seen["args"] == ["cursor-agent", "-p", "--mode", "ask", "--trust", "--model", "grok-4.7-high",
-                            "--output-format", "stream-json", "do it"]
-    permissions = {"allow": [f"Read({env.worktree}/**)", f"Read({shots}/**)", f"Read({context})"],
-                   "deny": ["Shell(*)", "Write(**)", "Write(/**)", "WebFetch(*)", "Mcp(*:*)"]}
-    assert seen["cli_config"]["permissions"] == seen["project_config"]["permissions"] == permissions
-    assert seen["mcp"] == {"mcpServers": {}}
-    assert seen["project_files"] == [".cursor", ".cursor/cli.json"]
-    config_dir, project = seen["config_dir"], seen["project"]
-    assert config_dir != project and config_dir.parent == project.parent
-    for outside in (env.worktree, env.root / "ctx"):
-        assert not project.is_relative_to(outside) and not config_dir.is_relative_to(outside)
+    args = seen["args"]
+    assert args[:2] == ["grok", "-p"] and args[2] == "do it"
+    for flag in ("--trust", "--disable-web-search", "--no-subagents", "--no-auto-update", "--no-memory"):
+        assert flag in args
+    assert "--always-approve" not in args
+    for flag, value in (("--permission-mode", "dontAsk"), ("--sandbox", "read-only"),
+                        ("--tools", "read_file,list_dir,grep"), ("-m", "grok-4.7"), ("--effort", "high"),
+                        ("--output-format", "streaming-messages-json"),
+                        ("--disallowed-tools", "run_terminal_cmd,search_replace,write,web_search,web_fetch,task,Agent")):
+        assert args[args.index(flag) + 1] == value
+    denied = [args[i + 1] for i, a in enumerate(args) if a == "--deny"]
+    assert sorted(denied) == ["Bash", "Edit", "MCPTool", "WebFetch", "WebSearch"]
+    allowed = [args[i + 1] for i, a in enumerate(args) if a == "--allow"]
+    assert sorted(allowed) == sorted([f"Read({env.worktree}/**)", f"Grep({env.worktree}/**)",
+                                      f"Read({shots}/**)", f"Grep({shots}/**)", f"Read({context})"])
+    project = seen["project"]
+    assert seen["git_root"] and project.parent == state
+    assert not project.is_relative_to(env.worktree) and not project.is_relative_to(env.root / "scratch")
+    group, = seen["hook"]["hooks"]["PreToolUse"]
+    handler, = group["hooks"]
+    assert handler["failClosed"] is True and handler["type"] == "command"
+    assert set(group["matcher"].split("|")) == {"read_file", "list_dir", "grep", "Read", "Grep", "Glob"}
+    assert "CURSOR_CONFIG_DIR" not in seen["child"]
     assert seen["dirty"] == env.dirty() == ""
-    assert not project.parent.exists()
+    assert not project.exists()
     assert (out.read_text() if out.exists() else None) == written
+
+
+def test_a_grok_screenshot_run_leaves_out_an_empty_context_file(env, monkeypatch):
+    seen = {}
+
+    def cli(args, log, minutes, child, cwd=None):
+        seen["args"] = args
+        log.write_text(grok_stream("REVIEW: pass"))
+        return 0
+
+    monkeypatch.setattr(grok_cli, "run_cli", cli)
+    env.run("grok", "screenshot_review", shots_dir=str(env.root / "shots"), project_root=str(env.root / "state"))
+    allowed = [seen["args"][i + 1] for i, a in enumerate(seen["args"]) if a == "--allow"]
+    assert sorted(allowed) == sorted([f"Read({env.worktree}/**)", f"Grep({env.worktree}/**)",
+                                      f"Read({env.root / 'shots'}/**)", f"Grep({env.root / 'shots'}/**)"])
 
 
 def test_a_grok_screenshot_run_that_changed_the_worktree_writes_no_review(env, monkeypatch):
@@ -685,6 +731,6 @@ def test_a_grok_screenshot_run_that_changed_the_worktree_writes_no_review(env, m
         return 0
 
     monkeypatch.setattr(grok_cli, "run_cli", cli)
-    r = env.run("grok", "screenshot_review", model="grok-4.7-high", output=str(out))
+    r = env.run("grok", "screenshot_review", output=str(out), project_root=str(env.root / "state"))
     assert r.outcome == "RESULT: failed Grok changed files in a read-only screenshot_review"
     assert not out.exists() and env.dirty() == "" and env.head() == head

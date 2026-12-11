@@ -721,16 +721,69 @@ def lines(*events):
     return "".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in events)
 
 
-def grok_stream(*texts, result=None):
-    """A Grok stream with one assistant event per text; the result event repeats them unless `result` is given."""
-    return lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
+def grok_stream(*texts, result=None, model="grok-4.7", session_id="grok-1"):
+    """A `grok --output-format streaming-messages-json` stream with one assistant event per text; the
+    result event repeats them unless `result` is given."""
+    return lines({"type": "system", "subtype": "init", "model": model, "session_id": session_id},
                  {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "PROMPT"}]}},
                  *({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": t}]}}
                    for t in texts),
                  {"type": "result", "subtype": "success", "duration_ms": 262369, "is_error": False,
-                  "result": "".join(texts) if result is None else result,
-                  "usage": {"inputTokens": 86, "outputTokens": 42941, "cacheReadTokens": 5119599,
-                            "cacheWriteTokens": 187325}})
+                  "result": "".join(texts) if result is None else result, "session_id": session_id,
+                  "usage": {"input_tokens": 86, "output_tokens": 42941, "cache_read_input_tokens": 5119599,
+                            "cache_creation_input_tokens": 187325}})
+
+
+FAKE_GROK_STDIO = """#!{python}
+import json, os, sys, time
+if sys.argv[1:] != ["agent", "stdio"]:
+    sys.exit(2)
+mode = os.environ.get("FAKE_BILLING", "ok")
+EXPECTED = [
+    {{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {{"protocolVersion": 1, "clientCapabilities": {{
+        "fs": {{"readTextFile": True, "writeTextFile": True}}, "terminal": True}}}}}},
+    {{"jsonrpc": "2.0", "id": 2, "method": "_x.ai/billing", "params": {{}}}},
+]
+CONFIG = {{"creditUsagePercent": 94.0, "currentPeriod": {{
+    "type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-12-04T07:18:09.902+00:00",
+    "end": "2026-12-11T07:18:09.902+00:00"}}, "isUnifiedBillingUser": True}}
+def answer(number, **body):
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": number, **body}}) + "\\n")
+    sys.stdout.flush()
+for index, line in enumerate(sys.stdin):
+    request = json.loads(line)
+    if index >= len(EXPECTED) or request != EXPECTED[index]:
+        answer(request.get("id"), error={{"code": -32601, "message": "Method not found"}})
+    elif index == 0:
+        answer(1, result={{"protocolVersion": 1, "agentCapabilities": {{}}}})
+    elif mode == "logged_out":
+        answer(2, error={{"code": -32000, "message": "Authentication required"}})
+    elif mode == "not_found":
+        answer(2, error={{"code": -32601, "message": "Method not found"}})
+    elif mode == "missing":
+        answer(2, result={{"config": {{}}, "subscription_tier": "SuperGrok"}})
+    elif mode == "hang":
+        time.sleep(60)
+    else:
+        answer(2, result={{"config": CONFIG, "subscription_tier": "SuperGrok"}})
+        break
+"""
+
+
+@pytest.fixture
+def fake_billing(tmp_path, monkeypatch):
+    """A `grok` first on PATH that speaks only the documented `grok agent stdio` billing exchange.
+    Call it with a mode: ok, logged_out, not_found, missing or hang."""
+    import sys
+    directory = tmp_path / "fake-grok-bin"
+    directory.mkdir()
+    (directory / "grok").write_text(FAKE_GROK_STDIO.format(python=sys.executable))
+    (directory / "grok").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
+
+    def mode(name):
+        monkeypatch.setenv("FAKE_BILLING", name)
+    return mode
 
 
 def flaky_gh(monkeypatch, pr_helpers, clock, hits, match, until=1_060):

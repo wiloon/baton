@@ -63,12 +63,10 @@ def test_run_summary_carries_the_runs_tier(tmp_path, tier, sent):
     assert {a['key']: a['value'] for a in attrs}.get('tier') == (sent and {'stringValue': sent})
 
 
-def test_grok_records_only_a_model_disclosed_by_its_log(tmp_path):
+def test_grok_records_the_model_its_init_event_names(tmp_path):
     log = tmp_path / 'grok.jsonl'
-    log.write_text(json.dumps(dict(type='system', subtype='init', model='Auto')))
-    assert telemetry.run_model('grok', log) == 'unknown'
-    log.write_text(json.dumps(dict(type='system', subtype='init', model='explicit-model')))
-    assert telemetry.run_model('grok', log) == 'explicit-model'
+    log.write_text(json.dumps(dict(type='system', subtype='init', model='grok-4.7')))
+    assert telemetry.run_model('grok', log) == 'grok-4.7'
     log.write_text(json.dumps(dict(type='system', subtype='init', model='untrusted prose with spaces')))
     assert telemetry.run_model('grok', log) == 'unknown'
 

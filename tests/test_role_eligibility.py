@@ -26,7 +26,7 @@ def grok_without_fixer(text):
         'roles = ["dev", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"', 1)
     return text.replace(
         '[models.routes.fix]\nclaude = { model = "claude_fast", effort = "medium" }\n'
-        'codex = { model = "codex_fast", effort = "medium" }\ngrok = { model = "grok_auto" }\n',
+        'codex = { model = "codex_fast", effort = "medium" }\ngrok = { model = "grok_default", effort = "high" }\n',
         '[models.routes.fix]\nclaude = { model = "claude_fast", effort = "medium" }\n'
         'codex = { model = "codex_fast", effort = "medium" }\n',
     )
@@ -130,7 +130,9 @@ def test_preference_inheritance_filters_to_destination_role(tmp_path, order, exp
     # Grok may review code here, but not screenshots.
     text = text.replace('"screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"',
                         '"spec_reviewer", "retrospective"]\nquota = "extra"')
-    text = text.replace('grok = { model = "grok_review" }\n', "")
+    head, tail = text.split("[models.routes.screenshot_review]\n")
+    text = head + "[models.routes.screenshot_review]\n" + tail.replace(
+        'grok = { model = "grok_default", effort = "high" }\n', "", 1)
     cfg = config.load(write_config(tmp_path, text), home=tmp_path)
     sess = session.create(cfg, repo=cfg.repos[0])
     assert vendors.preference("screenshot_reviewer", env=sess)[0] == expected
@@ -191,7 +193,7 @@ def test_saved_reviewer_is_reselected_after_losing_role(gh, worktree, tmp_path, 
         'roles = ["dev", "fixer", "screenshot_reviewer", "spec_reviewer", "retrospective"]\nquota = "extra"', 1)
     text = text.replace(
         '[models.routes.review]\nclaude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }\n'
-        'codex = { model = "codex_strong", effort = "medium" }\ngrok = { model = "grok_auto" }\n',
+        'codex = { model = "codex_strong", effort = "medium" }\ngrok = { model = "grok_default", effort = "high" }\n',
         '[models.routes.review]\nclaude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }\n'
         'codex = { model = "codex_strong", effort = "medium" }\n',
     )

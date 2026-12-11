@@ -42,7 +42,7 @@ def runner(tmp_path, monkeypatch):
     fake, bin_dir, state, logs = tmp_path / "fake", tmp_path / "bin", tmp_path / "state", tmp_path / "logs"
     for directory in (fake, bin_dir, state, logs, tmp_path / "tel"):
         directory.mkdir()
-    for cli in ("claude", "cursor-agent", "codex"):
+    for cli in ("claude", "grok", "codex"):
         (fake / cli).write_text(FAKE_CLI)
         (fake / cli).chmod(0o755)
     (fake / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
@@ -498,9 +498,9 @@ def test_the_end_line_and_the_run_record_name_the_tier(runner):
 FIX_FOLLOWUP = '\n[models.routes.fix_followup]\nclaude = { model = "claude_probe", effort = "low" }\n'
 
 
-CODEX_REVIEW_NO_EFFORT = ('codex = { model = "codex_strong", effort = "medium" }\ngrok = { model = "grok_auto" }\n\n'
+CODEX_REVIEW_NO_EFFORT = ('codex = { model = "codex_strong", effort = "medium" }\ngrok = { model = "grok_default", effort = "high" }\n\n'
                           '[models.routes.screenshot_review]',
-                          'codex = { model = "codex_strong" }\ngrok = { model = "grok_auto" }\n\n'
+                          'codex = { model = "codex_strong" }\ngrok = { model = "grok_default", effort = "high" }\n\n'
                           '[models.routes.screenshot_review]')
 
 
@@ -526,7 +526,7 @@ def requested_effort(runner, tables, vendor, role, tier=None, edits=(), **runtim
      {"review_followup": True}, "medium"),                                                     # no follow-up route: the base
     ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (), {}, "high"),        # a review tier entry on a first round
     ("codex", "review", "", None, (CODEX_REVIEW_NO_EFFORT,), {}, ""),                          # a route with no effort
-    ("grok", "review", "", None, (), {}, ""),                                                # an adapter with no effort option
+    ("grok", "review", "", None, (), {}, "high"),                                              # Grok takes it as --effort
 ])
 def test_the_run_record_carries_the_effort_of_the_selected_route(runner, vendor, role, tables, tier, edits, runtime, effort):
     assert requested_effort(runner, tables, vendor, role, tier, edits, **runtime) == effort

@@ -122,9 +122,10 @@ the fewest lines of the PR.
 
 **Guard rails.** Claude Code uses a PreToolUse hook (`bin/guard.sh`) and permission settings
 (`bin/*settings.json`) to reject known dangerous operations. Codex uses its CLI sandbox;
-Grok runs with `--force --trust` and checks for changes after a read-only run; its screenshot review instead
-runs in `--mode ask` without `--force`, outside the worktree, with permissions that allow reading only the
-worktree, the screenshots and the context file. Antigravity (`agy`) runs
+Grok runs with `--always-approve` and checks for changes after a read-only run; its screenshot review instead
+runs in a runner-owned empty trusted project outside the worktree, in `--permission-mode dontAsk` with a
+project `PreToolUse` hook and allow rules that permit reading only the worktree, the screenshots and the
+context file. Antigravity (`agy`) runs
 in `--sandbox` with an exact command allowlist and is reset after a failed or read-only run. These controls
 have different coverage. Shell filters and post-run checks do not provide host isolation:
 an allowed program or a repository's tests can perform other operations with the runner's access.
@@ -183,7 +184,8 @@ any copied code keeps its notice and is listed in [NOTICE](NOTICE).
 - at least one agent CLI, logged in with its subscription:
   - Claude Code (`claude`)
   - Codex (`codex`)
-  - Grok (`cursor-agent`) as an optional extra vendor (`[vendors.grok]` with `quota = "extra"`)
+  - Grok (`grok`) as an optional extra vendor (`[vendors.grok]` with `quota = "extra"`); on a headless
+    runner log in with `grok login --device-auth`, and baton reads its weekly window and login from `_x.ai/billing`
   - Antigravity (`agy`) as an extra vendor (`[vendors.agy]` with `quota = "extra"`) or a pool vendor
     (`quota = "pool"`): baton reads its Gemini 5-hour and weekly windows from `agy -p /quota`. Gemini
     models only: a model that is not `gemini-*` is a config error, and its review route needs a model
@@ -480,8 +482,8 @@ Set `[preferences].screenshot_reviewer` to order the vendors for that run. The p
 checks `screenshot_reviewer_<area>`, `screenshot_reviewer`, `reviewer_<area>`, and
 `reviewer` in that order.
 
-Codex accepts `model = ""` for its CLI default. Grok's shipped routes use the alias for `auto`,
-except screenshot review, which is pinned (`grok_review`) and rejects `auto`.
+Codex accepts `model = ""` for its CLI default. Every Grok route needs an `effort` (passed as `--effort`) and rejects the model `auto`;
+the shipped routes use `grok_default` (`grok-4.7`) at `high`.
 Fallback lists, the Claude quota probe and retrospective model settings also use aliases.
 Migrate legacy flat model keys before validating a host config. Run records distinguish
 the requested model from the actual model when the CLI reports it.

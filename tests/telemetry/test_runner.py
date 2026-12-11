@@ -101,17 +101,17 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(t.read(self.ledger.path(run2['run_id']))['status'], 'interrupted')
         self.assertEqual(self.ledger.end(run2['run_id'], 'success', log)['status'], 'interrupted')
 
-    def test_a_grok_reconnect_makes_its_usage_partial(self):
-        result = {'type': 'result', 'usage': {'inputTokens': 10, 'cacheReadTokens': 40, 'cacheWriteTokens': 9, 'outputTokens': 1754}}
+    def test_a_grok_reconnect_row_no_longer_makes_its_usage_partial(self):
+        result = {'type': 'result', 'usage': {'input_tokens': 10, 'cache_read_input_tokens': 40,
+                                              'cache_creation_input_tokens': 9, 'output_tokens': 1754}}
         reconnect = {'type': 'connection', 'subtype': 'reconnecting'}
-        self.assertEqual(t.usage('grok', self.log([result]), 'success')['usage_state'], 'complete')
         used = t.usage('grok', self.log([reconnect, result]), 'success')
-        self.assertEqual((used['usage_state'], used['output_tokens']), ('partial', 1754))
+        self.assertEqual((used['usage_state'], used['output_tokens']), ('complete', 1754))
 
     def test_single_result_semantics_partial_and_unavailable_fields(self):
         fixtures = [
             ('claude', {'input_tokens': 11, 'cache_read_input_tokens': 40, 'cache_creation_input_tokens': 9, 'output_tokens': 8}, 11),
-            ('grok', {'inputTokens': 11, 'cacheReadTokens': 40, 'cacheWriteTokens': 9, 'outputTokens': 8}, 11),
+            ('grok', {'input_tokens': 11, 'cache_read_input_tokens': 40, 'cache_creation_input_tokens': 9, 'output_tokens': 8}, 11),
             ('codex', {'input_tokens': 51, 'cached_input_tokens': 40, 'cache_write_input_tokens': 9, 'output_tokens': 8, 'reasoning_output_tokens': 3}, 11),
         ]
         for vendor, usage, expected in fixtures:

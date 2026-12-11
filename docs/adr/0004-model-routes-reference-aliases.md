@@ -127,18 +127,11 @@ The config remains valid and normal cross-vendor selection applies.
   It is enforced at selection and after the run, never by rejecting the config.
   Same-vendor fallbacks retain ADR 0002's wait for short cross-vendor quota blocks. Post-run eligibility and review
   mode use the actual model reported by the run, which may differ after a capacity fallback.
-- Cursor is the exception to the last sentence, for writers and reviewers: `cursor-agent`
-  reports only `Auto`, so a run that requested a pinned model records that requested model, and
-  a run that requested `auto` records `unknown`. A pinned request served by another model is
-  therefore labelled `same-vendor-different-model` without proof. The screenshot review is no
-  exception (#383). Its Cursor route is pinned (`grok-4.7-high` as shipped; `auto` is rejected),
-  and the same-vendor screenshot fallback still needs a known model distinct from every recorded
-  writer model. A Cursor writer on `auto` records `unknown`, so while every Cursor `dev` and
-  `fix` route, tier entries included, is `auto`, Cursor does not screenshot-review a PR it wrote.
-  A host that pins a Cursor writer route to a model other than the screenshot route's makes Cursor
-  a last-resort `same-vendor-different-model` screenshot reviewer without proof. Model IDs are
-  compared as written, so a writer on `grok-4.7-xhigh` counts as distinct from `grok-4.7-high`
-  although only the effort differs. There is no Cursor-specific exception.
+- Grok takes its effort through `--effort`, so every Grok route names an effort and a model ID
+  (`grok-4.7` as shipped; `auto` is rejected). Its `init` event names the model that ran, and a
+  Grok run records that model, falling back to the requested one only when the log has no
+  `init`. The same-vendor screenshot fallback needs a known model distinct from every recorded
+  writer model (#383). There is no Grok-specific exception to the last sentence.
 - For alternating-phase revision (Claude), carry the actual main-session model from CLI output
   through dispatch and the runner's round record so selection can use the preceding review's
   reported model. Use the adapter's model identity comparison to account for shorthand and

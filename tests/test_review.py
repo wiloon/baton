@@ -1479,7 +1479,7 @@ def test_a_screenshot_review_that_fails_goes_to_the_owner_with_neither_fix_nor_m
 @pytest.mark.parametrize("vendor,models", [
     ("codex", ("gpt-6.2-astra", "gpt-6.2-sol")),
     ("claude", ("opus", "opus")),
-    ("grok", ("auto", "grok-round-two")),
+    ("grok", ("grok-4.7", "grok-round-two")),
 ])
 def test_review_round_routes_reach_cli(loop, monkeypatch, vendor, models):
     from baton import claude_cli, codex_cli, grok_cli, dispatch
@@ -1497,7 +1497,7 @@ def test_review_round_routes_reach_cli(loop, monkeypatch, vendor, models):
     config = config.replace(
         'claude = { model = "claude_fast", subagent_model = "claude_fast", effort = "low" }\ncodex = { model = "codex_fast", effort = "low" }',
         'codex = { model = "codex_fast", effort = "low" }'
-        + ('\ngrok = { model = "grok_later" }' if vendor == "grok" else ""))
+        + ('\ngrok = { model = "grok_later", effort = "low" }' if vendor == "grok" else ""))
     path = Path(loop.env["CTX"], "routes.toml")
     path.write_text(config)
     cfg = load(path)
@@ -1522,7 +1522,7 @@ def test_review_round_routes_reach_cli(loop, monkeypatch, vendor, models):
     monkeypatch.setattr(rv, "vendors", lambda: [vendor])
     for round in (1, 2):
         rv.run_review(round, "", vendor)
-    flag = "-m" if vendor == "codex" else "--model"
+    flag = "--model" if vendor == "claude" else "-m"
     assert [args[args.index(flag) + 1] for args, _ in calls] == list(models)
     if vendor == "codex":
         assert 'model_reasoning_effort="medium"' in calls[0][0]
@@ -1536,8 +1536,8 @@ def test_review_round_routes_reach_cli(loop, monkeypatch, vendor, models):
 @pytest.mark.parametrize("vendor,round,repair,expected_models", [
     ("claude", 1, False, ["sonnet"]),
     ("claude", 2, False, ["opus"]),
-    ("grok", 1, False, ["auto"]),
-    ("grok", 2, False, ["grok-4.7-high"]),
+    ("grok", 1, False, ["grok-4.7"]),
+    ("grok", 2, False, ["grok-4.8"]),
     pytest.param("claude", 2, True, ["opus", "sonnet"], id="round-two-with-verification-repair"),
 ])
 def test_review_feedback_fixer_routes_reach_cli(loop, monkeypatch, tmp_path, vendor, round, repair, expected_models):
@@ -1546,10 +1546,10 @@ def test_review_feedback_fixer_routes_reach_cli(loop, monkeypatch, tmp_path, ven
 
     env = session.resolve(loop.env)
     source = Path(loop.env["CTX"], "fix-routes.toml")
-    source.write_text(env.config.source.read_text().replace("[models.routes.review]", """
+    source.write_text(env.config.source.read_text().replace("claude_strong = \"opus\"", "claude_strong = \"opus\"\ngrok_second = \"grok-4.8\"").replace("[models.routes.review]", """
 [models.routes.fix_followup]
 claude = { model = "claude_strong" }
-grok = { model = "grok_analyst" }
+grok = { model = "grok_second", effort = "low" }
 
 [models.routes.review]"""))
     paths = env.config.paths
@@ -1568,7 +1568,7 @@ grok = { model = "grok_analyst" }
     calls = []
 
     def cli(args, log, minutes, child, **kwargs):
-        calls.append(args[args.index("--model") + 1])
+        calls.append(args[args.index("--model" if vendor == "claude" else "-m") + 1])
         if repair:
             filename = "feedback.txt" if len(calls) == 1 else "repair.txt"
             (loop.wt / filename).write_text("fixed\n")
@@ -1631,7 +1631,7 @@ def test_a_busy_grok_review_defers_the_loop_without_recovery_budget_or_handoff(l
 
     def cli(args, log, minutes, child, **kwargs):
         calls.append(args)
-        log.write_text("Connection lost, reconnecting...\nRetriableError: [resource_exhausted] Error\n")
+        log.write_text("error: global_rate_limit\n")
         return 1
 
     monkeypatch.setattr(grok_cli, "run_cli", cli)
@@ -3808,28 +3808,16 @@ def test_a_run_on_a_writers_model_or_none_is_posted_as_fresh_context(loop, monke
     assert loop.comments()[0].split("\n")[0] == f"<!-- baton-review round=1 by=claude model={reported or 'unknown'} -->"
 
 
-def pin_grok_review(text):
-    start = text.index("[models.routes.review]\n")
-    end = text.index("\n\n", start)
-    section = text[start:end]
-    pinned = section.replace('grok = { model = "grok_auto" }', 'grok = { model = "grok_analyst" }')
-    assert pinned != section
-    return text[:start] + pinned + text[end:]
-
-
-@pytest.mark.parametrize("writer, edit, requested, mode, labelled", [
-    ("composer-9", pin_grok_review, "grok-4.7-high", "same-vendor-different-model", "grok-4.7-high"),
-    ("unknown", pin_grok_review, "grok-4.7-high", "same-model-fresh-context", "grok-4.7-high"),
-    # The pinned screenshot route is another configured model the code review may take (ADR 0004).
-    ("composer-9", None, "grok-4.7-high", "same-vendor-different-model", "grok-4.7-high"),
-    ("unknown", None, "auto", "same-model-fresh-context", "unknown"),
+@pytest.mark.parametrize("writer, requested, mode, labelled", [
+    ("composer-9", "grok-4.7", "same-vendor-different-model", "grok-4.7"),
+    ("unknown", "grok-4.7", "same-model-fresh-context", "grok-4.7"),
 ])
-def test_grok_reviews_its_own_pr_when_nobody_else_can(loop, monkeypatch, writer, edit, requested, mode, labelled):
+def test_grok_reviews_its_own_pr_when_nobody_else_can(loop, monkeypatch, writer, requested, mode, labelled):
     from baton import grok_cli
     wrote(loop, "grok", writer)
-    rv, calls = through_dispatch(loop, monkeypatch, grok_cli, "grok", "findings\nREVIEW: pass", edit=edit)
+    rv, calls = through_dispatch(loop, monkeypatch, grok_cli, "grok", "findings\nREVIEW: pass")
     assert rv.run_review(1, "", None) == "REVIEW: pass"
-    assert dispatched(calls[0]) == requested
+    assert dispatched(calls[0], "-m") == requested
     assert review_modes(loop) == [f"Review mode: {mode} (grok/{labelled})."]
     assert loop.comments()[0].split("\n")[0] == f"<!-- baton-review round=1 by=" f"grok model={labelled} -->"
     assert not loop.labelled("ready-for-human")
@@ -3906,8 +3894,8 @@ def test_a_grok_screenshot_review_posts_its_final_message(loop, monkeypatch, bod
     loop.reviews = ["pass"]
     screen_run(loop)
     assert len(calls) == 1
-    assert calls[0][calls[0].index("--model") + 1] == "grok-4.7-high"
-    prompt = calls[0][-1]
+    assert calls[0][calls[0].index("-m") + 1] == "grok-4.7"
+    prompt = calls[0][calls[0].index("-p") + 1]
     assert str(shots / "01-a.png") in prompt and "(your file-read tool on each path)" in prompt
     assert "Include the full review in your final message" in prompt
     written = scratch.path(session.resolve(loop.env).dirs, "screenshot-review", PR, 1)
@@ -3915,7 +3903,7 @@ def test_a_grok_screenshot_review_posts_its_final_message(loop, monkeypatch, bod
         assert written.read_text() == body + "\n"
         [comment] = screenshot_comments(loop)
         header, posted = comment.split("\n", 1)
-        assert header == "<!-- baton-screenshot-review round=1 by=" "grok model=grok-4.7-high -->"
+        assert header == "<!-- baton-screenshot-review round=1 by=" "grok model=grok-4.7 -->"
         assert posted == body
         assert not handoffs
     else:

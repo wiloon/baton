@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from baton import claude_cli, codex_cli, grok_cli, quota
+from baton import claude_cli, codex_cli, quota
 
 NOW = 1_793_000_000
 HOUR, WEEK = 3600, 7 * 24 * 3600
@@ -24,12 +24,6 @@ def codex_rollout(five_percent, week_percent, limit_id="codex"):
         "limit_id": limit_id,
         "primary": {"used_percent": five_percent, "window_minutes": 300, "resets_at": NOW + HOUR},
         "secondary": {"used_percent": week_percent, "window_minutes": 10080, "resets_at": NOW + 4 * 24 * HOUR}}}})
-
-
-def grok_usage(percent, ends_in=4 * 24 * HOUR):
-    # Shape of aiserver.v1.DashboardService/GetCurrentPeriodUsage, 2026-10-30.
-    return {"billingCycleStart": str((NOW - HOUR) * 1000), "billingCycleEnd": str((NOW + ends_in) * 1000),
-            "planUsage": {"autoPercentUsed": percent, "apiPercentUsed": 0, "totalPercentUsed": percent}}
 
 
 def snapshot(five=None, week=None, week_resets_in=3 * 24 * HOUR, observed=NOW):
@@ -97,72 +91,6 @@ class ParseTests(unittest.TestCase):
             self.assertEqual(codex_cli.parse_quota_in(run_log, home), {
                 "five_hour": {"used": 0.01, "resets_at": NOW + HOUR},
                 "seven_day": {"used": 0.10, "resets_at": NOW + 4 * 24 * HOUR}})
-
-    def test_grok_usage_is_its_weekly_window(self):
-        self.assertEqual(grok_cli.parse_usage(grok_usage(2.25)),
-                         {"seven_day": {"used": 0.0225, "resets_at": NOW + 4 * 24 * HOUR}})
-
-    def test_grok_usage_without_a_plan_gives_no_window(self):
-        for payload in ({}, {"planUsage": {}}, {"billingCycleEnd": "x", "planUsage": {"totalPercentUsed": 1}}):
-            self.assertEqual(grok_cli.parse_usage(payload), {})
-
-    def test_grok_refresh_reads_the_login_and_records_the_snapshot(self):
-        with tempfile.TemporaryDirectory() as state:
-            auth = Path(state, "auth.json")
-            auth.write_text(json.dumps({"accessToken": "tok"}))
-            seen = {}
-
-            def fetch(token):
-                seen["token"] = token
-                return grok_usage(40)
-            windows = grok_cli.refresh_quota(state, NOW, auth, fetch)
-            self.assertEqual(seen["token"], "tok")
-            self.assertEqual(windows["seven_day"]["used"], 0.4)
-            self.assertEqual(quota.load(state, "grok")["windows"]["seven_day"]["observed_at"], NOW)
-
-    def test_grok_refresh_without_a_login_records_nothing(self):
-        with tempfile.TemporaryDirectory() as state:
-            self.assertEqual(grok_cli.refresh_quota(state, NOW, Path(state, "auth.json"), None), {})
-            self.assertIsNone(quota.load(state, "grok"))
-
-    def test_grok_refresh_reads_a_login_kept_in_the_secret_store(self):
-        with tempfile.TemporaryDirectory() as state:
-            auth = Path(state, "auth.json")
-            auth.write_text(json.dumps({"storedIn": "os-secret-store"}))
-            seen = {}
-
-            def fetch(token):
-                seen["token"] = token
-                return grok_usage(15)
-            windows = grok_cli.refresh_quota(state, NOW, auth, fetch,
-                                           lambda: json.dumps({"accessToken": "kept", "refreshToken": "r"}) + "\n")
-            self.assertEqual(seen["token"], "kept")
-            self.assertEqual(windows["seven_day"]["used"], 0.15)
-
-    def test_grok_refresh_fails_loudly_when_the_stored_login_is_unreadable(self):
-        for lookup in (lambda: None, lambda: "", lambda: "not json", lambda: '{"refreshToken": "r"}'):
-            with tempfile.TemporaryDirectory() as state:
-                auth = Path(state, "auth.json")
-                auth.write_text(json.dumps({"storedIn": "os-secret-store"}))
-                quota.record(state, "grok", {"seven_day": {"used": 0.002, "resets_at": NOW + HOUR}}, NOW - HOUR)
-                with self.assertRaises(grok_cli.LoginUnreadable):
-                    grok_cli.refresh_quota(state, NOW, auth, lambda token: self.fail("fetched"), lookup)
-                self.assertEqual(json.loads(Path(state, "credential-grok.json").read_text())["result"], "probe_failed")
-                self.assertEqual(quota.load(state, "grok")["observed_at"], NOW - HOUR)
-
-    def test_grok_auth_file_without_any_token_fails_loudly(self):
-        with tempfile.TemporaryDirectory() as state:
-            auth = Path(state, "auth.json")
-            for content in ("{}", "not json"):
-                auth.write_text(content)
-                with self.assertRaises(grok_cli.LoginUnreadable):
-                    grok_cli.access_token(auth, lambda: self.fail("looked up"))
-
-    def test_grok_signed_out_is_no_login(self):
-        with tempfile.TemporaryDirectory() as state:
-            auth = Path(state, "auth.json")
-            auth.write_text(json.dumps({"signedOut": True}))
-            self.assertIsNone(grok_cli.access_token(auth, lambda: self.fail("looked up")))
 
     def test_output_without_quota_data_records_nothing(self):
         self.assertEqual(claude_cli.parse_quota_log(["not json", '{"type":"result"}']), {})

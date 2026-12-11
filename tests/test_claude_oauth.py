@@ -40,7 +40,7 @@ def host(tmp_path, monkeypatch):
     fake, bin_dir, state, logs, home = (tmp_path / n for n in ("fake", "bin", "state", "logs", "home"))
     for directory in (fake, bin_dir, state, logs, home):
         directory.mkdir()
-    for cli in ("claude", "cursor-agent", "codex", "stub-agent"):
+    for cli in ("claude", "grok", "codex", "stub-agent"):
         (fake / cli).write_text(FAKE_CLI)
         (fake / cli).chmod(0o755)
     (fake / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')

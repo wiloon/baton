@@ -67,10 +67,10 @@ def test_invalid_quota_lane_config_is_rejected(tmp_path, mutate, match):
 
 
 def fake_tools(tmp_path):
-    """gh, claude, codex and cursor-agent that record their name and succeed."""
+    """gh, claude, codex and grok that record their name and succeed."""
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir()
-    for name in ('gh', 'claude', 'codex', 'cursor-agent'):
+    for name in ('gh', 'claude', 'codex', 'grok'):
         tool = bin_dir / name
         tool.write_text(f'#!/bin/sh\necho {name} >> "{tmp_path}/called"\n')
         tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
@@ -80,7 +80,7 @@ def fake_tools(tmp_path):
 @pytest.mark.parametrize('pool,extra,expected', [
     (['claude'], [], ['gh', 'claude']),
     (['codex'], [], ['gh', 'codex', 'codex']),
-    (['claude', 'codex'], ['grok'], ['gh', 'claude', 'codex', 'codex', 'cursor-agent']),
+    (['claude', 'codex'], ['grok'], ['gh', 'claude', 'codex', 'codex', 'grok']),
 ])
 def test_preflight_checks_the_vendors_that_may_run(tmp_path, monkeypatch, pool, extra, expected):
     bin_dir = fake_tools(tmp_path)

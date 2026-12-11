@@ -99,8 +99,8 @@ def stream(response="done\nRESULT: ready", *, model=MODEL, status="SUCCESS", den
 
 
 def with_agy(text, review=REVIEW_MODEL, dev=MODEL):
-    text = text.replace('grok_analyst = "grok-4.7-high"\n',
-                        f'grok_analyst = "grok-4.7-high"\nagy_dev = "{dev}"\nagy_review = "{review}"\n')
+    text = text.replace('grok_analyst = "grok-4.7"\n',
+                        f'grok_analyst = "grok-4.7"\nagy_dev = "{dev}"\nagy_review = "{review}"\n')
     for role, alias in (("dev", "agy_dev"), ("fix", "agy_dev"), ("review", "agy_review"),
                         ("spec_review", "agy_review")):
         text = text.replace(f"[models.routes.{role}]\n",

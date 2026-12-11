@@ -160,7 +160,7 @@ EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 BUILTIN_ALIASES = {
     "claude_strong": "opus",
     "codex_fast": "gpt-6.2-sol",
-    "grok_analyst": "grok-4.7-high",
+    "grok_analyst": "grok-4.7",
 }
 
 
@@ -695,6 +695,8 @@ def _model_routes(raw, aliases, vendors):
             effort = entry.get("effort", "")
             if effort not in EFFORTS:
                 raise ConfigError(f"{field}.effort: unsupported effort")
+            if effort == "" and getattr(agents.ADAPTERS[vendor], "EFFORT_REQUIRED", False):
+                raise ConfigError(f"{field}.effort: {vendor} needs an effort")
             subagent = entry.get("subagent_model", "")
             if subagent != "":
                 subagent = _model_alias(subagent, aliases, f"{field}.subagent_model")
@@ -721,7 +723,7 @@ def _check_adapter_models(vendors, routes):
     for vendor in vendors:
         adapter = agents.ADAPTERS[vendor.adapter]
         for name, provider, route in routes:
-            if (provider == vendor.id and name in getattr(adapter, "PINNED_ROUTES", ())
+            if (provider == vendor.id and getattr(adapter, "NO_AUTO_MODEL", False)
                     and route.model.lower() == "auto"):
                 raise ConfigError(f"models.routes.{name}.{vendor.id}.model: must be a pinned model, not auto (got {route.model})")
         valid = getattr(adapter, "valid_model", None)

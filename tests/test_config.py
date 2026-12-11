@@ -225,7 +225,9 @@ def test_invalid_preference_suffix_and_empty_paths(tmp_path, old, new):
     ('codex = { model = "codex_fast", effort = "medium" }\n', '', 'models.routes.dev.codex'),
     ('codex = { model = "codex_fast", effort = "medium" }', 'codex = {}', 'models.routes.dev.codex.model'),
     ('codex = { model = "codex_fast", effort = "medium" }', 'codex = { model = "codex_fast", effort = "medium", typo = "" }', 'models.routes.dev.codex'),
-    ('grok = { model = "grok_auto" }', 'grok = { model = "grok_auto", effort = "" }', 'models.routes.dev.grok'),
+    ('grok = { model = "grok_default", effort = "high" }', 'grok = { model = "grok_default", effort = "" }',
+     'models.routes.dev.grok.effort'),
+    ('grok = { model = "grok_default", effort = "high" }', 'grok = { model = "grok_default" }', 'models.routes.dev.grok.effort'),
     ('fallback_models = ["codex_prev", "codex_strong"]', 'fallback_models = ["missing", "codex_strong"]',
      'vendors.codex.fallback_models'),
     ('quota_probe_model = "claude_probe"', 'quota_probe_model = "missing"', 'vendors.claude.quota_probe_model'),
@@ -258,7 +260,8 @@ def test_tier_route_tables_load_and_resolve_per_vendor(tmp_path):
 ] + [
     ('dev_light', 'claude = { model = "missing" }', 'models.routes.dev_light.claude.model'),
     ('dev_light', 'claude = {}', 'models.routes.dev_light.claude.model'),
-    ('spec_heavy', 'grok = { model = "grok_auto" }', 'models.routes.spec_heavy.grok'),
+    ('spec_heavy', 'grok = { model = "grok_default", effort = "high" }', 'models.routes.spec_heavy.grok'),
+    ('dev_light', 'grok = { model = "grok_default" }', 'models.routes.dev_light.grok.effort'),
 ])
 def test_invalid_tier_route_tables_are_rejected(tmp_path, table, entry, field):
     with pytest.raises(config.ConfigError, match=field):
@@ -301,7 +304,7 @@ def test_retrospective_aliases_default_and_preserve_legacy_opt_in(tmp_path):
                             ('[retrospectives]\nmodel_codex = "codex_fast"\n', False)]:
         retro = config.load(write(tmp_path, base + suffix)).retrospectives
         assert (retro.model_claude, retro.model_codex, retro.model_grok) == (
-            'opus', 'gpt-6.1-sol', 'grok-4.7-high')
+            'opus', 'gpt-6.1-sol', 'grok-4.7')
         assert retro.enabled is enabled
 
 
@@ -442,19 +445,21 @@ def test_invalid_advisor_backends_are_refused(tmp_path, line, message):
         config.load(advisor_with(tmp_path, line), home=tmp_path)
 
 
-def test_the_shipped_config_lets_grok_review_screenshots_on_a_pinned_model():
+def test_the_shipped_config_runs_every_grok_role_on_grok_4_7_at_high_effort():
     c = config.load(ROOT / 'config.example.toml', home=Path('/nonexistent'))
     assert c.allows('grok', 'screenshot_reviewer')
-    assert c.models.route('screenshot_review', 'grok') == config.ModelRoute('grok-4.7-high')
+    for role in ('dev', 'fix', 'review', 'screenshot_review', 'spec_review'):
+        assert c.models.route(role, 'grok') == config.ModelRoute('grok-4.7', 'high')
 
 
-@pytest.mark.parametrize('alias, identifier', [('grok_auto', None), ('grok_other', 'auto'),
-                                               ('grok_shout', 'AuTo')])
-def test_an_auto_grok_screenshot_route_is_rejected(tmp_path, alias, identifier):
-    text = TEXT.replace('grok = { model = "grok_review" }', f'grok = {{ model = "{alias}" }}')
-    if identifier:
-        text = text.replace('grok_auto = "auto"', f'grok_auto = "auto"\n{alias} = "{identifier}"')
-    with pytest.raises(config.ConfigError, match='models.routes.screenshot_review.grok.model.*auto'):
+@pytest.mark.parametrize('role', ['dev', 'screenshot_review'])
+@pytest.mark.parametrize('alias, identifier', [('grok_other', 'auto'), ('grok_shout', 'AuTo')])
+def test_an_auto_grok_route_is_rejected(tmp_path, role, alias, identifier):
+    text = TEXT.replace('grok_default = "grok-4.7"', f'grok_default = "grok-4.7"\n{alias} = "{identifier}"')
+    head, tail = text.split(f'[models.routes.{role}]\n')
+    text = f'{head}[models.routes.{role}]\n' + tail.replace(
+        'grok = { model = "grok_default", effort = "high" }', f'grok = {{ model = "{alias}", effort = "high" }}', 1)
+    with pytest.raises(config.ConfigError, match=f'models.routes.{role}.grok.model.*auto'):
         config.load(write(tmp_path, text))
 
 
