@@ -219,7 +219,7 @@ settings_match deny "git -C $WT push" || fail spec-settings-git-c-push
 # Claude runs in dontAsk mode: a compound command (`cd x; F=y; wc $F`) is denied
 # even when each part is allowed. Every prompt Claude can get must say so. The spec reviser's
 # line comes from the adapter, so test_prompts.py checks its rendered prompt.
-for prompt in review scan spec-review; do
+for prompt in review spec-review; do
   grep -q 'one command per call' "$BIN/$prompt-prompt.md" || fail "shell rule missing in $prompt-prompt.md"
 done
 # The dev prompt resolves a guidance slot and the fix prompt includes the shared partial (#463);

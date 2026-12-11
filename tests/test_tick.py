@@ -1602,7 +1602,7 @@ def test_manual_execution_cannot_use_scanner_labels_for_external_issues(ctx, cap
                                     "blockedBy": {"nodes": [], "totalCount": 0}}
     with pytest.raises(tick.Stop) as stop:
         ctx.make("7").forced_issue()
-    assert stop.value.rc == 2 and "external issues" in capsys.readouterr().err
+    assert stop.value.rc == 2 and NEEDS_LABEL in capsys.readouterr().err
 
 
 def test_a_forced_pr_or_review_skips_the_issue_pick(ctx):
