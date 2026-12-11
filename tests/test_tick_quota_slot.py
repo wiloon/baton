@@ -66,9 +66,7 @@ def test_the_tick_hands_the_candidate_to_dev_run_while_a_review_is_deferred(ctx,
     checkpoint(ctx, pr="11")
     started = []
     monkeypatch.setattr(dev, "run", lambda t, n: started.append(n) or 80)
-    monkeypatch.setattr(tick.session, "run_process", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
-    monkeypatch.setattr(tick.Tick, "cleanup", lambda self: None)
-    monkeypatch.setattr(tick.Tick, "file_merged_follow_ups", lambda self: None)
+    quiet_tick(monkeypatch)
     assert ctx.make().work() == 0
     assert started == ["12"]
 
