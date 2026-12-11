@@ -2900,8 +2900,9 @@ def test_a_spent_review_retry_hands_off_on_the_same_reason(advised):
     assert len(advised.advice_calls) == 1
 
 
-def test_a_blocked_review_alternate_resumes_before_dispatch(advised, monkeypatch):
-    from baton import advisor, recovery
+def _defer_review_alternate(advised, monkeypatch, fixer):
+    """Fail the claude review, advise another reviewer, and rest codex so the run defers."""
+    from baton import advisor
     from baton.common import Deferred
 
     call = advisor.call_deepseek
@@ -2910,18 +2911,24 @@ def test_a_blocked_review_alternate_resumes_before_dispatch(advised, monkeypatch
         rest(advised, "codex", 60)
         return call(*args, **kwargs)
 
+    monkeypatch.setattr(advisor, "call_deepseek", blocked)
+    advised.reviews[:] = ["RESULT: failed boom", "pass"]
+    advised.advice = [{"action": "retry_step_other_vendor", "reason": "try another reviewer",
+                       "evidence": ["Decision point: review_run_failed"]}]
+    with pytest.raises(Deferred, match="codex"):
+        advised.run(fixer=fixer, reviewer="claude")
+
+
+def test_a_blocked_review_alternate_resumes_before_dispatch(advised, monkeypatch):
+    from baton import recovery
+
     def check_saved():
         env = session.resolve(advised.env)
         record = recovery.load(env, "297", PR)
         assert record["action"] == "retry_step_other_vendor"
         assert record["failed_vendor"] == "claude" and record["selected_vendor"] == "codex"
 
-    monkeypatch.setattr(advisor, "call_deepseek", blocked)
-    advised.reviews[:] = ["RESULT: failed boom", "pass"]
-    advised.advice = [{"action": "retry_step_other_vendor", "reason": "try another reviewer",
-                       "evidence": ["Decision point: review_run_failed"]}]
-    with pytest.raises(Deferred, match="codex"):
-        advised.run(fixer="grok", reviewer="claude")
+    _defer_review_alternate(advised, monkeypatch, "grok")
     Path(advised.env["STATE"], "codex-cooldown-until").unlink()
     advised.after["review"] = check_saved
     assert advised.run(fixer="grok", reviewer="claude") == 0
@@ -2931,20 +2938,9 @@ def test_a_blocked_review_alternate_resumes_before_dispatch(advised, monkeypatch
 
 def test_a_deferred_alternate_resumes_when_the_saved_reviewer_is_grok(advised, monkeypatch):
     """The saved reviewer says grok (the alternate's own pin), but the grant was a pool pick."""
-    from baton import advisor, checkpoint
+    from baton import checkpoint
 
-    call = advisor.call_deepseek
-
-    def blocked(*args, **kwargs):
-        rest(advised, "codex", 60)
-        return call(*args, **kwargs)
-
-    monkeypatch.setattr(advisor, "call_deepseek", blocked)
-    advised.reviews[:] = ["RESULT: failed boom", "pass"]
-    advised.advice = [{"action": "retry_step_other_vendor", "reason": "try another reviewer",
-                       "evidence": ["Decision point: review_run_failed"]}]
-    with pytest.raises(Deferred, match="codex"):
-        advised.run(fixer="pool", reviewer="claude")
+    _defer_review_alternate(advised, monkeypatch, "pool")
     path = Path(advised.env["STATE"], f"review-pending-{PR}")
     checkpoint.write(path, {**advised.checkpoint(), "reviewer": "grok"})
     Path(advised.env["STATE"], "codex-cooldown-until").unlink()
@@ -3354,7 +3350,7 @@ def test_an_older_identical_screenshot_comment_does_not_count_as_this_post(loop,
     assert len(screenshot_comments(loop)) == 1
 
 
-def test_an_unrelated_head_after_saving_the_merge_checkpoint_hands_off(loop, monkeypatch):
+def _stop_after_saving_the_merge_checkpoint(loop, monkeypatch):
     loop.reviews[:] = ["pass"]
 
     def interrupt(*args, **kwargs):
@@ -3364,6 +3360,10 @@ def test_an_unrelated_head_after_saving_the_merge_checkpoint_hands_off(loop, mon
         patch.setattr(merge.Merger, "merge_or_handoff", interrupt)
         with pytest.raises(InterruptedError, match="after saving"):
             loop.run(fixer="grok", reviewer="codex")
+
+
+def test_an_unrelated_head_after_saving_the_merge_checkpoint_hands_off(loop, monkeypatch):
+    _stop_after_saving_the_merge_checkpoint(loop, monkeypatch)
     assert loop.checkpoint()["step"] == "merge"
     loop.gh.set(headRefOid="f" * 40)
     assert loop.run(fixer="grok", reviewer="codex") == 0
@@ -3372,15 +3372,7 @@ def test_an_unrelated_head_after_saving_the_merge_checkpoint_hands_off(loop, mon
 
 
 def test_a_label_outage_on_an_unconfirmed_head_keeps_a_pending_record(loop, monkeypatch):
-    loop.reviews[:] = ["pass"]
-
-    def interrupt(*args, **kwargs):
-        raise InterruptedError("stopped after saving the merge checkpoint")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(merge.Merger, "merge_or_handoff", interrupt)
-        with pytest.raises(InterruptedError, match="after saving"):
-            loop.run(fixer="grok", reviewer="codex")
+    _stop_after_saving_the_merge_checkpoint(loop, monkeypatch)
     loop.gh.set(headRefOid="f" * 40)
     loop.gh.fail("label")
     retired = watch_retirement(monkeypatch, loop.env["STATE"], PR)
