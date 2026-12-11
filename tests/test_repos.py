@@ -156,7 +156,6 @@ def two(tmp_path, monkeypatch):
     def notify_log(self, message):
         self.log(message)
     monkeypatch.setattr(tick.Tick, "work", work)
-    monkeypatch.setattr(tick.Tick, "scan_fallback", lambda self: None)
 
     def ticks():
         return [tick.Tick(session.create(c, {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}, repo), ())
@@ -260,8 +259,7 @@ def test_removing_an_owners_last_repository_does_not_block_the_remaining_reposit
         kept.append(path)
 
     remaining = load(tmp_path, TEXT)
-    assert bootstrap.main(["--config", str(remaining.source), "scan", "list"]) == 0
-    assert "api/billing" in capsys.readouterr().out
+    assert bootstrap.main(["--config", str(remaining.source), "--validate"]) == 0
     assert migrate.migrate(remaining, "acme/app", None, log=lambda _: None) == 0
     assert all(path.read_text() == "keep this repository's files" for path in kept)
 
@@ -274,8 +272,7 @@ def test_global_state_neither_blocks_startup_nor_gets_migrated(tmp_path, monkeyp
     payload.parent.mkdir(parents=True)
     payload.write_text('{"keep": true}')
 
-    assert bootstrap.main(["--config", str(c.source), "scan", "list"]) == 0
-    assert "api/billing" in capsys.readouterr().out
+    assert bootstrap.main(["--config", str(c.source), "--validate"]) == 0
     assert migrate.migrate(c, "acme/app", None, log=lambda _: None) == 0
     assert payload.read_text() == '{"keep": true}'
 

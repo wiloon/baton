@@ -168,9 +168,9 @@ def test_notes_reach_only_their_template_and_data_is_never_expanded(tmp_path):
 def test_a_prompt_dir_overrides_a_template_by_name(tmp_path):
     custom = tmp_path / "custom"
     custom.mkdir()
-    (custom / "scan-prompt.md").write_text("Scan {{GH_REPO}} for {{OWNER}}.\n")
+    (custom / "spec-prompt.md").write_text("Scan {{GH_REPO}} for {{OWNER}}.\n")
     env = other_repo(tmp_path, prompt_dir=str(custom))
-    assert prompts.render(BIN / "scan-prompt.md", [], env=env) == "Scan acme/shop for alice."
+    assert prompts.render(BIN / "spec-prompt.md", [], env=env) == "Scan acme/shop for alice."
     assert prompts.render(BIN / "review-prompt.md", [], env=env).startswith("You are running unattended")
 
 
@@ -492,9 +492,9 @@ def test_a_caller_value_that_looks_like_a_partial_stays_data(tmp_path):
 def test_an_unknown_partial_is_an_error(tmp_path):
     custom = tmp_path / "custom"
     custom.mkdir()
-    (custom / "scan-prompt.md").write_text("Scan.\n{{> nope}}\n")
+    (custom / "spec-prompt.md").write_text("Scan.\n{{> nope}}\n")
     with pytest.raises(ValueError, match="unknown prompt partial"):
-        prompts.render(BIN / "scan-prompt.md", [], env=other_repo(tmp_path, prompt_dir=str(custom)))
+        prompts.render(BIN / "spec-prompt.md", [], env=other_repo(tmp_path, prompt_dir=str(custom)))
 
 
 def test_a_partial_can_include_another_partial_with_the_marker_indent(tmp_path):

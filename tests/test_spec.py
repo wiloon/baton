@@ -121,6 +121,9 @@ class FakeGH:
                 return subprocess.CompletedProcess(args, 1, "", self.update_lost)
             if expected != self.head_oid and head not in self.fails:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 422: expected head sha didn't match")
+        if args[0] == "api" and args[1].endswith(f"/issues/{N}/events?per_page=100") and "ready-for-agent" in self.labels:   # the owner applied the label
+            event = {"id": 1, "event": "labeled", "actor": {"login": self.owner}, "label": {"name": "ready-for-agent"}}
+            return subprocess.CompletedProcess(args, 0, json.dumps([[event]]), "")
         if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
             return subprocess.CompletedProcess(args, 0, "[[]]", "")
         if args[0] == "api" and "/sub_issues?" in args[1]:   # no sub-issues
@@ -3122,7 +3125,7 @@ def test_tick_exhausts_a_waiting_spec_post_across_both_delays(loop, monkeypatch,
     clock = _spec_clock(monkeypatch)
     reason = handoff.SPEC_REVIEW_POST if kind == "review" else handoff.SPEC_REPLY_POST
     marker = f"<!-- baton-spec-{kind} round=1"
-    loop.gh.labels = {"claude-found", "needs-triage"}
+    loop.gh.labels = {"ready-for-agent", "needs-triage"}
     loop.script = [CHANGES, reviser()] if kind == "reply" else [CHANGES]
     roles = ["spec_review", "spec"] if kind == "reply" else ["spec_review"]
     call, writes = spec.pr_helpers.call, []
@@ -3385,7 +3388,7 @@ def test_a_transient_input_read_before_the_worker_defers_without_a_handoff(loop,
 @pytest.mark.parametrize("kind", ["review", "reply"])
 def test_tick_exhausts_one_comment_read_budget_after_a_spec_post(loop, monkeypatch, spec_handoffs, kind):
     clock = _spec_clock(monkeypatch)
-    loop.gh.labels = {"claude-found", "needs-triage"}
+    loop.gh.labels = {"ready-for-agent", "needs-triage"}
     if kind == "reply":
         loop.gh._comment("<!-- baton-spec-review round=1 by=claude -->\nFix the step")
     loop.script = [CHANGES if kind == "review" else reviser()]
@@ -3792,7 +3795,7 @@ def test_a_transient_pending_accept_post_defers_then_recovers_without_a_second_w
 
 def test_tick_exhausts_a_waiting_accept_post_across_both_delays(loop, monkeypatch, spec_handoffs):
     clock = _spec_clock(monkeypatch)
-    loop.gh.labels = {"claude-found", "needs-triage"}
+    loop.gh.labels = {"ready-for-agent", "needs-triage"}
     loop.script = [ACCEPT]
     call, writes = spec.pr_helpers.call, []
 
@@ -4128,7 +4131,7 @@ def test_accept_checks_for_an_owner_edit_before_applying_labels(loop, monkeypatc
 def test_accept_ticks_gate_and_budget_the_first_remote_read(loop, monkeypatch, spec_handoffs, confirmed):
     clock = _spec_clock(monkeypatch)
     call, reads, writes = spec.pr_helpers.call, [], []
-    loop.gh.labels = {"claude-found", "needs-triage"}
+    loop.gh.labels = {"ready-for-agent", "needs-triage"}
     loop.script = [ACCEPT]
 
     def unavailable(*args, input=None, limit=None):

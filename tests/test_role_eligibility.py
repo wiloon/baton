@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from baton import agents, analyst_pool, config, grok_cli, dispatch, pick, quota, review, scan, session, tick, vendors
+from baton import agents, analyst_pool, config, grok_cli, dispatch, pick, quota, review, session, tick, vendors
 from conftest import full_text, sh
 from test_adapter_capabilities import with_stub
 
@@ -163,25 +163,6 @@ def test_analyst_reserve_empty_when_role_eligible_all_blocked(tmp_path):
         assert analyst is None
 
 
-def test_scan_skips_when_no_eligible_scanner(pool_env, monkeypatch, capsys):
-    state = pool_env["state"]
-    text = full_text().replace(
-        '[vendors.claude]\nadapter = "claude"\nroles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective", "scan"]',
-        '[vendors.claude]\nadapter = "claude"\nroles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective"]',
-    )
-    text = re.sub(r"\n\[models\.routes\.scan\][^\[]*", "", text, count=1)
-    cfg = config.load(write_config(state.parent / "noscan", text), home=state.parent / "home")
-    sess = session.create(cfg, repo=cfg.repos[0])
-    session.bind(sess)
-    calls = []
-    monkeypatch.setattr(scan.dispatch, "dispatch", lambda *a, **k: calls.append(a) or {
-        "rc": 0, "outcome": "SCAN: none", "defer": ""})
-    monkeypatch.setattr(scan, "refresh_worktree", lambda *a: pytest.fail("worktree refresh"))
-    outcome, draft = scan.scan_area(sess, "0", "api")
-    assert "no vendor with scan role" in capsys.readouterr().err
-    assert outcome is None and draft == "" and not calls
-
-
 def test_review_loop_hands_off_without_review_on_exhaustion(gh, worktree, tmp_path, monkeypatch):
     cfg = config.load(write_config(tmp_path / "cfg", full_text()), home=tmp_path)
     sess = session.create(cfg, repo=cfg.repos[0])
@@ -271,13 +252,3 @@ def test_analyst_reserve_inherits_only_eligible_preferences(tmp_path, order, exp
     with analyst_pool.reserve(cfg, state, now) as (analyst, selection):
         assert analyst.vendor == expected
         assert selection["preference"] == filtered
-
-
-def test_scan_skips_a_scan_role_on_an_adapter_without_scan_capability(pool_env, monkeypatch, capsys):
-    sess = pool_env["sess"]
-    monkeypatch.setattr(type(sess.config), "for_role", lambda self, role, **k: ("codex",))
-    monkeypatch.setattr(scan.dispatch, "dispatch", lambda *a, **k: pytest.fail("dispatch"))
-    monkeypatch.setattr(scan, "refresh_worktree", lambda *a: pytest.fail("worktree refresh"))
-    outcome, draft = scan.scan_area(sess, "0", "api")
-    assert "no vendor with scan role" in capsys.readouterr().err
-    assert outcome is None and draft == ""

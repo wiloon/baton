@@ -15,16 +15,13 @@ repository it does one of, in this order (the order is a contract):
   - a ready-for-agent issue: spec review, dev, review loop
 Ticks for different repositories may overlap (ADR 0003, "Work locks"): a tick takes a
 repository's lock before it looks for work there, holds one at a time and skips a locked one; the
-housekeeping and the scan each have a lock of their own.
+housekeeping has a lock of its own.
 
-Before any of that: the cleanup of finished worktrees, and the follow-ups of PRs the owner merged. When no repository has any of that, at most every
-SCAN_INTERVAL_HOURS Claude scans one area of the first one in turn that has scan areas. By hand
+Before any of that: the cleanup of finished worktrees, and the follow-ups of PRs the owner merged. By hand
 (--repo OWNER/NAME before the command when several repositories are configured):
     python -m baton [N]            an issue (the same pipeline the timer runs)
     python -m baton pr N           an agent PR with owner feedback, as with agent-fix
     python -m baton review N       a PR to review, as with agent-review
-    python -m baton scan [N|list]  scan area N (default: the next one) and keep the draft
-    python -m baton file-scan DRAFT  file a kept draft as claude-found + needs-triage
 
 Exit codes: 0 ok, 1 error, 2 usage, 75 deferred (a vendor must rest), 80 inside the tick only:
 the item ended and the next pass may start (chain_next), 81 an assigned serve child (--issue /
@@ -44,7 +41,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, inherit, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, scan, spec, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, inherit, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, spec, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -63,17 +60,18 @@ class Stop(Exception):
 
 
 def parse_args(argv):
-    """(force_issue, force_pr, force_review, scan_cmd, scan_arg) or raise Stop(1) / Stop(2)."""
+    """(force_issue, force_pr, force_review) or raise Stop(1) / Stop(2)."""
     first = argv[0] if argv else ""
     second = argv[1] if len(argv) > 1 else ""
     if first == "pr" or first == "review":
         if not second:
             print(f"python -m baton {first} <number>", file=sys.stderr)
             raise Stop(1)
-        return ("", second, "", "", "") if first == "pr" else ("", "", second, "", "")
-    if first in ("scan", "file-scan"):
-        return "", "", "", first, second
-    return first, "", "", "", ""
+        return ("", second, "") if first == "pr" else ("", "", second)
+    if first and not first.isdecimal():
+        print("python -m baton [ISSUE | pr N | review N | verify-queue | serve]", file=sys.stderr)
+        raise Stop(2)
+    return first, "", ""
 
 
 class Tick:
@@ -83,8 +81,8 @@ class Tick:
     def __init__(self, env=None, argv=(), run_sh="", clock=time.time):
         env = session.resolve(env)
         self.env, self.run_sh, self.clock = env, run_sh, clock
-        self.force_issue, self.force_pr, self.force_review, self.scan_cmd, self.scan_arg = parse_args(list(argv))
-        self.manual = self.force_issue + self.force_pr + self.force_review + self.scan_cmd
+        self.force_issue, self.force_pr, self.force_review = parse_args(list(argv))
+        self.manual = self.force_issue + self.force_pr + self.force_review
         # The repository's own files; runner_state (the work locks, cooldowns, last-repo) is shared.
         self.state, self.logs = Path(str(env.dirs.state)), Path(str(env.dirs.logs))
         self.ctx, self.wt_root = Path(str(env.dirs.ctx)), Path(str(env.dirs.worktrees))
@@ -92,7 +90,6 @@ class Tick:
         self.repo_dir, self.gh_repo = str(env.dirs.clone), env.repo.gh_repo
         self.owner = env.owner
         self.self_dir = Path(str(env.config.paths.self_dir))
-        self.scan_areas = list(env.repo.scan_areas)
         self.now = int(clock())
         self.lock_file = None
         self.exec = os.execv
@@ -354,15 +351,10 @@ class Tick:
         return self.lock_file
 
     def pass_(self):
-        """The one repository's work and, still holding its lock, the scan."""
+        """The one repository's work."""
         assigned = bool(self.env.runtime.assign_issue or self.env.runtime.no_new_issue
                         or self.env.runtime.resume_rank is not None)
         rc = self.work()
-        # An assigned serve child never scans: the supervisor already chose its work (#291).
-        if rc is None and not self.fetch_failed and not assigned:
-            if scan_lock := self.take(self.runner_state / maintenance.SCAN_LOCK):
-                with scan_lock:
-                    rc = self.scan_fallback()
         if rc is None:
             self.log("no work" if not self.fetch_failed else "git fetch failed; nothing done")
             if self.fetch_failed:
@@ -379,8 +371,6 @@ class Tick:
             return None
         self.cleanup()
         owner_handoff.retry_ready_labels(self.env)
-        if self.scan_cmd:
-            return self.scan_command()
         self.file_merged_follow_ups()
         self.observe_verify_queue()   # after the filing above, which can itself fill the queue
         if (self.force_pr and not self.comment_post_pending(self.force_pr)
@@ -621,32 +611,6 @@ class Tick:
                 if state in ("MERGED", "CLOSED"):
                     session.run_process(["rm", "-rf", shots])
 
-    # --- by hand: python -m baton scan [N] | python -m baton file-scan DRAFT ---------------------------------
-    def scan_command(self):
-        if self.scan_cmd == "scan":
-            read = (self.state / "scan-area").read_text().strip() if (self.state / "scan-area").is_file() else "0"
-            arg = self.scan_arg or read or "0"
-            if not arg.isdecimal() or not self.scan_areas:
-                print("python -m baton scan [N|list]", file=sys.stderr)
-                return 2
-            index = int(arg) % len(self.scan_areas)
-            result = {}
-
-            def body():
-                result["outcome"], result["draft"] = scan.scan_area(self.env, str(index), self.scan_areas[index])
-            rc = self.item(body)
-            if rc or result["outcome"] is None:
-                return rc or 1
-            print(result["outcome"])
-            if result["draft"]:
-                print(f"draft: {result['draft']}.title {result['draft']}.md\nfile it: python -m baton file-scan {result['draft']}")
-            return 0
-        draft = self.scan_arg
-        if not all(Path(f"{draft}.{s}").is_file() and Path(f"{draft}.{s}").stat().st_size for s in ("title", "md", "area")):
-            print(f"no scan draft at '{draft}'", file=sys.stderr)
-            return 2
-        return 0 if scan.file_scan(self.env, draft) else 1
-
     # --- follow-ups of reviewed PRs the owner merged ----------------------------------------
     def file_merged_follow_ups(self):
         """A PR handed to the owner (manual checks, CI, review rounds) is merged by them, not by
@@ -752,7 +716,7 @@ class Tick:
             issue = path.name.removeprefix("pr-opening-").removesuffix(".json")
             if self.force_issue and self.force_issue != issue:
                 continue
-            if self.force_pr or self.force_review or self.scan_cmd:
+            if self.force_pr or self.force_review:
                 continue
             done = self.after_item(self.item(lambda path=path: dev.resume_opening(self, path)))
             if done is not None:
@@ -810,7 +774,7 @@ class Tick:
 
     def pending_review(self, path, post_episodes=None):
         pr = path.name.removeprefix("review-pending-")
-        if self.force_issue or self.scan_cmd:
+        if self.force_issue:
             return 0
         if (self.force_pr or self.force_review) and pr != self.force_pr + self.force_review:
             return 0
@@ -1189,8 +1153,7 @@ class Tick:
 
     def pick_issue(self):
         """Start the next issue: a pending spec step first, then a candidates() one. A tick takes
-        only ready-for-agent issues; python -m baton N also takes a claude-found one without that
-        label. A serve assignment (--issue N / --no-new-issue) keeps
+        only ready-for-agent issues. A serve assignment (--issue N / --no-new-issue) keeps
         scheduled semantics and may only start N (or nothing); p0_pass still may start a P0."""
         if self.force_pr or self.force_review:
             return None
@@ -1366,7 +1329,7 @@ class Tick:
             eligibility.log_wait_reasons(self.force_issue, reasons, lambda line: print(line, file=sys.stderr))
             raise Stop(2)
         inherits = False
-        if "ready-for-agent" not in label_names and "claude-found" not in label_names:
+        if "ready-for-agent" not in label_names:
             inherits = self.child_authorized(self.force_issue) or (
                 saved and self.resumable_child(self.force_issue))
             if not inherits:
@@ -1614,66 +1577,6 @@ class Tick:
         return {str(i["number"]) for i in listed
                 if priority_of(label["name"] for label in i.get("labels") or []) == 0}
 
-    # --- nothing else to do: scan one area for a defect ----------------------------------------------
-    def scan_fallback(self):
-        """0 when an area was scanned (or tried), None when this repository scans nothing now."""
-        if self.env.config.scheduling.cross_review is not True or self.env.config.scheduling.scan is not True \
-                or not self.scan_areas or self.fetch_failed:
-            return None
-        try:
-            last = int((self.state / "scan-last").read_text().strip())
-        except (OSError, ValueError):
-            last = 0
-        listed = self.gh_json("issue", "list", "-R", self.gh_repo, "--state", "open", "--label", "claude-found",
-                              "--label", "needs-triage", "--limit", "50", "--json", "number")
-        max_waiting = int(self.env.config.scheduling.scan_max_waiting or 2)
-        waiting = len(listed) if listed is not None else max_waiting   # gh failed: don't scan blind
-        interval = int(self.env.config.scheduling.scan_interval_hours or 6) * 3600
-        if self.now - last < interval:
-            self.log(f"no scan; next after {time.strftime('%F %T', time.localtime(last + interval))}")
-            return None
-        if waiting >= max_waiting:
-            self.log(f"no scan; {waiting} claude-found issue(s) still wait for Grok")
-            return None
-        if not self.scanners():
-            self.log("scan skipped: no vendor with scan role")
-            return None
-        self.item(self.scan_item)
-        return 0
-
-    def scanners(self):
-        """Vendors holding the scan role whose adapter can scan."""
-        return tuple(v for v in self.env.config.for_role("scan") if agents.ADAPTERS[v].SCAN)
-
-    def scan_item(self):
-        scanners = self.scanners()
-        if not scanners:
-            self.log("scan skipped: no vendor with scan role")
-            return None
-        vendor = ""
-        blocked = ""
-        for candidate in scanners:
-            status = vendors.vendor_blocked(str(self.runner_state), candidate)
-            if not status:
-                vendor = candidate
-                break
-            blocked = status
-        if not vendor:
-            return self.defer(scanners[0], blocked or f"{scanners[0]} blocked")
-        path = self.state / "scan-area"
-        try:
-            index = int(path.read_text().strip()) % len(self.scan_areas)
-        except (OSError, ValueError):
-            index = 0
-        outcome, draft = scan.scan_area(self.env, str(index), self.scan_areas[index])
-        if outcome is None:
-            return 1
-        path.write_text(f"{(index + 1) % len(self.scan_areas)}\n")
-        (self.state / "scan-last").write_text(f"{self.now}\n")
-        if draft:
-            scan.file_scan(self.env, draft)
-        return 0
-
 
 def rotation(names, last):
     """NAMES in turn, starting after LAST (as configured when LAST is not among them)."""
@@ -1686,13 +1589,9 @@ def rotation(names, last):
 
 def run(ticks):
     """One tick over TICKS (one per repository, in configured order): the runner-wide housekeeping
-    once, then each repository's work in turn, then the scan, each under its own lock."""
+    once, then each repository's work in turn, each under its own lock."""
     first = ticks[0]
     config, runner_state, manual = first.env.config, first.runner_state, bool(first.manual)
-    if first.scan_cmd == "scan" and first.scan_arg == "list":
-        for i, area in enumerate(first.scan_areas):
-            print(i, area)
-        return 0
     paused = config.scheduling.paused is True and not manual
     admitted = maintenance.admit(
         runner_state, None, acquire=False,
@@ -1750,14 +1649,7 @@ def run_one(t):
     if lock is None:
         return 0
     with lock:
-        if t.scan_cmd != "scan":
-            return t.pass_()
-        scan_lock = t.take(t.runner_state / maintenance.SCAN_LOCK)
-        if scan_lock is None:
-            t.log_busy()
-            return 0
-        with scan_lock:
-            return t.pass_()
+        return t.pass_()
 
 
 def walk(ticks):
@@ -1783,14 +1675,6 @@ def walk(ticks):
         rc = visit(t, t.work)
         if rc is not None:
             return rc
-    if scan_lock := first.take(first.runner_state / maintenance.SCAN_LOCK):
-        with scan_lock:
-            for t in turn:
-                if t.gh_repo in locked:   # it has another tick's work
-                    continue
-                rc = visit(t, t.scan_fallback)
-                if rc is not None:
-                    return rc
     if not locked:
         notify.append(first.env.config.paths.logs, "no work in any repository")
     return 1 if any(t.fetch_failed for t in turn) else 0
