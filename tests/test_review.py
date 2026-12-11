@@ -2695,19 +2695,15 @@ def test_a_missing_review_comment_defers_then_recovers_without_a_second_worker(l
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
 
 
-@pytest.mark.parametrize("change", ["head", "base", "closed"])
-def test_a_head_or_base_change_during_feedback_deferral_stops_the_saved_fix(loop, monkeypatch, change):
-    """A review_comment_missing retry is bound to the reviewed head and base branch (#151)."""
-    from baton import handoff
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    loop.reviews = ["changes", "pass"]
+def hide_review_comment(loop, monkeypatch, until_fixed=True):
+    """Hide the round-1 review comment from the fixer's feedback read (until a fix ran, when UNTIL_FIXED)."""
     call = review.pr_helpers.call
     marker = "<!-- baton-review round=1 "
 
     def hide_comment(*args, **kwargs):
         result = call(*args, **kwargs)
-        if args[:2] != ("pr", "view") or not any("comments,labels" in arg for arg in args) or loop.fixes:
+        if args[:2] != ("pr", "view") or not any("comments,labels" in arg for arg in args) or (
+                until_fixed and loop.fixes):
             return result
         data = json.loads(result.stdout)
         data["comments"] = [c for c in data["comments"] if not c["body"].startswith(marker)]
@@ -2715,6 +2711,16 @@ def test_a_head_or_base_change_during_feedback_deferral_stops_the_saved_fix(loop
         return CompletedProcess(result.args, result.returncode, json.dumps(data), result.stderr)
 
     monkeypatch.setattr(review.pr_helpers, "call", hide_comment)
+
+
+@pytest.mark.parametrize("change", ["head", "base", "closed"])
+def test_a_head_or_base_change_during_feedback_deferral_stops_the_saved_fix(loop, monkeypatch, change):
+    """A review_comment_missing retry is bound to the reviewed head and base branch (#151)."""
+    from baton import handoff
+    clock = {"now": 1_000}
+    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
+    loop.reviews = ["changes", "pass"]
+    hide_review_comment(loop, monkeypatch)
     assert loop.run(fixer="grok", reviewer="claude") == 75
     assert not loop.fixes
     if change == "head":
@@ -2829,19 +2835,7 @@ def test_a_leftover_fixer_record_hands_off_without_being_resumed(loop, monkeypat
     clock = {"now": 1_000}
     monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
     loop.reviews = ["changes", "pass"]
-    call = review.pr_helpers.call
-    marker = "<!-- baton-review round=1 "
-
-    def hide_comment(*args, **kwargs):
-        result = call(*args, **kwargs)
-        if args[:2] != ("pr", "view") or not any("comments,labels" in arg for arg in args):
-            return result
-        from subprocess import CompletedProcess
-        data = json.loads(result.stdout)
-        data["comments"] = [c for c in data["comments"] if not c["body"].startswith(marker)]
-        return CompletedProcess(result.args, result.returncode, json.dumps(data), result.stderr)
-
-    monkeypatch.setattr(review.pr_helpers, "call", hide_comment)
+    hide_review_comment(loop, monkeypatch, until_fixed=False)
     assert loop.run(fixer="grok", reviewer="claude") == 75
     saved = pre_review_retry(loop)
     assert saved["continuation"].get("read") != "review"
