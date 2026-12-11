@@ -3287,11 +3287,8 @@ def test_a_failure_filing_side_bugs_does_not_stop_the_review(devrun, monkeypatch
     assert seen == [True] and "filing side bugs failed" in devrun.log()
 
 
-def test_queue_skips_blocked_spec_review_for_runnable_dev_issue(ctx, monkeypatch):
-    issues(ctx, ready=[issue(12), issue(13)])
-    ctx.gh.answers["issue view"] = lambda args: {"title": "T", "body": "B", "comments": [
-        {"author": {"login": "owner"}, "body": "<!-- baton-verdict: accept -->"}
-    ] if args[2] == "13" else []}
+def _tick_with_only_grok_on_dev(ctx):
+    """A tick where grok serves only the dev role and claude and codex are resting."""
     t = ctx.make()
     config = t.env.config
     from dataclasses import replace
@@ -3303,6 +3300,15 @@ def test_queue_skips_blocked_spec_review_for_runnable_dev_issue(ctx, monkeypatch
     t.env = session.create(config, repo=config.repos[0])
     for vendor in ("claude", "codex"):
         (config.paths.state / f"{vendor}-cooldown-until").write_text(str(t.now + 3600))
+    return t
+
+
+def test_queue_skips_blocked_spec_review_for_runnable_dev_issue(ctx, monkeypatch):
+    issues(ctx, ready=[issue(12), issue(13)])
+    ctx.gh.answers["issue view"] = lambda args: {"title": "T", "body": "B", "comments": [
+        {"author": {"login": "owner"}, "body": "<!-- baton-verdict: accept -->"}
+    ] if args[2] == "13" else []}
+    t = _tick_with_only_grok_on_dev(ctx)
     assert t.next_issue() == "13"
 
 
@@ -3313,17 +3319,7 @@ def test_queue_admits_a_pending_accept_issue_when_only_dev_can_run(ctx, monkeypa
                         lambda env, n, listed=None: {"pr": "77", "verdict": "x", "index": 0} if n == "12" else None)
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "")
     monkeypatch.setattr(spec, "spec_state", lambda env, n: ("", 0))
-    t = ctx.make()
-    config = t.env.config
-    from dataclasses import replace
-    from baton import pick, session
-
-    grok = config.vendor("grok")
-    config = replace(config, vendors=tuple(replace(v, roles=("dev",)) if v == grok else v
-                                           for v in config.vendors))
-    t.env = session.create(config, repo=config.repos[0])
-    for vendor in ("claude", "codex"):
-        (config.paths.state / f"{vendor}-cooldown-until").write_text(str(t.now + 3600))
+    t = _tick_with_only_grok_on_dev(ctx)
     assert t.next_issue() == "12"
 
 
@@ -4083,8 +4079,8 @@ def test_failed_newer_pr_lookup_changes_nothing_and_retries(ctx, monkeypatch):
     assert not ctx.gh.ran("issue", "edit")
 
 
-@pytest.mark.parametrize("head_branch", ["agent/issue-300", "cursor/issue-300"])
-def test_settlement_removes_only_merged_branches_worktree(ctx, monkeypatch, head_branch):
+def _settlement_worktrees(ctx, monkeypatch):
+    """Real worktree removal, and one worktree each for the agent/ and the legacy cursor/ branch of issue 300."""
     monkeypatch.setattr(merge, "remove_worktree", REAL_REMOVE_WORKTREE)
     monkeypatch.setattr(merge.after_merge, "follow_ups", lambda *a: None)
     monkeypatch.setattr(merge.after_merge, "owner_actions", lambda *a: None)
@@ -4094,6 +4090,12 @@ def test_settlement_removes_only_merged_branches_worktree(ctx, monkeypatch, head
     wt_grok = wt_root / "cursor-300"
     sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "agent/issue-300", str(wt_agent), "origin/main")
     sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-300", str(wt_grok), "origin/main")
+    return wt_agent, wt_grok
+
+
+@pytest.mark.parametrize("head_branch", ["agent/issue-300", "cursor/issue-300"])
+def test_settlement_removes_only_merged_branches_worktree(ctx, monkeypatch, head_branch):
+    wt_agent, wt_grok = _settlement_worktrees(ctx, monkeypatch)
     merged_wt, other_wt = (wt_agent, wt_grok) if head_branch.startswith("agent/") else (wt_grok, wt_agent)
     (other_wt / "dirty.txt").write_text("keep me\n")
 
@@ -4113,15 +4115,7 @@ def test_settlement_removes_only_merged_branches_worktree(ctx, monkeypatch, head
 
 
 def test_open_pr_on_other_branch_prevents_settlement(ctx, monkeypatch):
-    monkeypatch.setattr(merge, "remove_worktree", REAL_REMOVE_WORKTREE)
-    monkeypatch.setattr(merge.after_merge, "follow_ups", lambda *a: None)
-    monkeypatch.setattr(merge.after_merge, "owner_actions", lambda *a: None)
-    wt_root = Path(ctx.env["WT_ROOT"])
-    wt_root.mkdir(exist_ok=True)
-    wt_agent = wt_root / "agent-300"
-    wt_grok = wt_root / "cursor-300"
-    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "agent/issue-300", str(wt_agent), "origin/main")
-    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-300", str(wt_grok), "origin/main")
+    wt_agent, wt_grok = _settlement_worktrees(ctx, monkeypatch)
 
     body = "<!-- baton-task issue=300 completion=partial -->\n\nRefs #300\n"
     ctx.path("task-settle-pr-7.json").write_text(json.dumps({"pr": "7", "issue": "300"}) + "\n")

@@ -526,21 +526,28 @@ def test_a_gh_failure_that_outlasts_the_retries_is_in_runner_log(loop, monkeypat
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec", "spec_review"]
 
 
-def test_a_transient_body_edit_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
-    """spec_body_edit_failed: no early replay, one reviser, body applied after 60s (#151)."""
-    clock = _spec_clock(monkeypatch)
-    call, edits = spec.pr_helpers.call, []
-    loop.gh.comments = []
-    loop.script = [CHANGES, reviser(body="Goal\nNew step\n"), ACCEPT]
+def _flaky_issue_edits(monkeypatch, clock, edits, *needles):
+    """Fail each matching issue edit with a 503 until the clock reaches 1_060."""
+    call = spec.pr_helpers.call
 
     def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "edit") and "--body-file" in args:
+        if args[:2] == ("issue", "edit") and all(n in args for n in needles):
             edits.append(clock["now"])
             if clock["now"] < 1_060:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, input=input, limit=limit)
 
     monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+
+
+def test_a_transient_body_edit_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
+    """spec_body_edit_failed: no early replay, one reviser, body applied after 60s (#151)."""
+    clock = _spec_clock(monkeypatch)
+    edits = []
+    loop.gh.comments = []
+    loop.script = [CHANGES, reviser(body="Goal\nNew step\n"), ACCEPT]
+
+    _flaky_issue_edits(monkeypatch, clock, edits, "--body-file")
     with pytest.raises(Deferred, match="spec_body_edit_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec"]
@@ -3949,17 +3956,10 @@ def test_acceptance_of_a_detached_runner_created_sub_issue_adds_no_ready_for_age
 
 def test_a_landed_verdict_retries_the_label_transition_under_the_same_budget(loop, monkeypatch):
     clock = _spec_clock(monkeypatch)
-    call, edits = spec.pr_helpers.call, []
+    edits = []
     loop.script = [ACCEPT]
 
-    def flaky_labels(*args, input=None, limit=None):
-        if args[:2] == ("issue", "edit") and "--add-label" in args and "ready-for-agent" in args:
-            edits.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky_labels)
+    _flaky_issue_edits(monkeypatch, clock, edits, "--add-label", "ready-for-agent")
     with pytest.raises(Deferred, match="spec_accept_post_failed"):
         loop.run()
     assert len(loop.gh.posted("<!-- baton-verdict: accept")) == 1
@@ -5314,12 +5314,23 @@ def test_author_marker_never_stalls_for_vendor_without_spec_same_vendor_or_unkno
     assert "Review mode:" in verdict and "author grok" in verdict
 
 
-def test_owner_edit_in_later_round_and_between_review_and_revision_avoids_author(loop):
+def _three_idle_vendors(loop):
+    """Pool claude and codex, extra grok, all with plenty of quota."""
     state = loop.env["STATE"]
     loop.env["VENDOR_POOL"] = "claude codex"
     loop.env["VENDOR_EXTRA"] = "grok"
     for v in ("claude", "codex", "grok"):
         _write_quota(state, v, five_hour=0.1, seven_day=0.1)
+
+
+def _claude_authored_owner_body(loop):
+    marker = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->"
+    loop.gh.body = f"{marker}\nGoal\n"
+    loop.path("spec-owner-body").write_text(f"{marker}\nGoal\n")
+
+
+def test_owner_edit_in_later_round_and_between_review_and_revision_avoids_author(loop):
+    _three_idle_vendors(loop)
     # Round 1 already reviewed by claude, revised by codex; then owner session rewrote body with vendor=claude.
     loop.gh.body = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->\nRewritten goal\n"
     loop.gh.last_edited_at = "2026-11-26T10:05:00Z"
@@ -5367,14 +5378,8 @@ def test_unchanged_body_keeps_last_vendor_only_rule(loop):
 
 
 def test_stale_marker_after_owner_edit_avoids_both_and_says_unknown(loop):
-    state = loop.env["STATE"]
-    loop.env["VENDOR_POOL"] = "claude codex"
-    loop.env["VENDOR_EXTRA"] = "grok"
-    for v in ("claude", "codex", "grok"):
-        _write_quota(state, v, five_hour=0.1, seven_day=0.1)
-    marker = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->"
-    loop.gh.body = f"{marker}\nGoal\n"
-    loop.path("spec-owner-body").write_text(f"{marker}\nGoal\n")
+    _three_idle_vendors(loop)
+    _claude_authored_owner_body(loop)
     loop.gh.last_edited_at = "2026-11-26T10:05:00Z"
     loop.gh.comments = [
         {"author": {"login": "owner"}, "body": "<!-- baton-spec-review round=1 by=codex -->\nfix", "createdAt": "2026-11-26T10:00:00Z"},
@@ -5388,14 +5393,8 @@ def test_stale_marker_after_owner_edit_avoids_both_and_says_unknown(loop):
 
 @pytest.mark.parametrize("edit_before_first_revision", [False, True])
 def test_revision_after_an_owner_answer_ignores_the_revisers_own_body_edit(loop, edit_before_first_revision):
-    state = loop.env["STATE"]
-    loop.env["VENDOR_POOL"] = "claude codex"
-    loop.env["VENDOR_EXTRA"] = "grok"
-    for v in ("claude", "codex", "grok"):
-        _write_quota(state, v, five_hour=0.1, seven_day=0.1)
-    marker = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->"
-    loop.gh.body = f"{marker}\nGoal\n"
-    loop.path("spec-owner-body").write_text(f"{marker}\nGoal\n")
+    _three_idle_vendors(loop)
+    _claude_authored_owner_body(loop)
     loop.gh.comments = [{"author": {"login": "owner"}, "createdAt": "2026-11-26T10:00:00Z",
                          "body": "<!-- baton-spec-review round=1 by=claude -->\nfix"}]
     if edit_before_first_revision:
@@ -5469,11 +5468,7 @@ def test_accept_problems_ignores_author_marker_after_checks_and_e2e_gate(loop):
 
 def test_retried_spec_review_applies_author_preference(loop, monkeypatch):
     from baton import advisor
-    state = loop.env["STATE"]
-    loop.env["VENDOR_POOL"] = "claude codex"
-    loop.env["VENDOR_EXTRA"] = "grok"
-    for v in ("claude", "codex", "grok"):
-        _write_quota(state, v, five_hour=0.1, seven_day=0.1)
+    _three_idle_vendors(loop)
     loop.gh.body = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->\nGoal\n"
     monkeypatch.setattr(advisor, "enabled", lambda env: True)
     monkeypatch.setattr(advisor, "settings", lambda env: SimpleNamespace(mode="live"))
