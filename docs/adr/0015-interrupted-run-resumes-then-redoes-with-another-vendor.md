@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0023 and ADR 0025)
+status: accepted (amended by ADR 0023, ADR 0025 and ADR 0052)
 ---
 
 # An interrupted run resumes once, then redoes with another vendor
@@ -50,3 +50,6 @@ export of it.
 
 ADR 0025 amends steps 3 and 4 for fix runs: an interrupted fix run is resumed once, then
 discarded and handed off, never redone by another vendor.
+
+ADR 0052 amends step 1: when the interruption is a transient failure, the same-session resume is
+attempted up to three times, after 60 seconds, 5 minutes and 15 minutes.

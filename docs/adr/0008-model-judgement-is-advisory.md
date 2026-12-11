@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0014, ADR 0015, ADR 0018, ADR 0019, ADR 0032 and ADR 0033)
+status: accepted (amended by ADR 0014, ADR 0015, ADR 0018, ADR 0019, ADR 0032, ADR 0033 and ADR 0052)
 ---
 
 # Model judgement is advisory; the runner keeps authority
@@ -140,6 +140,10 @@ advisor action per reason and task episode, and a recurrence after that action g
 
 ADR 0018 amends the rule on what the advisor may decide at the spec round limit: it may also adopt
 the latest review's decidable points on the owner's behalf, as a bounded extra round.
+
+ADR 0052 amends the safe retry: a GitHub read or write that failed in transit is attempted again
+after 60 seconds, 5 minutes and 15 minutes, and a transient agent-run failure in any step gets the
+same attempts, a third rule recovery that runs an agent.
 
 ## Revision record
 
