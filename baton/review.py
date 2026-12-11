@@ -334,28 +334,29 @@ def plain_feedback(code, screenshot, limit):
 
 
 def read_feedback_history(repo, pr, request):
+    """Return (history, transient): the dict, or None on any failure; transient says a failed `gh` request may recover."""
     data = {}
     for field, route, resource in (("comments", "issues", "comments"), ("reviews", "pulls", "reviews"),
                                    ("inline", "pulls", "comments")):
         result = request("api", f"repos/{repo}/{route}/{pr}/{resource}", "--paginate", "--slurp")
         if result.returncode != 0:
-            return None
+            return None, pr_helpers.transient(result)
         try:
             pages = json.loads(result.stdout)
             if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
-                return None
+                return None, False
             rows = [row for page in pages for row in page]
             if any(type(row["id"]) is not int or row["id"] <= 0
                    or (row["user"] is not None and not isinstance(row["user"]["login"], str))
                    or (not isinstance(row["body"], str) and not (field == "reviews" and row["body"] is None))
                    or (field == "reviews" and not isinstance(row["state"], str)) for row in rows):
-                return None
+                return None, False
             if len({row["id"] for row in rows}) != len(rows):
-                return None
+                return None, False
             data[field] = [{**row, "author": row["user"], "body": row["body"] or ""} for row in rows]
         except (ValueError, KeyError, TypeError):
-            return None
-    return data
+            return None, False
+    return data, False
 
 
 def owner_feedback_digest(owner, data):
@@ -607,19 +608,24 @@ class Review:
 
     def read_post_inputs(self, *, once=False):
         """Read the PR and complete comment history used to bind or reconcile a review comment."""
-        data, _ = self.read_pr("title,labels", once=once)
+        data, status, _ = self.read_post_inputs_transient(once=once)
+        return data, status
+
+    def read_post_inputs_transient(self, *, once=False):
+        """read_post_inputs plus whether a `retry` status came from a transient `gh` failure."""
+        data, transient = self.read_pr("title,labels", once=once)
         if data is None:
-            return None, "retry"
+            return None, "retry", transient
         if data["state"] != "OPEN":
-            return None, "superseded"
+            return None, "superseded", False
         labels = data.get("labels")
         if not isinstance(labels, list) or any(not isinstance(label, dict) or not isinstance(label.get("name"), str)
                                                for label in labels):
-            return None, "retry"
+            return None, "retry", False
         if any(label.get("name") == "ready-for-human" for label in labels):
-            return None, "paused"
-        history = read_feedback_history(self.repo, self.pr, pr_helpers.call if once else pr_helpers.gh)
-        return ({**data, **history}, "ok") if history is not None else (None, "retry")
+            return None, "paused", False
+        history, transient = read_feedback_history(self.repo, self.pr, pr_helpers.call if once else pr_helpers.gh)
+        return ({**data, **history}, "ok", False) if history is not None else (None, "retry", transient)
 
     def comment_post_binding(self, body, round, outcome, reviewer, head, data):
         return {
@@ -1013,6 +1019,52 @@ class Review:
                        "owner-review paths changed or the file list could not be read")
         self.env = self.env.with_runtime(tiers={**self.env.runtime.tiers, "review": floored})
 
+    def read_review_inputs(self, round, head):
+        """Read the PR before a review; returns (data, None) to run it, else (None, outcome).
+
+        A transient `gh` failure waits on the category-1 retry of `review_comment_missing`, bound to the
+        pre-review read so it never equals the fixer's checkpoint binding (#858)."""
+        pr = str(self.pr)
+        episode = self.issue or pr
+        reason = "review_comment_missing"
+        title = f"PR #{pr} review comment missing"
+        text = f"The PR could not be read before the review of round {round}. {self.url}"
+        binding = {"pr": pr, "round": round, "head": head, "base": "pre-review", "digest": "0" * 64,
+                   "issue": "", "screenshot_digest": "", "read": "review"}
+
+        def handed_off():
+            self.fail_reason = ALREADY
+            return None, "RESULT: failed reading the PR revision for review"
+
+        try:
+            pending = owner_handoff.load_retry(self.env, episode, reason, pr)
+        except owner_handoff.RetryUnreadable as exc:
+            notify.log(f"PR #{pr}: review read retry unreadable: {exc}")
+            self.handoff(reason, title, text)
+            return handed_off()
+        if pending and pending["continuation"] != binding:
+            self.handoff(reason, title, text)
+            return handed_off()
+        if pending:
+            result = self.handoff(reason, title, text, resume=True)
+            if result.action == owner_handoff.DEFER:
+                return None, DEFERRED_POST
+            if result.action != owner_handoff.RETRY:
+                return handed_off()
+        data, status, transient = self.read_post_inputs_transient()
+        if status == "paused":
+            if pending:
+                owner_handoff.restore_retry(self.env, episode, reason, pr, pending)
+            return None, DEFERRED_POST
+        if status == "retry" and transient:
+            result = self.handoff(reason, title, text, transient=True, continuation=binding)
+            return (None, DEFERRED_POST) if result.action == owner_handoff.DEFER else handed_off()
+        if pending:
+            owner_handoff.clear_retry(self.env, episode, reason, pr)
+        if not data or data["headRefOid"] != head:
+            return None, self.failed(reason, "RESULT: failed reading the PR revision for review")
+        return data, None
+
     def run_review(self, round, note, reviewer=None):
         """One reviewer run; returns OUTCOME. Use the loop's selected reviewer when supplied.
         The code-review skill (two sub-agents) only pays off on a big diff.
@@ -1036,11 +1088,9 @@ class Review:
         lines = sum(int(f) for row in numstat.splitlines() for f in row.split()[:2] if f.isdecimal())
         skill = self.skill_step(reviewer, lines)
         context = Path(self.ctx, f"pr-{pr}-review-{round}-{time.strftime('%Y%m%d-%H%M%S')}.md")
-        data, status = self.read_post_inputs()
-        if status == "paused":
-            return DEFERRED_POST
-        if not data or data["headRefOid"] != head:
-            return self.failed("review_comment_missing", "RESULT: failed reading the PR revision for review")
+        data, early = self.read_review_inputs(round, head)
+        if early:
+            return early
         self.save_binding(reviewed_head=head, base_branch=data["baseRefName"], reviewed_issue=data["linked_issue"] or "none",
                           verdict_round=str(round), verdict_digest="", screenshot_digest="", feedback_waiting="",
                           post_waiting="", post_outcome="", findings_by="", findings_model="")
