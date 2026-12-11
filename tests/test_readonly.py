@@ -232,6 +232,14 @@ def test_a_long_list_of_changed_paths_is_cut(dirty):
     assert listed.startswith("n00.txt, n01.txt") and listed.endswith("n19.txt and 5 more")
 
 
+def test_a_spec_review_that_commits_fails_and_the_commit_is_undone(dirty):
+    dirty.plan(stream=claude_stream("fine\nSPEC: accept"))
+    meddle(dirty, "git commit -qam sneaked")
+    out = dirty.run("claude", "spec_review")
+    assert out["status"] == "failure" and "changed files in a read-only spec review: HEAD moved" in out["outcome"]
+    assert out["reply"] == "" and git(dirty.worktree, "rev-parse", "HEAD") == dirty.start
+
+
 def test_a_spec_review_is_covered_whatever_access_it_asks_for():
     assert readonly.covers(Request(vendor="grok", role="spec_review", prompt="p", cwd=Path("/wt"),
                                    log=Path("/logs/run.jsonl"), minutes=1, access="write"))
