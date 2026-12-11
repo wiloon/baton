@@ -24,8 +24,11 @@ RESTORED = readonly.RESET + readonly.DIRT_REMOVED
 MEDDLE = f"""#!{sys.executable}
 import json, os, pathlib, subprocess, sys
 fake = pathlib.Path(os.environ["FAKE_DIR"])
+# An identity of its own: a CI host has none configured, and git then refuses to commit or merge.
+identity = {{f"GIT_{{who}}_{{what}}": value for who in ("AUTHOR", "COMMITTER")
+            for what, value in (("NAME", "t"), ("EMAIL", "t@example.invalid"))}}
 for command in json.loads((fake / "meddle.json").read_text()):
-    subprocess.run(command, shell=True, check=False, capture_output=True)
+    subprocess.run(command, shell=True, check=False, capture_output=True, env={{**os.environ, **identity}})
 os.execv(str(fake / "claude-real"), [str(fake / "claude-real"), *sys.argv[1:]])
 """
 
