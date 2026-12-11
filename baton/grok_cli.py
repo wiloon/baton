@@ -14,8 +14,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .common import (MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, changed, child_env,
-                     events, git, has_result_line, last_result, outcome_line, read, restore, resumable, run_cli)
+from .common import (TOOL_SPEC_TEXT, Run, analyst_output, changed, child_env, events, final_message, git, has_result_line,
+                     init_log_model, last_result, outcome_line, read, restore, resumable, run_cli)
 
 ID = "grok"
 DISPLAY_NAME = "Grok"
@@ -232,17 +232,6 @@ def refresh_quota(state, now):
     return windows
 
 
-def final_message(text):
-    # .result joins every text Grok wrote between tool calls; the final message is
-    # the last assistant event.
-    last = None
-    for _, obj in events(text):
-        if isinstance(obj, dict) and obj.get("type") == "assistant":
-            last = obj
-    content = ((last or {}).get("message") or {}).get("content") or []
-    return "".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
-
-
 def init_event(text):
     """The `system`/`init` event of a log, or {}."""
     return next((row for _, row in events(text) if isinstance(row, dict)
@@ -403,11 +392,7 @@ def reconnect_row(row):
     return False
 
 
-def log_model(row, codex_home=None):
-    """(done, model) for one log row; done stops the scan."""
-    if row.get("type") == "system" and row.get("subtype") == "init":
-        return True, row.get("model")
-    return False, None
+log_model = init_log_model
 
 
 def analyst_effort(model, default):
@@ -423,13 +408,7 @@ def analyst_command(settings, analyst, workspace, env):
 
 def analyst_response(text):
     """(rows, reply, valid, actual model, models, tool_use) of the analyst's output."""
-    rows = analyst_rows(text)
-    result = analyst_result(rows)
-    model = str(init_event(text).get("model", ""))
-    actual = model if MODEL_CODE.fullmatch(model) else "unknown"
-    reply = final_message(text) or result.get("result", "")
-    valid = bool(result) and not result.get("is_error") and result.get("subtype") == "success"
-    return rows, reply, valid, actual, [], analyst_tool_use(rows)
+    return analyst_output(text, str(init_event(text).get("model", "")))
 
 
 def analyst_quota(lines, home):

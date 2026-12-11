@@ -306,6 +306,34 @@ def analyst_tool_use(rows):
                for r in rows)
 
 
+def final_message(text):
+    """The text of the last assistant event of a stream-json log: .result joins every text written
+    between tool calls, the final message is only the last one."""
+    last = None
+    for _, obj in events(text):
+        if isinstance(obj, dict) and obj.get("type") == "assistant":
+            last = obj
+    content = ((last or {}).get("message") or {}).get("content") or []
+    return "".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
+
+
+def analyst_output(text, model):
+    """(rows, reply, valid, actual model, models, tool_use) of a stream-json analyst log whose model is MODEL."""
+    rows = analyst_rows(text)
+    result = analyst_result(rows)
+    actual = model if MODEL_CODE.fullmatch(model) else "unknown"
+    reply = final_message(text) or result.get("result", "")
+    valid = bool(result) and not result.get("is_error") and result.get("subtype") == "success"
+    return rows, reply, valid, actual, [], analyst_tool_use(rows)
+
+
+def init_log_model(row, codex_home=None):
+    """(done, model) for one row of a stream-json log: the model its init event names."""
+    if row.get("type") == "system" and row.get("subtype") == "init":
+        return True, row.get("model")
+    return False, None
+
+
 def permission_denials(log):
     """The commands Claude's permission mode denied in that run, from its result event (#53)."""
     denied = last_result(read(log)).get("permission_denials") if log else None

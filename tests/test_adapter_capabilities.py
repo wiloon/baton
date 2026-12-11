@@ -12,7 +12,7 @@ import pytest
 from baton import agents, config, grok_cli, dispatch, pick, quota, session, settle
 from baton.common import Deferred
 from conftest import full_text
-from test_agents import FAKE_CLI, lines
+from test_agents import install_fake_clis, lines
 
 
 STUB_STREAM = lines(
@@ -58,11 +58,7 @@ def stub_runner(tmp_path, monkeypatch):
     home = tmp_path / "home"
     for directory in (fake, bin_dir, state, logs, home, tmp_path / "tel"):
         directory.mkdir()
-    for cli in ("claude", "grok", "codex", "stub-agent"):
-        (fake / cli).write_text(FAKE_CLI)
-        (fake / cli).chmod(0o755)
-    (fake / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
-    (fake / "timeout").chmod(0o755)
+    install_fake_clis(fake)
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(with_stub(full_text()))
     for name, value in (("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}"), ("FAKE_DIR", str(fake)),

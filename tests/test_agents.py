@@ -66,9 +66,18 @@ CODEX_STREAM = lines("Reading additional input from stdin...",
                                                           "output_tokens": 5}})
 
 
+def install_fake_clis(fake, clis=("claude", "grok", "codex", "stub-agent")):
+    """The fake CLIs and a timeout(1) that just runs its command, in the directory FAKE."""
+    for cli in clis:
+        (fake / cli).write_text(FAKE_CLI)
+        (fake / cli).chmod(0o755)
+    (fake / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+    (fake / "timeout").chmod(0o755)
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    """Fake claude/cursor-agent/codex and timeout(1) first on PATH; a real git worktree."""
+    """Fake claude/grok/codex and timeout(1) first on PATH; a real git worktree."""
     fake = tmp_path / "fake"
     (fake / "bin").mkdir(parents=True)
     for cli in ("claude", "grok", "codex"):
