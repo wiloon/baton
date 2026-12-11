@@ -2660,19 +2660,7 @@ def test_a_missing_review_comment_defers_then_recovers_without_a_second_worker(l
     monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
     loop.reviews = ["changes", "pass"]
     hidden = {"on": True}
-    call = review.pr_helpers.call
-    marker = "<!-- baton-review round=1 "
-
-    def hide_until_due(*args, **kwargs):
-        result = call(*args, **kwargs)
-        if args[:2] != ("pr", "view") or not any("comments,labels" in arg for arg in args) or not hidden["on"] or loop.fixes:
-            return result
-        data = json.loads(result.stdout)
-        data["comments"] = [c for c in data["comments"] if not c["body"].startswith(marker)]
-        from subprocess import CompletedProcess
-        return CompletedProcess(result.args, result.returncode, json.dumps(data), result.stderr)
-
-    monkeypatch.setattr(review.pr_helpers, "call", hide_until_due)
+    hide_review_comment(loop, monkeypatch, active=lambda: hidden["on"])
     assert loop.run(fixer="grok", reviewer="claude") == 75
     assert not loop.fixes and not loop.labelled("ready-for-human")
     saved = handoff.load_retry(session.resolve(loop.env), "297", "review_comment_missing", str(PR))
@@ -2695,15 +2683,15 @@ def test_a_missing_review_comment_defers_then_recovers_without_a_second_worker(l
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
 
 
-def hide_review_comment(loop, monkeypatch, until_fixed=True):
-    """Hide the round-1 review comment from the fixer's feedback read (until a fix ran, when UNTIL_FIXED)."""
+def hide_review_comment(loop, monkeypatch, until_fixed=True, active=lambda: True):
+    """Hide the round-1 review comment from the fixer's feedback read while ACTIVE() (until a fix ran, when UNTIL_FIXED)."""
     call = review.pr_helpers.call
     marker = "<!-- baton-review round=1 "
 
     def hide_comment(*args, **kwargs):
         result = call(*args, **kwargs)
         if args[:2] != ("pr", "view") or not any("comments,labels" in arg for arg in args) or (
-                until_fixed and loop.fixes):
+                until_fixed and loop.fixes) or not active():
             return result
         data = json.loads(result.stdout)
         data["comments"] = [c for c in data["comments"] if not c["body"].startswith(marker)]
