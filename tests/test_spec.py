@@ -526,12 +526,15 @@ def test_a_gh_failure_that_outlasts_the_retries_is_in_runner_log(loop, monkeypat
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec", "spec_review"]
 
 
-def _flaky_calls(monkeypatch, clock, hits, command, *needles):
-    """Fail each matching gh call with a 503 until the clock reaches 1_060, noting the clock of each hit."""
+def _flaky_calls(monkeypatch, clock, hits, command, *needles, body=None):
+    """Fail each matching gh call with a 503 until the clock reaches 1_060, noting the clock of each hit.
+
+    `body` narrows the match to calls whose --body text it accepts."""
     call = spec.pr_helpers.call
 
     def flaky(*args, input=None, limit=None):
-        if args[:2] == command and all(n in args for n in needles):
+        text = args[args.index("--body") + 1] if "--body" in args else ""
+        if args[:2] == command and all(n in args for n in needles) and (body is None or body(text)):
             hits.append(clock["now"])
             if clock["now"] < 1_060:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
@@ -3100,7 +3103,7 @@ def test_a_transient_spec_review_comment_post_defers_then_recovers_without_a_sec
     from baton import handoff
 
     clock = _spec_clock(monkeypatch)
-    call, posts = spec.pr_helpers.call, []
+    posts = []
     loop.gh.comments = []
     loop.script = [CHANGES, reviser(), ACCEPT]
 
@@ -3237,20 +3240,11 @@ def test_a_transient_spec_reply_post_defers_then_recovers_without_a_second_worke
     from baton import handoff
 
     clock = _spec_clock(monkeypatch)
-    call, posts = spec.pr_helpers.call, []
+    posts = []
     loop.gh.comments = []
     loop.script = [CHANGES, reviser(), ACCEPT]
 
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment"):
-            body = args[args.index("--body") + 1] if "--body" in args else ""
-            if "<!-- baton-spec-reply" in body:
-                posts.append(clock["now"])
-                if clock["now"] < 1_060:
-                    return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, posts, ("issue", "comment"), body=lambda text: "<!-- baton-spec-reply" in text)
     with pytest.raises(Deferred, match="spec_reply_post_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec"]
@@ -3755,19 +3749,10 @@ def test_a_restart_after_the_last_failed_read_hands_off_without_another_read(loo
 def test_a_transient_accept_post_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
     """spec_accept_post_failed: no early replay, one worker, landed after 60s (#151)."""
     clock = _spec_clock(monkeypatch)
-    call, posts = spec.pr_helpers.call, []
+    posts = []
     loop.script = [ACCEPT]
 
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment"):
-            body = args[args.index("--body") + 1] if "--body" in args else ""
-            if body.startswith("<!-- baton-verdict: accept"):
-                posts.append(clock["now"])
-                if clock["now"] < 1_060:
-                    return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, posts, ("issue", "comment"), body=lambda text: text.startswith("<!-- baton-verdict: accept"))
     with pytest.raises(Deferred, match="spec_accept_post_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review"]
