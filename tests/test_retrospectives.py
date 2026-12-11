@@ -512,13 +512,16 @@ def test_a_dispatch_blocks_the_analyst_but_an_analysis_does_not_block_a_dispatch
     seed(host.state)
     work_tree = tmp_path/'wt'
     subprocess.run(['git', 'init', '-q', str(work_tree)], check=True)
+    # A read-only run needs a commit to take its baseline from (baton.readonly).
+    subprocess.run(['git', '-C', str(work_tree), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                    'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
     started, during_dispatch, during_analysis = [], [], []
 
-    def workload(request, cooldown_hours):
+    def workload(request, cooldown_hours, *between):
         started.append(request.vendor)
         raise RuntimeError('stop here')   # dispatch reports an adapter failure
 
-    def mid_run(request, cooldown_hours):
+    def mid_run(request, cooldown_hours, *between):
         during_dispatch.append((host.run()[0]['reason'], len(host.calls())))   # the retrospectives entry point
         workload(request, cooldown_hours)
 

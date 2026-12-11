@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from baton import agents, claude_cli, config, grok_cli, prompts, scratch, session
+from baton import agents, claude_cli, config, grok_cli, prompts, readonly, scratch, session
 from baton.common import MARKER_PREFIX, Request, defang_markers
 from conftest import FULL as FULL_CONFIG, grok_stream, lines
 
@@ -124,6 +124,19 @@ def env(tmp_path, monkeypatch):
             return subprocess.run(["git", "-C", str(wt), "status", "--porcelain"], capture_output=True, text=True).stdout
 
     return Env()
+
+
+@pytest.fixture
+def cli(env, capsys, monkeypatch):
+    """`python -m baton.agents run --access readonly` through agents.main: (exit code, printed result)."""
+    def run(vendor, role, *extra, log=None):
+        monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("do it"))
+        model = {"grok": ["--model", "auto"], "codex": []}[vendor] if "--model" not in extra else []
+        rc = agents.main(["run", "--vendor", vendor, "--role", role, "--cwd", str(env.worktree), "--minutes", "1",
+                          "--log", str(log or env.root / "logs" / f"cli-{vendor}.jsonl"), "--access", "readonly",
+                          *model, *extra])
+        return rc, json.loads(capsys.readouterr().out)
+    return run
 
 
 # --- Claude ----------------------------------------------------------------------------
@@ -346,12 +359,12 @@ def test_grok_busy_error_with_an_explicit_failure_verdict_is_a_failure(env):
     assert env.run("grok", "review").status == "failure"
 
 
-def test_grok_read_only_run_is_reset(env):
+def test_grok_read_only_run_is_reset(env, cli):
     head = env.head()
     env.plan(stream=grok_stream("REVIEW: pass"), dirty=True)
-    r = env.run("grok", "review")
-    assert r.outcome == "RESULT: failed Grok changed files in a read-only review"
-    assert r.status == "failure"
+    rc, r = cli("grok", "review")
+    assert r["outcome"] == "RESULT: failed Grok changed files in a read-only review: stray.txt" + readonly.RESET
+    assert (rc, r["status"]) == (1, "failure")
     assert env.dirty() == "" and env.head() == head
 
 
@@ -422,7 +435,6 @@ def test_codex_passes_the_role_effort(env, tmp_path):
     (dict(last="Hmm.\nREVIEW: maybe"), "RESULT: failed invalid Codex terminal verdict"),
     (dict(last=None), "RESULT: failed Codex rc=0 or missing final message"),
     (dict(last="REVIEW: pass", rc=1), "RESULT: failed Codex rc=1 or missing final message"),
-    (dict(last="REVIEW: pass", dirty=True), "RESULT: failed Codex changed files in a read-only review"),
 ])
 def test_codex_review_failures(env, plan, expected):
     out = env.root / "review.md"
@@ -430,6 +442,15 @@ def test_codex_review_failures(env, plan, expected):
     r = env.run("codex", "review", prompt=f"review {out}", output=str(out))
     assert r.outcome.startswith(expected) and r.status == "failure"
     assert env.dirty() == ""
+
+
+def test_a_codex_review_that_changed_the_worktree_fails_and_is_reset(env, cli):
+    out, head = env.root / "review.md", env.head()
+    env.plan(stream=CODEX_STREAM, last="Fine.\nREVIEW: pass", dirty=True)
+    rc, r = cli("codex", "review", "--output", str(out))
+    assert r["outcome"] == "RESULT: failed Codex changed files in a read-only review: stray.txt" + readonly.RESET
+    assert (rc, r["status"]) == (1, "failure")
+    assert env.dirty() == "" and env.head() == head
 
 
 def test_codex_fix_without_its_artifact_fails(env, tmp_path):
@@ -619,6 +640,60 @@ def test_codex_is_not_rerun_once_it_started_work(env):
     assert r.status == "busy" and env.calls() == ["codex"]
 
 
+def test_a_first_attempt_that_changed_the_worktree_starts_no_fallback(env, cli):
+    head = env.head()
+    env.plan(stream=FULL, rc=1, dirty=True, by_model={"gpt-6-sol": dict(stream=CODEX_STREAM, rc=0, last="Fine.\nREVIEW: pass")})
+    rc, r = cli("codex", "review", "--fallback-models", "gpt-6-sol")
+    assert env.calls() == ["codex"], "no fallback after a changed first attempt"
+    assert (rc, r["status"], r["cooldown_until"]) == (1, "failure", None), "an ordinary failure, never busy"
+    assert r["outcome"] == "RESULT: failed Codex changed files in a read-only review: stray.txt" + readonly.RESET
+    assert env.dirty() == "" and env.head() == head
+
+
+def test_a_first_attempt_whose_probe_fails_starts_no_fallback(env, cli, monkeypatch):
+    from baton import common
+    env.plan(stream=FULL, rc=1, by_model={"gpt-6-sol": dict(stream=CODEX_STREAM, rc=0, last="Fine.\nREVIEW: pass")})
+    real = common.git
+    monkeypatch.setattr(common, "git", lambda cwd, *args: None if args[0] == "ls-files" and env.calls() else real(cwd, *args))
+    rc, r = cli("codex", "review", "--fallback-models", "gpt-6-sol")
+    assert env.calls() == ["codex"]
+    assert (rc, r["status"]) == (1, "restore_failed") and "git ls-files" in r["restore_check"]
+
+
+def test_an_unchanged_capacity_failure_still_falls_back_on_a_dirty_worktree(env, cli):
+    rollout(env, model="gpt-6-sol")
+    (env.worktree / "old.txt").write_text("untracked before the run\n")
+    out = env.root / "review.md"
+    env.plan(stream=FULL, rc=1, by_model={"gpt-6-sol": dict(stream=CODEX_STREAM, rc=0, last="Fine.\nREVIEW: pass")})
+    rc, r = cli("codex", "review", "--output", str(out), "--fallback-models", "gpt-6-sol gpt-6.1-sol")
+    assert env.calls() == ["codex", "codex"] and (rc, r["status"], r["outcome"]) == (0, "success", "REVIEW: pass")
+    assert (env.worktree / "old.txt").read_text() == "untracked before the run\n"
+
+
+# --- the read-only CLI entry (baton.readonly) ----------------------------------------------
+
+def test_a_read_only_cli_run_with_a_failed_baseline_probe_launches_nothing(env, cli, monkeypatch):
+    from baton import common
+    real = common.git
+    monkeypatch.setattr(common, "git", lambda cwd, *args: None if args[0] == "ls-files" else real(cwd, *args))
+    rc, r = cli("grok", "review")
+    assert (rc, r["status"]) == (1, "failure") and env.calls() == []
+    assert r["outcome"] == "RESULT: failed git state probe failed before a read-only run: git ls-files --stage -z: failed"
+
+
+def test_a_read_only_cli_run_refuses_a_log_inside_the_worktree(env, cli):
+    rc, r = cli("grok", "review", log=env.worktree / "run.jsonl")
+    assert (rc, r["status"], r["outcome"]) == (1, "failure", readonly.LOG_INSIDE) and env.calls() == []
+
+
+def test_a_read_only_cli_run_whose_restore_fails_prints_restore_failed(env, cli, monkeypatch):
+    env.plan(stream=grok_stream("REVIEW: pass"), dirty=True)
+    monkeypatch.setattr(readonly, "restore_run", lambda cwd, ref, head: "git reset --hard failed")
+    rc, r = cli("grok", "review")
+    assert (rc, r["status"], r["restore_check"]) == (1, "restore_failed", "git reset --hard failed")
+    assert r["outcome"] == "RESULT: failed restore after a failed run: git reset --hard failed"
+
+
 # --- deadline, CLI, prompts -------------------------------------------------------------
 
 @pytest.mark.parametrize("text, expected", [
@@ -731,15 +806,17 @@ def test_a_grok_screenshot_run_leaves_out_an_empty_context_file(env, monkeypatch
                                       f"Read({env.root / 'shots'}/**)", f"Grep({env.root / 'shots'}/**)"])
 
 
-def test_a_grok_screenshot_run_that_changed_the_worktree_writes_no_review(env, monkeypatch):
+def test_a_grok_screenshot_run_that_changed_the_worktree_fails_and_is_reset(env, cli, monkeypatch):
     out, head = env.root / "shots-review.md", env.head()
 
-    def cli(args, log, minutes, child, cwd=None):
+    def run_cli(args, log, minutes, child, cwd=None):
         (env.worktree / "stray.txt").write_text("written by a read-only run")
         log.write_text(grok_stream("findings\nREVIEW: pass"))
         return 0
 
-    monkeypatch.setattr(grok_cli, "run_cli", cli)
-    r = env.run("grok", "screenshot_review", output=str(out), project_root=str(env.root / "state"))
-    assert r.outcome == "RESULT: failed Grok changed files in a read-only screenshot_review"
-    assert not out.exists() and env.dirty() == "" and env.head() == head
+    monkeypatch.setattr(grok_cli, "run_cli", run_cli)
+    rc, r = cli("grok", "screenshot_review", "--model", "grok-4.7-high", "--output", str(out))
+    assert r["outcome"] == ("RESULT: failed Grok changed files in a read-only screenshot review: stray.txt"
+                            + readonly.RESET)
+    assert (rc, r["status"], r["reply"]) == (1, "failure", "")   # the shared failure: no caller posts the review
+    assert env.dirty() == "" and env.head() == head

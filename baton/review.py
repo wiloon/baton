@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, runner_facts, scratch, tiers, vendors
-from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, changed, git, restore, defang_markers, model_suffix
+from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, git, defang_markers, model_suffix
 from . import recovery as task_recovery
 
 REPLY_CAP = 60000
@@ -1064,9 +1064,6 @@ class Review:
         if review_file is None:
             out = self.agent(reviewer, "review", self.render(adapter.REVIEW_TEMPLATE, **fields),
                              f"pr-{pr}-{reviewer}-review-{round}", env=runtime)
-            if changed(wt, head):
-                restore(wt, head)
-                return f"RESULT: failed {adapter.DISPLAY_NAME} changed files in a read-only review"
         else:
             review_file.unlink(missing_ok=True)
             out = self.agent(reviewer, "review", self.render(adapter.REVIEW_TEMPLATE, SKILL_STEP=skill, **fields),

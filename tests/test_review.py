@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 import uuid
 
@@ -3547,24 +3548,59 @@ def test_run_review_judges_the_review_tiers_model(loop, monkeypatch, tmp_path, t
         assert rv.env.runtime.tiers["review"].floored == "standard"
 
 
-def test_stub_dirty_reply_review_restores_and_posts_no_verdict(loop, monkeypatch):
+STUB_AGENT = f"""#!{sys.executable}
+import json, os, pathlib
+for name in json.loads(os.environ.get("STUB_WRITES", "[]")):
+    pathlib.Path(name).write_text("x\\n")
+text = "ok\\nREVIEW: pass"
+print(json.dumps({{"type": "assistant", "message": {{"content": [{{"type": "text", "text": text}}]}}}}))
+print(json.dumps({{"type": "result", "subtype": "success", "result": text}}))
+"""
+
+
+def stub_reviewer(loop, monkeypatch, writes=()):
+    """A Review whose stub reviewer runs through the real dispatch, against a fake stub-agent CLI."""
     admit_stub(loop, monkeypatch)
     loop.gh.set(headRefName="owner/issue-1", author={"login": "owner"})
-    head = sh(loop.wt, "git", "rev-parse", "HEAD")
-
-    def agent(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None):
-        (Path(cwd) / "dirty-from-stub.txt").write_text("x\n")
-        return {"rc": 0, "status": "success", "outcome": "REVIEW: pass",
-                "reply": "ok\nREVIEW: pass", "model": "stub-1", "defer": ""}
-
-    monkeypatch.setattr(review.dispatch, "dispatch", agent)
+    bin_dir = Path(loop.env["CTX"], "stub-bin")
+    bin_dir.mkdir()
+    for name, text in (("stub-agent", STUB_AGENT), ("timeout", '#!/bin/sh\nshift 2\nexec "$@"\n')):
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(0o755)
+    monkeypatch.setattr(review.dispatch, "dispatch", dispatch_run)   # the real one: the loop fixture fakes it
     env = session.resolve(loop.env)
-    rv = review.Review(env, review.telemetry.from_env(env, issue="297", pr=PR), PR, loop.wt, "297", "")
-    outcome = rv.run_review(1, "", "stub")
-    assert outcome.startswith("RESULT: failed") and "read-only" in outcome
+    env.tools.update(PATH=f"{bin_dir}{os.pathsep}{env.tools['PATH']}", STUB_WRITES=json.dumps(list(writes)))
+    return review.Review(env, review.telemetry.from_env(env, issue="297", pr=PR), PR, loop.wt, "297", "")
+
+
+def test_a_reply_reviewer_that_writes_a_file_gets_the_shared_failure_and_posts_no_verdict(loop, monkeypatch):
+    head = sh(loop.wt, "git", "rev-parse", "HEAD")
+    outcome = stub_reviewer(loop, monkeypatch, writes=["dirty-from-stub.txt"]).run_review(1, "", "stub")
+    assert outcome.startswith("RESULT: failed") and "changed files in a read-only review: dirty-from-stub.txt" in outcome
     assert not loop.comments()
     assert not changed(loop.wt, head)
     assert not (Path(loop.wt) / "dirty-from-stub.txt").exists()
+
+
+def test_an_unchanged_reply_review_on_a_dirty_worktree_proceeds_with_the_dirt_untouched(loop, monkeypatch):
+    left = Path(loop.wt) / "left-by-an-earlier-step.txt"
+    left.write_text("here before the review\n")
+    outcome = stub_reviewer(loop, monkeypatch).run_review(1, "", "stub")
+    assert not outcome.startswith("RESULT: failed"), outcome
+    assert left.read_text() == "here before the review\n"
+
+
+def test_a_reply_reviewer_whose_adapter_writes_a_file_and_raises_leaves_the_file(loop, monkeypatch):
+    rv = stub_reviewer(loop, monkeypatch)
+
+    def boom(request, hours, between=None):
+        (Path(request.cwd) / "dirty-from-stub.txt").write_text("x\n")
+        raise RuntimeError("adapter died")
+
+    monkeypatch.setattr(review.dispatch.agents, "run", boom)
+    outcome = rv.run_review(1, "", "stub")
+    assert "changed files in a read-only review: dirty-from-stub.txt; the worktree was left as it is" in outcome
+    assert (Path(loop.wt) / "dirty-from-stub.txt").exists() and not loop.comments()
 
 
 def test_review_templates_and_skill_policy_come_from_the_adapter(loop, monkeypatch):

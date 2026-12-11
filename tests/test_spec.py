@@ -1267,13 +1267,17 @@ def test_a_failed_review_run_is_a_handoff(loop):
     assert "ready-for-human" in loop.gh.labels and "agent-wip" not in loop.gh.labels
 
 
-def test_a_reviewer_that_edits_files_is_reverted_and_fails(loop):
-    def meddle(vendor, output, cwd):
-        Path(cwd, "scratch.txt").write_text("x")
-        return ACCEPT
-    loop.script = [meddle]
+# What dispatch returns for a read-only run that changed its worktree (baton.readonly; tests/test_readonly.py
+# covers the detection and the reset). The reply is empty: there is no verdict to post.
+EDITED = {"rc": 1, "status": "failure", "reply": "", "model": "", "defer": "",
+          "outcome": "RESULT: failed Claude changed files in a read-only spec review: scratch.txt; "
+                     "the worktree was reset to the starting commit and cleaned"}
+
+
+def test_a_reviewer_that_edits_files_fails_and_posts_no_verdict(loop):
+    loop.script = [EDITED]
     assert loop.run() is False
-    assert not loop.gh.posted("<!-- baton-verdict") and not Path(loop.env["WT_ROOT"], f"spec-{N}", "scratch.txt").exists()
+    assert not loop.gh.posted("<!-- baton-verdict") and not loop.gh.posted("<!-- baton-spec-review")
 
 
 def test_questions_for_the_owner_pause_the_loop_until_they_answer(loop):
@@ -5145,18 +5149,12 @@ def test_a_stub_spec_review_posts_its_comment_and_the_verdict(loop, monkeypatch)
     assert "Spec review (stub)" in verdict
 
 
-def test_a_stub_review_that_edits_the_worktree_is_restored_and_posts_no_verdict(loop, monkeypatch):
+def test_a_stub_review_that_edits_the_worktree_fails_and_posts_no_verdict(loop, monkeypatch):
     monkeypatch.setattr(spec.Spec, "pick", lambda self, role, candidates, last_vendor, other_model, **_: "stub")
 
-    def edits(vendor, output, cwd):
-        Path(cwd, "stray.md").write_text("x\n")
-        sh(cwd, "git", "add", "-A")
-        sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
-        return ACCEPT
-    loop.script = [edits]
+    loop.script = [EDITED]
     assert loop.run() is False
-    assert not loop.gh.posted("<!-- baton-verdict")
-    assert not Path(loop.env["WT_ROOT"], f"spec-{N}", "stray.md").exists()
+    assert not loop.gh.posted("<!-- baton-verdict") and loop.runs[0]["vendor"] == "stub"
 
 
 def test_a_stub_pending_accept_post_retries_with_the_stub_credited(loop, monkeypatch):

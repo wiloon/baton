@@ -12,8 +12,8 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, changed, child_env, events, git,
-                     TOO_LARGE_VERDICT, defang_markers, has_result_line, last_line, read, restore, resumable,
+from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, child_env, events, git,
+                     TOO_LARGE_VERDICT, defang_markers, has_result_line, last_line, read, resumable,
                      run_cli)
 
 ID = "codex"
@@ -281,9 +281,9 @@ def run(req):
     if req.effort:
         args += ["-c", f'model_reasoning_effort="{req.effort}"']
     if req.readonly:
-        sandbox, head = "read-only", git(cwd, "rev-parse", "HEAD")
+        sandbox = "read-only"
     else:
-        sandbox, head = "workspace-write", None
+        sandbox = "workspace-write"
         # Explicit metadata roots allow local commits in a linked worktree. Adding the
         # clone directory alone leaves its protected .git subtree read-only.
         common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -337,10 +337,8 @@ def run(req):
     # The CLI finished (rc 0) but its final message has no valid verdict: not a CLI failure.
     no_verdict = rc == 0 and (not final.strip() or outcome == "RESULT: failed invalid Codex terminal verdict")
     if req.readonly:
-        if head is None or changed(cwd, head):
-            restore(cwd, head or "HEAD")
-            outcome = f"RESULT: failed Codex changed files in a read-only {req.role}"
-        elif outcome.startswith("REVIEW:") and output:
+        # Whether the run left the worktree alone is the shared check's to say (baton.readonly).
+        if outcome.startswith("REVIEW:") and output:
             Path(output).write_text("".join(f"{line}\n" for line in final.split("\n")
                                             if not line.startswith("REVIEW: ")))
     elif not failed():

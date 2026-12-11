@@ -25,8 +25,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import agy_cli, claude_cli, codex_cli, grok_cli, stub_cli
-from .common import CANNOT_START, Request, Resume, events, read
+from . import agy_cli, claude_cli, codex_cli, grok_cli, readonly, stub_cli
+from .common import CANNOT_START, GitProbeFailed, Request, Resume, events, read
 
 ADAPTERS = {mod.ID: mod for mod in (claude_cli, grok_cli, codex_cli, agy_cli, stub_cli)}
 CATALOG = frozenset(ADAPTERS)
@@ -195,7 +195,10 @@ def preflight(vendor, settings=None):
     return check(settings) if check else None
 
 
-def run(req, cooldown_hours=COOLDOWN_HOURS):
+def run(req, cooldown_hours=COOLDOWN_HOURS, between=None):
+    """BETWEEN: called after a first attempt that would move to the fallback model, before that
+    second attempt starts. It returns "" to let the fallback start, or the failed outcome that ends
+    the run there, with no fallback (a read-only first attempt that changed the worktree, #711)."""
     adapter = ADAPTERS[req.vendor]
     if outcome := preflight(req.vendor):
         return RunResult("auth", outcome, "", "", str(req.log), 1, False, int(time.time()) + cooldown_hours * 3600,
@@ -203,7 +206,12 @@ def run(req, cooldown_hours=COOLDOWN_HOURS):
     r = adapter.run(req)
     status, until = classify(req.vendor, r.rc, read(req.log), r.outcome, cooldown_hours,
                                  getattr(r, "no_verdict", False))
-    if status == "busy" and adapter.BUSY_RERUN and req.fallback and not adapter.work_started(read(req.log)):
+    rerun = status == "busy" and adapter.BUSY_RERUN and req.fallback and not adapter.work_started(read(req.log))
+    if rerun and between and (stopped := between()):
+        # An ordinary failure, never busy: no capacity deferral and no cooldown.
+        return RunResult("failure", stopped, "", r.usage, str(req.log), r.rc or 1, False, None, stopped,
+                         adapter.reported_model(r))
+    if rerun:
         # The first attempt keeps its log beside the rerun's; telemetry reads the rerun's.
         req.log.replace(f"{req.log}.busy")
         if r.resume and r.resume.artifacts:
@@ -279,7 +287,39 @@ def main(argv=None):
         print(json.dumps({"status": "auth" if outcome else "success", "outcome": outcome or ""}))
         return 1 if outcome else 0
     options = {k: v for k, v in vars(a).items() if k not in ("command", "cooldown_hours")}
-    result = run(Request(prompt=sys.stdin.read(), **options), a.cooldown_hours)
+    req = Request(prompt=sys.stdin.read(), **options)
+    if readonly.covers(req):
+        return _run_readonly(req, a.cooldown_hours)
+    result = run(req, a.cooldown_hours)
+    print(json.dumps(asdict(result), ensure_ascii=False))
+    return result.exit_code
+
+
+def _run_readonly(req, cooldown_hours):
+    """`run` for a read-only request: the worktree is compared with a baseline taken before the
+    launch, as dispatch does for its runs (baton.readonly)."""
+    def stop(status, outcome, **more):
+        print(json.dumps({"status": status, "outcome": outcome, **more}, ensure_ascii=False))
+        return 1
+
+    if why := readonly.refusal(req):
+        return stop("failure", why)
+    try:
+        base = readonly.take(req.cwd, readonly.writable(req))
+    except GitProbeFailed as exc:
+        return stop("failure", readonly.before_failure(exc))
+    display = ADAPTERS[req.vendor].DISPLAY_NAME
+
+    def between():
+        return readonly.left_outcome(req.cwd, base, display, req.role)[1]
+
+    result = run(req, cooldown_hours, between=between)
+    kind, text = readonly.finish(req.cwd, base, display, req.role)
+    if kind == "restore_failed":
+        return stop(kind, f"RESULT: failed restore after a failed run: {text}", restore_check=text)
+    if kind:
+        result = replace(result, status="failure", outcome=text, reply="", rc=result.rc or 1, cooldown_until=None,
+                         denial=None, resume=None)
     print(json.dumps(asdict(result), ensure_ascii=False))
     return result.exit_code
 

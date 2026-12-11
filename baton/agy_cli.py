@@ -17,7 +17,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from .common import Run, changed, child_env, events, git, has_result_line, outcome_line, read, restore, resumable, run_cli
+from .common import Run, child_env, events, git, has_result_line, outcome_line, read, resumable, run_cli
 
 ID = "agy"
 DISPLAY_NAME = "Antigravity"
@@ -461,13 +461,12 @@ def reconnect_row(row):
 
 def run(req):
     from . import session
-    head = git(req.cwd, "rev-parse", "HEAD")
     repo = session.resolve().repo
     settings = permissions_settings(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
     mode = "plan" if req.readonly else "accept-edits"
     seconds = max(req.minutes * 60 - 60, 60)
     # A linked worktree keeps its objects and refs outside the checkout: commits need both, and so do
-    # reads of .git and git commands in a read-only run (#259). changed() and gitcontrol guard the writes.
+    # reads of .git and git commands in a read-only run (#259). baton.readonly and gitcontrol guard the writes.
     dirs = [git(req.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
             git(req.cwd, "rev-parse", "--absolute-git-dir"),
             req.shots_dir, os.path.dirname(req.output) if req.output else ""]
@@ -499,10 +498,6 @@ def run(req):
             discard = True   # dispatch restores the recorded state once the git controls are verified (#454)
     else:
         outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
-    if req.readonly and head and changed(req.cwd, head):
-        restore(req.cwd, head)
-        outcome = f"RESULT: failed Agy changed files in a read-only {req.role}"
-        denial = None
     verified = model if rc == 0 and not why and result else ""
     no_result = not has_result_line(reply)
     resume_data = None

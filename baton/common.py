@@ -508,13 +508,8 @@ def sign_off(wt):
 
 
 def changed(cwd, head):
-    """True when a read-only run left the worktree dirty or moved HEAD."""
+    """True when the worktree is dirty or HEAD is no longer HEAD."""
     return bool(git(cwd, "status", "--porcelain")) or git(cwd, "rev-parse", "HEAD") != head
-
-
-def restore(cwd, head):
-    git(cwd, "reset", "-q", "--hard", head)
-    git(cwd, "clean", "-qfd")
 
 
 class RestoreFailed(Exception):

@@ -14,8 +14,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .common import (TOOL_SPEC_TEXT, Run, analyst_output, changed, child_env, events, final_message, git, has_result_line,
-                     init_log_model, last_result, outcome_line, read, restore, resumable, run_cli)
+from .common import (TOOL_SPEC_TEXT, Run, analyst_output, child_env, events, final_message, git, has_result_line,
+                     init_log_model, last_result, outcome_line, read, resumable, run_cli)
 
 ID = "grok"
 DISPLAY_NAME = "Grok"
@@ -352,7 +352,6 @@ def _invocation(req):
 
 
 def run(req):
-    head = git(req.cwd, "rev-parse", "HEAD") if req.readonly else None
     env = child_env(GH_TOKEN="no-github-for-grok", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
                     GIT_TERMINAL_PROMPT="0")
     with _invocation(req) as (command, cwd):
@@ -367,9 +366,6 @@ def run(req):
     summary = f"{outcome or 'no result line'} {used}"
     no_verdict = not outcome
     outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
-    if head and changed(req.cwd, head):
-        restore(req.cwd, head)
-        outcome = f"RESULT: failed Grok changed files in a read-only {req.role}"
     if req.role == "screenshot_review" and req.output and outcome.startswith("REVIEW:"):
         # The runner posts this file: the whole review, without its verdict line.
         body = "\n".join(line for line in reply.split("\n") if not line.startswith("REVIEW: ")).strip("\n")
