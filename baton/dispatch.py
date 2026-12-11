@@ -23,7 +23,7 @@ from typing import NamedTuple
 import sys
 import time
 
-from . import agents, capacity, claude_cli, gitcontrol, hooks as telemetry, maintenance, notify, settle, tiers, vendors
+from . import agents, capacity, claude_cli, gitcontrol, hooks as telemetry, maintenance, notify, readonly, settle, tiers, vendors
 from . import common
 from .common import MAINTENANCE_PREFIX, GitProbeFailed, Request, RestoreFailed, git_operations, restore_run
 
@@ -329,8 +329,35 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
             hooks.end(run, "failure", str(run_log))
             return out, None, True, ""
 
+        def failed(outcome):
+            """The run ends as an ordinary failure: no retry of any kind."""
+            rc, outcome, defer = settle.settle(state, vendor, "failure", 1, str(run_log), tag, "", outcome)
+            hooks.end(run, "failure", str(run_log))
+            return result(rc, "failure", outcome, "", defer=defer, log=str(run_log)), None, True, ""
+
+        # A read-only run is compared with the worktree as it was before the launch (#711).
+        baseline, display = None, adapter.DISPLAY_NAME
+        if readonly.covers(request):
+            if why := readonly.refusal(request):
+                return failed(why)
+            if probe_failure:
+                return failed(readonly.before_failure(probe_failure.removeprefix("git state probe failed before the run: ")))
+            try:
+                baseline = readonly.take(cwd, readonly.writable(request, pr_body))
+            except GitProbeFailed as exc:
+                return failed(readonly.before_failure(exc))
+        earlier = []   # git control files a first attempt changed, restored before its fallback started
+
+        def between():
+            """After a read-only first attempt, before its fallback model starts: "" lets it start."""
+            earlier.extend(gitcontrol.restore(git_control) or [])
+            if left := gitcontrol.matches(git_control):
+                return f"RESULT: failed git controls not restored: {', '.join(left)}"
+            kind, text = readonly.left_outcome(cwd, baseline, display, role)
+            return text if kind == "failure" else f"RESULT: failed {text}" if kind else ""
+
         try:
-            ran = agents.run(request, cooldown_hours)
+            ran = agents.run(request, cooldown_hours, between) if baseline else agents.run(request, cooldown_hours)
         except Exception as error:
             if tampered := gitcontrol.restore(git_control):
                 notify.log(f"{tag}: {vendor} changed git control files; restored: {', '.join(tampered)}")
@@ -338,10 +365,14 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 return restore_failed(f"git controls not restored: {', '.join(left)}", controls=False)
             notify.log(f"end {tag} adapter rc=1, no result tier={tier}")
             outcome = f"RESULT: failed baton rc=1 (log {run_log})"
-            rc, outcome, defer = settle.settle(state, vendor, "failure", 1, str(run_log), tag, "", outcome)
-            hooks.end(run, "failure", str(run_log))
-            return result(rc, "failure", outcome, "", defer=defer, log=str(run_log)), None, True, ""
-        tampered = gitcontrol.restore(git_control)
+            if baseline:
+                # No reset and no clean on this path: the failure names what the run left behind.
+                kind, text = readonly.left_outcome(cwd, baseline, display, role)
+                if kind == "restore_failed":
+                    return restore_failed(text)
+                outcome = text or outcome
+            return failed(outcome)
+        tampered = earlier + (gitcontrol.restore(git_control) or [])
         if tampered:
             notify.log(f"{tag}: {vendor} changed git control files; restored: {', '.join(tampered)}")
             if ran.status == "success":
@@ -351,6 +382,16 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 ran.denial = None
         if left := gitcontrol.matches(git_control):
             return restore_failed(f"git controls not restored: {', '.join(left)}", ran, controls=False)
+        dirtied = False
+        if baseline:
+            kind, text = readonly.finish(cwd, baseline, display, role)
+            if kind == "restore_failed":
+                return restore_failed(text, ran)
+            if kind:
+                # Whatever it reported: an ordinary failure, with no denial retry, resume or deferral.
+                dirtied = True
+                ran.status, ran.rc, ran.reply, ran.outcome = "failure", ran.rc or 1, "", text
+                ran.denial, ran.cooldown_until = None, None
         if ran.status == "busy":
             ran.cooldown_until = int(time.time()) + env.config.models.busy_minutes * 60
         if ran.killed:
@@ -360,11 +401,13 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         # Interrupted: the CLI ran, failed with no result line of its own, and was not stopped by
         # a limit of the runner's (timeout, Claude's budget) or by tampering (#435).
         interrupted = (recover_interrupt and ran.status == "failure" and ran.launched and ran.no_result_line
-                       and not ran.killed
+                       and not ran.killed and not dirtied
                        and not tampered and not ran.outcome.startswith("RESULT: failed budget $"))
         if interrupted:
             notify.log(f"{tag}: {vendor} run interrupted: ended without a result line (log {run_log})")
-        needs_restore = ran.discard and not interrupted and not (recovery and ran.exit_code == 75)
+        # A read-only run is settled by the comparison above: an unchanged one keeps its worktree as it is.
+        needs_restore = (ran.discard and not baseline and not interrupted
+                         and not (recovery and ran.exit_code == 75))
         started_in_operation = bool(before.get("operation"))
         if needs_restore and probe_failure:
             return restore_failed(probe_failure, ran)
@@ -384,12 +427,12 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 out["resume"] = asdict(ran.resume)
             elif ran.resume.artifacts:
                 shutil.rmtree(ran.resume.artifacts, ignore_errors=True)
-        return out, ran, bool(tampered) or started_in_operation, probe_failure
+        return out, ran, bool(tampered) or started_in_operation or dirtied, probe_failure
 
     first, ran, tampered, probe_failure = one(prompt, minutes)
     # No retry when the adapter did not signal a denial-ended SUCCESS, the CLI crashed, or the
-    # run changed git control files. A read-only role that dirtied the tree clears denial on the
-    # adapter before we get here (#315).
+    # run changed git control files. A read-only run that changed the worktree has its denial
+    # cleared by the shared check (baton.readonly) before we get here (#315, #711).
     # Nor for an interrupted run, a recovery dispatch, or a step whose second attempt is spent: the
     # recovery and the denial retry share one same-vendor second attempt (#435).
     if (ran is None or tampered or ran.denial is None or first["interrupted"] or recovery

@@ -34,9 +34,9 @@ import sys
 import time
 
 from . import advisor, agents, checks as check_section, closing_check, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, tiers, vendors
-from .common import (Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, changed, child_env, format_author_marker, git,
+from .common import (Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, child_env, format_author_marker, git,
                      last_line, marker_vendor as resolve_marker_vendor, MARKER_VENDOR, parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
-                     restore, defang_markers, defang_value, strip_markers)
+                     defang_markers, defang_value, strip_markers)
 from .quota import atomic_json
 
 REPLY_CAP = 60000
@@ -1813,9 +1813,6 @@ class Spec:
                 return "stop"
             mode_note = self.mode_note("Review", reviewer, last_vendor, model, other_model,
                                        author_vendor=avoid_author, author_model="" if stale else marker_model)
-            if changed(wt, head):
-                restore(wt, head)
-                outcome = f"RESULT: failed {reviewer} changed files in a read-only spec review"
             reply = reply_text(out["reply"])
             self.hooks.verdict("spec_review", reviewer, head, round, outcome, out["reply"] or "",
                                author_agent=telemetry_author)

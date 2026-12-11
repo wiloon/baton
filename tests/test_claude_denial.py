@@ -140,10 +140,19 @@ def test_a_retry_that_is_blocked_again_has_no_third_attempt(runner, fake):
 
 
 def test_a_readonly_role_is_retried_without_a_discard(runner, fake):
-    fake.plans(dict(stream=stream(BLOCKED, [FORM]), write=["kept.txt"]), dict(stream=stream("ok\nREVIEW: pass")))
+    (runner.worktree / "kept.txt").write_text("here before the run\n")
+    fake.plans(dict(stream=stream(BLOCKED, [FORM])), dict(stream=stream("ok\nREVIEW: pass")))
     out = run(runner, role="review")
     assert len(fake.prompts()) == 2 and out["denial_retried"] is True and out["discarded"] is False
     assert (runner.worktree / "kept.txt").exists()
+
+
+def test_a_readonly_role_that_changed_the_worktree_is_not_retried(runner, fake):
+    fake.plans(dict(stream=stream(BLOCKED, [FORM]), write=["stray.txt"]), dict(stream=stream("ok\nREVIEW: pass")))
+    out = run(runner, role="review")
+    assert len(fake.prompts()) == 1 and out["denial_retried"] is False and out["status"] == "failure"
+    assert "changed files in a read-only review: stray.txt" in out["outcome"]
+    assert not (runner.worktree / "stray.txt").exists()
 
 
 def test_a_run_of_a_spent_step_gets_no_retry(runner, fake):

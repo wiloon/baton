@@ -7,7 +7,7 @@ reset and no image support. Production hosts leave it undeclared; tests admit it
 import json
 
 from .common import TOOL_SPEC_TEXT, analyst_output
-from .common import Run, changed, child_env, events, final_message, git, init_log_model, last_result, outcome_line, read, restore, run_cli
+from .common import Run, child_env, events, final_message, init_log_model, last_result, outcome_line, read, run_cli
 
 ID = "stub"
 DISPLAY_NAME = "Stub"
@@ -138,7 +138,6 @@ def main_model(text):
 
 
 def run(req):
-    head = git(req.cwd, "rev-parse", "HEAD") if req.readonly else None
     env = child_env(**req.env)
     effort = ["--effort", req.effort] if req.effort else []
     rc = run_cli(["stub-agent", "-p", "--model", req.model, *effort,
@@ -151,9 +150,6 @@ def run(req):
         reply = str(reply)
     outcome = outcome_line(reply, KINDS) or f"RESULT: failed rc={rc} (log {req.log})"
     model = main_model(text)
-    if head and changed(req.cwd, head):
-        restore(req.cwd, head)
-        outcome = f"RESULT: failed Stub changed files in a read-only {req.role}"
     return Run(rc, outcome, reply, "", f"{outcome} model={model or req.model}", model=model or req.model)
 
 

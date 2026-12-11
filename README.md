@@ -122,11 +122,13 @@ the fewest lines of the PR.
 
 **Guard rails.** Claude Code uses a PreToolUse hook (`bin/guard.sh`) and permission settings
 (`bin/*settings.json`) to reject known dangerous operations. Codex uses its CLI sandbox;
-Grok runs with `--always-approve` and checks for changes after a read-only run; its screenshot review instead
+Grok runs with `--always-approve`; its screenshot review instead
 runs in a runner-owned empty trusted project outside the worktree, in `--permission-mode dontAsk` with a
 project `PreToolUse` hook and allow rules that permit reading only the worktree, the screenshots and the
 context file. Antigravity (`agy`) runs
-in `--sandbox` with an exact command allowlist and is reset after a failed or read-only run. These controls
+in `--sandbox` with an exact command allowlist and is reset after a failed run. After a read-only run of any
+vendor the runner compares the worktree with a baseline taken before the run, and resets it only when the run
+changed it (`baton/readonly.py`). These controls
 have different coverage. Shell filters and post-run checks do not provide host isolation:
 an allowed program or a repository's tests can perform other operations with the runner's access.
 Run baton under a dedicated account on a disposable host or VM, with credentials scoped to the
