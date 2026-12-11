@@ -251,22 +251,9 @@ def test_a_permanent_checks_refresh_failure_hands_off_without_a_deferral(run, gh
 
 def test_a_transient_checks_refresh_defers_then_recovers_without_a_second_worker(run, monkeypatch):
     """fix_checks_refresh_failed: no early replay, one worker, body updated after 60s (#151)."""
-    import subprocess
     from baton import handoff, session
 
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    monkeypatch.setattr(fix.pr_helpers, "sleep", lambda *_: None)
-    call, edits = fix.pr_helpers.call, []
-
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("pr", "edit") and "--body-file" in args:
-            edits.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(fix.pr_helpers, "call", flaky)
+    clock, edits = _flaky_edits(monkeypatch)
     run.agent({"file": "## Checks to verify\n- /billing: brand colour\n\nRESULT: fixed\n"})
     assert run.fix()["rc"] == 75
     assert len(run.agent_calls) == 1 and not run.labelled() and run.pushed()
@@ -1408,24 +1395,11 @@ def test_a_lost_task_write_response_is_recognized_without_a_second_write(run, gh
 
 def test_a_transient_task_write_defers_then_recovers_without_a_second_worker(run, monkeypatch):
     """fix_task_write_failed: no early replay, one worker, body updated after 60s (#151)."""
-    import subprocess
     from baton import handoff, session
 
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    monkeypatch.setattr(fix.pr_helpers, "sleep", lambda *_: None)
-    call, edits = fix.pr_helpers.call, []
+    clock, edits = _flaky_edits(monkeypatch)
     initial = COMPLETE.replace("## Checks to verify\nnone", "## Checks to verify\n- /billing: badge")
     run.fake_gh.set(body=initial, headRefName="cursor/issue-419")
-
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("pr", "edit") and "--body-file" in args:
-            edits.append(clock["now"])
-            if clock["now"] < 1_060:
-                return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(fix.pr_helpers, "call", flaky)
     run.agent(grok_plan("Agreed.\nTASK: partial\nRESULT: fixed", commit=False))
     assert run.fix("grok")["rc"] == 75 and len(run.agent_calls) == 1 and not run.labelled()
     env = session.resolve()

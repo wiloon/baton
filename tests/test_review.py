@@ -2131,24 +2131,32 @@ def test_a_failed_review_is_classified_where_it_fails(loop, monkeypatch, case, r
     _one_handoff(loop, seen, reason)
 
 
-def test_a_transient_review_comment_post_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
-    """review_comment_post_failed: no early replay, one worker, landed after 60s (#151)."""
+def _comment_outage(monkeypatch, only=lambda args: True):
+    """A GitHub whose PR comments answer 503 until the clock reaches 1_060; returns (clock, post times)."""
     from subprocess import CompletedProcess
     from baton import handoff
 
-    clock = {"now": 1_000}
+    clock, posts = {"now": 1_000}, []
     monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
     monkeypatch.setattr(review.pr_helpers, "sleep", lambda *_: None)
-    posts, call = [], review.pr_helpers.call
+    call = review.pr_helpers.call
 
     def flaky_comment(*args, **kwargs):
-        if args[:2] == ("pr", "comment"):
+        if args[:2] == ("pr", "comment") and only(args):
             posts.append(clock["now"])
             if clock["now"] < 1_060:
                 return CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, **kwargs)
 
     monkeypatch.setattr(review.pr_helpers, "call", flaky_comment)
+    return clock, posts
+
+
+def test_a_transient_review_comment_post_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
+    """review_comment_post_failed: no early replay, one worker, landed after 60s (#151)."""
+    from baton import handoff
+
+    clock, posts = _comment_outage(monkeypatch)
     assert loop.run(fixer="grok", reviewer="claude") == 75
     assert len(loop.agents) == 1 and not loop.fixes and loop.checkpoint()
     saved = handoff.load_retry(session.resolve(loop.env), "297", "review_comment_post_failed", str(PR))
@@ -2408,20 +2416,7 @@ def test_owner_feedback_during_inner_backoff_prevents_a_second_write(loop, monke
 
 @pytest.mark.parametrize("change", ["head", "description", "owner review", "round", "closed"])
 def test_a_changed_input_during_comment_post_deferral_hands_off(loop, monkeypatch, change):
-    from subprocess import CompletedProcess
-    from baton import handoff
-
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    monkeypatch.setattr(review.pr_helpers, "sleep", lambda *_: None)
-    call = review.pr_helpers.call
-
-    def flaky_comment(*args, **kwargs):
-        if args[:2] == ("pr", "comment") and clock["now"] < 1_060:
-            return CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, **kwargs)
-
-    monkeypatch.setattr(review.pr_helpers, "call", flaky_comment)
+    clock, _ = _comment_outage(monkeypatch)
     assert loop.run(fixer="grok", reviewer="claude") == 75
     if change == "head":
         loop.gh.set(headRefOid="f" * 40)
@@ -2442,25 +2437,12 @@ def test_a_changed_input_during_comment_post_deferral_hands_off(loop, monkeypatc
 
 def test_a_transient_screenshot_comment_post_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
     """screenshot_comment_post_failed: no early replay, one worker, landed after 60s (#151)."""
-    from subprocess import CompletedProcess
     from baton import handoff
 
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    monkeypatch.setattr(review.pr_helpers, "sleep", lambda *_: None)
+    clock, posts = _comment_outage(
+        monkeypatch, only=lambda args: any(isinstance(a, str) and a.startswith("<!-- baton-screenshot-review") for a in args))
     loop.reviews[:] = ["pass"]
     loop.screens[:] = ["pass"]
-    posts, call = [], review.pr_helpers.call
-
-    def flaky_comment(*args, **kwargs):
-        if args[:2] == ("pr", "comment") and any(
-                isinstance(a, str) and a.startswith("<!-- baton-screenshot-review") for a in args):
-            posts.append(clock["now"])
-            if clock["now"] < 1_060:
-                return CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, **kwargs)
-
-    monkeypatch.setattr(review.pr_helpers, "call", flaky_comment)
     assert screen_run(loop) == 75
     assert roles(loop) == ["review", "screenshot_review"] and not loop.fixes and loop.checkpoint()
     saved = handoff.load_retry(session.resolve(loop.env), "297", "screenshot_comment_post_failed", str(PR))
