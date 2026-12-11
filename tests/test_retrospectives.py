@@ -1052,6 +1052,16 @@ def test_grok_analyst_sandbox_is_pinned(host, monkeypatch, tmp_path):
     assert attempt['effort'] == 'high' and attempt['actual_model'] == 'grok-4.7'
 
 
+def test_grok_analyst_effort_follows_the_retrospectives_setting(host, monkeypatch, tmp_path):
+    seed(host.state)
+    enable_vendors(host, ('grok',))
+    host.config = replace(host.config, retrospectives=replace(host.config.retrospectives, effort='xhigh'))
+    analyst_environment(monkeypatch, tmp_path)
+    assert host.run()[0]['state'] == 'success'
+    args = host.calls()[0]['args']
+    assert args[args.index('--effort') + 1] == 'xhigh'
+
+
 def kept_logs(host):
     return sorted(host.logs.glob('*-retrospective-claude.log'))
 

@@ -7,7 +7,7 @@ reset and no image support. Production hosts leave it undeclared; tests admit it
 import json
 
 from .common import TOOL_SPEC_TEXT, analyst_output
-from .common import Run, changed, child_env, events, final_message, git, last_result, outcome_line, read, restore, run_cli
+from .common import Run, changed, child_env, events, final_message, git, init_log_model, last_result, outcome_line, read, restore, run_cli
 
 ID = "stub"
 DISPLAY_NAME = "Stub"
@@ -179,8 +179,4 @@ def analyst_quota(lines, home):
     return parse_quota_log(lines)
 
 
-def log_model(row, codex_home=None):
-    """(done, model) for one log row; done stops the scan."""
-    if row.get("type") == "system" and row.get("subtype") == "init":
-        return True, row.get("model")
-    return False, None
+log_model = init_log_model

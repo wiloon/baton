@@ -7,7 +7,7 @@ import re
 
 from . import credentials, scratch
 from .common import (CANNOT_START, MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, child_env,
-                     events, has_result_line, last_result, outcome_line, read, resumable, run_cli)
+                     events, has_result_line, init_log_model, last_result, outcome_line, read, resumable, run_cli)
 
 ID = "claude"
 DISPLAY_NAME = "Claude"
@@ -337,11 +337,7 @@ def reconnect_row(row):
     return False
 
 
-def log_model(row, codex_home=None):
-    """(done, model) for one log row; done stops the scan."""
-    if row.get("type") == "system" and row.get("subtype") == "init":
-        return True, row.get("model")
-    return False, None
+log_model = init_log_model
 
 
 def analyst_effort(model, default):
