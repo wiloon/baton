@@ -115,7 +115,7 @@ def file_scan(env, draft):
         return False
     url = created.stdout.rstrip("\n")
     notify.log(f"scan of {area} filed {url}")
-    notify.notify("Scan filed an issue for Cursor", url)
+    notify.notify("Scan filed an issue for Grok", url)
     for suffix in ("title", "md", "area", "body", "author"):
         Path(f"{draft}.{suffix}").unlink(missing_ok=True)
     return True

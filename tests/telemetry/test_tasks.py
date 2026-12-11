@@ -111,7 +111,7 @@ class TaskTests(unittest.TestCase):
         self.assertNotIn('cost_usd', fields)
 
     def test_a_vendor_that_reports_no_cost_has_none(self):
-        record = self.end_run('cursor', {'type': 'result', 'usage': {'inputTokens': 1, 'outputTokens': 2}})
+        record = self.end_run('grok', {'type': 'result', 'usage': {'inputTokens': 1, 'outputTokens': 2}})
         self.assertNotIn('cost_usd', record)
         self.assertEqual(record['cost_state'], 'unavailable')
 
@@ -253,7 +253,7 @@ class TaskAlloyTests(RequiresAlloy, unittest.TestCase):
     def test_probe_models_and_attempt_timing_survive_real_collector(self):
         from test_alloy import AlloyHarness
         record = dict(run_id='aaaaaaaa-0000-4000-8000-000000000001', trace_id='0'*32, span_id='0'*16,
-                      agent='cursor', role='probe', stage='probe', status='success', usage_state='complete',
+                      agent='grok', role='probe', stage='probe', status='success', usage_state='complete',
                       started=1., ended=2., issue=0, pr=0, round=0,
                       requested_model='auto', actual_model='unknown', tier='heavy')
         payload = t.summary_payload(record)
@@ -451,7 +451,7 @@ class TierProvenanceTests(unittest.TestCase):
         alloy = (ROOT / 'telemetry/runner.alloy').read_text()
         patterns = re.findall(r'delete_key\(attributes, "agent"\).*?IsMatch\(attributes\["agent"\], "([^"]+)"\)', alloy)
         self.assertEqual(len(patterns), 2)
-        known = {'claude', 'grok', 'cursor', 'codex', 'agy'}
+        known = {'claude', 'grok', 'grok', 'codex', 'agy'}
         for pattern in patterns:
             self.assertEqual({v for v in (*known, 'gemini', '') if re.fullmatch(pattern, v)}, known)
 

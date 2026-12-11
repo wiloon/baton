@@ -3,7 +3,7 @@
 Every task handoff in review, fix, merge, spec, dev and tick goes through `perform`. It validates
 the reason against the code table, applies the rule or advisor action for that reason, and on a
 terminal handoff performs the label change, telemetry and notification. Callers keep their own
-label removals and stop semantics. Cursor triage and after-merge tracker issues stay outside.
+label removals and stop semantics. Grok triage and after-merge tracker issues stay outside.
 
 Category-1 reasons never call the advisor. After `pr.gh`'s per-call backoff, a recognized
 transient failure schedules at most two later attempts (due after 60s then 300s). The attempt is

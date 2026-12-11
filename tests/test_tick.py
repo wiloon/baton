@@ -25,7 +25,7 @@ REAL_VERDICT_PLAN = spec.verdict_plan   # the devrun fixture stubs it
 REAL_SCAN_AREA = scan.scan_area   # the ctx fixture stubs it
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
-LOGIN = r"^cursor$"
+LOGIN = r"^grok$"
 DONE = {"rc": 0, "status": "success", "outcome": "RESULT: ready", "reply": "done\nRESULT: ready", "model": "gpt-x", "defer": ""}
 REAL_VERIFY = fix.Runner.verify
 
@@ -128,7 +128,7 @@ def checkpoint(state, pr="11", feedback="", **values):
     if feedback:
         values.update(reviewed_head=values["fix_head"], base_branch="main", reviewed_issue=values["ISSUE"],
                       verdict_round=1, verdict_digest=hashlib.sha256(feedback.encode()).hexdigest())
-    cp.write(state.path(f"review-pending-{pr}"), {"pr": pr, "wt": "/wt", "note": "n", "fixer": "cursor",
+    cp.write(state.path(f"review-pending-{pr}"), {"pr": pr, "wt": "/wt", "note": "n", "fixer": "grok",
                                                 "reviewer": "codex", "round": 1, "step": "review", "fix_head": "",
                                                 "ISSUE": "", **values})
 
@@ -184,10 +184,10 @@ def test_the_legacy_cooldown_upgrade_holds_the_shared_state_lock(ctx, monkeypatc
     assert ctx.path("claude-cooldown-until").read_text() == "123\n"
 
 
-# --- Cursor's verdicts --------------------------------------------------------------------------------
-@pytest.mark.parametrize("login, body", [("cursor", "<!-- baton-verdict: reject -->"),
-                                          ("owner", "<!-- baton-verdict: accept by=cursor -->")])
-def test_a_cursor_verdict_leaves_the_labels_of_a_found_issue_alone(ctx, login, body):
+# --- Grok's verdicts --------------------------------------------------------------------------------
+@pytest.mark.parametrize("login, body", [("grok", "<!-- baton-verdict: reject -->"),
+                                          ("owner", "<!-- baton-verdict: accept by=grok -->")])
+def test_a_grok_verdict_leaves_the_labels_of_a_found_issue_alone(ctx, login, body):
     ctx.gh.answers["issue list"] = [{"number": 1, "author": {"login": "owner"},
                                      "labels": [{"name": "claude-found"}, {"name": "needs-triage"}],
                                      "comments": [{"author": {"login": login}, "body": body}]}]
@@ -310,7 +310,7 @@ def test_a_pending_review_resumes_from_its_checkpoint(ctx):
     ctx.gh.answers["pr view"] = "OPEN\n"
     assert ctx.make().run() == 0
     (args, kw), = ctx.loops
-    assert args == ("11", "/wt", "n", "cursor", "codex") and kw == {"issue": "42"}
+    assert args == ("11", "/wt", "n", "grok", "codex") and kw == {"issue": "42"}
     assert not ctx.scans   # an item ended the tick
 
 
@@ -391,14 +391,14 @@ def test_the_lowest_labelled_pr_is_reviewed_in_a_worktree(ctx, worktree):
     assert ctx.make().pick_review() == 0
     (args, kw), = ctx.loops
     assert args[0] == "4" and args[1] == str(Path(ctx.env["WT_ROOT"], "pr-4")) and args[3:] == ("agent", "pool")
-    assert tick.AGENT_BRANCH_REVIEW_NOTE == args[2] and "Cursor" not in args[2]
+    assert tick.AGENT_BRANCH_REVIEW_NOTE == args[2] and "Grok" not in args[2]
     assert ctx.gh.ran("pr", "edit", "4", "-R", "owner/app", "--remove-label", "agent-review")
     assert "PR #4: independent review resumes" in ctx.log()
 
 
-def test_a_pr_authored_by_cursor_is_not_taken(ctx):
+def test_a_pr_authored_by_grok_is_not_taken(ctx):
     ctx.gh.answers["pr list"] = [{"number": 4}]
-    ctx.gh.answers["pr view"] = pr_json(branch="cursor/issue-5", login="cursor")
+    ctx.gh.answers["pr view"] = pr_json(branch="cursor/issue-5", login="grok")
     assert ctx.make().pick_review() == 0
     assert not ctx.loops and "PR #4: not taken for review" in ctx.log()
 
@@ -466,7 +466,7 @@ def test_review_is_skipped_when_an_issue_or_pr_is_forced(ctx):
 def fix_ctx(ctx, worktree, monkeypatch, feedback="please rename", fixer="codex"):
     ctx.gh.answers["pr list"] = [{"number": 20, "headRefName": "cursor/issue-297"}, {"number": 3, "headRefName": "feature/x"}]
     ctx.gh.answers["pr view"] = lambda a: "cursor/issue-297" if "headRefName" in a[-1] else json.dumps(
-        {"headRefName": "cursor/issue-297", "author": {"login": "cursor"}}) if False else "cursor/issue-297"
+        {"headRefName": "cursor/issue-297", "author": {"login": "grok"}}) if False else "cursor/issue-297"
     monkeypatch.setattr(tick.review, "human_feedback",
                         lambda repo, owner, pr: review.HumanFeedback(owner=feedback, findings=""))
     monkeypatch.setattr(tick.vendors, "seed_authors", lambda *args: 0)
@@ -675,7 +675,7 @@ def test_a_maintainer_label_admits_an_external_issue(ctx, monkeypatch):
     assert ctx.make().next_issue() == "7"
 
 
-@pytest.mark.parametrize("author", ["contributor", "owner", "cursor"])
+@pytest.mark.parametrize("author", ["contributor", "owner", "grok"])
 def test_another_maintainers_label_cannot_authorize_work(ctx, author):
     issues(ctx, ready=[issue(7, login=author, labels=["ready-for-agent"])])
     label_history(ctx, 7, [label_event(1, "collaborator")])
@@ -716,7 +716,7 @@ def test_a_failed_label_read_never_authorizes(ctx):
     assert not ctx.make().owner_ready(7)
 
 
-@pytest.mark.parametrize("author", ["contributor", "owner", "cursor"])
+@pytest.mark.parametrize("author", ["contributor", "owner", "grok"])
 def test_scanner_labels_alone_never_make_a_candidate(ctx, monkeypatch, author):
     issues(ctx, found=[issue(7, login=author, milestone=None,
                              labels=["claude-found", "needs-triage"])])
@@ -1159,13 +1159,13 @@ def test_a_github_description_update_failure_does_not_lend_a_slot(ctx, monkeypat
         subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable") if "--body-file" in args else "")
     ctx.gh.answers["issue view"] = {"state": "OPEN", "labels": [{"name": "agent-wip"}]}
     ctx.path("pr-body-base-11").write_text(body)
-    ctx.path("pr-11-fix-owner").write_text(json.dumps({"fixer": "cursor", "base": head}))
-    ctx.path("cursor-fix-base-11").write_text(head + "\n")
-    ctx.path("cursor-fix-task-11").write_text("\n\n")   # the saved request a resume reads
+    ctx.path("pr-11-fix-owner").write_text(json.dumps({"fixer": "grok", "base": head}))
+    ctx.path("grok-fix-base-11").write_text(head + "\n")
+    ctx.path("grok-fix-task-11").write_text("\n\n")   # the saved request a resume reads
     Path(ctx.env["CTX"], "pr-11-body.md").write_text(body + "\n## Summary\nCorrected description.\n")
     checkpoint(ctx, pr="11", step="fix", wt=str(ctx.repo), ISSUE="5", fix_head=head, feedback=feedback)
     monkeypatch.setattr(tick.Tick, "review_loop", ORIGINAL_REVIEW_LOOP)
-    monkeypatch.setattr(pick, "choose", lambda *args, **kwargs: "cursor")
+    monkeypatch.setattr(pick, "choose", lambda *args, **kwargs: "grok")
     assert ctx.make().pending_reviews() is None
     assert "PR #11: description update deferred after GitHub failure" in ctx.log()
     assert not ctx.path("slot-deferred-11").exists()
@@ -1226,14 +1226,14 @@ def test_a_second_tick_finishes_a_deferred_description_edit(ctx, worktree, monke
 
     def agent(vendor, role, prompt, tag, cwd, settings, output, env, hooks, **_):
         agent_calls.append(vendor)
-        if vendor == "cursor":
-            if agent_calls == ["cursor", "codex", "cursor"]:
+        if vendor == "grok":
+            if agent_calls == ["grok", "codex", "grok"]:
                 return {**DONE, "outcome": "RESULT: fixed",
                         "reply": "## Checks to verify\nnone\n\nRESULT: fixed"}
             if route != "switch-no-commit":
-                (Path(cwd) / "cursor.txt").write_text("Cursor's fix.\n")
-                sh(cwd, "git", "add", "cursor.txt")
-                sh(cwd, "git", "commit", "-q", "-m", "Cursor fix")
+                (Path(cwd) / "grok.txt").write_text("Grok's fix.\n")
+                sh(cwd, "git", "add", "grok.txt")
+                sh(cwd, "git", "commit", "-q", "-m", "Grok fix")
             Path(ctx.env["CTX"], f"pr-{pr}-body.md").write_text(original.replace("Old.", "Revised."))
             return {**DONE, "outcome": "RESULT: fixed",
                     "reply": "## Checks to verify\nnone\n\nTASK: partial\nRESULT: fixed"}
@@ -1270,7 +1270,7 @@ def test_a_second_tick_finishes_a_deferred_description_edit(ctx, worktree, monke
         if route == "issues" else []))
     monkeypatch.setattr(review, "agent_review", lambda *args: "Revise the description.")
     monkeypatch.setattr(pick, "choose", lambda *args, **kwargs: (
-        "codex" if switched and "codex" not in agent_calls else "cursor"))
+        "codex" if switched and "codex" not in agent_calls else "grok"))
     monkeypatch.setattr(fix.dispatch, "dispatch", agent)
     monkeypatch.setattr(fix.Runner, "verify", lambda self, wt, *args: verified.append(sh(wt, "git", "rev-parse", "HEAD")) or (0, "", 0))
     monkeypatch.setattr(merge.Merger, "merge_or_handoff", lambda *args: reviewed.append(True))
@@ -1297,9 +1297,9 @@ def test_a_second_tick_finishes_a_deferred_description_edit(ctx, worktree, monke
 
     assert ctx.make().run() == 0, ctx.log()
     fix_head = sh(worktree.wt, "git", "rev-parse", "HEAD")
-    assert agent_calls == ["cursor"] and not verified and not handoffs
+    assert agent_calls == ["grok"] and not verified and not handoffs
     assert sh(worktree.origin, "git", "rev-parse", worktree.branch) == remote_before
-    assert ctx.path(f"cursor-fix-task-{pr}").is_file()
+    assert ctx.path(f"grok-fix-task-{pr}").is_file()
     if resumes_review:
         assert ctx.path(f"review-pending-{pr}").is_file()
     else:
@@ -1321,32 +1321,32 @@ def test_a_second_tick_finishes_a_deferred_description_edit(ctx, worktree, monke
     assert "completion=partial" in live and "Refs #297" in live and "Revised." in live, (live, new_log)
     if route == "switch-no-commit":
         # Description text change counts as progress; no second worker is required.
-        assert agent_calls == ["cursor"] and not verified
-        assert not ctx.path(f"cursor-fix-task-{pr}").exists()
+        assert agent_calls == ["grok"] and not verified
+        assert not ctx.path(f"grok-fix-task-{pr}").exists()
         return
     if route == "switch":
         # Commit + description text change: one vendor finishes; no switch (#151 section 5).
-        assert agent_calls == ["cursor"], (agent_calls, new_log)
+        assert agent_calls == ["grok"], (agent_calls, new_log)
         assert sh(worktree.origin, "git", "rev-parse", worktree.branch) == fix_head
         assert not handoffs and verified == [fix_head], (handoffs, new_log)
         assert reviewed or ctx.loops
-        assert ctx.path(f"pr-{pr}-contrib").read_text().splitlines() == ["claude 1", "cursor 1"]
+        assert ctx.path(f"pr-{pr}-contrib").read_text().splitlines() == ["claude 1", "grok 1"]
         assert not labelled and not ctx.path(f"review-pending-{pr}").exists()
-        assert not ctx.path(f"cursor-fix-task-{pr}").exists()
+        assert not ctx.path(f"grok-fix-task-{pr}").exists()
         return
     if route == "switch-review":
         # After the description lands, review changes picks codex; another changes hits the round limit.
         assert "codex" in agent_calls, (agent_calls, new_log)
         assert handoffs, (handoffs, new_log)
         assert "claude 1" in ctx.path(f"pr-{pr}-contrib").read_text()
-        assert "cursor 1" in ctx.path(f"pr-{pr}-contrib").read_text()
-        assert not ctx.path(f"cursor-fix-task-{pr}").exists()
+        assert "grok 1" in ctx.path(f"pr-{pr}-contrib").read_text()
+        assert not ctx.path(f"grok-fix-task-{pr}").exists()
         return
-    expected_agents = ["cursor"]
+    expected_agents = ["grok"]
     assert agent_calls == expected_agents, (agent_calls, new_log)
     assert sh(worktree.origin, "git", "rev-parse", worktree.branch) == fix_head
     assert not labelled and not ctx.path(f"review-pending-{pr}").exists()
-    assert not ctx.path(f"cursor-fix-task-{pr}").exists()
+    assert not ctx.path(f"grok-fix-task-{pr}").exists()
     assert not ctx.path(f"owner-fix-feedback-{pr}").exists()
     assert not handoffs and verified == [fix_head], (handoffs, new_log)
     assert reviewed or ctx.loops
@@ -1363,8 +1363,8 @@ def test_tick_discards_a_directory_request_after_a_fix_needs_info(ctx, worktree,
     monkeypatch.setattr(fix.dispatch, "dispatch", agent)
     ctx.gh.answers["pr view"] = {"headRefName": "cursor/issue-297"}
     runner = ctx.make()
-    assert runner.item(lambda: runner.fix_pr("11", str(worktree.wt), "cursor", "owner", "feedback")) == 1
-    assert not request.exists() and "Cursor PR #11 has questions" in ctx.log()
+    assert runner.item(lambda: runner.fix_pr("11", str(worktree.wt), "grok", "owner", "feedback")) == 1
+    assert not request.exists() and "Grok PR #11 has questions" in ctx.log()
 
 
 def test_a_relabelled_pr_cannot_use_an_old_marker(ctx, monkeypatch):
@@ -1519,7 +1519,7 @@ def test_a_spec_in_review_considers_all_vendors(ctx, monkeypatch):
     seen = []
     monkeypatch.setattr(tick.Tick, "pick_vendor", lambda self, role, mode, cands, **k: seen.append(cands) or "claude")
     assert ctx.make().next_issue() == "12"
-    assert seen == [["claude", "codex", "cursor"]]
+    assert seen == [["claude", "codex", "grok"]]
 
 
 def test_revision_admission_yields_when_agy_is_free_and_pool_is_blocked(ctx, monkeypatch):
@@ -1603,7 +1603,7 @@ def test_manual_issue_execution_requires_the_owner_label_too(ctx, actor, capsys)
     assert stop.value.rc == 2 and "cannot verify owner authorization" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("login", ["contributor", "cursor[bot]", "cursor", "app/cursor"])
+@pytest.mark.parametrize("login", ["contributor", "grok[bot]", "grok", "app/grok"])
 @pytest.mark.parametrize("labels", [("claude-found",), ("claude-found", "needs-triage")])
 def test_manual_execution_cannot_use_scanner_labels_for_external_issues(ctx, capsys, labels, login):
     ctx.gh.answers["issue view"] = {"labels": [{"name": n} for n in labels],
@@ -1807,9 +1807,9 @@ def test_the_scan_waits_for_its_interval(ctx):
     assert not ctx.scans and "no scan; next after" in ctx.log()
 
 
-def test_the_scan_waits_for_cursor_to_clear_the_queue(ctx):
+def test_the_scan_waits_for_grok_to_clear_the_queue(ctx):
     assert fallback(ctx, waiting=2).scan_fallback() is None
-    assert not ctx.scans and "no scan; 2 claude-found issue(s) still wait for Cursor" in ctx.log()
+    assert not ctx.scans and "no scan; 2 claude-found issue(s) still wait for Grok" in ctx.log()
 
 
 def test_the_scan_does_not_run_blind_when_gh_fails(ctx):
@@ -2589,7 +2589,7 @@ def test_a_resumed_worktree_says_so(devrun):
     assert "earlier work on this issue" in devrun.runs[0]["prompt"]
 
 
-def test_a_legacy_cursor_worktree_keeps_its_branch(devrun):
+def test_a_legacy_grok_worktree_keeps_its_branch(devrun):
     devrun.script = [implements()]
     sh(devrun.repo, "git", "worktree", "add", "-q", "-B", "cursor/issue-300", str(Path(devrun.env["WT_ROOT"], "cursor-300")), "origin/main")
     devrun.go()
@@ -3297,8 +3297,8 @@ def test_queue_skips_blocked_spec_review_for_runnable_dev_issue(ctx, monkeypatch
     from dataclasses import replace
     from baton import pick, session
 
-    cursor = config.vendor("cursor")
-    config = replace(config, vendors=tuple(replace(v, roles=("dev",)) if v == cursor else v
+    grok = config.vendor("grok")
+    config = replace(config, vendors=tuple(replace(v, roles=("dev",)) if v == grok else v
                                            for v in config.vendors))
     t.env = session.create(config, repo=config.repos[0])
     for vendor in ("claude", "codex"):
@@ -3318,8 +3318,8 @@ def test_queue_admits_a_pending_accept_issue_when_only_dev_can_run(ctx, monkeypa
     from dataclasses import replace
     from baton import pick, session
 
-    cursor = config.vendor("cursor")
-    config = replace(config, vendors=tuple(replace(v, roles=("dev",)) if v == cursor else v
+    grok = config.vendor("grok")
+    config = replace(config, vendors=tuple(replace(v, roles=("dev",)) if v == grok else v
                                            for v in config.vendors))
     t.env = session.create(config, repo=config.repos[0])
     for vendor in ("claude", "codex"):
@@ -3364,7 +3364,7 @@ def test_dev_writer_without_fixer_role_hands_off_after_zero_repairs(devrun, monk
     from subprocess import CompletedProcess
 
     devrun.script, devrun.verify = [implements()], None
-    monkeypatch.setattr(tick.Tick, "pick_vendor", lambda *a, **kw: "cursor")
+    monkeypatch.setattr(tick.Tick, "pick_vendor", lambda *a, **kw: "grok")
     monkeypatch.setattr(fix.Runner, "e2e_gate", lambda *a: "")
     monkeypatch.setattr(fix.Runner, "agent", lambda *a: pytest.fail("verification repair started"))
     run = fix.session.run_process
@@ -3380,8 +3380,8 @@ def test_dev_writer_without_fixer_role_hands_off_after_zero_repairs(devrun, monk
     t = devrun.make()
     from dataclasses import replace
     cfg = t.env.config
-    cursor = cfg.vendor("cursor")
-    cfg = replace(cfg, vendors=tuple(replace(v, roles=("dev",)) if v == cursor else v for v in cfg.vendors))
+    grok = cfg.vendor("grok")
+    cfg = replace(cfg, vendors=tuple(replace(v, roles=("dev",)) if v == grok else v for v in cfg.vendors))
     t.env = replace(t.env, config=cfg)
     assert t.item(lambda: dev.run(t, devrun.issue)) == 80
     note, = devrun.gh.ran("issue", "comment")
@@ -3727,8 +3727,8 @@ def test_a_saved_landed_dev_push_resumes_without_a_second_push(devrun, monkeypat
 def test_item_finalization_clears_every_vendors_reply_files(ctx, recorded):
     tick_run = ctx.make()
     tick_run.begin_item()
-    tick_run.active["cursor_fix"] = "21"
-    names = ("stub-fix-base-21", "stub-fix-task-21", "cursor-fix-base-21", "pr-body-base-21")
+    tick_run.active["reply_fix"] = "21"
+    names = ("stub-fix-base-21", "stub-fix-task-21", "grok-fix-base-21", "pr-body-base-21")
     if recorded:
         names += ("pr-21-fix-owner",)
     for name in names:
@@ -4020,13 +4020,13 @@ def test_superseded_merged_partial_pr_leaves_task_alone_on_every_path(ctx, monke
     monkeypatch.setattr(merge.after_merge, "owner_actions", lambda pr, issue: after_calls.append(("owner_actions", pr, issue)))
     wt_root = Path(ctx.env["WT_ROOT"])
     wt_root.mkdir(exist_ok=True)
-    wt_cursor = wt_root / "cursor-5"
+    wt_grok = wt_root / "cursor-5"
     wt_agent = wt_root / "agent-5"
-    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-5", str(wt_cursor), "origin/main")
+    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-5", str(wt_grok), "origin/main")
     sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "agent/issue-5", str(wt_agent), "origin/main")
 
     body7 = "<!-- baton-task issue=5 completion=partial -->\n\nRefs #5\n"
-    head7 = sh(wt_cursor, "git", "rev-parse", "HEAD")
+    head7 = sh(wt_grok, "git", "rev-parse", "HEAD")
     wip(ctx, n=5)
     set_branch_history(ctx, "cursor/issue-5", [[
         rest_pr(7, "cursor/issue-5", merged_at="2025-01-01T00:00:00Z", sha=head7, body=body7)
@@ -4047,14 +4047,14 @@ def test_superseded_merged_partial_pr_leaves_task_alone_on_every_path(ctx, monke
         ctx.path("task-settle-pr-7.json").write_text(json.dumps({"pr": "7", "issue": "5"}) + "\n")
     else:
         dev.save_opening(dev.opening_path(ctx.make(), "5"), {
-            "issue": "5", "pr": "7", "branch": "cursor/issue-5", "wt": str(wt_cursor),
+            "issue": "5", "pr": "7", "branch": "cursor/issue-5", "wt": str(wt_grok),
             "vendor": "codex", "model": "gpt-x", "head": head7, "base": head7,
         })
 
     assert ctx.make().run() == 0
     assert ctx.path("task-merged-pr-7").exists()
     assert not ctx.path("task-settle-pr-7.json").exists()
-    assert wt_cursor.is_dir() and wt_agent.is_dir()
+    assert wt_grok.is_dir() and wt_agent.is_dir()
     assert "PR #7: superseded by PR #9; task left alone" in ctx.log()
     assert ("follow_ups", "7", "5") in after_calls
     # Part 1 release still ran for #5 because its newest PR #9 is closed.
@@ -4066,8 +4066,8 @@ def test_failed_newer_pr_lookup_changes_nothing_and_retries(ctx, monkeypatch):
     monkeypatch.setattr(merge, "remove_worktree", REAL_REMOVE_WORKTREE)
     wt_root = Path(ctx.env["WT_ROOT"])
     wt_root.mkdir(exist_ok=True)
-    wt_cursor = wt_root / "cursor-5"
-    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-5", str(wt_cursor), "origin/main")
+    wt_grok = wt_root / "cursor-5"
+    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-5", str(wt_grok), "origin/main")
     ctx.path("task-settle-pr-7.json").write_text(json.dumps({"pr": "7", "issue": "5"}) + "\n")
     body7 = "<!-- baton-task issue=5 completion=partial -->\n\nRefs #5\n"
     set_branch_history(ctx, "cursor/issue-5", [[rest_pr(7, "cursor/issue-5", merged_at="2025-01-01T00:00:00Z", body=body7)]])
@@ -4079,7 +4079,7 @@ def test_failed_newer_pr_lookup_changes_nothing_and_retries(ctx, monkeypatch):
     assert ctx.make().run() == 0
     assert ctx.path("task-settle-pr-7.json").exists()
     assert not ctx.path("task-merged-pr-7").exists()
-    assert wt_cursor.is_dir()
+    assert wt_grok.is_dir()
     assert not ctx.gh.ran("issue", "edit")
 
 
@@ -4091,10 +4091,10 @@ def test_settlement_removes_only_merged_branches_worktree(ctx, monkeypatch, head
     wt_root = Path(ctx.env["WT_ROOT"])
     wt_root.mkdir(exist_ok=True)
     wt_agent = wt_root / "agent-300"
-    wt_cursor = wt_root / "cursor-300"
+    wt_grok = wt_root / "cursor-300"
     sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "agent/issue-300", str(wt_agent), "origin/main")
-    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-300", str(wt_cursor), "origin/main")
-    merged_wt, other_wt = (wt_agent, wt_cursor) if head_branch.startswith("agent/") else (wt_cursor, wt_agent)
+    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-300", str(wt_grok), "origin/main")
+    merged_wt, other_wt = (wt_agent, wt_grok) if head_branch.startswith("agent/") else (wt_grok, wt_agent)
     (other_wt / "dirty.txt").write_text("keep me\n")
 
     body = "<!-- baton-task issue=300 completion=partial -->\n\nRefs #300\n"
@@ -4119,9 +4119,9 @@ def test_open_pr_on_other_branch_prevents_settlement(ctx, monkeypatch):
     wt_root = Path(ctx.env["WT_ROOT"])
     wt_root.mkdir(exist_ok=True)
     wt_agent = wt_root / "agent-300"
-    wt_cursor = wt_root / "cursor-300"
+    wt_grok = wt_root / "cursor-300"
     sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "agent/issue-300", str(wt_agent), "origin/main")
-    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-300", str(wt_cursor), "origin/main")
+    sh(ctx.repo, "git", "worktree", "add", "-q", "-b", "cursor/issue-300", str(wt_grok), "origin/main")
 
     body = "<!-- baton-task issue=300 completion=partial -->\n\nRefs #300\n"
     ctx.path("task-settle-pr-7.json").write_text(json.dumps({"pr": "7", "issue": "300"}) + "\n")
@@ -4132,7 +4132,7 @@ def test_open_pr_on_other_branch_prevents_settlement(ctx, monkeypatch):
     ctx.gh.answers["issue list"] = []
 
     assert ctx.make().run() == 0
-    assert wt_agent.is_dir() and wt_cursor.is_dir()
+    assert wt_agent.is_dir() and wt_grok.is_dir()
     assert not ctx.gh.ran("issue", "edit")
 
 

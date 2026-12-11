@@ -30,7 +30,7 @@ def state_path(state, pr, kind):
 
 
 def all_vendors(pool, extra=None):
-    """Every vendor that may run: the pool, then EXTRA (quota.vendor_extra: Cursor, when listed)."""
+    """Every vendor that may run: the pool, then EXTRA (quota.vendor_extra: Grok, when listed)."""
     return [*pool, *(session.resolve().config.quota.vendor_extra if extra is None else extra)]
 
 

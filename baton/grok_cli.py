@@ -1,4 +1,4 @@
-"""Cursor (`cursor-agent -p`). Cursor has no hook like guard.sh, so it gets no GitHub
+"""Grok (`cursor-agent -p`). Grok has no hook like guard.sh, so it gets no GitHub
 access at all: it edits and commits in its worktree; the runner pushes, opens the PR
 and comments for it. A read-only run that changed anything is reset here, before a
 quota deferral could leave the change behind."""
@@ -13,9 +13,9 @@ from pathlib import Path
 from .common import (MODEL_CODE, TOOL_SPEC_TEXT, Run, analyst_result, analyst_rows, analyst_tool_use, changed, child_env,
                      events, git, has_result_line, last_result, outcome_line, read, restore, resumable, run_cli)
 
-ID = "cursor"
-DISPLAY_NAME = "Cursor"
-ANALYST_ALIAS = "cursor_analyst"
+ID = "grok"
+DISPLAY_NAME = "Grok"
+ANALYST_ALIAS = "grok_analyst"
 # Retrospective analyst: approved models, its environment and how its budget is enforced.
 ANALYST_FAMILY = r"grok-4\.7(?:-(?:high|xhigh)(?:-fast)?)?"
 # A request must never use Auto or an implicit level; only a returned identity may be the base name.
@@ -44,7 +44,7 @@ DEFAULT_MAX_MINUTES = 60
 PREFLIGHT_CHECKS = (("cursor-agent", "--version"),)
 VERSION_EXECUTABLE = "cursor-agent"
 PROBE_SENDS_MODEL = False
-RUNS_STEM = "cursor-runs"
+RUNS_STEM = "grok-runs"
 LOG_SUFFIX = ""
 CONFIG_FIELDS = frozenset()
 BUSY_RERUN = False
@@ -54,9 +54,9 @@ LEGACY_SEED_WITH_OWNER = False
 UNMARKED_AUTHOR_INFERENCE = False
 GITHUB_ACCESS = "runner"
 FIX_RESUMABLE_VIA_REPLY = True
-FIX_TEMPLATE = "cursor-fix-prompt.md"
+FIX_TEMPLATE = "grok-fix-prompt.md"
 READONLY_RESET = True
-REVIEW_TEMPLATE = "cursor-review-prompt.md"
+REVIEW_TEMPLATE = "grok-review-prompt.md"
 REVIEW_DELIVERY = "reply"
 REVIEW_SKILL_POLICY = "none"
 SCREENSHOT_DELIVERY = "final_message"
@@ -144,7 +144,7 @@ def _fetch_usage(token):
 
 
 class LoginUnreadable(ValueError):
-    """auth.json records a Cursor login, but its access token can't be read."""
+    """auth.json records a cursor-agent login, but its access token can't be read."""
 
 
 def _secret_lookup():
@@ -158,7 +158,7 @@ def _secret_lookup():
 
 
 def access_token(auth, lookup=_secret_lookup):
-    """Cursor's access token; None when this machine has no Cursor login.
+    """Grok's access token; None when this machine has no cursor-agent login.
 
     cursor-agent 2026.11.19 moved the login into the OS secret store and left only
     {"storedIn": "os-secret-store"} in auth.json; older versions keep accessToken there.
@@ -202,7 +202,7 @@ def _logged_in(status):
 
 
 def refresh_quota(state, now, auth=None, fetch=_fetch_usage, lookup=_secret_lookup, status=_login_status):
-    """Record Cursor's usage; {} when it isn't logged in here. Raises when the login can't be
+    """Record Grok's usage; {} when it isn't logged in here. Raises when the login can't be
     read (recording probe_failed) or the API fails. During a live auth cooldown the usage call
     says nothing about the login: the CLI's own status check writes the credential (#658)."""
     from . import quota, vendor_policy
@@ -226,7 +226,7 @@ def refresh_quota(state, now, auth=None, fetch=_fetch_usage, lookup=_secret_look
 
 
 def final_message(text):
-    # .result joins every text Cursor wrote between tool calls; the final message is
+    # .result joins every text Grok wrote between tool calls; the final message is
     # the last assistant event.
     last = None
     for _, obj in events(text):
@@ -237,7 +237,7 @@ def final_message(text):
 
 
 def reconnected(text):
-    """After a reconnect Cursor's result covers far less than the run did (#596, #470)."""
+    """After a reconnect Grok's result covers far less than the run did (#596, #470)."""
     return any(isinstance(obj, dict) and (obj.get("type"), obj.get("subtype")) == ("connection", "reconnecting")
                for _, obj in events(text))
 
@@ -286,7 +286,7 @@ def _invocation(req, env):
     allow += [f"Read({req.context_file})"] if req.context_file else []
     # No Read deny: deny entries win over allow entries.
     deny = ["Shell(*)", "Write(**)", "Write(/**)", "WebFetch(*)", "Mcp(*:*)"]
-    with tempfile.TemporaryDirectory(prefix="baton-cursor-") as root:
+    with tempfile.TemporaryDirectory(prefix="baton-grok-") as root:
         project = Path(root, "project")
         _permission_files(Path(root, "config"), project, allow, deny, env)
         yield ["cursor-agent", "-p", "--mode", "ask", *tail], project
@@ -294,7 +294,7 @@ def _invocation(req, env):
 
 def run(req):
     head = git(req.cwd, "rev-parse", "HEAD") if req.readonly else None
-    env = child_env(GH_TOKEN="no-github-for-cursor", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
+    env = child_env(GH_TOKEN="no-github-for-grok", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
                     GIT_TERMINAL_PROMPT="0")
     with _invocation(req, env) as (command, cwd):
         rc = run_cli(command, req.log, req.minutes, env, cwd=cwd)
@@ -312,7 +312,7 @@ def run(req):
     outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
     if head and changed(req.cwd, head):
         restore(req.cwd, head)
-        outcome = f"RESULT: failed Cursor changed files in a read-only {req.role}"
+        outcome = f"RESULT: failed Grok changed files in a read-only {req.role}"
     if req.role == "screenshot_review" and req.output and outcome.startswith("REVIEW:"):
         # The runner posts this file: the whole review, without its verdict line.
         body = "\n".join(line for line in reply.split("\n") if not line.startswith("REVIEW: ")).strip("\n")
@@ -346,12 +346,12 @@ def log_model(row, codex_home=None):
 
 
 def analyst_effort(model, default):
-    # Cursor advertises explicit reasoning-level model IDs.
+    # Grok advertises explicit reasoning-level model IDs.
     return "xhigh" if "-xhigh" in model else "high"
 
 
 def analyst_command(settings, analyst, workspace, env):
-    # Cursor's existing subscription supplies Grok. Never use Auto or --force.
+    # The cursor-agent subscription supplies Grok. Never use Auto or --force.
     denied = ["Shell(*)", "Read(**)", "Read(/**)", "Write(**)", "Write(/**)", "WebFetch(*)", "Mcp(*:*)"]
     _permission_files(workspace / "cursor-config", workspace, [], denied, env)
     return ["cursor-agent", "-p", "--mode", "ask", "--trust", "--model", analyst.model,

@@ -108,9 +108,9 @@ def test_the_last_probe_attempt_is_the_finite_probed_at(tmp_path):
     assert _read(tmp_path).probed_at == NOW - 9
 
 
-def test_cursor_requires_only_the_week(tmp_path):
-    _write(tmp_path, "cursor", {"windows": {"seven_day": GOOD["seven_day"]}})
-    assert _read(tmp_path, "cursor").status == "fresh"
+def test_grok_requires_only_the_week(tmp_path):
+    _write(tmp_path, "grok", {"windows": {"seven_day": GOOD["seven_day"]}})
+    assert _read(tmp_path, "grok").status == "fresh"
 
 
 @pytest.mark.parametrize("text", ["[1]", '"x"', '{"windows": {"five_hour": "x"}}'])

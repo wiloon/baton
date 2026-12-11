@@ -1,4 +1,4 @@
-"""Fix runs for the bash runner (migration slice 4b, #275): `fix_pr`, `cursor_fix` and
+"""Fix runs for the bash runner (migration slice 4b, #275): `fix_pr`, `reply_fix` and
 `verify_with_fixes` of run.sh.
 
 A fixer addresses feedback on a PR in its worktree; the runner posts the reply, applies the
@@ -1225,9 +1225,9 @@ class Runner:
                           wt=""):
         """Apply a description (+ optional TASK:) under section 5 (#151).
 
-        Cursor waits under the shared category-1 budget; Claude and Codex discard on a confirmed
+        Grok waits under the shared category-1 budget; Claude and Codex discard on a confirmed
         miss. Exhaustion and permanent failures discard rather than hand off. Returns
-        (rc, changed, reason, task_changed, discarded). Raises Deferred while Cursor waits.
+        (rc, changed, reason, task_changed, discarded). Raises Deferred while Grok waits.
         """
         from . import handoff as owner_handoff
         reason = owner_handoff.FIX_DESCRIPTION
@@ -1337,7 +1337,7 @@ class Runner:
                                         task_changed=task_changed, text_changed=text_changed)
 
     def _run_description_write(self, pr, binding, pending, *, initial, prepared=None):
-        """Reconcile and optionally rewrite a saved description; Cursor may defer (#151)."""
+        """Reconcile and optionally rewrite a saved description; Grok may defer (#151)."""
         from . import handoff as owner_handoff
         reason = owner_handoff.FIX_DESCRIPTION
         episode = self.push_episode(pr)
@@ -1453,7 +1453,7 @@ class Runner:
             self.clear_description_write(pr)
             if agents.ADAPTERS[binding["fixer"]].FIX_RESUMABLE_VIA_REPLY:
                 # A reply fixer keeps its request and baseline until the fix completes, so a crash
-                # replays the landed edit as progress (clear_cursor_request removes them).
+                # replays the landed edit as progress (clear_grok_request removes them).
                 pass
             else:
                 if request:
@@ -1561,7 +1561,7 @@ class Runner:
         head = self.claim_fix(pr, fixer, head, agent_head)
         cursor_base = head if self.prior_author else ""   # the earlier reply producer's commits
         # A new adapter reads the live description and owns its own request.
-        self.clear_cursor_request(pr, keep_base=True)
+        self.clear_grok_request(pr, keep_base=True)
         base_facts = self.note_dispatch(pr, wt)
         description_request = Path(f"{fix_file}.body")
         fix_file.unlink(missing_ok=True)
@@ -1810,12 +1810,9 @@ class Runner:
         self.write_owner(pr, fixer, base)
         return base
 
-    def clear_cursor_request(self, pr, *, keep_base=False):
-        """Compatibility name for Cursor's pending reply request (shared body files included)."""
-        self.clear_reply_request(pr, "cursor", keep_base=keep_base)
-
-    def cursor_fix(self, pr, wt, source, feedback, head="", *, owner_triggered=False):
-        return self.reply_fix(pr, wt, "cursor", source, feedback, head, owner_triggered=owner_triggered)
+    def clear_grok_request(self, pr, *, keep_base=False):
+        """Grok's pending reply request (shared body files included)."""
+        self.clear_reply_request(pr, "grok", keep_base=keep_base)
 
     def reply_fix(self, pr, wt, fixer, source, feedback, head="", *, owner_triggered=False):
         adapter = agents.ADAPTERS[fixer]
@@ -1949,7 +1946,7 @@ class Runner:
             description_reason=description_reason)
 
     def resume_description_write(self, pr, wt, url, source, feedback, pending):
-        """Resume a Cursor description edit, then the rest of the fix (#151 section 5)."""
+        """Resume a Grok description edit, then the rest of the fix (#151 section 5)."""
         binding = pending["continuation"]
         fixer = binding["fixer"]
         saved = binding["resume"]
@@ -2271,8 +2268,8 @@ def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered
             pr, wt, last, prefix=prefix,
             description_rc=task.get("description_rc", 0), description_reason=task.get("description_reason", ""))
         runner.clear_reply_request(pr, last)
-        # An artifact fixer can finish with a base saved by an earlier Cursor attempt.
-        runner.clear_cursor_request(pr)
+        # An artifact fixer can finish with a base saved by an earlier Grok attempt.
+        runner.clear_grok_request(pr)
         recovery.clear(runner.env, runner.env.runtime.issue or pr, pr)
         return rc
     if (record["state"] == "progressed" and not agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY
@@ -2281,7 +2278,7 @@ def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered
     if record["reason"] == "fix_task_invalid":
         feedback = correction(feedback, budget.get("validation_error", ""))
     if record["state"] != "progressed":   # a completed reply step reconciles from its saved request
-        runner.clear_cursor_request(pr, keep_base=True)
+        runner.clear_grok_request(pr, keep_base=True)
     return runner.dispatch_fixer(pr, wt, fixer, source, feedback, head)
 
 

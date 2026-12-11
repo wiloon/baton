@@ -9,7 +9,7 @@ from baton import review, tick
 
 pytest_plugins = ["test_tick", "test_fix"]
 
-from test_fix import cursor_plan
+from test_fix import grok_plan
 
 
 def comment(login, body, at):
@@ -174,13 +174,13 @@ def test_no_owner_words_means_nothing_to_fix_even_with_findings(ctx, worktree, m
     assert not ctx.loops and "PR #20: nothing to fix" in ctx.log()
 
 
-@pytest.mark.parametrize("fixer", ["claude", "cursor"])
+@pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_needs_info_marker_from_fix_pr_keeps_the_earlier_decision(
         run, ctx, worktree, monkeypatch, fixer):
-    """The marker comes from production posting (Claude/Codex or Cursor), not a fixture."""
-    if fixer == "cursor":
+    """The marker comes from production posting (Claude/Codex or Grok), not a fixture."""
+    if fixer == "grok":
         ctx.gh.answers["pr view"] = {"headRefName": "cursor/issue-419"}
-        run.agent(cursor_plan("1. Which option?\nRESULT: needs-info", commit=False,
+        run.agent(grok_plan("1. Which option?\nRESULT: needs-info", commit=False,
                               outcome="RESULT: needs-info"))
     else:
         run.agent({"outcome": "RESULT: needs-info", "commit": False,
@@ -223,7 +223,7 @@ def test_consecutive_needs_info_replies_keep_the_decision_before_them(ctx, workt
             comment("owner", "<!-- baton-fix by=claude -->\nordinary", "2026-11-02T00:00:00Z"),
             comment("owner", "please rename the helper", "2026-11-03T00:00:00Z"),
             comment("owner", "<!-- baton-fix by=claude outcome=needs-info -->\n1. a?", "2026-11-04T00:00:00Z"),
-            comment("owner", "<!-- baton-fix by=cursor outcome=needs-info -->\n1. b?", "2026-11-05T00:00:00Z"),
+            comment("owner", "<!-- baton-fix by=grok outcome=needs-info -->\n1. b?", "2026-11-05T00:00:00Z"),
         ])
     assert run_fix_item(ctx, worktree) == 80
     prompt = fixer_prompt(captured)
@@ -277,7 +277,7 @@ def test_feedback_cli_prints_only_owner_words(gh, capsys):
 
 # --- review round 1 ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("fixer", ["claude", "codex", "cursor", "stub"])
+@pytest.mark.parametrize("fixer", ["claude", "codex", "grok", "stub"])
 @pytest.mark.parametrize("mode", ["ordinary", "owner_with_findings", "owner_without_findings"])
 def test_rendered_fix_prompts_apply_only_the_scope_for_the_current_run(run, fixer, mode):
     findings = "## Must fix\n1. a\n2. b\n\n## Nits\n- file.py:8 tidy a name"
@@ -299,7 +299,7 @@ def test_rendered_fix_prompts_apply_only_the_scope_for_the_current_run(run, fixe
         assert "Handle every" not in prompt
         assert "All review nits are in scope for the reply" not in prompt
     else:
-        assert ("Handle every Must fix point" if fixer in ("cursor", "stub") else "Handle every point") in prompt
+        assert ("Handle every Must fix point" if fixer in ("grok", "stub") else "Handle every point") in prompt
         assert "All review nits are in scope for the reply" in prompt
         assert "The owner's words set the scope" not in prompt
         assert "Any `<findings>` block is context only" not in prompt

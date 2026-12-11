@@ -49,7 +49,7 @@ def seed(state, status='merged', repo='acme/app', issue=1):
 FAKE_CLAUDE = '''#!PYTHON
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
-vendor = 'cursor' if pathlib.Path(__file__).name == 'cursor-agent' else pathlib.Path(__file__).name
+vendor = 'grok' if pathlib.Path(__file__).name == 'cursor-agent' else pathlib.Path(__file__).name
 if '--version' in sys.argv:
     print('2.1.100 (Claude Code)')
     sys.exit(0)
@@ -87,7 +87,7 @@ else:
              if vendor in ('claude', 'stub-agent') else dict(inputTokens=4, cacheReadTokens=20, cacheWriteTokens=0, outputTokens=3))
     print(json.dumps(dict(type='result', subtype='success', result=reply, usage=usage,
         modelUsage={plan.get('actual','claude-opus-test'): {}} if vendor=='claude' else {},
-        actual_model=plan.get('actual','grok-4.7') if vendor=='cursor' else 'unknown', total_cost_usd=0.01,
+        actual_model=plan.get('actual','grok-4.7') if vendor=='grok' else 'unknown', total_cost_usd=0.01,
         **({'model': plan.get('actual','stub-1')} if vendor=='stub-agent' else {}))))
 sys.exit(plan.get('rc',0))
 '''
@@ -549,7 +549,7 @@ def test_a_dispatch_blocks_the_analyst_but_an_analysis_does_not_block_a_dispatch
     assert during_analysis == [('', 2)]
 
 
-def enable_vendors(host,vendors=('claude', 'codex', 'cursor')):
+def enable_vendors(host,vendors=('claude', 'codex', 'grok')):
     baseline = config.load(ROOT / 'config.example.toml')
     kept = tuple(v for v in baseline.vendors if v.id in vendors)
     pool = tuple(v.id for v in kept if v.quota == 'pool')
@@ -560,7 +560,7 @@ def enable_vendors(host,vendors=('claude', 'codex', 'cursor')):
     now=time.time()
     for vendor in vendors:
         (host.state/f'credential-{vendor}.json').write_text(json.dumps(dict(result='authenticated',observed_at=now)))
-        names=('seven_day',) if vendor=='cursor' else ('five_hour','seven_day')
+        names=('seven_day',) if vendor=='grok' else ('five_hour','seven_day')
         (host.state/f'quota-{vendor}.json').write_text(json.dumps(dict(observed_at=now,windows={
             name:dict(used=0.1,observed_at=now,resets_at=now+10000) for name in names})))
 
@@ -588,7 +588,7 @@ def test_unavailable_pool_selects_explicit_grok_not_auto(host):
     with in_flight(host.state,'claude'),in_flight(host.state,'codex'):
         assert host.run()[0]['state']=='success'
     attempt=host.report(pipe)['analysis_attempts'][0]
-    assert attempt['vendor']=='cursor' and attempt['requested_model']=='grok-4.7-high'
+    assert attempt['vendor']=='grok' and attempt['requested_model']=='grok-4.7-high'
     assert attempt['actual_model']=='grok-4.7'
     call=host.calls()[0]
     assert call['args'][call['args'].index('--model')+1]=='grok-4.7-high'
@@ -629,8 +629,8 @@ def test_provider_reported_sonnet_is_rejected_even_for_opus_request(host):
 
 
 @pytest.mark.parametrize('key,value', [('model_claude','sonnet'),('model_claude','claude-sonnet-5-5'),
-    ('model_codex','gpt-6.1-terra'),('model_codex','gpt-6.2-astra'),('model_cursor','auto'),
-    ('model_cursor','cursor-grok-4.6-high')])
+    ('model_codex','gpt-6.1-terra'),('model_codex','gpt-6.2-astra'),('model_grok','auto'),
+    ('model_grok','grok-grok-4.6-high')])
 def test_only_approved_strong_model_families_are_configurable(tmp_path,key,value):
     source=tmp_path/'config.toml'
     text=(ROOT/'config.example.toml').read_text()
@@ -657,7 +657,7 @@ def test_review_and_retrospective_share_quota_pace_and_preference_policy(host):
     token=session.bind(session.create(host.config))
     try:
         chosen,rc=vendors.pick(str(host.state),['claude','codex'],'review',
-            ['claude','codex','cursor'],by='contrib',now=int(time.time()))
+            ['claude','codex','grok'],by='contrib',now=int(time.time()))
         assert rc==0
         with analyst_pool.reserve(host.config,host.state,time.time()) as (analyst,selection):
             assert analyst.vendor==chosen['vendor']=='codex'
@@ -666,36 +666,36 @@ def test_review_and_retrospective_share_quota_pace_and_preference_policy(host):
 
 def test_all_vendors_unavailable_preserve_evidence_without_calls(host):
     pipe=seed(host.state);enable_vendors(host)
-    with in_flight(host.state,'claude'),in_flight(host.state,'codex'),in_flight(host.state,'cursor'):
+    with in_flight(host.state,'claude'),in_flight(host.state,'codex'),in_flight(host.state,'grok'):
         assert host.run()[0]['reason']=='vendor_capacity'
     report=host.report(pipe)
-    assert set(report['selection']['blocked'])=={'claude','codex','cursor'}
+    assert set(report['selection']['blocked'])=={'claude','codex','grok'}
     assert report['evidence']['usage']['input_tokens']['value']==10
     assert not host.calls()
 
 
 def test_extra_analysts_are_reserved_by_quota_pace(host):
     from baton import analyst_pool
-    enable_vendors(host, ('codex', 'cursor'))
+    enable_vendors(host, ('codex', 'grok'))
     # Both outside the pool: candidate order puts the near-exhausted one first.
     host.config = replace(host.config, preferences=(),
                           vendors=tuple(replace(v, quota='extra', cap=0.999) for v in host.config.vendors),
-                          quota=replace(host.config.quota, vendor_pool=(), vendor_extra=('codex', 'cursor'),
-                                        caps=(('codex', 0.999), ('cursor', 0.999))))
-    for vendor, used in (('codex', 0.993), ('cursor', 0.276)):
+                          quota=replace(host.config.quota, vendor_pool=(), vendor_extra=('codex', 'grok'),
+                                        caps=(('codex', 0.999), ('grok', 0.999))))
+    for vendor, used in (('codex', 0.993), ('grok', 0.276)):
         path = host.state/f'quota-{vendor}.json'
         row = json.loads(path.read_text())
         row['windows']['seven_day']['used'] = used
         path.write_text(json.dumps(row))
     with analyst_pool.reserve(host.config, host.state, time.time()) as (analyst, selection):
-        assert analyst.vendor == 'cursor'
+        assert analyst.vendor == 'grok'
 
 
 def test_explicit_retrospective_preference_matches_review_extra_policy(host):
     pipe=seed(host.state);enable_vendors(host)
-    host.config=replace(host.config,preferences=(*host.config.preferences,('retrospective',('cursor','codex','claude'))))
+    host.config=replace(host.config,preferences=(*host.config.preferences,('retrospective',('grok','codex','claude'))))
     assert host.run()[0]['state']=='success'
-    assert host.report(pipe)['analysis_attempts'][0]['vendor']=='cursor'
+    assert host.report(pipe)['analysis_attempts'][0]['vendor']=='grok'
     assert host.calls()[0]['args'][host.calls()[0]['args'].index('--model')+1]=='grok-4.7-high'
 
 
@@ -708,7 +708,7 @@ def test_daily_budget_is_shared_across_successful_vendors(host):
     with in_flight(host.state,'claude'),in_flight(host.state,'codex'):
         assert host.run(pipeline=third)[0]['state']=='success'
     assert host.run(pipeline=fourth)[0]['reason']=='daily_budget'
-    assert [c['vendor'] for c in host.calls()]==['claude','codex','cursor']
+    assert [c['vendor'] for c in host.calls()]==['claude','codex','grok']
 
 
 def test_tool_call_invalidates_assessment_but_keeps_usage(host):
@@ -980,7 +980,7 @@ CODEX_FEATURE_ARGV = [
     '--disable', 'multi_agent', '--disable', 'hooks', '--disable', 'memories',
     '--disable', 'skill_mcp_dependency_install', '--disable', 'skill_search',
     '--disable', 'tool_suggest', '--disable', 'goals', '--disable', 'sleep_tool', '-']
-CURSOR_ARGV = ['-p', '--mode', 'ask', '--trust', '--model', 'grok-4.7-high', '--output-format', 'stream-json']
+GROK_ARGV = ['-p', '--mode', 'ask', '--trust', '--model', 'grok-4.7-high', '--output-format', 'stream-json']
 DENIED = ['Shell(*)', 'Read(**)', 'Read(/**)', 'Write(**)', 'Write(/**)', 'WebFetch(*)', 'Mcp(*:*)']
 
 
@@ -991,7 +991,7 @@ def analyst_environment(monkeypatch, tmp_path):
     monkeypatch.setenv('ENABLE_CLAUDE_OTHER', 'x')
     monkeypatch.setenv('CLAUDE_CODE_ENABLE_TELEMETRY', '1')
     monkeypatch.setenv('ENABLE_CLAUDEAI_MCP_SERVERS', 'true')
-    monkeypatch.setenv('CURSOR_API_KEY', 'PRIVATE_CURSOR')
+    monkeypatch.setenv('CURSOR_API_KEY', 'PRIVATE_GROK')
 
 
 def check_environment(env, tmp_path):
@@ -1032,19 +1032,19 @@ def test_codex_analyst_sandbox_is_pinned(host, monkeypatch, tmp_path):
     assert attempt['actual_model'] == 'gpt-6.1-sol'
 
 
-def test_cursor_analyst_sandbox_is_pinned(host, monkeypatch, tmp_path):
+def test_grok_analyst_sandbox_is_pinned(host, monkeypatch, tmp_path):
     pipe = seed(host.state)
-    enable_vendors(host, ('cursor',))
+    enable_vendors(host, ('grok',))
     analyst_environment(monkeypatch, tmp_path)
     login = tmp_path / 'login'
     login.mkdir()
     (login / 'auth.json').write_text('{}')
     monkeypatch.setenv('CURSOR_CONFIG_DIR', str(login))
-    monkeypatch.setattr('baton.cursor_cli.refresh_quota',
+    monkeypatch.setattr('baton.grok_cli.refresh_quota',
                         lambda *a, **k: pytest.fail('an analyst call must not call the quota API'))
     assert host.run()[0]['state'] == 'success'
     call = host.calls()[0]
-    assert call['vendor'] == 'cursor' and call['args'] == CURSOR_ARGV
+    assert call['vendor'] == 'grok' and call['args'] == GROK_ARGV
     files = call['files']
     assert json.loads(files['cursor-config/cli-config.json'][1]) == dict(
         version=1, editor={'vimMode': False}, permissions={'allow': [], 'deny': DENIED})

@@ -132,7 +132,7 @@ class Tick:
 
     # --- one item: begin_item / finish_item of roles.sh -----------------------------------
     def begin_item(self):
-        self.active = {"review": "", "spec": "", "issue": "", "cursor_fix": "", "pr": "", "pr_issue": ""}
+        self.active = {"review": "", "spec": "", "issue": "", "reply_fix": "", "pr": "", "pr_issue": ""}
         if not self.manual:   # the next tick starts with the repository after this one
             statefile.replace(self.runner_state / "last-repo", f"{self.gh_repo}\n")
         fd, path = tempfile.mkstemp(prefix="baton-telemetry-item.", dir=self.env.tools.get("TMPDIR", "/tmp") or "/tmp")
@@ -156,8 +156,8 @@ class Tick:
                 (state / f"review-pending-{a['review']}").unlink(missing_ok=True)
             if a["spec"]:
                 (state / f"spec-paused-{a['spec']}").unlink(missing_ok=True)
-            if a["cursor_fix"] and not push_pending:
-                n = a["cursor_fix"]
+            if a["reply_fix"] and not push_pending:
+                n = a["reply_fix"]
                 for producer in agents.ADAPTERS:   # one fix owner at a time; clear every vendor's pair
                     for kind in ("base", "task"):
                         (state / f"{producer}-fix-{kind}-{n}").unlink(missing_ok=True)
@@ -286,7 +286,7 @@ class Tick:
     # --- agent steps that touch the item's markers ---------------------------------------
     def review_loop(self, pr, wt, note, fixer="agent", reviewer="pool", fixed_by="", issue=""):
         """The review rounds, then the merge or handoff (baton.review)."""
-        self.active["review"] = self.active["cursor_fix"] = self.active["pr"] = str(pr)
+        self.active["review"] = self.active["reply_fix"] = self.active["pr"] = str(pr)
         self.active["pr_issue"] = str(issue)
         loop = review.Review(self.env.with_runtime(issue=issue), self.hooks(issue, pr), pr, wt, issue, fixed_by)
         try:
@@ -296,7 +296,7 @@ class Tick:
                 self.active["review"] = ""
 
     def fix_pr(self, pr, wt, fixer, source, feedback, issue="", head="", *, owner_triggered=False, env=None):
-        self.active["cursor_fix"] = str(pr)
+        self.active["reply_fix"] = str(pr)
         self.active["pr_issue"] = str(issue)
         runner = fix.Runner((env or self.env).with_runtime(issue=issue, pr=str(pr)), self.hooks(issue, pr), pr, "")
         runner.required_retry_label = "agent-fix"
@@ -601,7 +601,7 @@ class Tick:
             state = self.state_of("pr", n)
             if state in ("MERGED", "CLOSED"):
                 advisor.finish_episode(self.env, "pr", n, state.lower())
-        # Screenshot state can outlive a worktree (including Cursor issue worktrees).
+        # Screenshot state can outlive a worktree (including Grok issue worktrees).
         for shots in sorted(glob.glob(str(self.ctx / "pr-*-shots"))):
             if os.path.isdir(shots):
                 n = os.path.basename(shots).removeprefix("pr-").removesuffix("-shots")
@@ -775,7 +775,7 @@ class Tick:
         return bool(ranks) and None not in ranks and min(ranks) <= bar
 
     def pending_reviews(self, only=None):
-        """Even after its trigger label was removed, or after Cursor opened a PR: re-enter at the
+        """Even after its trigger label was removed, or after Grok opened a PR: re-enter at the
         saved review/fix step. ONLY restricts this to the checkpoints of these issues."""
         posts = owner_handoff.comment_post_episodes(self.env)
         paths = set(self.state.glob("review-pending-*"))
@@ -988,7 +988,7 @@ class Tick:
         return None
 
     def fix_item(self, pr, head_ref):
-        self.active["cursor_fix"] = self.active["pr"] = str(pr)
+        self.active["reply_fix"] = self.active["pr"] = str(pr)
         issue = names.issue_of(head_ref)
         if episodes := self.fix_push_episodes().get(pr):
             return self.resume_standalone_push(pr, episodes)
@@ -1100,7 +1100,7 @@ class Tick:
         return raw, ""
 
     def resume_standalone_push(self, pr, episodes):
-        self.active["cursor_fix"] = self.active["pr"] = pr
+        self.active["reply_fix"] = self.active["pr"] = pr
         episode = min(episodes, key=int)
         issue = episode if episode != pr else ""
         runner = fix.Runner(self.env.with_runtime(issue=issue, pr=pr), self.hooks(issue, pr), pr)
@@ -1633,7 +1633,7 @@ class Tick:
             self.log(f"no scan; next after {time.strftime('%F %T', time.localtime(last + interval))}")
             return None
         if waiting >= max_waiting:
-            self.log(f"no scan; {waiting} claude-found issue(s) still wait for Cursor")
+            self.log(f"no scan; {waiting} claude-found issue(s) still wait for Grok")
             return None
         if not self.scanners():
             self.log("scan skipped: no vendor with scan role")

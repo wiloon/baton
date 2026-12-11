@@ -2,7 +2,7 @@
 import json
 
 import pytest
-from baton import agents, bootstrap, runner_log, tick
+from baton import runner_log, tick
 from baton.config import load, repo_dirs
 from test_bootstrap import walked  # noqa: F401  (fixture)
 
@@ -14,19 +14,7 @@ KEPT = ('cursor-runs-2026-10-24',)
 
 @pytest.fixture
 def renamed(walked, monkeypatch):  # noqa: F811
-    """A registry whose id is grok (cursor -> grok) and a state holding the old and new files."""
-    original = dict(agents.ADAPTERS)
-
-    def load_then_rename(path):
-        """The configuration still names cursor; the registry loses it once the file is read."""
-        monkeypatch.setattr(agents, 'ADAPTERS', original)
-        loaded = load(path)
-        adapters = {k: v for k, v in original.items() if k != 'cursor'}
-        adapters['grok'] = original['cursor']
-        monkeypatch.setattr(agents, 'ADAPTERS', adapters)
-        monkeypatch.setattr(agents, 'VENDOR_ALIASES', {'cursor': 'grok'})
-        return loaded
-    monkeypatch.setattr(bootstrap, 'load', load_then_rename)
+    """The production registry (grok, with cursor as its old name) and a state holding the old and new files."""
     monkeypatch.setattr(tick, 'run', lambda ticks: 0)
     config = load(walked.source)
     walked.config = config
@@ -83,14 +71,5 @@ def test_a_damaged_record_alone_does_not_refuse(renamed):
 def test_a_serve_child_neither_drops_nor_logs(renamed):
     before = renamed.files()
     assert renamed.run('--repo', 'acme/app', '--serve-child') == 0
-    assert renamed.files() == before
-    assert not renamed.log()
-
-
-def test_the_production_registry_neither_refuses_nor_drops(renamed, monkeypatch):
-    monkeypatch.setattr(bootstrap, 'load', load)
-    refusing(renamed, 'cursor-fix-base-7', 'abc')
-    before = renamed.files()
-    assert renamed.run(*renamed.command) == 0
     assert renamed.files() == before
     assert not renamed.log()

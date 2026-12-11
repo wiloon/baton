@@ -219,7 +219,7 @@ class AlloyIntegrationTest(RequiresAlloy, unittest.TestCase):
     def test_runner_keeps_known_agent_labels_in_both_pipelines(self):
         from test_tasks import export_rows, run_record
         records = [dict(run_record(f'aaaaaaaa-0000-4000-8000-00000000002{i}'), agent=agent)
-                   for i, agent in enumerate(('grok', 'cursor', 'gemini'))]
+                   for i, agent in enumerate(('grok', 'grok', 'gemini'))]
         with AlloyHarness('runner') as h:
             for rows in export_rows(h, records).values():
                 self.assertEqual({r['run_id']: rows[r['run_id']].get('agent') for r in records},

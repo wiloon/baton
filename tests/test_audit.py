@@ -25,7 +25,7 @@ def seed(root):
                               "stage": "review", "round": 1, "status": "success", "started": 1300.0, "ended": 1328.0,
                               "input_tokens": 28255, "cache_write_tokens": 0, "cache_read_tokens": 154368,
                               "output_tokens": 806, "usage_state": "complete"})
-    write(root, "runs", "c", {"run_id": "c", "pipeline_id": PIPE, "issue": 471, "pr": 579, "agent": "cursor", "model": "unknown",
+    write(root, "runs", "c", {"run_id": "c", "pipeline_id": PIPE, "issue": 471, "pr": 579, "agent": "grok", "model": "unknown",
                               "stage": "implement", "round": 0, "status": "interrupted", "started": 1400.0, "ended": 1401.0,
                               "usage_state": "unavailable"})
     write(root, "runs", "d", {"run_id": "d", "pipeline_id": "other", "issue": 9, "pr": 0, "agent": "claude", "model": "m", "stage": "dev",
@@ -58,7 +58,7 @@ def test_totals_separate_a_missing_value_from_zero(tmp_path):
     totals = audit.totals(runs)
     assert totals["claude"]["cost"] == 1.6 and totals["claude"]["output"] == 21147
     assert totals["codex"]["cost"] is None
-    assert totals["cursor"]["fresh"] is None and totals["cursor"]["seconds"] == 1
+    assert totals["grok"]["fresh"] is None and totals["grok"]["seconds"] == 1
 
 
 def test_the_report_names_what_it_cannot_know(tmp_path):
@@ -76,14 +76,14 @@ def test_an_issue_with_no_runs_says_so(tmp_path):
 
 
 def test_a_partial_count_is_a_lower_bound_in_rows_and_totals(tmp_path):
-    write(tmp_path, "runs", "a", {"run_id": "a", "issue": 596, "agent": "cursor", "model": "unknown", "stage": "implement", "round": 0,
+    write(tmp_path, "runs", "a", {"run_id": "a", "issue": 596, "agent": "grok", "model": "unknown", "stage": "implement", "round": 0,
                                   "status": "success", "started": 1.0, "ended": 2.0, "input_tokens": 10, "cache_write_tokens": 90,
                                   "cache_read_tokens": 400, "output_tokens": 1754, "usage_state": "partial"})
     write(tmp_path, "runs", "b", {"run_id": "b", "issue": 596, "agent": "codex", "model": "m", "stage": "review", "round": 1,
                                   "status": "success", "started": 3.0, "ended": 4.0, "input_tokens": 5, "cache_write_tokens": 0,
                                   "cache_read_tokens": 6, "output_tokens": 7, "usage_state": "complete"})
     lines = audit.main_for(tmp_path, 596)[1].splitlines()
-    rows = [line for line in lines if "cursor" in line]
+    rows = [line for line in lines if "grok" in line]
     assert len(rows) == 2 and all(">=100" in r and ">=400" in r and ">=1,754" in r for r in rows)
     assert not any(">=" in line for line in lines if "codex" in line)
 

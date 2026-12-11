@@ -1,5 +1,5 @@
 # baton's configuration. Copy this file to config.toml next to it and edit that copy: the runner
-# reads config.toml (or --config PATH). Only Cursor role overrides are optional; `python -m baton --validate` checks
+# reads config.toml (or --config PATH). Only Grok role overrides are optional; `python -m baton --validate` checks
 # the file without starting anything. A leading ~/ is the runner's home; relative paths are
 # from this file's directory (except self_dir in an installed release, see below).
 
@@ -94,7 +94,7 @@ poll_seconds = 60
 gh_repo = "acme/app"
 # The GitHub login the runner works for. External issues need this account's ready-for-agent
 # label event; other accounts' labels do not authorize work. Only this owner's comments count
-# as human answers and fix feedback. The configured Cursor accounts can also supply agent context.
+# as human answers and fix feedback. The configured Grok accounts can also supply agent context.
 owner = "acme-owner"
 # CI check names an agent may try to fix when they fail on its PR.
 ci_fixable_checks = ["test", "lint"]
@@ -235,40 +235,40 @@ codex_fast = "gpt-6.2-sol"
 codex_strong = "gpt-6.2-astra"
 codex_prev = "gpt-6.1-sol"
 codex_terra = "gpt-6.1-terra"
-cursor_auto = "auto"
-cursor_analyst = "grok-4.7-high"
-cursor_review = "grok-4.7-high"
+grok_auto = "auto"
+grok_analyst = "grok-4.7-high"
+grok_review = "grok-4.7-high"
 
 # A follow-up entry replaces its vendor's base entry. Omitted vendors inherit the base.
-# Optional effort goes to Codex or Claude (Cursor model IDs carry their own). A first round
+# Optional effort goes to Codex or Claude (Grok model IDs carry their own). A first round
 # steers the rest, so it gets more effort than a follow-up that re-checks earlier points (#63).
 # Only Claude accepts subagent_model.
 
 [models.routes.dev]
 claude = { model = "claude_fast", effort = "medium" }
 codex = { model = "codex_fast", effort = "medium" }
-cursor = { model = "cursor_auto" }
+grok = { model = "grok_auto" }
 
 [models.routes.fix]
 claude = { model = "claude_fast", effort = "medium" }
 codex = { model = "codex_fast", effort = "medium" }
-cursor = { model = "cursor_auto" }
+grok = { model = "grok_auto" }
 
 [models.routes.review]
 claude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }
 codex = { model = "codex_strong", effort = "medium" }
-cursor = { model = "cursor_auto" }
+grok = { model = "grok_auto" }
 
 [models.routes.screenshot_review]
 claude = { model = "claude_strong", effort = "low" }
 codex = { model = "codex_terra", effort = "low" }
-# Pinned: an `auto` Cursor screenshot route is rejected.
-cursor = { model = "cursor_review" }
+# Pinned: an `auto` Grok screenshot route is rejected.
+grok = { model = "grok_review" }
 
 [models.routes.spec_review]
 claude = { model = "claude_strong", effort = "medium" }
 codex = { model = "codex_strong", effort = "medium" }
-cursor = { model = "cursor_auto" }
+grok = { model = "grok_auto" }
 
 [models.routes.spec]
 claude = { model = "claude_strong", effort = "medium" }
@@ -295,7 +295,7 @@ claude = { model = "claude_fast", effort = "low" }
 # models), and agy review models must differ from its write models in every tier. The closing check of a parent whose sub-issues are all closed runs as spec_review at the light tier.
 # Baseline: effort follows the tier (light low, standard medium, heavy high; never xhigh). Heavy moves
 # Claude's dev and fix from claude_fast up to claude_strong; where the standard entry is already strong
-# (review, spec_review, spec) only the effort changes. Cursor model IDs carry their effort: no entries.
+# (review, spec_review, spec) only the effort changes. Grok model IDs carry their effort: no entries.
 [models.routes.dev_light]
 claude = { model = "claude_fast", effort = "low" }
 codex = { model = "codex_fast", effort = "low" }
@@ -337,7 +337,7 @@ claude = { model = "claude_strong", effort = "high" }
 codex = { model = "codex_fast", effort = "high" }
 
 # reviser is open to any declared vendor (pool or extra) whose roles include it; a grant still
-# needs a base [models.routes.spec] entry for that vendor. The baseline leaves cursor without
+# needs a base [models.routes.spec] entry for that vendor. The baseline leaves grok without
 # reviser; an optional extra such as agy may add it when its adapter supports the role.
 [vendors.claude]
 adapter = "claude"
@@ -368,13 +368,13 @@ cache_dirs = ["~/.local/share/pnpm", "~/.local/state/pnpm", "~/.cache/pnpm", "~/
 # Optional: a cheaper model alias for the quota probe (run at low effort); omitted, the probe uses Codex's default.
 # quota_probe_model = "codex_terra"
 
-[vendors.cursor]
-adapter = "cursor"
+[vendors.grok]
+adapter = "grok"
 roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective"]
 quota = "extra"
 cap = 0.95
 max_minutes = 60
-# Optional: accepted and stored, but Cursor reports only a weekly window today, so the 5-hour gate
+# Optional: accepted and stored, but Grok reports only a weekly window today, so the 5-hour gate
 # does not apply to admission.
 # five_hour_max = 1.0
 
@@ -387,7 +387,7 @@ quota_stale_minutes = 30
 # Independent quota worker retries incomplete probes with exponential backoff.
 quota_probe_retry_minutes = 5
 quota_probe_max_retry_minutes = 60
-# Cursor and agy report no quota in their run output, so the worker asks their quota API on its
+# Grok and agy report no quota in their run output, so the worker asks their quota API on its
 # ticks: once the last attempt is at least this many minutes old (checked on each tick; the timer
 # sets the real gap). `python -m baton.quota refresh VENDOR` still reads it by hand.
 quota_api_probe_minutes = 10
@@ -409,7 +409,7 @@ same_vendor_wait_max_minutes = 360
 # screenshot_reviewer (omitted: the reviewer order), spec_reviewer, reviser;
 # ROLE_AREA (dev_ui) for one of the repos.areas. Vendors not listed can still be picked. An empty
 # table keeps the plain quota order.
-dev = ["cursor", "codex", "claude"]
+dev = ["grok", "codex", "claude"]
 reviewer = ["claude", "codex"]
 
 [environment]
@@ -458,7 +458,7 @@ enable_claudeai_mcp_servers = false
 # Declared [vendors.*] tables determine which CLI vendors are enabled and which roles they run.
 # An adapter declares what a role can use (its supported roles, analyst command, approved model
 # family, environment and budget enforcement); a vendor's `roles` grant picks which of them run.
-# model_claude, model_codex and model_cursor are the only model settings: an adapter without
+# model_claude, model_codex and model_grok are the only model settings: an adapter without
 # one uses its built-in alias, resolved through the alias table (an unknown alias is an error).
 # preferences.retrospective overrides preferences.reviewer for this role (otherwise reused).
 [retrospectives]
@@ -467,7 +467,7 @@ enabled = false
 model = ""
 model_claude = "claude_strong"
 model_codex = "codex_fast"
-model_cursor = "cursor_analyst"
+model_grok = "grok_analyst"
 effort = "high"
 paused = false
 settle_seconds = 300

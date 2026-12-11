@@ -26,7 +26,7 @@ class ActivityTests(unittest.TestCase):
     def test_idle_has_explicit_zero_for_all_vendors_and_no_execution_rows(self):
         result = self.collect([])
         # Collect emits activity for declared config vendors only (config.example.toml).
-        for vendor in ('claude', 'codex', 'cursor'):
+        for vendor in ('claude', 'codex', 'grok'):
             self.assertIn('baton_running_by_agent{agent="' + vendor + '"} 0', result)
         self.assertNotIn('baton_running_by_agent{agent="stub"}', result)
         self.assertNotIn('baton_current_execution_started_seconds', result)
@@ -49,10 +49,10 @@ class ActivityTests(unittest.TestCase):
         records = [dict(agent=agent, role='dev', stage='implement', repo='acme/app',
                         issue=208, pr=0, run_id=str(i), started=100+i, status='running')
                    for i, agent in enumerate(('claude', 'codex', 'codex'))]
-        records.append(dict(agent='cursor', status='success'))
+        records.append(dict(agent='grok', status='success'))
         t.activity_metrics(records, lambda *args: values.append(args), 200)
         self.assertIn(('running_by_agent', 2, '{agent="codex"}'), values)
-        self.assertIn(('running_by_agent', 0, '{agent="cursor"}'), values)
+        self.assertIn(('running_by_agent', 0, '{agent="grok"}'), values)
         executions = [v for v in values if v[0] == 'current_execution_started_seconds']
         self.assertEqual(len(executions), 3)
         self.assertIn('issue="208"', executions[0][2])
@@ -188,7 +188,7 @@ class ActiveSecondsTests(unittest.TestCase):
                    self.record('codex', 155, 0, 'running')]
         self.assertEqual(t.busy_seconds(records, 'claude', 100, 160), 50)
         self.assertEqual(t.busy_seconds(records, 'codex', 100, 160), 5)
-        self.assertEqual(t.busy_seconds(records, 'cursor', 100, 160), 0)
+        self.assertEqual(t.busy_seconds(records, 'grok', 100, 160), 0)
 
     def test_run_between_polls_and_idle_interval(self):
         self.assertEqual(t.busy_seconds([self.record(started=120, ended=125)], 'claude', 100, 160), 5)

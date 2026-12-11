@@ -25,7 +25,7 @@ class ContributionTests(unittest.TestCase):
             rows.append({'type': 'system', 'subtype': 'init', 'model': model})
             if usage:
                 rows.append({'type': 'result', 'usage': {'input_tokens': usage, 'output_tokens': 1}})
-        elif vendor == 'cursor' and usage:
+        elif vendor == 'grok' and usage:
             rows.append({'type': 'result', 'usage': {'inputTokens': usage, 'outputTokens': 1}})
         log.write_text('\n'.join(json.dumps(r) for r in rows))
         with patch.object(t, 'identity', return_value=OWNER), patch.object(t.subprocess, 'run', side_effect=OSError):
@@ -47,24 +47,24 @@ class ContributionTests(unittest.TestCase):
     def test_multi_vendor_pr_is_attributed_to_its_implementer(self):
         task = self.store.ensure(10, 20, repo='test/repo')
         self.agent_run('claude', 'dev', 10, 20, status='quota')          # deferred: someone else implements
-        self.agent_run('cursor', 'dev', 10, 20, usage=500)
+        self.agent_run('grok', 'dev', 10, 20, usage=500)
         self.review(task['pipeline_id'], 'claude', 'changes', 1, must_fix=2)
         self.agent_run('claude', 'review', 10, 20, model='opus-x', usage=40)
-        self.agent_run('cursor', 'fix', 10, 20, usage=30)               # Cursor fixes its own PR
+        self.agent_run('grok', 'fix', 10, 20, usage=30)               # Grok fixes its own PR
         self.review(task['pipeline_id'], 'codex', 'pass', 2, must_fix=0)
         self.store.event(task['pipeline_id'], 'merged', 'merged')
         m = self.metrics()
-        self.assertEqual(m[('contrib_tasks', '{author="cursor",author_model="unknown",outcome="merged"}')], 1)
-        self.assertEqual(m[('contrib_first_review', '{author="cursor",author_model="unknown",verdict="changes"}')], 1)
-        self.assertEqual(m[('contrib_review_rounds', '{author="cursor",author_model="unknown"}')], 2)
+        self.assertEqual(m[('contrib_tasks', '{author="grok",author_model="unknown",outcome="merged"}')], 1)
+        self.assertEqual(m[('contrib_first_review', '{author="grok",author_model="unknown",verdict="changes"}')], 1)
+        self.assertEqual(m[('contrib_review_rounds', '{author="grok",author_model="unknown"}')], 2)
         self.assertEqual(m[('contrib_must_fix', '{reviewer="claude"}')], 2)
         self.assertEqual(m[('contrib_must_fix_reviews', '{reviewer="codex"}')], 1)
         self.assertEqual(m[('contrib_reviews', '{reviewer="codex",verdict="pass"}')], 1)
         # Tokens stay with the vendor that spent them, under the PR's author.
-        self.assertEqual(m[('contrib_merged_tokens', '{author="cursor",author_model="unknown",agent="cursor",model="unknown",type="input"}')], 530)
-        self.assertEqual(m[('contrib_merged_tokens', '{author="cursor",author_model="unknown",agent="claude",model="opus-x",type="input"}')], 40)
+        self.assertEqual(m[('contrib_merged_tokens', '{author="grok",author_model="unknown",agent="grok",model="unknown",type="input"}')], 530)
+        self.assertEqual(m[('contrib_merged_tokens', '{author="grok",author_model="unknown",agent="claude",model="opus-x",type="input"}')], 40)
         # The quota-deferred dev run has no usage: counted as incomplete, never as zero tokens.
-        self.assertEqual(m[('contrib_merged_runs', '{author="cursor",author_model="unknown",usage_state="incomplete"}')], 1)
+        self.assertEqual(m[('contrib_merged_runs', '{author="grok",author_model="unknown",usage_state="incomplete"}')], 1)
         self.assertEqual(m[('model_runs', '{agent="claude",role="dev",model="m-1",status="quota"}')], 1)
         self.assertNotIn(('model_complete_runs', '{agent="claude",role="dev",model="m-1"}'), m)
 
@@ -73,7 +73,7 @@ class ContributionTests(unittest.TestCase):
         self.agent_run('claude', 'review', 0, 30)
         self.store.event(owner['pipeline_id'], 'handoff', 'h', reason='auto_merge_off')
         spec_only = self.store.ensure(31, repo='test/repo')
-        self.agent_run('cursor', 'spec', 31, 0)
+        self.agent_run('grok', 'spec', 31, 0)
         self.store.event(spec_only['pipeline_id'], 'handoff', 'h', reason='spec_limit')
         docs = self.store.ensure(34, 35, repo='test/repo')                          # spec round's ADR PR, not the owner's
         self.agent_run('claude', 'spec', 34, 35)
@@ -103,12 +103,12 @@ class ContributionTests(unittest.TestCase):
     def test_review_without_a_count_stays_unknown(self):
         task = self.store.ensure(40, 41, repo='test/repo')
         self.agent_run('codex', 'dev', 40, 41)
-        self.review(task['pipeline_id'], 'cursor', 'pass', 1)
+        self.review(task['pipeline_id'], 'grok', 'pass', 1)
         self.store.event(task['pipeline_id'], 'merged', 'merged')
         m = self.metrics()
-        self.assertEqual(m[('contrib_reviews', '{reviewer="cursor",verdict="pass"}')], 1)
-        self.assertNotIn(('contrib_must_fix_reviews', '{reviewer="cursor"}'), m)
-        self.assertNotIn(('contrib_must_fix', '{reviewer="cursor"}'), m)
+        self.assertEqual(m[('contrib_reviews', '{reviewer="grok",verdict="pass"}')], 1)
+        self.assertNotIn(('contrib_must_fix_reviews', '{reviewer="grok"}'), m)
+        self.assertNotIn(('contrib_must_fix', '{reviewer="grok"}'), m)
 
     def test_run_model_from_the_log_never_the_config(self):
         log = self.state / 'run.jsonl'
@@ -117,7 +117,7 @@ class ContributionTests(unittest.TestCase):
         log.write_text(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'bad model; rm'}))
         self.assertEqual(t.run_model('claude', log), 'unknown')
         log.write_text(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'Auto'}))
-        self.assertEqual(t.run_model('cursor', log), 'unknown')
+        self.assertEqual(t.run_model('grok', log), 'unknown')
         home = self.state / 'codex'
         rollout = home / 'sessions' / '2026' / 'rollout-x-th-1.jsonl'
         rollout.parent.mkdir(parents=True)
@@ -128,11 +128,11 @@ class ContributionTests(unittest.TestCase):
 
     def test_fix_answers_count_for_the_reviewer_of_that_round(self):
         task = self.store.ensure(60, 61, repo='test/repo')
-        self.agent_run('cursor', 'dev', 60, 61)
+        self.agent_run('grok', 'dev', 60, 61)
         self.review(task['pipeline_id'], 'claude', 'changes', 1, must_fix=3)
-        self.store.event(task['pipeline_id'], 'fix', 'fix:1:a', agent='cursor', round=1, adopted=2, rejected=1)
+        self.store.event(task['pipeline_id'], 'fix', 'fix:1:a', agent='grok', round=1, adopted=2, rejected=1)
         self.review(task['pipeline_id'], 'codex', 'pass', 2, must_fix=0)
-        self.store.event(task['pipeline_id'], 'fix', 'fix:9:b', agent='cursor', round=9, adopted=5, rejected=0)  # owner feedback
+        self.store.event(task['pipeline_id'], 'fix', 'fix:9:b', agent='grok', round=9, adopted=5, rejected=0)  # owner feedback
         self.store.event(task['pipeline_id'], 'merged', 'merged')
         m = self.metrics()
         self.assertEqual(m[('contrib_must_fix_answers', '{reviewer="claude",answer="adopted"}')], 2)

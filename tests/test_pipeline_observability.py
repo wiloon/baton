@@ -40,7 +40,7 @@ def test_missing_or_mixed_attempt_history_is_never_complete():
 def test_model_request_is_not_substituted_for_actual_model_and_probe_is_global(tmp_path):
     ledger = telemetry.Ledger(tmp_path)
     with patch.object(telemetry, 'identity', return_value={}), patch.object(telemetry.subprocess, 'run', side_effect=OSError):
-        run = ledger.begin('cursor', 'probe', 1, 2, repo='test/repo', requested_model='auto')
+        run = ledger.begin('grok', 'probe', 1, 2, repo='test/repo', requested_model='auto')
     log = tmp_path / 'probe.jsonl'
     log.write_text(json.dumps({'type': 'result', 'usage': {'inputTokens': 3, 'cacheReadTokens': 9,
                                                        'cacheWriteTokens': 2, 'outputTokens': 1}}))
@@ -48,7 +48,7 @@ def test_model_request_is_not_substituted_for_actual_model_and_probe_is_global(t
     assert ended['requested_model'] == 'auto' and ended['actual_model'] == 'unknown'
     assert 'pipeline_id' not in ended and not list((tmp_path / 'telemetry/tasks').glob('*.json'))
     report = audit.main_for(tmp_path, 'probes')[1]
-    assert 'cursor' in report and 'unknown' in report and 'auto' in report
+    assert 'grok' in report and 'unknown' in report and 'auto' in report
     attrs = telemetry.summary_payload(ended)['resourceLogs'][0]['scopeLogs'][0]['logRecords'][0]['attributes']
     assert {'requested_model', 'actual_model'} <= {a['key'] for a in attrs}
 
@@ -57,20 +57,20 @@ def test_model_request_is_not_substituted_for_actual_model_and_probe_is_global(t
 def test_run_summary_carries_the_runs_tier(tmp_path, tier, sent):
     ledger = telemetry.Ledger(tmp_path)
     with patch.object(telemetry, 'identity', return_value={}), patch.object(telemetry.subprocess, 'run', side_effect=OSError):
-        run = ledger.begin('cursor', 'probe', 1, 2, repo='test/repo', tier=tier)
+        run = ledger.begin('grok', 'probe', 1, 2, repo='test/repo', tier=tier)
     ended = ledger.end(run['run_id'], 'success', tmp_path / 'missing.jsonl')
     attrs = telemetry.summary_payload(ended)['resourceLogs'][0]['scopeLogs'][0]['logRecords'][0]['attributes']
     assert {a['key']: a['value'] for a in attrs}.get('tier') == (sent and {'stringValue': sent})
 
 
-def test_cursor_records_only_a_model_disclosed_by_its_log(tmp_path):
-    log = tmp_path / 'cursor.jsonl'
+def test_grok_records_only_a_model_disclosed_by_its_log(tmp_path):
+    log = tmp_path / 'grok.jsonl'
     log.write_text(json.dumps(dict(type='system', subtype='init', model='Auto')))
-    assert telemetry.run_model('cursor', log) == 'unknown'
+    assert telemetry.run_model('grok', log) == 'unknown'
     log.write_text(json.dumps(dict(type='system', subtype='init', model='explicit-model')))
-    assert telemetry.run_model('cursor', log) == 'explicit-model'
+    assert telemetry.run_model('grok', log) == 'explicit-model'
     log.write_text(json.dumps(dict(type='system', subtype='init', model='untrusted prose with spaces')))
-    assert telemetry.run_model('cursor', log) == 'unknown'
+    assert telemetry.run_model('grok', log) == 'unknown'
 
 
 def test_attempt_after_merge_is_deduplicated_and_enriches_final_snapshot(tmp_path):
@@ -97,18 +97,18 @@ def test_selection_explains_extra_policy_and_quota_pace(tmp_path):
     token = session.bind(env)
     try:
         vendors.quota.record(str(tmp_path), 'codex', {'seven_day': {'used': .15, 'resets_at': 1000 + 6 * 86400}}, 1000)
-        result = vendors.selection_details(str(tmp_path), ['codex'], ['codex', 'cursor'], 'cursor', 'dev', now=1000)
+        result = vendors.selection_details(str(tmp_path), ['codex'], ['codex', 'grok'], 'grok', 'dev', now=1000)
         vendors.quota.record(str(tmp_path), 'codex', {'seven_day': {'used': .96, 'resets_at': 1000 + 6 * 86400}}, 1001)
         full = vendors.selection_details(str(tmp_path), ['codex'], ['codex'], 'codex', 'dev', now=1001)
     finally:
         session._active.reset(token)
     assert 'extra_policy=preference-then-pool-then-extra-pace' in result
     assert 'codex[pool] week=15.0%' in result and 'reset_in=518400s' in result and 'rate=13.33%/d' in result
-    extra = result.split('cursor[extra] ')[1]
+    extra = result.split('grok[extra] ')[1]
     assert extra.startswith('week=unknown') and 'rate=unknown' in extra and 'gate=open' in extra
     blocked = full.split('codex[pool] ')[1]
     assert blocked.startswith('week=96.0%') and 'rate=unknown gate=week 96% >= cap 95%' in blocked
-    assert ' 5h=unknown ' in result and ' 5h=none ' in extra   # codex reports a 5-hour window, cursor none
+    assert ' 5h=unknown ' in result and ' 5h=none ' in extra   # codex reports a 5-hour window, grok none
 
 
 def test_selection_shows_the_five_hour_window(tmp_path):

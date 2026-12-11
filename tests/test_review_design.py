@@ -71,7 +71,7 @@ def test_the_screenshot_and_fix_prompts_carry_the_design_protocol(loop):
     prompt = loop.agents[1]["prompt"]
     for text in ("UI/UX designer", "device scale factor", "concrete change", "## Design findings", "## Design answers"):
         assert text in prompt
-    for name in ("fix", "codex-fix", "cursor-fix"):
+    for name in ("fix", "codex-fix", "grok-fix"):
         rendered = review.prompts.render(BIN / f"{name}-prompt.md", [], env=session.resolve(loop.env))
         assert "## Design findings" in rendered and "rejected — why" in rendered
 

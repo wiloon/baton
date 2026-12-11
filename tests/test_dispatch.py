@@ -62,8 +62,8 @@ def runner(tmp_path, monkeypatch):
 
     class Runner:
         env = {"STATE": str(state), "LOGS": str(logs), "SELF_DIR": str(bin_dir), "GH_REPO": "owner/app",
-               "MAX_MINUTES": "1", "CURSOR_MAX_MINUTES": "1", "MODEL_REVIEW": "opus", "BUDGET_REVIEW": "4",
-               "MODEL_CURSOR": "auto", "MODEL_CODEX_REVIEW": "gpt-test", "MODEL_SPEC": "opus", "BUDGET_SPEC": "4",
+               "MAX_MINUTES": "1", "GROK_MAX_MINUTES": "1", "MODEL_REVIEW": "opus", "BUDGET_REVIEW": "4",
+               "MODEL_GROK": "auto", "MODEL_CODEX_REVIEW": "gpt-test", "MODEL_SPEC": "opus", "BUDGET_SPEC": "4",
                "COOLDOWN_HOURS": "5", "ISSUE": "142", "PR": "168", "ROUND": "0",
                "BATON_TELEMETRY_ITEM": str(tmp_path / "item.json")}
         root, state_dir, worktree = tmp_path, state, wt
@@ -498,9 +498,9 @@ def test_the_end_line_and_the_run_record_name_the_tier(runner):
 FIX_FOLLOWUP = '\n[models.routes.fix_followup]\nclaude = { model = "claude_probe", effort = "low" }\n'
 
 
-CODEX_REVIEW_NO_EFFORT = ('codex = { model = "codex_strong", effort = "medium" }\ncursor = { model = "cursor_auto" }\n\n'
+CODEX_REVIEW_NO_EFFORT = ('codex = { model = "codex_strong", effort = "medium" }\ngrok = { model = "grok_auto" }\n\n'
                           '[models.routes.screenshot_review]',
-                          'codex = { model = "codex_strong" }\ncursor = { model = "cursor_auto" }\n\n'
+                          'codex = { model = "codex_strong" }\ngrok = { model = "grok_auto" }\n\n'
                           '[models.routes.screenshot_review]')
 
 
@@ -526,7 +526,7 @@ def requested_effort(runner, tables, vendor, role, tier=None, edits=(), **runtim
      {"review_followup": True}, "medium"),                                                     # no follow-up route: the base
     ("codex", "review", CODEX_REVIEW_HEAVY, "heavy", (), {}, "high"),        # a review tier entry on a first round
     ("codex", "review", "", None, (CODEX_REVIEW_NO_EFFORT,), {}, ""),                          # a route with no effort
-    ("cursor", "review", "", None, (), {}, ""),                                                # an adapter with no effort option
+    ("grok", "review", "", None, (), {}, ""),                                                # an adapter with no effort option
 ])
 def test_the_run_record_carries_the_effort_of_the_selected_route(runner, vendor, role, tables, tier, edits, runtime, effort):
     assert requested_effort(runner, tables, vendor, role, tier, edits, **runtime) == effort

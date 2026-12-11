@@ -71,7 +71,7 @@ HUMAN_ONLY = "real credentials, a third-party account or a person's judgement"
 
 
 def test_every_dev_review_and_fix_prompt_carries_the_human_only_rule():
-    vendors = ("", "codex-", "cursor-", "agy-", "stub-")
+    vendors = ("", "codex-", "grok-", "agy-", "stub-")
     names = ["dev-prompt.md"] + [f"{v}{kind}-prompt.md" for v in vendors for kind in ("review", "fix")]
     for name in names:
         prompt = text(name)
@@ -99,7 +99,7 @@ def test_fix_prompts_route_description_fixes_through_the_runner():
 
 
 def test_fix_prompts_answer_nits_in_the_form_the_runner_reads():
-    for name in ("fix-prompt.md", "codex-fix-prompt.md", "cursor-fix-prompt.md", "stub-fix-prompt.md"):
+    for name in ("fix-prompt.md", "codex-fix-prompt.md", "grok-fix-prompt.md", "stub-fix-prompt.md"):
         assert "`## Nits` section" in text(name), name
         assert "`- <citation> adopted — what you changed`" in text(name), name
 
@@ -182,14 +182,14 @@ UNPROVEN = "without the quoted command and its exact error is Must fix"
 
 
 @pytest.mark.parametrize("name", ["dev-prompt.md", "fix-prompt.md", "codex-fix-prompt.md",
-                                  "cursor-fix-prompt.md", "stub-fix-prompt.md"])
+                                  "grok-fix-prompt.md", "stub-fix-prompt.md"])
 def test_authors_try_before_claiming_a_limit_and_run_terminal_checks(name):
     prompt = text(name)
     assert TRY_FIRST in prompt
     assert RUN_IT in prompt
 
 
-@pytest.mark.parametrize("name", ["review-prompt.md", "codex-review-prompt.md", "cursor-review-prompt.md",
+@pytest.mark.parametrize("name", ["review-prompt.md", "codex-review-prompt.md", "grok-review-prompt.md",
                                   "stub-review-prompt.md"])
 def test_reviewers_flag_an_unproven_limitation(name):
     assert UNPROVEN in text(name)
@@ -235,7 +235,7 @@ def test_a_claude_render_delivers_the_shared_shell_rules_once(tmp_path, name):
     assert "{{>" not in prompt and "{{SHELL" not in prompt
 
 
-@pytest.mark.parametrize("vendor", ["codex", "cursor", "agy", "stub"])
+@pytest.mark.parametrize("vendor", ["codex", "grok", "agy", "stub"])
 @pytest.mark.parametrize("name", SHELL_TEMPLATES)
 def test_other_vendors_keep_plain_shell_guidance(tmp_path, name, vendor):
     prompt = render_for(name, vendor, tmp_path)
@@ -303,7 +303,7 @@ def test_the_claude_reviser_gets_the_shared_rules_under_rule_5(tmp_path):
     assert "never a reason for `RESULT: failed`" not in agents.ADAPTERS["claude"].SPEC_TEXT.get("SPEC_SHELL_RULES", "")
 
 
-@pytest.mark.parametrize("vendor", ["codex", "agy", "cursor", "stub"])
+@pytest.mark.parametrize("vendor", ["codex", "agy", "grok", "stub"])
 def test_other_revisers_do_not_get_the_shared_rules(tmp_path, vendor):
     prompt = reviser_prompt(vendor, PARITY_PAIRS, env=other_repo(tmp_path))
     assert KEY not in prompt and HABIT not in prompt
@@ -318,7 +318,7 @@ def test_the_prompt_cli_gives_the_claude_reviser_the_shared_rules(tmp_path):
     assert result.returncode == 0 and result.stdout.count(KEY) == 1
 
 
-@pytest.mark.parametrize("vendor", ["cursor", "stub"])
+@pytest.mark.parametrize("vendor", ["grok", "stub"])
 def test_the_prompt_cli_honours_the_vendor_for_a_shared_template_name(tmp_path, vendor):
     other_repo(tmp_path)
     shutil.copytree(BIN.parent / "baton", tmp_path / "baton", ignore=shutil.ignore_patterns("__pycache__"))
@@ -369,10 +369,10 @@ def first_line(name):
 
 @pytest.mark.parametrize("name, role_partial", [
     ("dev-prompt.md", None),
-    ("fix-prompt.md", "fix-reply"), ("codex-fix-prompt.md", "fix-reply"), ("cursor-fix-prompt.md", "fix-reply"),
+    ("fix-prompt.md", "fix-reply"), ("codex-fix-prompt.md", "fix-reply"), ("grok-fix-prompt.md", "fix-reply"),
     ("stub-fix-prompt.md", "fix-reply"),
     ("review-prompt.md", "checks-review"), ("codex-review-prompt.md", "checks-review"),
-    ("cursor-review-prompt.md", "checks-review"),
+    ("grok-review-prompt.md", "checks-review"),
     *((vendor, "checks-keep") for vendor in sorted(agents.ADAPTERS)),
 ])
 def test_every_vendors_prompt_carries_the_shared_rules_under_the_new_heading(tmp_path, name, role_partial):
@@ -396,7 +396,7 @@ def test_every_vendors_prompt_carries_the_shared_rules_under_the_new_heading(tmp
 
 # --- the base note and the no-GitHub sentence (#412) --------------------------------------
 
-REVIEW_TEMPLATES = [f"{prefix}review-prompt.md" for prefix in ("", "codex-", "cursor-", "agy-", "stub-")]
+REVIEW_TEMPLATES = [f"{prefix}review-prompt.md" for prefix in ("", "codex-", "grok-", "agy-", "stub-")]
 ACCESS_EXCEPTION = "(fetching `origin/main` excepted: the base note governs it)"
 NOT_WRITER_OR_REVIEW = {"conflict-fix-prompt.md", "verify-fix-prompt.md", "spec-review-prompt.md",
                         "screenshot-review-prompt.md",
@@ -524,8 +524,8 @@ def test_partials_that_include_each_other_are_an_error(tmp_path):
 PARITY_PAIRS = [("VENDOR", "somevendor"), ("ISSUE", "7"), ("GH_REPO", "acme/shop"), ("WORKTREE", "/wt"),
                 ("BRANCH", "spec/issue-7"), ("ROUND", "2"), ("CONTEXT_FILE", "/ctx/issue-7.md"),
                 ("OUT", "/scratch/spec-7-2"), ("AUTHOR_NOTE", "The drafting agent is unknown.")]
-# The fixtures are the renders of the templates this one replaced; legacy.md is the Claude wording Cursor and stub keep.
-PARITY = {"claude": "claude", "cursor": "legacy", "stub": "legacy", "codex": "codex", "agy": "agy"}
+# The fixtures are the renders of the templates this one replaced; legacy.md is the Claude wording Grok and stub keep.
+PARITY = {"claude": "claude", "grok": "legacy", "stub": "legacy", "codex": "codex", "agy": "agy"}
 
 
 @pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
@@ -642,7 +642,7 @@ def test_an_owner_comment_resolves_an_owner_point_and_an_adr_is_checked_only_whe
 MILESTONE = "Commit locally each time a step of the work is complete and its tests pass"
 
 
-@pytest.mark.parametrize("name", ["dev-prompt.md", "fix-prompt.md", "codex-fix-prompt.md", "cursor-fix-prompt.md",
+@pytest.mark.parametrize("name", ["dev-prompt.md", "fix-prompt.md", "codex-fix-prompt.md", "grok-fix-prompt.md",
                                   "agy-fix-prompt.md", "stub-fix-prompt.md"])
 def test_dev_and_fix_prompts_ask_for_a_commit_at_each_green_step(name):
     prompt = text(name)
@@ -679,7 +679,7 @@ def test_the_shared_commit_prompt_makes_no_promise_about_interrupted_runs():
 
 # --- #526: agents shoot screenshots and run e2e only through the repository's e2e hook ---
 
-HOOK_TEMPLATES = ("dev-prompt.md", "fix-prompt.md", "codex-fix-prompt.md", "cursor-fix-prompt.md", "agy-fix-prompt.md",
+HOOK_TEMPLATES = ("dev-prompt.md", "fix-prompt.md", "codex-fix-prompt.md", "grok-fix-prompt.md", "agy-fix-prompt.md",
                   "stub-fix-prompt.md", "verify-fix-prompt.md")
 
 
@@ -718,7 +718,7 @@ def test_an_empty_shots_dir_tells_the_agent_to_take_no_screenshots():
     assert "If that path is empty, take no screenshots" in prompt and "{{SHOTS_DIR}}" not in prompt
 
 
-MUST_FIX_TEMPLATES = ("review-prompt.md", "codex-review-prompt.md", "cursor-review-prompt.md", "agy-review-prompt.md",
+MUST_FIX_TEMPLATES = ("review-prompt.md", "codex-review-prompt.md", "grok-review-prompt.md", "agy-review-prompt.md",
                     "stub-review-prompt.md", "screenshot-review-prompt.md")
 
 

@@ -24,18 +24,18 @@ def relation(pr):
     branch = names.BRANCH_RE.fullmatch(pr.get("headRefName", ""))
     if markers:
         if branch and any(n != branch[1] for n, _ in markers):
-            raise ValueError("task marker disagrees with the Cursor branch")
+            raise ValueError("task marker disagrees with the cursor/ branch")
         if len(set(markers)) != 1:
             raise ValueError("conflicting task relation markers")
         return markers[0]
-    # Existing Cursor branches identify their issue even if the body cites others.
+    # Existing cursor/ branches identify their issue even if the body cites others.
     issue = branch[1] if branch else ""
     links = LINK.findall(body)
     if not issue and links:
         issue = links[0][1]
     if not issue:
         return "", ""
-    # Old runners prepended Closes even when Cursor explicitly wrote Refs.
+    # Old runners prepended Closes even when the agent explicitly wrote Refs.
     # Honor that conservative, markerless partial intent so its description is repairable.
     return issue, completion_evidence(body, issue) or "partial"
 

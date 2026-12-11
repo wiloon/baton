@@ -99,16 +99,16 @@ def stream(response="done\nRESULT: ready", *, model=MODEL, status="SUCCESS", den
 
 
 def with_agy(text, review=REVIEW_MODEL, dev=MODEL):
-    text = text.replace('cursor_analyst = "grok-4.7-high"\n',
-                        f'cursor_analyst = "grok-4.7-high"\nagy_dev = "{dev}"\nagy_review = "{review}"\n')
+    text = text.replace('grok_analyst = "grok-4.7-high"\n',
+                        f'grok_analyst = "grok-4.7-high"\nagy_dev = "{dev}"\nagy_review = "{review}"\n')
     for role, alias in (("dev", "agy_dev"), ("fix", "agy_dev"), ("review", "agy_review"),
                         ("spec_review", "agy_review")):
         text = text.replace(f"[models.routes.{role}]\n",
                             f"[models.routes.{role}]\nagy = {{ model = \"{alias}\" }}\n")
     return text.replace(
-        "[vendors.cursor]\n",
+        "[vendors.grok]\n",
         '[vendors.agy]\nadapter = "agy"\nroles = ["dev", "fixer", "reviewer", "spec_reviewer"]\n'
-        'quota = "extra"\ncap = 0.9\nmax_minutes = 30\n\n[vendors.cursor]\n')
+        'quota = "extra"\ncap = 0.9\nmax_minutes = 30\n\n[vendors.grok]\n')
 
 
 def with_agy_reviser(text, review=REVIEW_MODEL, dev=MODEL, spec_alias="agy_dev"):
@@ -1305,19 +1305,19 @@ def test_a_logged_out_refresh_in_a_probe_records_auth_expired_without_cooldown(a
 
 
 def test_quota_cli_refreshes_the_named_api_vendor_only(agy_runner, monkeypatch, capsys):
-    from baton import cursor_cli
+    from baton import grok_cli
     called = []
-    for module in (agy_cli, cursor_cli):
+    for module in (agy_cli, grok_cli):
         monkeypatch.setattr(module, "refresh_quota",
                             lambda state, now, _id=module.ID, **kw: called.append(_id) or {})
     assert quota.main(["refresh", "agy"]) == 0
-    assert quota.main(["refresh", "cursor"]) == 0
-    assert called == ["agy", "cursor"]
+    assert quota.main(["refresh", "grok"]) == 0
+    assert called == ["agy", "grok"]
     capsys.readouterr()
     for argv in (["refresh"], ["refresh", "nope"], ["refresh", "claude"]):
         assert quota.main(argv) == 2
         assert capsys.readouterr().err.strip()
-    assert called == ["agy", "cursor"]
+    assert called == ["agy", "grok"]
 
 
 def test_selection_reads_the_agy_snapshot(agy_runner):
@@ -1336,9 +1336,9 @@ def test_a_full_agy_five_hour_window_blocks_the_pick(agy_runner):
     agy_cli.refresh_quota(state, NOW, run=answering(gemini(five=0)))
     details = vendors.selection_details(state, ["claude", "codex"], ["agy"], "agy", "dev", now=NOW)
     assert "gate=5h 100%" in details
-    for vendor in ("claude", "codex", "cursor"):
+    for vendor in ("claude", "codex", "grok"):
         Path(state, f"{vendor}-cooldown-until").write_text(str(NOW + 2 * 86400))
-    result, rc = vendors.pick(state, ["claude", "codex"], "dev", ["claude", "codex", "cursor", "agy"],
+    result, rc = vendors.pick(state, ["claude", "codex"], "dev", ["claude", "codex", "grok", "agy"],
                               by="contrib", now=NOW)
     assert result["vendor"] != "agy" and "5h" in result["blocked"]["agy"]
 
@@ -1435,9 +1435,9 @@ def test_agy_reviews_another_vendors_pr_and_others_review_agy(tmp_path):
 
 def pick_review(agy_runner, pr):
     state = str(agy_runner.state_dir)
-    for vendor in ("claude", "codex", "cursor"):
+    for vendor in ("claude", "codex", "grok"):
         Path(state, f"{vendor}-cooldown-until").write_text(str(int(time.time()) + 2 * 86400))
-    return vendors.pick(state, ["claude", "codex"], "review", ["claude", "codex", "cursor", "agy"],
+    return vendors.pick(state, ["claude", "codex"], "review", ["claude", "codex", "grok", "agy"],
                         pr=pr, by="contrib", review=True)
 
 
@@ -1503,15 +1503,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_guard_and_alloy_vendor_lists_equal_the_adapter_sets():
     import re
-    # grok (the renamed cursor, #799) and cursor (historical series, late samples) both stay allowed.
-    expected_alloy = (set(agents.ADAPTERS) - {"stub"}) | {"grok", "cursor"}
+    # cursor (the vendor's old id: historical series, late samples) stays allowed beside the adapter ids.
+    expected_alloy = (set(agents.ADAPTERS) - {"stub"}) | {"cursor"}
     matches = re.findall(r'IsMatch\(attributes\["agent"\], "\^\(([^)]*)\)\$"\)',
                          (ROOT / "telemetry/runner.alloy").read_text())
     assert len(matches) == 2
     for match in matches:
         assert set(match.split("|")) == expected_alloy
-    # grok is reserved ahead of its adapter (#799); cursor stays reserved for legacy markers.
-    expected_guard = (set(agents.ADAPTERS) - {"stub", "claude"}) | {"grok"}
+    # cursor stays reserved for legacy markers.
+    expected_guard = (set(agents.ADAPTERS) - {"stub", "claude"}) | {"cursor"}
     found = re.findall(r"by=\(([^)]*)\)", (ROOT / "bin/guard.sh").read_text())
     assert found and all(set(m.split("|")) == expected_guard for m in found)
 

@@ -40,7 +40,7 @@ audit metadata for readers; authorization stays with the owner's login
 - **Pipeline role markers** keep their name, their vendor field and the field order, and end with
   a `model` field before the closing `-->`, for example
   `<!-- baton-review round=1 by=claude model=claude-opus-5-5 -->`. The model is the one the run
-  reported: dispatch reports the model a Claude log shows unambiguously, and Cursor reports its
+  reported: dispatch reports the model a Claude log shows unambiguously, and Grok reports its
   pinned model. A run that reports none, or a malformed value, is written as `unknown`; the
   configured route is never substituted. Markers written before this field existed have no model
   field and are read as before.

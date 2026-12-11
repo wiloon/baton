@@ -14,11 +14,11 @@ from conftest import issue_snapshot_pages, sh
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / "config.example.toml").read_text()
 # GitHub and one vendor: no [linear], no [telegram], no vendor preferences.
-MINIMAL = re.sub(r"\n\[vendors\.(codex|cursor)\].*?(?=\n\[)", "\n", TEXT, flags=re.S)
-MINIMAL = re.sub(r'(?m)^(?:codex|cursor) = \{[^\n]+\}\n', "", MINIMAL)
-MINIMAL = MINIMAL.replace('dev = ["cursor", "codex", "claude"]\nreviewer = ["claude", "codex"]\n', "")
+MINIMAL = re.sub(r"\n\[vendors\.(codex|grok)\].*?(?=\n\[)", "\n", TEXT, flags=re.S)
+MINIMAL = re.sub(r'(?m)^(?:codex|grok) = \{[^\n]+\}\n', "", MINIMAL)
+MINIMAL = MINIMAL.replace('dev = ["grok", "codex", "claude"]\nreviewer = ["claude", "codex"]\n', "")
 MINIMAL = MINIMAL.replace('model_codex = "codex_fast"\n', "")
-MINIMAL = MINIMAL.replace('model_cursor = "cursor_analyst"\n', "")
+MINIMAL = MINIMAL.replace('model_grok = "grok_analyst"\n', "")
 LINEAR = '''
 [linear]
 env_file = "~/.config/baton/linear.env"

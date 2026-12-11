@@ -12,14 +12,14 @@ WT=/nonexistent/baton-guard-wt
 # The run's scratch directory (#306): <state>/repos/<owner>/<repo>/scratch.
 REPOS="$TEST_ROOT/root/repos"; SCRATCH="$REPOS/owner/app/scratch"; mkdir -p "$SCRATCH"
 fail() { echo "FAIL: $*" >&2; exit 1; }
-for vendor in cursor codex grok; do
+for vendor in grok codex grok; do
   decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=%s"}}' "$vendor" \
     | BATON_AGENT=1 BATON_AGENT_LOGS="$STATE" bash "$BIN/guard.sh")
   [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard $vendor"
 done
 # #544: without BATON_AGENT_LOGS the guard still denies but writes nothing under $HOME's logs root.
 NOLOG_HOME="$TEST_ROOT/nolog-home"; mkdir -p "$NOLOG_HOME/.local/state/baton/logs"
-decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=cursor"}}' \
+decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=grok"}}' \
   | env -u BATON_AGENT_LOGS HOME="$NOLOG_HOME" BATON_AGENT=1 bash "$BIN/guard.sh" 2>/dev/null)
 [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard deny without BATON_AGENT_LOGS"
 found=$(find "$NOLOG_HOME/.local/state/baton/logs" -mindepth 1) || fail "find under the logs root failed"
@@ -29,7 +29,7 @@ CLOSED_PIPE='import os, subprocess, sys
 r, w = os.pipe()
 os.close(r)
 sys.exit(subprocess.run(["bash", sys.argv[1]], stderr=w).returncode)'
-decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=cursor"}}' \
+decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=grok"}}' \
   | env -u BATON_AGENT_LOGS HOME="$NOLOG_HOME" BATON_AGENT=1 python3 -I -c "$CLOSED_PIPE" "$BIN/guard.sh")
 [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard deny with a closed stderr pipe"
 [[ -s "$STATE/guard.log" ]] || fail "guard.log missing with BATON_AGENT_LOGS set"
@@ -98,7 +98,7 @@ marker_write() {   # PATH [VENDOR] -> Write tool JSON whose content holds a vend
   jq -nc --arg p "$1" --arg v "${2:-codex}" '{tool_name:"Write",tool_input:{file_path:$p,content:("<!-- baton-fix by=" + $v + " -->")}}'
 }
 marker_edit() {   # PATH [VENDOR]
-  jq -nc --arg p "$1" --arg v "${2:-cursor}" '{tool_name:"Edit",tool_input:{file_path:$p,old_string:"a",new_string:("by=" + $v)}}'
+  jq -nc --arg p "$1" --arg v "${2:-grok}" '{tool_name:"Edit",tool_input:{file_path:$p,old_string:"a",new_string:("by=" + $v)}}'
 }
 for f in tests/test_review.py pkg/review_test.go src/review.test.ts web/__tests__/x.js test/x.py; do
   [[ $(guard_decision dev "$(marker_write "$WT/$f")") == none ]] || fail "guard-marker-test-file $f"
@@ -107,9 +107,9 @@ done
 for f in "$WT/baton/review.py" "$WT/README.md" "$SCRATCH/reply.md" "$SCRATCH/tests/reply.md" "$WT/tests/../baton/x.py"; do
   [[ $(guard_decision dev "$(marker_write "$f")") == deny ]] || fail "guard-marker-non-test $f"
 done
-# Reserved vendor names, grok and the legacy cursor included, on the shell path and the
+# Reserved vendor names, grok and the legacy grok included, on the shell path and the
 # protected Write/Edit path; test files stay exempt from the latter.
-for v in codex grok cursor; do
+for v in codex grok grok; do
   [[ $(guard_decision dev "$(bash_json "echo by=$v > tests/x")") == deny ]] || fail "guard-marker-bash $v"
   for tool in marker_write marker_edit; do
     [[ $(guard_decision dev "$($tool "$WT/baton/x.py" "$v")") == deny ]] || fail "guard-$tool $v"

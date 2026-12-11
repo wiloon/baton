@@ -212,11 +212,11 @@ def test_reply_reasons_are_redacted_and_capped(intake_run):
     assert posted.count("<!--") == 1   # only the runner's marker
 
 
-@pytest.mark.parametrize("login", ["cursor", "cursor[bot]", "app/cursor"])
-def test_a_cursor_comment_is_not_part_of_the_trusted_digest(login):
+@pytest.mark.parametrize("login", ["grok", "grok[bot]", "app/grok"])
+def test_a_grok_comment_is_not_part_of_the_trusted_digest(login):
     listed = [{"author": {"login": "owner"}, "body": "please"}]
-    with_cursor = [*listed, {"author": {"login": login}, "body": "a Cursor comment"}]
-    assert spec.trusted_comment_digest(with_cursor, "owner") == spec.trusted_comment_digest(listed, "owner")
+    with_grok = [*listed, {"author": {"login": login}, "body": "a Grok comment"}]
+    assert spec.trusted_comment_digest(with_grok, "owner") == spec.trusted_comment_digest(listed, "owner")
 
 
 # --- the comment is never owner input --------------------------------------------------------------------------
@@ -354,13 +354,13 @@ def test_the_snapshot_names_the_labels_and_paths(intake_run):
     assert "Named paths: tools/run.py, docs/new_note.md, .github/workflows/ci.yml, a.txt, pkg/mod.py\n" in snapshot
 
 
-def test_a_cursor_comment_adds_no_path_and_no_baseline_text(intake_run):
-    # the session's CURSOR_LOGIN_RE is ^cursor$, so this login matches it and the old code kept the comment
-    intake_run.data["comments"] = [{"author": {"login": "cursor"}, "body": "Look at a.txt. CURSOR-BODY"},
+def test_a_grok_comment_adds_no_path_and_no_baseline_text(intake_run):
+    # the session's CURSOR_LOGIN_RE is ^grok$, so this login matches it and the old code kept the comment
+    intake_run.data["comments"] = [{"author": {"login": "grok"}, "body": "Look at a.txt. GROK-BODY"},
                                    {"author": {"login": "owner"}, "body": "Also pkg/mod.py."}]
     intake_run.go()
     snapshot = intake_run.sent[0]["snapshot"]
-    assert "Named paths: pkg/mod.py\n" in snapshot and "CURSOR-BODY" not in snapshot
+    assert "Named paths: pkg/mod.py\n" in snapshot and "GROK-BODY" not in snapshot
 
 
 SUBJECT_SECRET = "abcdefgh" + "12345678"   # built at run time so gitleaks does not treat the literal as a key

@@ -721,8 +721,8 @@ def lines(*events):
     return "".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in events)
 
 
-def cursor_stream(*texts, result=None):
-    """A Cursor stream with one assistant event per text; the result event repeats them unless `result` is given."""
+def grok_stream(*texts, result=None):
+    """A Grok stream with one assistant event per text; the result event repeats them unless `result` is given."""
     return lines({"type": "system", "subtype": "init", "apiKeySource": "login", "model": "Auto"},
                  {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "PROMPT"}]}},
                  *({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": t}]}}

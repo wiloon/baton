@@ -22,14 +22,14 @@ def three_vendor_text():
 
 def test_load_declares_three_vendors_pool_extra_caps_and_vendor_fields(tmp_path):
     c = config.load(write(tmp_path, full_text(equal_caps=False)), home=tmp_path)
-    assert c.declared() == ("claude", "codex", "cursor")
+    assert c.declared() == ("claude", "codex", "grok")
     assert c.pool() == ("claude", "codex")
-    assert c.extra() == ("cursor",)
+    assert c.extra() == ("grok",)
     assert c.cap("claude") == 0.9
     assert c.cap("codex") == 0.95
-    assert c.cap("cursor") == 0.95
+    assert c.cap("grok") == 0.95
     assert c.vendor("claude").max_minutes == 150
-    assert c.vendor("cursor").max_minutes == 60
+    assert c.vendor("grok").max_minutes == 60
     assert c.vendor("codex").max_minutes == 60
     assert c.vendor("claude").fallback_models == ("sonnet", "opus")
     assert c.vendor("codex").fallback_models == ("gpt-6.1-sol", "gpt-6.2-astra")
@@ -38,16 +38,16 @@ def test_load_declares_three_vendors_pool_extra_caps_and_vendor_fields(tmp_path)
     assert not hasattr(c.models, "max_minutes")
 
 
-def test_omitting_cursor_vendor_excludes_it_from_for_role(tmp_path):
+def test_omitting_grok_vendor_excludes_it_from_for_role(tmp_path):
     text = three_vendor_text()
-    text = re.sub(r"\n\[vendors\.cursor\].*?(?=\n\[)", "\n", text, flags=re.S)
-    text = re.sub(r'\ncursor = \{[^\n]+\}\n', "\n", text)
-    text = text.replace('dev = ["cursor", "codex", "claude"]', 'dev = ["codex", "claude"]')
-    text = text.replace('model_cursor = "cursor_analyst"\n', "")
+    text = re.sub(r"\n\[vendors\.grok\].*?(?=\n\[)", "\n", text, flags=re.S)
+    text = re.sub(r'\ngrok = \{[^\n]+\}\n', "\n", text)
+    text = text.replace('dev = ["grok", "codex", "claude"]', 'dev = ["codex", "claude"]')
+    text = text.replace('model_grok = "grok_analyst"\n', "")
     c = config.load(write(tmp_path, text), home=tmp_path)
-    assert "cursor" not in c.declared()
+    assert "grok" not in c.declared()
     for role in ("dev", "fixer", "reviewer", "spec_reviewer", "reviser", "retrospective"):
-        assert "cursor" not in c.for_role(role)
+        assert "grok" not in c.for_role(role)
     assert c.pool() == ("claude", "codex")
 
 
@@ -78,19 +78,19 @@ def test_unsupported_role_grant_raises(tmp_path):
 def test_missing_required_role_coverage_raises(tmp_path):
     text = three_vendor_text().replace('roles = ["dev", ', 'roles = [')
     text = re.sub(r"(?ms)^\[models\.routes\.dev(?:_followup|_light|_heavy)?\]\n.*?(?=^\[|\Z)", "", text)
-    text = text.replace('dev = ["cursor", "codex", "claude"]\n', "")
+    text = text.replace('dev = ["grok", "codex", "claude"]\n', "")
     with pytest.raises(config.ConfigError, match="no eligible vendor for role dev"):
         config.load(write(tmp_path, text), home=tmp_path)
 
 
 def test_preference_for_undeclared_or_disallowed_vendor_raises(tmp_path):
     ctext = three_vendor_text()
-    no_cursor = re.sub(r"\n\[vendors\.cursor\].*?(?=\n\[quota\])", "\n", ctext, flags=re.S)
-    no_cursor = re.sub(r'\ncursor = \{[^\n]+\}\n', "\n", no_cursor)
-    no_cursor = re.sub(r'\nmodel_cursor\s*=\s*"[^"]*"\s*\n', "\n", no_cursor)
+    no_grok = re.sub(r"\n\[vendors\.grok\].*?(?=\n\[quota\])", "\n", ctext, flags=re.S)
+    no_grok = re.sub(r'\ngrok = \{[^\n]+\}\n', "\n", no_grok)
+    no_grok = re.sub(r'\nmodel_grok\s*=\s*"[^"]*"\s*\n', "\n", no_grok)
     with pytest.raises(config.ConfigError, match="preferences"):
-        config.load(write(tmp_path, no_cursor.replace(
-            'dev = ["cursor", "codex", "claude"]', 'dev = ["cursor", "claude"]')), home=tmp_path)
+        config.load(write(tmp_path, no_grok.replace(
+            'dev = ["grok", "codex", "claude"]', 'dev = ["grok", "claude"]')), home=tmp_path)
     with pytest.raises(config.ConfigError, match="preferences"):
         config.load(write(tmp_path, ctext.replace(
             'reviewer = ["claude", "codex"]', 'scan = ["claude"]')), home=tmp_path)
@@ -100,7 +100,7 @@ def test_route_for_role_vendor_cannot_run_raises(tmp_path):
     text = three_vendor_text().replace(
         "[models.routes.scan]\nclaude = { model = \"claude_fast\", effort = \"low\" }\n",
         "[models.routes.scan]\nclaude = { model = \"claude_fast\", effort = \"low\" }\n"
-        "cursor = { model = \"cursor_auto\" }\n",
+        "grok = { model = \"grok_auto\" }\n",
     )
     with pytest.raises(config.ConfigError, match="scan"):
         config.load(write(tmp_path, text), home=tmp_path)
@@ -118,9 +118,9 @@ def test_valid_followup_inheritance_unchanged(tmp_path):
 def test_allows_and_for_role(tmp_path):
     c = config.load(write(tmp_path, three_vendor_text()), home=tmp_path)
     assert c.allows("claude", "reviser")
-    assert c.allows("cursor", "reviser") is False
+    assert c.allows("grok", "reviser") is False
     assert c.for_role("reviser") == ("claude", "codex")
-    assert set(c.for_role("dev")) == {"claude", "codex", "cursor"}
+    assert set(c.for_role("dev")) == {"claude", "codex", "grok"}
 
 @pytest.mark.parametrize("replacement", [None, "[]", '[""]'])
 def test_codex_cache_paths_are_required(tmp_path, replacement):
@@ -133,8 +133,8 @@ def test_codex_cache_paths_are_required(tmp_path, replacement):
 def test_other_vendors_cannot_configure_codex_cache_paths(tmp_path):
     text = three_vendor_text()
     cache_line = next(line for line in text.splitlines() if line.startswith("cache_dirs = "))
-    text = text.replace("[vendors.cursor]", f"[vendors.cursor]\n{cache_line}")
-    with pytest.raises(config.ConfigError, match=r"vendors\.cursor\.cache_dirs: unsupported by cursor"):
+    text = text.replace("[vendors.grok]", f"[vendors.grok]\n{cache_line}")
+    with pytest.raises(config.ConfigError, match=r"vendors\.grok\.cache_dirs: unsupported by grok"):
         config.load(write(tmp_path, text), home=tmp_path)
 
 
@@ -163,7 +163,7 @@ def test_a_supplied_codex_probe_model_must_be_a_known_alias(tmp_path, value):
 
 
 def test_nested_preference_has_a_validation_diagnostic(tmp_path, capsys):
-    text = three_vendor_text().replace('dev = ["cursor", "codex", "claude"]', 'dev = [["claude"]]')
+    text = three_vendor_text().replace('dev = ["grok", "codex", "claude"]', 'dev = [["claude"]]')
     from baton import bootstrap
 
     assert bootstrap.main(["--config", str(write(tmp_path, text)), "--validate"]) == 2
@@ -177,7 +177,7 @@ def test_probe_run_vendor_can_use_extra_lane(tmp_path, monkeypatch):
     text = three_vendor_text().replace('quota = "pool"', 'quota = "extra"', 1)
     cfg = config.load(write(tmp_path, text), home=tmp_path)
     assert cfg.pool() == ("codex",)
-    assert cfg.extra() == ("claude", "cursor")
+    assert cfg.extra() == ("claude", "grok")
     sess = session.create(cfg, repo=cfg.repos[0])
     monkeypatch.setattr(session, "resolve", lambda value=None: sess if value is None else value)
     state = cfg.paths.state

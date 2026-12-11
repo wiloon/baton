@@ -159,7 +159,7 @@ MODEL_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,63}')
 
 def run_model(vendor, log, codex_home=None):
     """The model a run actually used, from its own log; 'unknown' when it isn't stated
-    (Cursor's init says only Auto). Never the configured model: fallbacks change it."""
+    (Grok's init says only Auto). Never the configured model: fallbacks change it."""
     model = None
     try:
         with Path(log).open() as stream:
@@ -800,7 +800,7 @@ def quota_metrics(state, config, emit, now):
         for window in ('five_hour', 'seven_day'):
             wl = '{agent="' + vendor + '",window="' + window + '"}'
             raw = snap.get('windows', {}).get(window)
-            # Cursor reports only a weekly window, and only once its usage API answered.
+            # Grok reports only a weekly window, and only once its usage API answered.
             if window not in agents.ADAPTERS[vendor].QUOTA_WINDOWS:
                 status, raw = 4, None   # a saved non-required window is ignored (ADR 0015)
             elif malformed:

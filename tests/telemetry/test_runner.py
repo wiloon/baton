@@ -80,8 +80,8 @@ class RunnerTests(unittest.TestCase):
     def test_spec_stage_comes_from_the_adapter(self):
         with patch.object(t, 'identity', return_value=OWNER):
             stages = {v: self.ledger.begin(v, 'spec', 123, 60, repo='test/repo')['stage']
-                      for v in ('cursor', 'claude', 'codex', 'stub', 'agy')}
-        self.assertEqual(stages, {'cursor': 'spec-review', 'claude': 'spec-reply',
+                      for v in ('grok', 'claude', 'codex', 'stub', 'agy')}
+        self.assertEqual(stages, {'grok': 'spec-review', 'claude': 'spec-reply',
                                   'codex': 'spec-reply', 'stub': 'spec-reply',
                                   'agy': 'spec-reply'})
 
@@ -101,17 +101,17 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(t.read(self.ledger.path(run2['run_id']))['status'], 'interrupted')
         self.assertEqual(self.ledger.end(run2['run_id'], 'success', log)['status'], 'interrupted')
 
-    def test_a_cursor_reconnect_makes_its_usage_partial(self):
+    def test_a_grok_reconnect_makes_its_usage_partial(self):
         result = {'type': 'result', 'usage': {'inputTokens': 10, 'cacheReadTokens': 40, 'cacheWriteTokens': 9, 'outputTokens': 1754}}
         reconnect = {'type': 'connection', 'subtype': 'reconnecting'}
-        self.assertEqual(t.usage('cursor', self.log([result]), 'success')['usage_state'], 'complete')
-        used = t.usage('cursor', self.log([reconnect, result]), 'success')
+        self.assertEqual(t.usage('grok', self.log([result]), 'success')['usage_state'], 'complete')
+        used = t.usage('grok', self.log([reconnect, result]), 'success')
         self.assertEqual((used['usage_state'], used['output_tokens']), ('partial', 1754))
 
     def test_single_result_semantics_partial_and_unavailable_fields(self):
         fixtures = [
             ('claude', {'input_tokens': 11, 'cache_read_input_tokens': 40, 'cache_creation_input_tokens': 9, 'output_tokens': 8}, 11),
-            ('cursor', {'inputTokens': 11, 'cacheReadTokens': 40, 'cacheWriteTokens': 9, 'outputTokens': 8}, 11),
+            ('grok', {'inputTokens': 11, 'cacheReadTokens': 40, 'cacheWriteTokens': 9, 'outputTokens': 8}, 11),
             ('codex', {'input_tokens': 51, 'cached_input_tokens': 40, 'cache_write_input_tokens': 9, 'output_tokens': 8, 'reasoning_output_tokens': 3}, 11),
         ]
         for vendor, usage, expected in fixtures:

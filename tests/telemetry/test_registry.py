@@ -39,28 +39,28 @@ class RegistryTests(unittest.TestCase):
         self.assertIn('baton_cap_configured{agent="claude"} 0', text)
         self.assertIn('baton_quota_runner_cap_ratio{agent="claude",window="seven_day"} 0.9', text)
         self.assertIn('baton_vendor_info{agent="claude",display_name="Claude",quota="pool"} 1', text)
-        self.assertIn('baton_vendor_info{agent="cursor",display_name="Cursor",quota="extra"} 1', text)
+        self.assertIn('baton_vendor_info{agent="grok",display_name="Grok",quota="extra"} 1', text)
 
-    def without_cursor(self):
-        text = re.sub(r"\n\[vendors\.cursor\].*?(?=\n\[quota\])", "\n", full_text(), flags=re.S)
-        text = re.sub(r'^cursor = \{[^\n]+\}\n', "", text, flags=re.M)
-        text = text.replace('dev = ["cursor", "codex", "claude"]', 'dev = ["codex", "claude"]')
-        text = re.sub(r'^model_cursor = .*\n', "", text, flags=re.M)
+    def without_grok(self):
+        text = re.sub(r"\n\[vendors\.grok\].*?(?=\n\[quota\])", "\n", full_text(), flags=re.S)
+        text = re.sub(r'^grok = \{[^\n]+\}\n', "", text, flags=re.M)
+        text = text.replace('dev = ["grok", "codex", "claude"]', 'dev = ["codex", "claude"]')
+        text = re.sub(r'^model_grok = .*\n', "", text, flags=re.M)
         self.config.write_text(text)
         self.assertEqual(config.load(self.config).declared(), ('claude', 'codex'))
 
     def test_disabled_vendor_omitted_from_fresh_scrape(self):
-        self.without_cursor()
+        self.without_grok()
         output = self.root / 'metrics.prom'
         with patch.object(t, 'unit_state', return_value=(1, 1, 0)):
             t.collect(self.ledger, self.config, output)
         metrics = output.read_text()
         self.assertIn('baton_vendor_info{agent="claude"', metrics)
-        self.assertNotIn('baton_vendor_info{agent="cursor"', metrics)
-        self.assertNotIn('agent="cursor"', metrics)
+        self.assertNotIn('baton_vendor_info{agent="grok"', metrics)
+        self.assertNotIn('agent="grok"', metrics)
 
     def test_failed_config_omits_registry_and_marks_collect_failure(self):
-        self.config.write_text(full_text().replace('dev = ["cursor", "codex", "claude"]', 'dev = [["claude"]]'))
+        self.config.write_text(full_text().replace('dev = ["grok", "codex", "claude"]', 'dev = [["claude"]]'))
         output = self.root / 'metrics.prom'
         before = (self.state / 'telemetry' / 'last-success')
         before.parent.mkdir(parents=True, exist_ok=True)
@@ -85,9 +85,9 @@ class RegistryTests(unittest.TestCase):
         return printed.getvalue().split()[0]
 
     def test_begin_rejects_undeclared_vendor(self):
-        self.without_cursor()
+        self.without_grok()
         with self.assertRaises(SystemExit) as rejected:
-            self.begin_cli('cursor')
+            self.begin_cli('grok')
         self.assertEqual(rejected.exception.code, 2)
         self.assertFalse(self.ledger.root.exists())
         self.begin_cli('codex')
@@ -121,14 +121,14 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(self.ledger.root.exists())
 
     def test_historical_run_and_events_export_after_vendor_removal(self):
-        self.begin_cli('cursor')
+        self.begin_cli('grok')
         run_path, = (self.ledger.root / 'runs').glob('*.json')
-        self.without_cursor()
+        self.without_grok()
         log = self.state / 'run.jsonl'
         log.write_text('{"type":"result","usage":{"inputTokens":1,"outputTokens":2}}\n')
         ended = self.ledger.end(run_path.stem, 'success', log)
         self.assertEqual(ended['status'], 'success')
-        self.assertEqual(ended['agent'], 'cursor')
+        self.assertEqual(ended['agent'], 'grok')
 
         def accept(_request, timeout):
             response = io.BytesIO(b'{}')
@@ -140,7 +140,7 @@ class RegistryTests(unittest.TestCase):
                 patch.object(t.urllib.request, 'urlopen', side_effect=accept):
             t.collect(self.ledger, self.config, output)
         self.assertIn('baton_summary_export_success 1', output.read_text())
-        self.assertNotIn('agent="cursor"', output.read_text())
+        self.assertNotIn('agent="grok"', output.read_text())
         self.assertTrue(run_path.with_suffix('.sent').exists())
         completed = [p for p in (self.ledger.root / 'events').glob('*.json')
                      if t.read(p)['event_kind'] == 'run_completed']

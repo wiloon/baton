@@ -5,13 +5,13 @@
 baton is an unattended coding-agent runner for GitHub repositories. A systemd timer wakes it every
 ten minutes. Each time, it takes one step on an issue or pull request: review an issue's spec,
 implement it, review the PR, fix what the review or CI found, and merge. Each step hands the work
-to Claude Code, Codex, Cursor or Antigravity (`agy`, Gemini models) CLI, whichever has the most of its subscription quota to spare.
+to Claude Code, Codex, Grok or Antigravity (`agy`, Gemini models) CLI, whichever has the most of its subscription quota to spare.
 
 ## Why it exists
 
 It grew out of one developer's setup. A MacBook Air ran out of CPU and memory with several agents
 running on it, while a small always-on Linux box sat idle. Three coding-agent subscriptions,
-Claude, ChatGPT (Codex) and Cursor, each had a weekly quota that was either wasted or used up too
+Claude, ChatGPT (Codex) and Grok, each had a weekly quota that was either wasted or used up too
 early. baton moves the agent work to the idle box, spends the quotas evenly through the week, and
 has one vendor's work reviewed by another.
 
@@ -116,7 +116,7 @@ fix, pool and extra alike, even when it wrote the PR; rates within 5% follow the
 then candidate order. The round's reviewer does not fix its own findings. Only when no other vendor
 can does it fix them, on another configured model when one is distinct from the review's, after the
 same wait for short blocks as a same-vendor review. A reviewer pinned to the whole PR (such as
-Cursor on owner PRs) never fixes its own round, nor does a sole pool vendor that must stay free to
+Grok on owner PRs) never fixes its own round, nor does a sole pool vendor that must stay free to
 review. A fix that deferred keeps its selected fixer in the same round while that vendor can run; a
 new round ranks again. An other-vendor retry of such a fix ranks the same way, without the vendor
 that failed.
@@ -125,7 +125,7 @@ the fewest lines of the PR.
 
 **Guard rails.** Claude Code uses a PreToolUse hook (`bin/guard.sh`) and permission settings
 (`bin/*settings.json`) to reject known dangerous operations. Codex uses its CLI sandbox;
-Cursor runs with `--force --trust` and checks for changes after a read-only run; its screenshot review instead
+Grok runs with `--force --trust` and checks for changes after a read-only run; its screenshot review instead
 runs in `--mode ask` without `--force`, outside the worktree, with permissions that allow reading only the
 worktree, the screenshots and the context file. Antigravity (`agy`) runs
 in `--sandbox` with an exact command allowlist and is reset after a failed or read-only run. These controls
@@ -146,13 +146,13 @@ Create these labels in each watched repository (see the quick start).
 | `agent-wip` | baton | baton is working on it; removed when the work ends |
 | `ready-for-human` | baton | the owner must decide or check something; baton leaves it alone |
 | `needs-info` | owner | waiting for information; baton skips it |
-| `agent-review` | owner | review an eligible same-repository PR by the owner or configured Cursor account |
+| `agent-review` | owner | review an eligible same-repository PR by the owner or configured Grok account |
 | `agent-fix` | owner | the owner left feedback on an agent PR; fix it |
 | `claude-found` | baton | an issue a code scan filed; without `ready-for-agent` it waits for the owner |
 | `needs-triage` | baton | a scan issue or a side bug the runner filed, waiting for triage |
 | `follow-up` | baton | non-blocking nits from a merged PR; a PR that implements a follow-up issue files no further nits |
 
-The unattended queue accepts issues opened by `owner` or the configured Cursor accounts.
+The unattended queue accepts issues opened by `owner` or the configured Grok accounts.
 It also accepts external issues after the configured `owner` applies `ready-for-agent`; the
 handoff labels still apply. baton checks the label's latest event across
 all pages: another account's label, a removal, or unreadable history does not authorize work.
@@ -186,7 +186,7 @@ any copied code keeps its notice and is listed in [NOTICE](NOTICE).
 - at least one agent CLI, logged in with its subscription:
   - Claude Code (`claude`)
   - Codex (`codex`)
-  - Cursor (`cursor-agent`) as an optional extra vendor (`[vendors.cursor]` with `quota = "extra"`)
+  - Grok (`cursor-agent`) as an optional extra vendor (`[vendors.grok]` with `quota = "extra"`)
   - Antigravity (`agy`) as an extra vendor (`[vendors.agy]` with `quota = "extra"`) or a pool vendor
     (`quota = "pool"`): baton reads its Gemini 5-hour and weekly windows from `agy -p /quota`. Gemini
     models only: a model that is not `gemini-*` is a config error, and its review route needs a model
@@ -203,7 +203,7 @@ retrospectives, its analyst command, approved model family, environment and budg
 Config only enables a vendor (`[vendors.<id>]`) and grants it roles from the adapter's supported set; a grant for a role the adapter lacks is a config error.
 `reviser` may be granted to an extra vendor the same way as to a pool vendor. Preferences order
 the vendors that are eligible for a role and never widen the grant. The retrospective model comes
-from `retrospectives.model_<id>` for Claude, Codex and Cursor; any other adapter uses its built-in
+from `retrospectives.model_<id>` for Claude, Codex and Grok; any other adapter uses its built-in
 alias, resolved through `[models.aliases]`. Adding an adapter means adding its module and one
 `ADAPTERS` entry, with no new config fields.
 
@@ -222,11 +222,11 @@ cp config.example.toml config.toml
 #    (gh_repo, owner, ci_command, ...).
 #    Declare each CLI under [vendors.<id>] with adapter, roles, quota ("pool" or
 #    "extra"), cap (a weekly fraction) and max_minutes (a positive integer).
-#    To disable Cursor in the example, remove [vendors.cursor] and its fields,
-#    delete each cursor entry under [models.routes.*], remove "cursor" from
-#    [preferences].dev, and delete [retrospectives].model_cursor.
-#    In a customized config, remove Cursor from any other preference orders
-#    and remove a preference key if deleting Cursor leaves its order empty.
+#    To disable Grok in the example, remove [vendors.grok] and its fields,
+#    delete each grok entry under [models.routes.*], remove "grok" from
+#    [preferences].dev, and delete [retrospectives].model_grok.
+#    In a customized config, remove Grok from any other preference orders
+#    and remove a preference key if deleting Grok leaves its order empty.
 #    Both [scheduling] and the [[repos]] entry must allow auto-merge.
 #    For a first run, set [scheduling].auto_merge = false to inspect the PR yourself.
 #    Set auto_merge = false in a [[repos]] entry to merge that repository's PRs yourself.
@@ -486,8 +486,8 @@ Set `[preferences].screenshot_reviewer` to order the vendors for that run. The p
 checks `screenshot_reviewer_<area>`, `screenshot_reviewer`, `reviewer_<area>`, and
 `reviewer` in that order.
 
-Codex accepts `model = ""` for its CLI default. Cursor's shipped routes use the alias for `auto`,
-except screenshot review, which is pinned (`cursor_review`) and rejects `auto`.
+Codex accepts `model = ""` for its CLI default. Grok's shipped routes use the alias for `auto`,
+except screenshot review, which is pinned (`grok_review`) and rejects `auto`.
 Fallback lists, the Claude quota probe and retrospective model settings also use aliases.
 Migrate legacy flat model keys before validating a host config. Run records distinguish
 the requested model from the actual model when the CLI reports it.
@@ -496,7 +496,7 @@ Each vendor choice logs its preference order, weekly usage/cap, time to reset, b
 quota/cooldown gate. The burn rate is the share of quota per day that would use up the headroom
 under the cap by the weekly reset (a reset under 5 minutes away counts as 5 minutes), reduced
 while the 5-hour window is over 70% used; higher goes first. A vendor without a weekly reading
-is ranked at its cap spread over 7 days. Extra vendors such as Cursor are outside pool
+is ranked at its cap spread over 7 days. Extra vendors such as Grok are outside pool
 balancing; a review round's fixer pick is the exception, ranking pool and extra vendors together by
 burn rate alone (a preference only breaks a tie). Review-style picks among equal candidates choose in three steps: a vendor named by
 the preference wins, in its order (an extra whatever its rate, a pool vendor only when the pool

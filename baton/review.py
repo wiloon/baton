@@ -1360,7 +1360,7 @@ class Review:
         """Review, fix, review again, at most MAX_REVIEW_ROUNDS reviews. Each fix goes to the
         vendor with the highest quota burn rate that can run now, whoever wrote the PR (#428); a
         round's selection is kept across deferrals while it can run. The round's REVIEWER fixes
-        only when no other vendor can, on another model, and never when pinned (Cursor on owner
+        only when no other vendor can, on another model, and never when pinned (Grok on owner
         PRs). A review after a fix excludes only the fixer (fixed_by says
         round 1 reviews such a fix). A checkpoint resumes the step, on another vendor when its
         own cannot run. Returns 0 (done or handed to the owner) or 75 (deferred; Deferred is

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from baton import cursor_cli, settle
+from baton import grok_cli, settle
 from conftest import probing
 
 PROBE_CLI = f"""#!{sys.executable}
@@ -67,11 +67,11 @@ def test_runs_are_counted_per_vendor_and_day(gh, tmp_path):
     settle.count_run(str(state), "claude", "2026-10-27")
     settle.count_run(str(state), "claude", "2026-10-27")
     settle.count_run(str(state), "codex", "2026-10-27")
-    (state / "cursor-runs-2026-10-27").write_text("500\n")
-    settle.count_run(str(state), "cursor", "2026-10-27")
+    (state / "grok-runs-2026-10-27").write_text("500\n")
+    settle.count_run(str(state), "grok", "2026-10-27")
     assert (state / "runs-2026-10-27").read_text() == "2\n"
     assert (state / "codex-runs-2026-10-27").read_text() == "1\n"
-    assert (state / "cursor-runs-2026-10-27").read_text() == "501\n"   # no cap, however high
+    assert (state / "grok-runs-2026-10-27").read_text() == "501\n"   # no cap, however high
 
 
 def test_success_changes_nothing(gh, tmp_path):
@@ -99,24 +99,24 @@ def test_quota_rests_the_vendor_and_notifies(gh, tmp_path):
 
 
 def test_a_quota_cooldown_ends_when_the_saved_windows_reset(gh, tmp_path):
-    """Cursor said "resets in 1 day" while its API had the week resetting in three hours."""
+    """Grok said "resets in 1 day" while its API had the week resetting in three hours."""
     from baton import quota
     state = tmp_path / "state"
     now = int(time.time())
-    quota.record(str(state), "cursor", {"seven_day": {"used": 0.996, "resets_at": now + 3 * 3600}}, now)
-    rc, _, defer = run(tmp_path, "quota", vendor="cursor", deadline=str(now + 86400))
+    quota.record(str(state), "grok", {"seven_day": {"used": 0.996, "resets_at": now + 3 * 3600}}, now)
+    rc, _, defer = run(tmp_path, "quota", vendor="grok", deadline=str(now + 86400))
     assert (rc, defer) == (75, f"quota exhausted; cooldown until epoch {now + 3 * 3600}")
-    assert (state / "cursor-cooldown-until").read_text() == f"{now + 3 * 3600}\n"
-    assert f"t: cursor quota windows reset by epoch {now + 3 * 3600}, before the error text's {now + 86400}" in log(tmp_path)
+    assert (state / "grok-cooldown-until").read_text() == f"{now + 3 * 3600}\n"
+    assert f"t: grok quota windows reset by epoch {now + 3 * 3600}, before the error text's {now + 86400}" in log(tmp_path)
 
 
 def test_an_analyst_or_advisor_quota_failure_rests_only_until_the_saved_reset(tmp_path):
     from baton import quota, vendor_policy
     state = tmp_path / "state"
     now = int(time.time())
-    quota.record(str(state), "cursor", {"seven_day": {"used": 0.996, "resets_at": now + 3 * 3600}}, now)
-    vendor_policy.observe_failure(str(state), "cursor", {"state": "quota", "cooldown_until": now + 86400}, now)
-    assert (state / "cursor-cooldown-until").read_text() == f"{now + 3 * 3600}\n"
+    quota.record(str(state), "grok", {"seven_day": {"used": 0.996, "resets_at": now + 3 * 3600}}, now)
+    vendor_policy.observe_failure(str(state), "grok", {"state": "quota", "cooldown_until": now + 86400}, now)
+    assert (state / "grok-cooldown-until").read_text() == f"{now + 3 * 3600}\n"
 
 
 def test_an_auth_failure_without_a_usable_deadline_records_the_login_and_no_cooldown(tmp_path):
@@ -230,12 +230,12 @@ def test_a_probe_that_hits_the_usage_limit_rests_the_vendor_until_the_reset(gh, 
     assert f"quota probe codex: quota exhausted; cooldown until epoch {until}" in log(tmp_path)
 
 
-def test_a_cursor_probe_refreshes_from_the_usage_api_without_running_an_agent(gh, tmp_path, monkeypatch):
+def test_a_grok_probe_refreshes_from_the_usage_api_without_running_an_agent(gh, tmp_path, monkeypatch):
     state = tmp_path / "state"
-    monkeypatch.setattr(cursor_cli, "refresh_quota", lambda state, now: {"seven_day": {"used": 0.4, "resets_at": 1999999999}})
-    settle.probe(str(state), str(tmp_path / "logs"), "cursor", "haiku")
-    assert "quota cursor: week 40%" in runner_log(tmp_path / "logs")
-    assert json.loads((state / "quota-cursor.json").read_text())["probed_at"] > 0
+    monkeypatch.setattr(grok_cli, "refresh_quota", lambda state, now: {"seven_day": {"used": 0.4, "resets_at": 1999999999}})
+    settle.probe(str(state), str(tmp_path / "logs"), "grok", "haiku")
+    assert "quota grok: week 40%" in runner_log(tmp_path / "logs")
+    assert json.loads((state / "quota-grok.json").read_text())["probed_at"] > 0
     assert not list((tmp_path / "logs").glob("*quota-probe*"))
 
 
@@ -364,13 +364,13 @@ def test_the_worker_and_the_status_read_judge_the_same_windows(gh, tmp_path, pro
 
 
 @pytest.fixture
-def cursor_worker(gh, monkeypatch):
+def grok_worker(gh, monkeypatch):
     from baton import quota
-    c = _worker_config('cursor')
+    c = _worker_config('grok')
     state = c.paths.state
     state.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
-    quota.credential(str(state), 'cursor', 'authenticated', now)
+    quota.credential(str(state), 'grok', 'authenticated', now)
     calls = []
     outcome = {"fail": False}
 
@@ -379,28 +379,28 @@ def cursor_worker(gh, monkeypatch):
         if outcome["fail"]:
             raise OSError("api down")
         window = {"seven_day": {"used": outcome.get("used", 0.4), "resets_at": at + 10000}}
-        quota.record(s, "cursor", window, at)
+        quota.record(s, "grok", window, at)
         return window
-    monkeypatch.setattr(cursor_cli, "refresh_quota", refresh)
+    monkeypatch.setattr(grok_cli, "refresh_quota", refresh)
     return SimpleNamespace(config=c, state=state, now=now, calls=calls, outcome=outcome,
-                           retry=state / 'quota-probes' / 'cursor.json')
+                           retry=state / 'quota-probes' / 'grok.json')
 
 
-def _cursor_snapshot(cw, probed_ago, windows=None):
+def _grok_snapshot(cw, probed_ago, windows=None):
     now = cw.now
-    (cw.state / 'quota-cursor.json').write_text(json.dumps({
+    (cw.state / 'quota-grok.json').write_text(json.dumps({
         "probed_at": now - probed_ago,
         "windows": windows if windows is not None else {
             "seven_day": dict(used=.1, resets_at=now + 10000, observed_at=now)}}))
 
 
-def test_the_worker_refreshes_an_api_vendor_once_its_last_attempt_is_old_enough(cursor_worker):
+def test_the_worker_refreshes_an_api_vendor_once_its_last_attempt_is_old_enough(grok_worker):
     from baton import quota_worker
-    cw = cursor_worker
-    _cursor_snapshot(cw, probed_ago=60)
+    cw = grok_worker
+    _grok_snapshot(cw, probed_ago=60)
     assert quota_worker.run(cw.config)[0]['state'] == 'fresh'
     assert cw.calls == []
-    _cursor_snapshot(cw, probed_ago=11 * 60)
+    _grok_snapshot(cw, probed_ago=11 * 60)
     assert quota_worker.run(cw.config)[0]['state'] == 'fresh'
     assert len(cw.calls) == 1
 
@@ -410,27 +410,27 @@ def test_the_api_probe_interval_defaults_to_ten_minutes(gh):
     assert session.resolve().config.quota.quota_api_probe_minutes == 10
 
 
-def test_the_api_interval_applies_to_an_invalid_snapshot(cursor_worker):
+def test_the_api_interval_applies_to_an_invalid_snapshot(grok_worker):
     from baton import quota, quota_worker
-    cw = cursor_worker
+    cw = grok_worker
     bad = {"seven_day": "x"}
-    _cursor_snapshot(cw, probed_ago=60, windows=bad)
+    _grok_snapshot(cw, probed_ago=60, windows=bad)
     quota_worker.run(cw.config)
     assert cw.calls == []
-    assert quota.reading(str(cw.state), 'cursor', time.time(), 30).status == 'invalid'
-    _cursor_snapshot(cw, probed_ago=11 * 60, windows=bad)
+    assert quota.reading(str(cw.state), 'grok', time.time(), 30).status == 'invalid'
+    _grok_snapshot(cw, probed_ago=11 * 60, windows=bad)
     assert quota_worker.run(cw.config)[0]['state'] == 'fresh'
     assert len(cw.calls) == 1
-    assert quota.reading(str(cw.state), 'cursor', time.time(), 30).status == 'fresh'
+    assert quota.reading(str(cw.state), 'grok', time.time(), 30).status == 'fresh'
     assert not cw.retry.exists()
 
 
-def test_api_backoff_survives_a_failed_refresh(cursor_worker, monkeypatch):
+def test_api_backoff_survives_a_failed_refresh(grok_worker, monkeypatch):
     from baton import quota_worker
-    cw = cursor_worker
+    cw = grok_worker
     clock = [time.time()]
     monkeypatch.setattr(quota_worker.time, "time", lambda: clock[0])
-    _cursor_snapshot(cw, probed_ago=11 * 60, windows={
+    _grok_snapshot(cw, probed_ago=11 * 60, windows={
         "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0] - 11 * 60)})
     cw.outcome["fail"] = True
     assert quota_worker.run(cw.config)[0]['state'] == 'fresh'
@@ -439,14 +439,14 @@ def test_api_backoff_survives_a_failed_refresh(cursor_worker, monkeypatch):
     assert record["failures"] == 1 and record["next_attempt"] > clock[0]
     # The interval has passed again, but the backoff has not.
     clock[0] += 60
-    (cw.state / 'quota-cursor.json').write_text(json.dumps({"probed_at": clock[0] - 11 * 60, "windows": {
+    (cw.state / 'quota-grok.json').write_text(json.dumps({"probed_at": clock[0] - 11 * 60, "windows": {
         "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0] - 11 * 60)}}))
     assert record["next_attempt"] > clock[0]
     quota_worker.run(cw.config)
     assert len(cw.calls) == 1 and json.loads(cw.retry.read_text()) == record
     # Past the backoff, a succeeding refresh clears the record.
     clock[0] = record["next_attempt"] + 1
-    (cw.state / 'quota-cursor.json').write_text(json.dumps({"probed_at": clock[0] - 11 * 60, "windows": {
+    (cw.state / 'quota-grok.json').write_text(json.dumps({"probed_at": clock[0] - 11 * 60, "windows": {
         "seven_day": dict(used=.1, resets_at=clock[0] + 10000, observed_at=clock[0] - 11 * 60)}}))
     cw.outcome["fail"] = False
     quota_worker.run(cw.config)
@@ -454,33 +454,33 @@ def test_api_backoff_survives_a_failed_refresh(cursor_worker, monkeypatch):
     assert not cw.retry.exists()
 
 
-def test_a_cursor_run_does_not_call_the_quota_api(gh, tmp_path, monkeypatch):
+def test_a_grok_run_does_not_call_the_quota_api(gh, tmp_path, monkeypatch):
     calls = []
-    monkeypatch.setattr(cursor_cli, "refresh_quota", lambda s, now: calls.append(s) or {})
-    assert settle.settle(str(tmp_path / "state"), "cursor", "success", 0, "", "t")[0] == 0
+    monkeypatch.setattr(grok_cli, "refresh_quota", lambda s, now: calls.append(s) or {})
+    assert settle.settle(str(tmp_path / "state"), "grok", "success", 0, "", "t")[0] == 0
     assert calls == []
 
 
 # ---- a quota cooldown ends when a probe shows quota back (#533) ----
 
-def _rest(cw, until_from_now, vendor='cursor'):
+def _rest(cw, until_from_now, vendor='grok'):
     until = int(cw.now + until_from_now)
     (cw.state / f'{vendor}-cooldown-until').write_text(f'{until}\n')
     return until
 
 
-def test_an_api_vendor_in_a_quota_cooldown_waits_for_the_cooldown_interval(cursor_worker, tmp_path):
+def test_an_api_vendor_in_a_quota_cooldown_waits_for_the_cooldown_interval(grok_worker, tmp_path):
     from baton import quota_worker
-    cw = cursor_worker
+    cw = grok_worker
     until = _rest(cw, 5 * 3600)
-    _cursor_snapshot(cw, probed_ago=11 * 60)
+    _grok_snapshot(cw, probed_ago=11 * 60)
     quota_worker.run(cw.config)
-    assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
-    _cursor_snapshot(cw, probed_ago=31 * 60)
+    assert cw.calls == [] and (cw.state / 'grok-cooldown-until').exists()
+    _grok_snapshot(cw, probed_ago=31 * 60)
     quota_worker.run(cw.config)
     assert len(cw.calls) == 1
-    assert not (cw.state / 'cursor-cooldown-until').exists()
-    assert f"quota: cursor cooldown ended early by probe (was until epoch {until})" in log(tmp_path)
+    assert not (cw.state / 'grok-cooldown-until').exists()
+    assert f"quota: grok cooldown ended early by probe (was until epoch {until})" in log(tmp_path)
 
 
 def test_the_cooldown_probe_interval_defaults_to_thirty_minutes(gh):
@@ -488,78 +488,78 @@ def test_the_cooldown_probe_interval_defaults_to_thirty_minutes(gh):
     assert session.resolve().config.quota.quota_cooldown_probe_minutes == 30
 
 
-def test_an_ended_cooldown_makes_the_vendor_available(cursor_worker):
+def test_an_ended_cooldown_makes_the_vendor_available(grok_worker):
     from baton import quota_worker, vendor_policy
-    cw = cursor_worker
+    cw = grok_worker
     _rest(cw, 5 * 3600)
-    _cursor_snapshot(cw, probed_ago=31 * 60)
-    assert vendor_policy.availability(str(cw.state), cw.config.quota, 'cursor', cw.now).reason == 'vendor_cooldown'
+    _grok_snapshot(cw, probed_ago=31 * 60)
+    assert vendor_policy.availability(str(cw.state), cw.config.quota, 'grok', cw.now).reason == 'vendor_cooldown'
     quota_worker.run(cw.config)
-    assert vendor_policy.availability(str(cw.state), cw.config.quota, 'cursor', time.time()).reason == ''
+    assert vendor_policy.availability(str(cw.state), cw.config.quota, 'grok', time.time()).reason == ''
 
 
-def test_a_cooldown_stays_when_the_probe_fails(cursor_worker):
+def test_a_cooldown_stays_when_the_probe_fails(grok_worker):
     from baton import quota_worker
-    cw = cursor_worker
+    cw = grok_worker
     _rest(cw, 5 * 3600)
-    _cursor_snapshot(cw, probed_ago=31 * 60)
+    _grok_snapshot(cw, probed_ago=31 * 60)
     cw.outcome["fail"] = True
     quota_worker.run(cw.config)
-    assert len(cw.calls) == 1 and (cw.state / 'cursor-cooldown-until').exists()
+    assert len(cw.calls) == 1 and (cw.state / 'grok-cooldown-until').exists()
 
 
-def test_a_cooldown_stays_when_the_probe_shows_the_week_over_cap(cursor_worker):
+def test_a_cooldown_stays_when_the_probe_shows_the_week_over_cap(grok_worker):
     from baton import quota_worker
-    cw = cursor_worker
+    cw = grok_worker
     cw.outcome["used"] = 0.99
     _rest(cw, 5 * 3600)
-    _cursor_snapshot(cw, probed_ago=31 * 60)
+    _grok_snapshot(cw, probed_ago=31 * 60)
     quota_worker.run(cw.config)
-    assert len(cw.calls) == 1 and (cw.state / 'cursor-cooldown-until').exists()
+    assert len(cw.calls) == 1 and (cw.state / 'grok-cooldown-until').exists()
 
 
-def test_a_cooldown_stays_when_a_longer_one_was_written_during_the_probe(cursor_worker, monkeypatch):
+def test_a_cooldown_stays_when_a_longer_one_was_written_during_the_probe(grok_worker, monkeypatch):
     from baton import quota, quota_worker
-    cw = cursor_worker
+    cw = grok_worker
     _rest(cw, 5 * 3600)
-    _cursor_snapshot(cw, probed_ago=31 * 60)
+    _grok_snapshot(cw, probed_ago=31 * 60)
     later = int(cw.now + 9 * 3600)
 
     def refresh(s, at):
-        (cw.state / 'cursor-cooldown-until').write_text(f'{later}\n')
+        (cw.state / 'grok-cooldown-until').write_text(f'{later}\n')
         window = {"seven_day": {"used": 0.4, "resets_at": at + 10000}}
-        quota.record(s, "cursor", window, at)
+        quota.record(s, "grok", window, at)
         return window
-    monkeypatch.setattr(cursor_cli, "refresh_quota", refresh)
+    monkeypatch.setattr(grok_cli, "refresh_quota", refresh)
     quota_worker.run(cw.config)
-    assert (cw.state / 'cursor-cooldown-until').read_text() == f'{later}\n'
+    assert (cw.state / 'grok-cooldown-until').read_text() == f'{later}\n'
 
 
-def test_an_auth_expired_vendor_in_cooldown_is_probed_every_auth_probe_interval(cursor_worker):
+def test_an_auth_expired_vendor_in_cooldown_is_probed_every_auth_probe_interval(grok_worker):
     from baton import quota, quota_worker
-    cw = cursor_worker
-    quota.credential(str(cw.state), 'cursor', 'auth_expired', cw.now)
+    cw = grok_worker
+    quota.credential(str(cw.state), 'grok', 'auth_expired', cw.now)
     _rest(cw, 5 * 3600)
     for probed_ago_minutes, expected_calls in ((10, 0), (31, 1)):
-        _cursor_snapshot(cw, probed_ago=probed_ago_minutes * 60)
+        _grok_snapshot(cw, probed_ago=probed_ago_minutes * 60)
         quota_worker.run(cw.config)
         assert len(cw.calls) == expected_calls
-        assert (cw.state / 'cursor-cooldown-until').exists()
+        assert (cw.state / 'grok-cooldown-until').exists()
 
 
-def test_a_busy_rest_is_not_probed(cursor_worker):
+def test_a_busy_rest_is_not_probed(grok_worker):
     from dataclasses import replace
     from baton import quota_worker
-    cw = cursor_worker
+    cw = grok_worker
     _rest(cw, 20 * 60)
-    _cursor_snapshot(cw, probed_ago=3 * 3600)
+    _grok_snapshot(cw, probed_ago=3 * 3600)
     quota_worker.run(cw.config)
-    assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
+    assert cw.calls == [] and (cw.state / 'grok-cooldown-until').exists()
     # A configured busy rest longer than the default is a busy rest too.
     config = replace(cw.config, models=replace(cw.config.models, busy_minutes=60))
     _rest(cw, 45 * 60)
     quota_worker.run(config)
-    assert cw.calls == [] and (cw.state / 'cursor-cooldown-until').exists()
+    assert cw.calls == [] and (cw.state / 'grok-cooldown-until').exists()
 
 
 def _codex_cooldown(probe_cli, monkeypatch, *, probed_ago, out=None, fresh=False):

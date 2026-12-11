@@ -2,7 +2,7 @@
 
 bin/telemetry.py keeps one record per run under STATE/telemetry, on one set of fields whichever
 vendor ran: input_tokens excludes cached input, and model is what actually ran ("unknown" for
-Cursor, whose log says only Auto). "Fresh" is what a run paid to read for the first time: uncached
+Grok, whose log says only Auto). "Fresh" is what a run paid to read for the first time: uncached
 input plus cache writes. A value a vendor did not report prints as "-", never as 0.
 """
 import json

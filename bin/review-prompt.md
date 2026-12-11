@@ -11,7 +11,7 @@ This is review round {{ROUND}} of at most {{MAX_ROUNDS}}.
 
 ## How
 
-1. Read `{{CONTEXT_FILE}}` first: it holds the issue, the PR, and their comments, reviews and inline comments (only the owner's, Cursor's and the agents' are kept; long ones are cut). Then, unless the round note above narrows this, read the diff once (`git diff origin/main...HEAD`), AGENTS.md and the owner's principles it points to, and the files you need around it. Fetch the issue or PR yourself only if that file says it was cut and you need the rest.
+1. Read `{{CONTEXT_FILE}}` first: it holds the issue, the PR, and their comments, reviews and inline comments (only the owner's, Grok's and the agents' are kept; long ones are cut). Then, unless the round note above narrows this, read the diff once (`git diff origin/main...HEAD`), AGENTS.md and the owner's principles it points to, and the files you need around it. Fetch the issue or PR yourself only if that file says it was cut and you need the rest.
 {{> review-pr-sort}}
 5. Write the comment to `{{REVIEW_FILE}}` with the Write tool. Do not post it; the runner posts it. Do not include any `<!-- baton-` markers. Include `## Must fix` (as below), `## Nits` and `## Follow-ups` (`- [bug] <one-line title> — <file:line, what is wrong>`, or "none"). Add `## Task completion`: `agree: <partial|complete>` or `disagree: should be <partial|complete>`, with one line why. A disagreement is also a Must fix item. List only bugs not already under `## Follow-ups` in the PR description or an earlier review round: the runner files each listed bug as its own issue.
    {{> must-fix-classes}}

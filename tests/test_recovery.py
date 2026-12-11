@@ -131,11 +131,11 @@ def test_a_record_of_another_role_is_not_resumed(live):
 
 def test_an_alternate_vendor_is_not_pinned_on_resume(env, monkeypatch):
     from baton import pick
-    record = _record(action="retry_step_other_vendor", selected_vendor="cursor", pinned=False)
-    monkeypatch.setattr(pick, "choose", lambda *a, **k: "cursor")
-    monkeypatch.setattr(recovery, "retry_candidates", lambda *a, **k: ["cursor"])
-    assert recovery.select_vendor(env, record, mode="contrib", candidates=["claude", "cursor"],
-                                  pinned=True) == "cursor"   # the caller's pin is the alternate's own
+    record = _record(action="retry_step_other_vendor", selected_vendor="grok", pinned=False)
+    monkeypatch.setattr(pick, "choose", lambda *a, **k: "grok")
+    monkeypatch.setattr(recovery, "retry_candidates", lambda *a, **k: ["grok"])
+    assert recovery.select_vendor(env, record, mode="contrib", candidates=["claude", "grok"],
+                                  pinned=True) == "grok"   # the caller's pin is the alternate's own
 
 
 def test_only_a_fix_record_counts_as_a_pending_fix(env):

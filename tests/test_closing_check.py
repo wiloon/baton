@@ -21,9 +21,9 @@ def pr_node(n, title):
             "repository": {"nameWithOwner": "owner/app"}}
 
 
-def page(nodes, more=False, cursor=None):
+def page(nodes, more=False, grok=None):
     return {"data": {"repository": {"issue": {"closedByPullRequestsReferences": {
-        "nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}}}}
+        "nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": grok}}}}}}
 
 
 class Router:
@@ -50,8 +50,8 @@ class Router:
             return self.done(args, [self.subs] if isinstance(self.subs, list) else self.subs)
         if args[:2] == ("api", "graphql"):
             number = int(next(a for a in args if a.startswith("number=")).removeprefix("number="))
-            cursor = next((a.removeprefix("endCursor=") for a in args if a.startswith("endCursor=")), None)
-            return self.done(args, self.graphql[(number, cursor)])
+            grok = next((a.removeprefix("endCursor=") for a in args if a.startswith("endCursor=")), None)
+            return self.done(args, self.graphql[(number, grok)])
         if args == ("api", "user"):
             return self.done(args, self.login)
         if args[0] == "api" and args[1].endswith("/issues/7/comments"):
@@ -162,7 +162,7 @@ def test_an_empty_parent_body_is_read_normally(check):
     ("a later closing-PR page fails", lambda gh: gh.graphql.update({(11, "c1"): failure()})),
     ("a GraphQL errors entry", lambda gh: gh.graphql.update({(12, None): {**page([]), "errors": [{"message": "x"}]}})),
     ("an issue missing from data", lambda gh: gh.graphql.update({(12, None): {"data": {"repository": None}}})),
-    ("a next page without a cursor", lambda gh: gh.graphql.update({(12, None): page([], True, None)})),
+    ("a next page without a grok", lambda gh: gh.graphql.update({(12, None): page([], True, None)})),
 ])
 def test_an_incomplete_read_defers_before_any_vendor_or_write(check, what, change):
     change(check.gh)
