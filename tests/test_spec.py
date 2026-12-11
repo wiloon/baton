@@ -3776,20 +3776,11 @@ def test_a_transient_accept_post_defers_then_recovers_without_a_second_worker(lo
 def test_a_transient_pending_accept_post_defers_then_recovers_without_a_second_worker(loop, monkeypatch):
     """spec_pending_accept_post_failed: no early replay, one worker, merge after 60s (#151)."""
     clock = _spec_clock(monkeypatch)
-    call, posts = spec.pr_helpers.call, []
+    posts = []
     loop.script = [CHANGES, reviser(commit=True), ACCEPT]
     wall_clock(monkeypatch)
-
-    def flaky(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment"):
-            body = args[args.index("--body") + 1] if "--body" in args else ""
-            if "baton-spec-accept-pending" in body:
-                posts.append(clock["now"])
-                if clock["now"] < 1_060:
-                    return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", flaky)
+    _flaky_calls(monkeypatch, clock, posts, ("issue", "comment"),
+                 body=lambda text: "baton-spec-accept-pending" in text)
     with pytest.raises(Deferred, match="spec_pending_accept_post_failed"):
         loop.run()
     assert [run["role"] for run in loop.runs] == ["spec_review", "spec", "spec_review"]
