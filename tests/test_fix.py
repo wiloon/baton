@@ -1405,12 +1405,7 @@ def test_a_transient_task_write_defers_then_recovers_without_a_second_worker(run
     env = session.resolve()
     saved = handoff.load_retry(env, "419", "fix_task_write_failed", str(PR))
     assert saved["attempts"] == 0 and saved["continuation"]["want"] == "partial"
-    clock["now"] = 1_059
-    before = len(edits)
-    assert run.fix("grok")["rc"] == 75
-    assert len(edits) == before and len(run.agent_calls) == 1
-    clock["now"] = 1_060
-    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1
+    _replay_when_due(run, clock, edits)
     assert "completion=partial" in run.body() and section(run.body(), "Checks to verify") == "- /billing: badge"
     assert 1_000 in edits and 1_060 in edits
     assert handoff.load_retry(env, "419", "fix_task_write_failed", str(PR)) is None
@@ -1520,12 +1515,7 @@ def test_a_transient_description_edit_defers_then_recovers_without_a_second_work
     assert run.fix("grok")["rc"] == 75 and len(run.agent_calls) == 1 and not run.labelled()
     saved = handoff.load_retry(session.resolve(), "419", "fix_description_write_failed", str(PR))
     assert saved["attempts"] == 0 and saved["due"] == 1_060
-    clock["now"] = 1_059
-    before = len(edits)
-    assert run.fix("grok")["rc"] == 75
-    assert len(edits) == before and len(run.agent_calls) == 1
-    clock["now"] = 1_060
-    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1
+    _replay_when_due(run, clock, edits)
     assert "Corrected description" in run.body() and "Disabled buttons." not in run.body()
     assert not run.labelled()
     assert not list((run.root / "state").glob("handoff-*-*fix_description_write_failed.json"))
@@ -2643,6 +2633,16 @@ def test_a_checks_only_reply_posts_no_fix_comment(run, fixer):
 
 
 # --- deferred TASK: writes keep the rest of the fix (#151) ---
+def _replay_when_due(run, clock, edits):
+    """One tick before the deferral is due writes nothing; the tick at 1_060 lands it with the same worker."""
+    clock["now"] = 1_059
+    before = len(edits)
+    assert run.fix("grok")["rc"] == 75
+    assert len(edits) == before and len(run.agent_calls) == 1
+    clock["now"] = 1_060
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1
+
+
 def _flaky_edits(monkeypatch, fail_until=1_060):
     """A GitHub whose body edits answer 503 until the clock reaches FAIL_UNTIL; returns (clock, edits)."""
     import subprocess
@@ -2994,8 +2994,9 @@ _CLAUDE_DESCRIPTION = {"commit": False, "description": BODY.replace("Disabled bu
                        "file": "## Must fix\n1. adopted\n\n## Checks to verify\nnone\n\nRESULT: fixed\n"}
 
 
-def test_claude_does_not_resend_a_lost_description_edit_that_landed(run, monkeypatch):
-    _, edits = _body_view_fails(monkeypatch, landed=True, views_failing=0)
+@pytest.mark.parametrize("views_failing", [0, 2], ids=["readable", "unreadable-lookup"])
+def test_claude_does_not_resend_a_lost_description_edit_that_landed(run, monkeypatch, views_failing):
+    _, edits = _body_view_fails(monkeypatch, landed=True, views_failing=views_failing)
     run.agent(_CLAUDE_DESCRIPTION)
     assert run.fix("claude")["rc"] == 0
     assert edits == [1_000] and "Corrected description" in run.body()
@@ -3010,15 +3011,6 @@ def test_an_unreadable_description_lookup_discards_with_could_not_confirm(run, m
     assert edits == [1_000]
     discards = [c for c in run.comments() if "baton-description-discarded" in c]
     assert len(discards) == 1 and "could not confirm" in discards[0]
-
-
-def test_an_unreadable_lookup_that_later_finds_the_edit_landed_counts_it(run, monkeypatch):
-    _, edits = _body_view_fails(monkeypatch, landed=True, views_failing=2)
-    run.agent(_CLAUDE_DESCRIPTION)
-    assert run.fix("claude")["rc"] == 0
-    assert edits == [1_000] and "Corrected description" in run.body()
-    assert not any("baton-description-discarded" in c for c in run.comments())
-    assert not any("made no commit" in line for line in run.runner_log())
 
 
 def test_a_consumed_grok_description_attempt_is_not_repeated_after_an_interrupted_tick(run, monkeypatch):
