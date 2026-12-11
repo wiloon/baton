@@ -62,14 +62,18 @@ the drafting vendor is preferred); the model field does not.
 ## Issues in a baton-run repo
 
 - **Parent and sub-issues.** The owner labels only the parent `ready-for-agent`. Sub-issues the
-  owner created inherit it and get no label of their own. The pipeline never creates sub-issues,
+  owner created inherit it at every depth and get no label of their own: a sub-issue of a
+  sub-issue inherits when every link up to the labelled issue is owner-created. A hold label
+  (`ready-for-human`, `needs-info`, `needs-verify`, `decision`) or an open blocker on a middle
+  parent pauses everything below it. The pipeline never creates sub-issues,
   so no runner-created sub-issue inherits; a sub-issue created by anyone else needs the owner's
-  own label ([ADR 0021](docs/adr/0021-a-parent-waits-for-its-sub-issues-then-gets-a-closing-check.md),
+  own label, which then covers what is below it ([ADR 0021](docs/adr/0021-a-parent-waits-for-its-sub-issues-then-gets-a-closing-check.md),
   [ADR 0051](docs/adr/0051-a-parents-authorization-reaches-sub-issues-at-every-depth.md),
   [ADR 0043](docs/adr/0043-the-owner-splits-issues-at-planning-time-and-the-pipeline-never-splits.md)).
 - **Closing check.** A parent is not dispatched while any sub-issue is open. Once all are closed,
   an authorized parent gets a closing check, which writes no code and either closes the parent
-  with a summary or hands it to the owner with `ready-for-human`
+  with a summary or hands it to the owner with `ready-for-human`. A middle parent inherits its
+  closing check the same way; once it has been closed and reopened it needs the owner's own label
   ([ADR 0021](docs/adr/0021-a-parent-waits-for-its-sub-issues-then-gets-a-closing-check.md),
   [ADR 0043](docs/adr/0043-the-owner-splits-issues-at-planning-time-and-the-pipeline-never-splits.md)).
 - **`tracking`.** baton gives this label no meaning: it dispatches only issues with the owner's

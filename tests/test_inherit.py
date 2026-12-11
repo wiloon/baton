@@ -1,11 +1,11 @@
-"""Authorization inheritance for native sub-issues (#482, ADR 0021 as amended by ADR 0035): the
-decision in baton.inherit and its callers, on a fake GitHub client."""
+"""Authorization inheritance for native sub-issues (#482, #842; ADR 0021, ADR 0051): the decision in
+baton.inherit and its callers, on a fake GitHub client."""
 import json
 
 import pytest
 from test_eligibility import FakeGH, labelled_by_owner
 
-from baton import eligibility
+from baton import eligibility, inherit
 
 REPO = "acme/app"
 
@@ -37,20 +37,31 @@ def world(state, *, children=None, parent_labels=("ready-for-agent",), parent_by
                                  "labels": [{"name": n} for n in parent_labels],
                                  "blockedBy": {"nodes": [], "totalCount": 0}}]
     gh.answers[api("issues/7/events?per_page=100")] = labelled_by_owner(1, parent_by)
-    gh.answers[api("issues/7/sub_issues?per_page=100")] = [[
-        {"number": n, "state": "open"} for n in children or {}]]
     views = gh.views = {}
     gh.answers["issue view"] = lambda args: views.get(int(args[2]))
-    for n, c in (children or {}).items():
-        views[n] = {
+    attach(gh, 7, children or {})
+    return gh
+
+
+def attach(gh, parent, children):
+    """Attach CHILDREN {number: spec} to PARENT as open sub-issues. A spec's `children` are attached to
+    it in turn, and `closed` lists its closed sub-issues."""
+    gh.answers[api(f"issues/{parent}/sub_issues?per_page=100")] = [[
+        *({"number": n, "state": "open", "sub_issues_summary": {"total": len(c.get("children", {}))}}
+          for n, c in children.items()),
+        *({"number": n, "state": "closed"} for n in gh.views.get(parent, {}).get("closed", []))]]
+    for n, c in children.items():
+        gh.views[n] = {
             "number": n, "author": {"login": c.get("author", "alice")}, "body": c.get("body", "plain"),
             "labels": [{"name": x} for x in c.get("labels", [])], "updatedAt": "t", "state": "OPEN",
+            "closed": c.get("closed", []),
             "blockedBy": {"nodes": [{"number": b, "state": "OPEN"} for b in c.get("blocked", [])],
                           "totalCount": len(c.get("blocked", []))}}
-        gh.answers[api(f"issues/{n}/parent")] = {"number": c.get("parent", 7)}
+        gh.answers[api(f"issues/{n}/parent")] = {"number": c.get("parent", parent)}
         gh.answers[api(f"issues/{n}/timeline?per_page=100")] = [[
             {"event": "parent_issue_added", "actor": {"login": c.get("attached_by", "alice")}}]]
-    return gh
+        if c.get("children") or c.get("closed"):
+            attach(gh, n, c.get("children", {}))
 
 
 def ready(gh, **kw):
@@ -167,3 +178,114 @@ def test_inherited_means_a_parent_and_no_own_owner_label_event(tmp_path):
     assert eligibility.inherited(gh, REPO, 11, "alice")
     gh.answers[api("issues/11/events?per_page=100")] = labelled_by_owner(3)
     assert not eligibility.inherited(gh, REPO, 11, "alice")
+
+
+# --- every depth (#842, ADR 0051): root 7 -> middle parent 11 -> leaf 21 ---------------------------
+
+def tree(middle=None, leaf=None, **kw):
+    return world(None, children={11: {**(middle or {}), "children": {21: leaf or {}}}}, **kw)
+
+
+def test_a_leaf_two_levels_down_is_a_candidate_under_its_direct_parent():
+    gh = tree(leaf={"labels": ["P2"]})
+    found = eligibility.ready_candidates(gh, REPO, owner="alice")
+    assert [(c.number, c.priority, c.parent, c.closing) for c in found] == [(21, 2, 11, False)]
+
+
+@pytest.mark.parametrize("middle, leaf, unreadable, logged", [
+    ({"attached_by": "stranger"}, {}, None, "#11: skipped; cannot verify it inherits #7's authorization; nothing below"),
+    ({"author": "stranger"}, {}, None, "#11: skipped; cannot verify it inherits #7's authorization"),
+    ({}, {"body": child_body(parent=11)}, None, "#21: skipped; cannot verify it inherits #11's authorization"),
+    ({}, {}, "issues/21/parent", "#21: skipped; cannot verify it inherits #11's authorization"),
+    ({}, {}, "issues/21/timeline?per_page=100", "#21: skipped; cannot verify it inherits #11's authorization"),
+    ({}, {}, "issues/11/parent", "#11: skipped; cannot verify it inherits #7's authorization"),
+    ({}, {}, "issues/11/timeline?per_page=100", "#11: skipped; cannot verify it inherits #7's authorization"),
+    ({"labels": ["needs-info"]}, {}, None, "#11: skipped; carries needs-info; nothing below it inherits"),
+    ({"labels": ["decision"]}, {}, None, "#11: skipped; carries decision; nothing below it inherits"),
+    ({"blocked": [3]}, {}, None, "#11: skipped; blocked by #3; nothing below it inherits"),
+])
+def test_one_failing_link_or_a_held_middle_parent_stops_the_leaf_and_says_why(middle, leaf, unreadable, logged):
+    gh = tree(middle, leaf)
+    if unreadable:
+        del gh.answers[api(unreadable)]
+    logs = []
+    assert ready(gh, log=logs.append) == []
+    assert any(line.startswith(logged) for line in logs), logs
+    assert eligibility.child_origin(gh, REPO, 21, "alice") is None
+
+
+def test_child_origin_checks_the_whole_chain_at_start():
+    gh = tree()
+    assert ready(gh) == [(21, 4)]
+    assert eligibility.child_origin(gh, REPO, 21, "alice") == "owner"
+    gh.answers[api("issues/11/timeline?per_page=100")] = [[
+        {"event": "parent_issue_added", "actor": {"login": "stranger"}}]]   # between listing and start
+    assert eligibility.child_origin(gh, REPO, 21, "alice") is None
+    gh = tree()
+    gh.views[11]["labels"] = [{"name": "ready-for-human"}]
+    assert eligibility.child_origin(gh, REPO, 21, "alice") is None
+    gh = tree()
+    gh.views[11]["state"] = "CLOSED"
+    assert eligibility.child_origin(gh, REPO, 21, "alice") is None
+
+
+def test_removing_the_roots_label_leaves_no_descendant_a_candidate():
+    gh = tree()
+    gh.answers[api("issues/7/events?per_page=100")] = [[
+        *labelled_by_owner(1)[0],
+        {"event": "unlabeled", "id": 2, "label": {"name": "ready-for-agent"}, "actor": {"login": "alice"}}]]
+    assert ready(gh) == []
+    assert eligibility.child_origin(gh, REPO, 21, "alice") is None
+    assert eligibility.child_origin(gh, REPO, 11, "alice") is None
+
+
+def test_a_tree_deeper_than_the_bound_stops_at_the_bound_and_logs_it(monkeypatch):
+    monkeypatch.setattr(inherit, "MAX_DEPTH", 1)
+    gh = tree()
+    logs = []
+    assert ready(gh, log=logs.append) == []
+    assert "#11: skipped; its sub-issues are more than 1 levels below the labelled issue" in logs
+    assert eligibility.child_origin(gh, REPO, 21, "alice") is None
+    monkeypatch.setattr(inherit, "MAX_DEPTH", 2)
+    assert ready(gh) == [(21, 4)]
+    assert eligibility.child_origin(gh, REPO, 21, "alice") == "owner"
+
+
+def test_a_middle_parent_with_its_own_owner_label_authorizes_its_subtree_when_its_link_fails():
+    gh = tree(middle={"attached_by": "stranger", "labels": ["ready-for-agent"]})
+    gh.answers["issue list"].append({**gh.views[11], "updatedAt": "t"})
+    gh.answers[api("issues/11/events?per_page=100")] = labelled_by_owner(5)
+    found = eligibility.ready_candidates(gh, REPO, owner="alice")
+    assert [(c.number, c.parent) for c in found] == [(21, 11)]
+    assert eligibility.child_origin(gh, REPO, 21, "alice") == "owner"
+
+
+def closing_tree(**middle):
+    gh = world(None, children={11: {"closed": [21], **middle}})
+    gh.answers[api("issues/11/events?per_page=100")] = [[]]
+    return gh
+
+
+def test_a_middle_parent_with_every_sub_issue_closed_inherits_its_closing_check():
+    gh = closing_tree()
+    found = eligibility.ready_candidates(gh, REPO, owner="alice")
+    assert [(c.number, c.parent, c.closing) for c in found] == [(11, 7, True)]
+    admitted = eligibility.admission(gh, REPO, 11, "alice")   # the tick's guard, labels read fresh
+    assert admitted.closing and not admitted.reasons
+
+
+@pytest.mark.parametrize("change", ["reopened", "history", "foreign", "held", "unlabelled-root"])
+def test_an_inherited_closing_check_needs_the_chain_and_a_parent_that_was_never_closed(change):
+    gh = closing_tree(**({"attached_by": "stranger"} if change == "foreign" else {}))
+    if change == "reopened":
+        gh.answers[api("issues/11/events?per_page=100")] = [[{"event": "closed", "id": 4}, {"event": "reopened", "id": 5}]]
+    elif change == "history":
+        del gh.answers[api("issues/11/events?per_page=100")]
+    elif change == "held":
+        gh.views[11]["labels"] = [{"name": "ready-for-human"}]
+    elif change == "unlabelled-root":
+        gh.answers[api("issues/7/events?per_page=100")] = labelled_by_owner(1, "stranger")
+    logs = []
+    assert ready(gh, log=logs.append) == []
+    admitted = eligibility.admission(gh, REPO, 11, "alice")
+    assert not admitted.closing and admitted.reasons == ["its closing check is not authorized"]
