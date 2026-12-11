@@ -71,6 +71,7 @@ class Request:
     add_dirs: list[str] = field(default_factory=list)   # Codex dev/fix: shared caches
     shots_dir: str = ""     # screenshots outside the worktree: Codex dev writes, Grok screenshot review reads
     context_file: str = ""  # Grok screenshot review: the context file its prompt names
+    project_root: str = ""  # Grok screenshot review: where its throwaway empty project is made
     context_dir: str = ""   # Claude: the runner's ctx directory, where prompts point at context files (#53)
     scratch: str = ""       # Claude: the repository's scratch directory, for guard.sh
     skills_dir: str = ""    # Codex: the Matt skills as plain files
@@ -268,12 +269,10 @@ def events(text):
             yield line, None
 
 
-def resumable(session_id, model, allow_auto=False):
-    """Use only explicit CLI ids and pinned models, never flags or a latest-session lookup.
-    ALLOW_AUTO admits Grok's own "auto" route, which names no model to pin."""
+def resumable(session_id, model):
+    """Use only explicit CLI ids and pinned models, never flags or a latest-session lookup."""
     if (isinstance(session_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id)
-            and isinstance(model, str) and model.lower() != "unknown"
-            and ((allow_auto and model == "auto") or (model.lower() != "auto" and AUTHOR_MODEL.fullmatch(model)))):
+            and isinstance(model, str) and model.lower() not in ("unknown", "auto") and AUTHOR_MODEL.fullmatch(model)):
         return Resume(session_id, model)
     return None
 
@@ -305,6 +304,34 @@ def analyst_tool_use(rows):
                (isinstance(r.get('item'), dict) and r['item'].get('type') in
                 ('command_execution', 'file_change', 'mcp_tool_call', 'web_search'))
                for r in rows)
+
+
+def final_message(text):
+    """The text of the last assistant event of a stream-json log: .result joins every text written
+    between tool calls, the final message is only the last one."""
+    last = None
+    for _, obj in events(text):
+        if isinstance(obj, dict) and obj.get("type") == "assistant":
+            last = obj
+    content = ((last or {}).get("message") or {}).get("content") or []
+    return "".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
+
+
+def analyst_output(text, model):
+    """(rows, reply, valid, actual model, models, tool_use) of a stream-json analyst log whose model is MODEL."""
+    rows = analyst_rows(text)
+    result = analyst_result(rows)
+    actual = model if MODEL_CODE.fullmatch(model) else "unknown"
+    reply = final_message(text) or result.get("result", "")
+    valid = bool(result) and not result.get("is_error") and result.get("subtype") == "success"
+    return rows, reply, valid, actual, [], analyst_tool_use(rows)
+
+
+def init_log_model(row, codex_home=None):
+    """(done, model) for one row of a stream-json log: the model its init event names."""
+    if row.get("type") == "system" and row.get("subtype") == "init":
+        return True, row.get("model")
+    return False, None
 
 
 def permission_denials(log):

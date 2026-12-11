@@ -100,7 +100,7 @@ def test_route_for_role_vendor_cannot_run_raises(tmp_path):
     text = three_vendor_text().replace(
         "[models.routes.scan]\nclaude = { model = \"claude_fast\", effort = \"low\" }\n",
         "[models.routes.scan]\nclaude = { model = \"claude_fast\", effort = \"low\" }\n"
-        "grok = { model = \"grok_auto\" }\n",
+        "grok = { model = \"grok_default\", effort = \"high\" }\n",
     )
     with pytest.raises(config.ConfigError, match="scan"):
         config.load(write(tmp_path, text), home=tmp_path)

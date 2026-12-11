@@ -26,7 +26,7 @@ class ContributionTests(unittest.TestCase):
             if usage:
                 rows.append({'type': 'result', 'usage': {'input_tokens': usage, 'output_tokens': 1}})
         elif vendor == 'grok' and usage:
-            rows.append({'type': 'result', 'usage': {'inputTokens': usage, 'outputTokens': 1}})
+            rows.append({'type': 'result', 'usage': {'input_tokens': usage, 'output_tokens': 1}})
         log.write_text('\n'.join(json.dumps(r) for r in rows))
         with patch.object(t, 'identity', return_value=OWNER), patch.object(t.subprocess, 'run', side_effect=OSError):
             run = self.ledger.begin(vendor, role, 123, 60, issue, pr, 1, repo=repo)
@@ -116,8 +116,8 @@ class ContributionTests(unittest.TestCase):
         self.assertEqual(t.run_model('claude', log), 'claude-sonnet-5-5')
         log.write_text(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'bad model; rm'}))
         self.assertEqual(t.run_model('claude', log), 'unknown')
-        log.write_text(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'Auto'}))
-        self.assertEqual(t.run_model('grok', log), 'unknown')
+        log.write_text(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'grok-4.7'}))
+        self.assertEqual(t.run_model('grok', log), 'grok-4.7')
         home = self.state / 'codex'
         rollout = home / 'sessions' / '2026' / 'rollout-x-th-1.jsonl'
         rollout.parent.mkdir(parents=True)

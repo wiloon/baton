@@ -6,8 +6,8 @@ reset and no image support. Production hosts leave it undeclared; tests admit it
 """
 import json
 
-from .common import MODEL_CODE, TOOL_SPEC_TEXT, analyst_result, analyst_rows, analyst_tool_use
-from .common import Run, changed, child_env, events, git, last_result, outcome_line, read, restore, run_cli
+from .common import TOOL_SPEC_TEXT, analyst_output
+from .common import Run, changed, child_env, events, final_message, git, init_log_model, last_result, outcome_line, read, restore, run_cli
 
 ID = "stub"
 DISPLAY_NAME = "Stub"
@@ -126,15 +126,6 @@ def parse_quota_log(lines):
     return windows
 
 
-def final_message(text):
-    last = None
-    for _, obj in events(text):
-        if isinstance(obj, dict) and obj.get("type") == "assistant":
-            last = obj
-    content = ((last or {}).get("message") or {}).get("content") or []
-    return "".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
-
-
 def main_model(text):
     for _, event in events(text):
         if isinstance(event, dict) and event.get("type") == "result" and isinstance(event.get("model"), str):
@@ -181,21 +172,11 @@ def analyst_command(settings, analyst, workspace, env):
 
 def analyst_response(text):
     """(rows, reply, valid, actual model, models, tool_use) of the analyst's output."""
-    rows = analyst_rows(text)
-    result = analyst_result(rows)
-    model = main_model(text)
-    actual = model if MODEL_CODE.fullmatch(model) else "unknown"
-    reply = final_message(text) or result.get("result", "")
-    valid = bool(result) and not result.get("is_error") and result.get("subtype") == "success"
-    return rows, reply, valid, actual, [], analyst_tool_use(rows)
+    return analyst_output(text, main_model(text))
 
 
 def analyst_quota(lines, home):
     return parse_quota_log(lines)
 
 
-def log_model(row, codex_home=None):
-    """(done, model) for one log row; done stops the scan."""
-    if row.get("type") == "system" and row.get("subtype") == "init":
-        return True, row.get("model")
-    return False, None
+log_model = init_log_model

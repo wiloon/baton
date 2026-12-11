@@ -16,7 +16,7 @@ from baton import (advisor, agents, claude_cli, config, credentials, dispatch, p
 from baton.config import ROUTE_ROLES
 from conftest import full_text
 from test_adapter_capabilities import STUB_STREAM, with_stub
-from test_agents import CODEX_STREAM, FAKE_CLI, claude_stream
+from test_agents import CODEX_STREAM, FAKE_CLI, claude_stream, install_fake_clis
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -40,11 +40,7 @@ def host(tmp_path, monkeypatch):
     fake, bin_dir, state, logs, home = (tmp_path / n for n in ("fake", "bin", "state", "logs", "home"))
     for directory in (fake, bin_dir, state, logs, home):
         directory.mkdir()
-    for cli in ("claude", "cursor-agent", "codex", "stub-agent"):
-        (fake / cli).write_text(FAKE_CLI)
-        (fake / cli).chmod(0o755)
-    (fake / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
-    (fake / "timeout").chmod(0o755)
+    install_fake_clis(fake)
     for name, value in (("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}"), ("FAKE_DIR", str(fake)),
                         ("HOME", str(home)), ("CODEX_HOME", str(tmp_path / "codex-home"))):
         monkeypatch.setenv(name, value)

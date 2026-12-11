@@ -12,7 +12,7 @@ import pytest
 from baton import agents, config, grok_cli, dispatch, pick, quota, session, settle
 from baton.common import Deferred
 from conftest import full_text
-from test_agents import FAKE_CLI, lines
+from test_agents import install_fake_clis, lines
 
 
 STUB_STREAM = lines(
@@ -28,8 +28,8 @@ STUB_QUOTA = json.dumps({"type": "stub_quota", "seven_day": {"used": 0.25, "rese
 def with_stub(text):
     """Admit stub with the four role grants and matching routes."""
     text = text.replace(
-        'grok_analyst = "grok-4.7-high"\n',
-        'grok_analyst = "grok-4.7-high"\nstub_fast = "stub-1"\n',
+        'grok_analyst = "grok-4.7"\n',
+        'grok_analyst = "grok-4.7"\nstub_fast = "stub-1"\n',
     )
     for role in ("dev", "fix", "review", "spec_review"):
         text = text.replace(
@@ -58,11 +58,7 @@ def stub_runner(tmp_path, monkeypatch):
     home = tmp_path / "home"
     for directory in (fake, bin_dir, state, logs, home, tmp_path / "tel"):
         directory.mkdir()
-    for cli in ("claude", "cursor-agent", "codex", "stub-agent"):
-        (fake / cli).write_text(FAKE_CLI)
-        (fake / cli).chmod(0o755)
-    (fake / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
-    (fake / "timeout").chmod(0o755)
+    install_fake_clis(fake)
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(with_stub(full_text()))
     for name, value in (("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}"), ("FAKE_DIR", str(fake)),
@@ -237,12 +233,10 @@ def test_quota_cli_refresh_rejects_when_grok_not_admitted(tmp_path, monkeypatch,
     assert refreshed == []
 
 
-def test_raw_refresh_grok_still_propagates_errors(tmp_path):
-    auth = tmp_path / "auth.json"
-    auth.write_text('{"accessToken": "tok"}')
-    with pytest.raises(OSError, match="boom"):
-        grok_cli.refresh_quota(str(tmp_path), time.time(), auth=auth,
-                             fetch=lambda token: (_ for _ in ()).throw(OSError("boom")))
+def test_raw_refresh_grok_still_propagates_errors(tmp_path, fake_billing):
+    fake_billing("not_found")
+    with pytest.raises(grok_cli.BillingError, match="_x.ai/billing"):
+        grok_cli.refresh_quota(str(tmp_path), time.time())
 
 
 @pytest.mark.parametrize(("current", "pinned"), [("stub", True), ("claude", False)])
@@ -282,6 +276,7 @@ def test_claude_grok_codex_configure_unchanged(stub_runner):
     model, minutes, suffix, options = dispatch.configure("claude", "review", env)
     assert (model, suffix) == ("opus", "") and "budget" in options and "subagent_model" in options
     model, minutes, suffix, options = dispatch.configure("grok", "dev", env)
-    assert (model, suffix, options) == ("auto", "", {"shots_dir": "", "context_file": ""})
+    assert (model, suffix) == ("grok-4.7", "")
+    assert options["effort"] == "high" and options["project_root"] == str(env.dirs.state)
     model, minutes, suffix, options = dispatch.configure("codex", "review", env)
     assert suffix == "-codex" and "effort" in options and "add_dirs" in options

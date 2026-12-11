@@ -257,18 +257,18 @@ def test_the_denial_retry_of_a_recovering_request_carries_no_fallback(runner, mo
     assert fake.requests[1].fallback_models == ""
 
 
-def test_a_grok_resource_exhausted_run_defers_without_a_resume(runner, monkeypatch):
+def test_a_grok_concurrency_limit_run_defers_without_a_resume(runner, monkeypatch):
     fake = install(monkeypatch, "grok", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
-                                            "RetriableError: [resource_exhausted] Error\n")])
+                                            "error: concurrency_limit reached\n")])
     out = runner.run(vendor="grok", role="dev", recover_interrupt=True)
     assert (out["status"], out["rc"], out["interrupted"], len(fake.requests)) == ("busy", 75, False, 1)
 
 
-def test_a_grok_resource_exhausted_review_defers_with_no_recovery_or_handoff(runner, monkeypatch):
+def test_a_grok_concurrency_limit_review_defers_with_no_recovery_or_handoff(runner, monkeypatch):
     from baton import review
     from baton.common import Deferred
     fake = install(monkeypatch, "grok", [(common.Run(1, "RESULT: failed rc=1", "", no_result_line=True, no_verdict=True),
-                                            "RetriableError: [resource_exhausted] Error\n")])
+                                            "error: concurrency_limit reached\n")])
     stub = type("Loop", (), {"wt": runner.worktree, "env": runner.env, "hooks": None})()
     with pytest.raises(Deferred):
         review.Review.agent(stub, "grok", "review", "p", "t")
@@ -357,24 +357,25 @@ def test_claude_resumes_the_session_on_the_pinned_model(env):
     assert args[args.index("--resume") + 1] == "cl-1" and args[args.index("--model") + 1] == "opus"
 
 
-def grok_session(*texts):
-    return grok_stream(*texts).replace('"model": "Auto"', '"model": "Auto", "session_id": "cur-1"')
-
-
-@pytest.mark.parametrize("model", ["grok-4.7-high", "auto"])
-def test_grok_offers_the_interrupted_session_and_resumes_it_on_the_same_route(env, model):
-    env.plan(stream=grok_session("half way"), rc=1)   # cursor-agent reports "Auto" even for a pinned model
-    r = env.run("grok", "dev", model=model, recover_interrupt=True)
-    assert r.resume == common.Resume("cur-1", model)
-    assert r.model == ("unknown" if model == "auto" else model)   # attribution is not the resume route
+@pytest.mark.parametrize("role", ["dev", "fix"])
+def test_grok_offers_the_interrupted_session_and_resumes_it_on_the_init_model(env, role):
+    env.plan(stream=grok_stream("half way", session_id="cur-1"), rc=1)
+    r = env.run("grok", role, model="grok-4.7", effort="high", recover_interrupt=True)
+    assert r.resume == common.Resume("cur-1", "grok-4.7")
+    assert r.model == "grok-4.7"
     env.plan(stream=grok_stream("done\nRESULT: ready"))
-    env.run("grok", "dev", model=model, resume=r.resume)
+    env.run("grok", role, model="grok-4.7", effort="high", resume=r.resume)
     args = env.args()
-    assert args[args.index("--resume") + 1] == "cur-1" and args[args.index("--model") + 1] == model
+    assert args[args.index("-r") + 1] == "cur-1" and args[args.index("-m") + 1] == "grok-4.7"
 
 
 def test_grok_offers_no_resume_without_a_session_id(env):
-    env.plan(stream=grok_stream("half way"), rc=1)
+    env.plan(stream=grok_stream("half way", session_id=None), rc=1)
+    assert env.run("grok", "dev", recover_interrupt=True).resume is None
+
+
+def test_grok_offers_no_resume_on_an_auto_init_model(env):
+    env.plan(stream=grok_stream("half way", model="auto"), rc=1)
     assert env.run("grok", "dev", recover_interrupt=True).resume is None
 
 

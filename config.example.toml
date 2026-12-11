@@ -235,40 +235,39 @@ codex_fast = "gpt-6.2-sol"
 codex_strong = "gpt-6.2-astra"
 codex_prev = "gpt-6.1-sol"
 codex_terra = "gpt-6.1-terra"
-grok_auto = "auto"
-grok_analyst = "grok-4.7-high"
-grok_review = "grok-4.7-high"
+grok_default = "grok-4.7"
+grok_analyst = "grok-4.7"
 
 # A follow-up entry replaces its vendor's base entry. Omitted vendors inherit the base.
-# Optional effort goes to Codex or Claude (Grok model IDs carry their own). A first round
+# Effort goes to every vendor but is required on a Grok route (its --effort flag; the model `auto` is
+# rejected). A first round
 # steers the rest, so it gets more effort than a follow-up that re-checks earlier points (#63).
 # Only Claude accepts subagent_model.
 
 [models.routes.dev]
 claude = { model = "claude_fast", effort = "medium" }
 codex = { model = "codex_fast", effort = "medium" }
-grok = { model = "grok_auto" }
+grok = { model = "grok_default", effort = "high" }
 
 [models.routes.fix]
 claude = { model = "claude_fast", effort = "medium" }
 codex = { model = "codex_fast", effort = "medium" }
-grok = { model = "grok_auto" }
+grok = { model = "grok_default", effort = "high" }
 
 [models.routes.review]
 claude = { model = "claude_strong", subagent_model = "claude_fast", effort = "medium" }
 codex = { model = "codex_strong", effort = "medium" }
-grok = { model = "grok_auto" }
+grok = { model = "grok_default", effort = "high" }
 
 [models.routes.screenshot_review]
 claude = { model = "claude_strong", effort = "low" }
 codex = { model = "codex_terra", effort = "low" }
-# Pinned: an `auto` Grok screenshot route is rejected.
-grok = { model = "grok_review" }
+grok = { model = "grok_default", effort = "high" }
 
 [models.routes.spec_review]
 claude = { model = "claude_strong", effort = "medium" }
 codex = { model = "codex_strong", effort = "medium" }
-grok = { model = "grok_auto" }
+grok = { model = "grok_default", effort = "high" }
 
 [models.routes.spec]
 claude = { model = "claude_strong", effort = "medium" }
@@ -295,7 +294,7 @@ claude = { model = "claude_fast", effort = "low" }
 # models), and agy review models must differ from its write models in every tier. The closing check of a parent whose sub-issues are all closed runs as spec_review at the light tier.
 # Baseline: effort follows the tier (light low, standard medium, heavy high; never xhigh). Heavy moves
 # Claude's dev and fix from claude_fast up to claude_strong; where the standard entry is already strong
-# (review, spec_review, spec) only the effort changes. Grok model IDs carry their effort: no entries.
+# (review, spec_review, spec) only the effort changes. Grok has no tier entries: it inherits its base route.
 [models.routes.dev_light]
 claude = { model = "claude_fast", effort = "low" }
 codex = { model = "codex_fast", effort = "low" }

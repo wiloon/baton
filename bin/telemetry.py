@@ -168,7 +168,7 @@ MODEL_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,63}')
 
 def run_model(vendor, log, codex_home=None):
     """The model a run actually used, from its own log; 'unknown' when it isn't stated
-    (Grok's init says only Auto). Never the configured model: fallbacks change it."""
+    or isn't a plain model id. Never the configured model: fallbacks change it."""
     model = None
     try:
         with Path(log).open() as stream:
