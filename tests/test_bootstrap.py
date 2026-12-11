@@ -24,14 +24,32 @@ def test_invalid_configuration_fails_before_initialization(tmp_path, monkeypatch
     assert list(tmp_path.iterdir()) == [source]
 
 
-def test_validate_and_scan_listing_do_not_touch_state(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def untouched(tmp_path, monkeypatch):
+    """A config whose directories are absent, and a check that nothing created them."""
     source = tmp_path/'config.toml'
     source.write_text(full_text().replace('~/',str(tmp_path/'absent')+'/'))
     monkeypatch.setattr(bootstrap,'prepare',lambda _:pytest.fail('unexpected prepare'))
+    return source, lambda: not (tmp_path/'absent').exists()
+
+
+def test_validate_does_not_touch_state(untouched):
+    source, absent = untouched
     assert bootstrap.main(['--config',str(source),'--validate']) == 0
-    assert bootstrap.main(['--config',str(source),'scan','list']) == 0
-    assert 'api/billing' in capsys.readouterr().out
-    assert not (tmp_path/'absent').exists()
+    assert absent()
+
+
+@pytest.mark.parametrize('command', [['scan'], ['scan','list'], ['file-scan','X'], ['bogus']])
+def test_an_unknown_command_prints_the_usage_and_touches_no_state(untouched, capsys, command):
+    source, absent = untouched
+    assert bootstrap.main(['--config',str(source),*command]) == 2
+    assert 'python -m baton [ISSUE | pr N | review N | verify-queue | serve]' in capsys.readouterr().err
+    assert absent()
+
+
+@pytest.mark.parametrize('command, parsed', [(['7'], ('7','','')), (['pr','5'], ('','5','')), (['review','5'], ('','','5')), ([], ('','',''))])
+def test_the_known_commands_still_parse(command, parsed):
+    assert tick.parse_args(command) == parsed
 
 
 def test_explicit_session_scopes_vendor_helpers(tmp_path):
@@ -81,7 +99,6 @@ def walked(tmp_path, monkeypatch):
         (self.state/'chain-next').touch()
         return self.after_item(80)
     monkeypatch.setattr(tick.Tick, 'work', work)
-    monkeypatch.setattr(tick.Tick, 'scan_fallback', lambda self: None)
     monkeypatch.setattr(hooks.Telemetry, 'tick', lambda self, manual=False: seen.events.append(bool(manual)))
     monkeypatch.setattr(tick.os, 'execv', lambda executable, argv: seen.execs.append(argv))
     seen.run = lambda *argv: bootstrap.main(['--config', str(source), *argv])

@@ -69,10 +69,7 @@ not open never yield. Within one repository existing work still goes before new 
 timer path still turns per repository. A run by hand on one issue or PR has no `P0` step
 ([ADR 0010](docs/adr/0010-priority-labels-order-the-queue-and-p0-preempts.md)).
 
-When a step ends, the tick can go straight on to the next one, up to `chain_max`. With
-nothing to do and `scan` on, Claude scans one of the repository's `scan_areas` for bugs and files
-what it finds as an issue. Such a finding waits for the owner: a verdict that accepts it only removes
-`needs-triage`, and no tick takes it until the owner applies `ready-for-agent`.
+When a step ends, the tick can go straight on to the next one, up to `chain_max`.
 
 **How many issues run at once.** `max_pending_prs` (per repository) is how many `agent-wip` issues
 may be in flight before baton starts a new one; a new `P0` issue starts anyway. A PR waiting for the owner (`ready-for-human`) is
@@ -274,8 +271,6 @@ python -m baton serve            the resident supervisor: no --repo, no further 
 python -m baton [N]              an issue: the same pipeline the supervisor runs
 python -m baton pr N             an agent PR with owner feedback, as with agent-fix
 python -m baton review N         review PR N, as with agent-review
-python -m baton scan [N|list]    scan area N (default: the next one) and keep the draft
-python -m baton file-scan DRAFT  file a kept draft as claude-found + needs-triage
 python -m baton verify-queue     list the open needs-verify issues (number, title, age, link), oldest first
 ```
 
@@ -303,8 +298,7 @@ counts the same open issues.
 children and, when more due repositories compete than free slots, lists GitHub read-only to order
 work by priority across repositories. It never writes to GitHub or a repository's state and never
 calls an agent CLI. Each tick is a child process for one repository, which honours maintenance and
-`scheduling.paused`, takes its own locks and scans when its repository is idle and a scan is due
-(an assigned `--issue` / `--no-new-issue` child does not scan).
+`scheduling.paused`, and takes its own locks.
 
 - **`[scheduling] max_parallel`** (default 1): children running at once, across all repositories,
   never two for one repository. Under contention the supervisor starts, in order: repositories with

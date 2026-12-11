@@ -20,7 +20,7 @@ def main(argv=None):
     parser.add_argument('--resume-rank', metavar='R', help=argparse.SUPPRESS)   # serve child's resume bar
     parser.add_argument('--repo', default='', metavar='OWNER/NAME',
                         help='The repository a command is for; needed when several are configured')
-    parser.add_argument('command', nargs='*', help='serve | ISSUE | pr N | review N | scan [N|list] | file-scan DRAFT | verify-queue')
+    parser.add_argument('command', nargs='*', help='serve | ISSUE | pr N | review N | verify-queue')
     args = parser.parse_args(argv)
     serving = args.command[:1] == ['serve']
     if serving and (len(args.command) > 1 or args.repo or args.serve_child):
@@ -120,10 +120,6 @@ def main(argv=None):
         invocation.runtime.resume_rank = None if args.resume_rank is None else int(args.resume_rank)
         invocations.append(invocation)
     session.bind(invocations[0])
-    if args.command == ['scan', 'list']:
-        for i, area in enumerate(invocations[0].repo.scan_areas):
-            print(i, area)
-        return 0
     # Parse manual usage before creating state directories or opening a run.
     try:
         ticks = [Tick(invocation, args.command) for invocation in invocations]
