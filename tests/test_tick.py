@@ -4600,7 +4600,8 @@ def test_a_tick_stops_before_the_next_issue_when_maintenance_turns_on(ctx, monke
     assert "maintenance (owner reboot): tick stops before the next item" in ctx.log()
 
 
-def test_pass_returns_0_when_the_items_next_step_defers_for_maintenance(ctx, monkeypatch):
+def maintenance_defers_dev(ctx, monkeypatch):
+    """Issue 12 is ready, and its dev run defers because maintenance starts."""
     issues(ctx, ready=[issue(12)])
     no_vendor_blocked(monkeypatch)
     quiet_tick(monkeypatch)
@@ -4610,22 +4611,17 @@ def test_pass_returns_0_when_the_items_next_step_defers_for_maintenance(ctx, mon
         raise Deferred("codex", f"{MAINTENANCE_PREFIX}deploy")
 
     monkeypatch.setattr(dev, "run", run)
-    t = ctx.make()
+    return ctx.make()
+
+
+def test_pass_returns_0_when_the_items_next_step_defers_for_maintenance(ctx, monkeypatch):
+    t = maintenance_defers_dev(ctx, monkeypatch)
     assert t.pass_() == 0
     assert "maintenance (deploy): tick stops before the next item" in ctx.log()
 
 
 def test_an_assigned_serve_child_returns_0_not_81_when_maintenance_defers(ctx, monkeypatch):
-    issues(ctx, ready=[issue(12)])
-    no_vendor_blocked(monkeypatch)
-    quiet_tick(monkeypatch)
-
-    def run(t, n):
-        set_maintenance(ctx, "deploy")
-        raise Deferred("codex", f"{MAINTENANCE_PREFIX}deploy")
-
-    monkeypatch.setattr(dev, "run", run)
-    t = ctx.make()
+    t = maintenance_defers_dev(ctx, monkeypatch)
     t.env.runtime.assign_issue = "12"
     t.env.runtime.serve_child = True
     assert t.pass_() == 0
