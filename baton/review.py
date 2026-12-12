@@ -26,7 +26,7 @@ from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, runner_facts, scratch, tiers, vendors
 from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, cited_adr_keys, git, defang_markers, model_suffix
-from .eligibility import every_page
+from .eligibility import list_open_issues
 from . import recovery as task_recovery
 
 REPLY_CAP = 60000
@@ -170,11 +170,8 @@ def adr_tracking_issues(env, texts, issue):
         failures.append(pr_helpers.transient(result) if result.returncode else False)
         return None
 
-    listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", "number,title,body")
-    if isinstance(listed, list) and len(listed) == 100:
-        issues = every_page(gh_json, repo, "issues?state=open")
-        listed = None if issues is None else [item for item in issues if "pull_request" not in item]
-    if not isinstance(listed, list):
+    listed = list_open_issues(gh_json, repo, "number,title,body")
+    if listed is None:
         return None, bool(failures) and failures[-1]
     lines = []
     for item in listed:

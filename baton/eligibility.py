@@ -491,13 +491,21 @@ def list_wip_numbers(gh_json, repo):
     return [str(item["number"]) for item in listed]
 
 
-def list_open_issue_labels(gh_json, repo):
-    """{number: label names} of every open issue, or None when they cannot be listed."""
-    listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", "number,labels")
+def list_open_issues(gh_json, repo, fields):
+    """Every open issue (pull requests excluded) as the `gh issue list --json FIELDS` rows, or None when they
+    cannot be listed. A full first page is read again through the REST list, so FIELDS must be names
+    its rows share (`number`, `title`, `body`, `labels`)."""
+    listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", fields)
     if isinstance(listed, list) and len(listed) == 100:
         issues = every_page(gh_json, repo, "issues?state=open")
         listed = None if issues is None else [item for item in issues if "pull_request" not in item]
-    if not isinstance(listed, list):
+    return listed if isinstance(listed, list) else None
+
+
+def list_open_issue_labels(gh_json, repo):
+    """{number: label names} of every open issue, or None when they cannot be listed."""
+    listed = list_open_issues(gh_json, repo, "number,labels")
+    if listed is None:
         return None
     return {str(item["number"]): [label["name"] for label in item.get("labels") or []] for item in listed}
 

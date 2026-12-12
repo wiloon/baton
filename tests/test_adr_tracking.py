@@ -1,6 +1,9 @@
 """Open issues that implement an ADR the reviewed issue or PR cites reach the reviewer (#917): the spec
 round's and the code review's context files, the failures that stop a round, and the rule in each prompt."""
+import json
 from pathlib import Path
+import subprocess
+from unittest.mock import patch
 
 import pytest
 
@@ -108,6 +111,22 @@ def test_a_failed_issue_list_or_linked_issue_read_fails_the_round_before_a_revie
     assert outcome == "RESULT: failed listing open issues for ADR tracking"
     assert runner.fail_reason == "review_adr_tracking_failed"
     assert review_loop.agents == [] and written_context(review_loop) == []
+
+
+def test_a_full_first_page_of_open_issues_is_read_again_through_the_rest_list_without_pull_requests():
+    rest = [{**issue(1, "ADR 0038"), "pull_request": {}}, issue(2, "ADR 0038"), issue(3, "ADR 0038")]
+    calls = []
+
+    def gh(*args, **kwargs):
+        calls.append(args)
+        out = [issue(n) for n in range(100)] if args[0] == "issue" else [rest]
+        return subprocess.CompletedProcess(args, 0, json.dumps(out), "")
+
+    with patch.object(review.pr_helpers, "gh", gh):
+        block, transient = review.adr_tracking_issues({"GH_REPO": "o/a"}, ["ADR 0038"], "3")
+    assert (block, transient) == ("<adr-tracking-issues>\nOpen issues that implement a decision of an ADR cited "
+                                  "here:\n- #2 ADR 0038\n</adr-tracking-issues>\n", False)
+    assert calls[1][:2] == ("api", "repos/o/a/issues?state=open&per_page=100")
 
 
 # --- the rule in every template that renders the follow-up rules ----------------------------------
