@@ -216,8 +216,16 @@ def test_a_flaky_comparison_on_a_progressed_resume_hands_off_once_as_main_broken
 
 
 def test_a_green_verify_on_a_progressed_resume_writes_the_follow_up_restored_from_the_budget(based, monkeypatch):
-    based.script[:] = [BASE_AND_OURS]
-    progressed_resume(based, monkeypatch, RED, "pass", repair=True)
+    recover = fix.Runner.recover
+
+    def recover_with_a_confirmed_failure(self, *args, **kwargs):
+        self.confirmed = baseline.Comparison(sha=getattr(self, "verified_base", ""), outcomes=dict(BASE_AND_OURS))
+        return recover(self, *args, **kwargs)
+
+    monkeypatch.setattr(fix.Runner, "recover", recover_with_a_confirmed_failure)
+    progressed_resume(based, monkeypatch, "pass")   # the saved budget carries the entry; no red check or comparison runs after it
+    assert ENTRY not in based.body()
+    monkeypatch.setattr(fix.Runner, "recover", recover)
     assert based.fix()["rc"] == 0 and based.pushed() and not based.labelled()
     assert based.body().count(ENTRY) == 1 and "e2e/a.spec.ts › adds a card" in based.body()
 
