@@ -11,10 +11,13 @@ ExecStart=/usr/bin/uv run --quiet --frozen --no-dev --project %h/baton --directo
 Restart=always
 RestartSec=30
 Nice=10
-# A stop signals only the supervisor, which drains: it waits for its ticks without signalling them
-# (ADR 0011). After the deploy's drain timeout, systemd kills everything left in the unit.
+# A stop or restart ends the supervisor within a second and signals no tick (ADR 0011 as amended by
+# ADR 0026 and ADR 0042): each child runs in its own scope in baton-children.slice, started with
+# systemd-run, and finishes on the release it started with. KillMode=mixed now signals only the
+# supervisor and any launcher not yet in its scope. BATON_CHILD_SCOPES=1 turns the scopes on.
 KillMode=mixed
-TimeoutStopSec=2h
+TimeoutStopSec=30s
+Environment=BATON_CHILD_SCOPES=1
 
 [Install]
 WantedBy=default.target
