@@ -243,7 +243,7 @@ def test_the_advisor_adopts_decidable_points_and_one_revision_and_review_follow(
     from baton import advisor
     assert adoptable_loop(advised).run() is True
     [comment] = adoptions(advised)
-    assert comment.startswith("<!-- baton-advisor-adoption round=3 by=deepseek -->\n")
+    assert comment.startswith("<!-- baton-advisor-adoption round=3 by=deepseek model=unknown -->\n")
     assert "fix the step wording" in comment and "wording only" in comment
     assert [r["role"] for r in advised.runs] == ["spec_review", "spec"] * 3 + ["spec_review"]
     assert "all decidable" in advised.advice_calls[0] and "adopt_review_points" in advised.advice_calls[0]
