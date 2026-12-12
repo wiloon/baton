@@ -1197,7 +1197,7 @@ def test_claude_answers_name_claude_in_the_marker_heading_and_reader(advised, mo
     monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
     assert advised.run() is True
     [answer] = advised.gh.posted("<!-- baton-advisor-answer")
-    assert " by=claude -->\n## Advisor answers (Claude), round " in answer
+    assert " by=claude model=unknown -->\n## Advisor answers (Claude), round " in answer
     assert advised.advice_calls == []
     contexts = [p.read_text() for p in Path(advised.env["CTX"]).glob(f"issue-{N}-spec-*-revise-*.md")]
     assert any('<advisor-answer author="Claude">' in text for text in contexts)
