@@ -21,6 +21,7 @@ import conftest
 from conftest import grok_stream, full_text, sh, watch_retirement
 from test_agy import with_agy
 from test_review_design import DESIGN_ITEM
+from test_review_design_rounds import D11
 from test_review import (  # noqa: F401  (fixtures)
     BIN, CHECKS_BODY, PR, REAL_FIX, _one_handoff, _tick, _watch, headroom, loop, rest, resume_split_review, roles,
     screen_run, screenshot_comments, shoot, wrote,
@@ -314,7 +315,7 @@ def test_the_fixer_gets_the_whole_must_fix_section_once_and_the_rest_within_the_
     assert "SHOT finding" in rest and "<!-- baton-review" in rest
     if design:   # the screenshot comment's record and the open-findings record are both whole
         assert rest.count(DESIGN_ITEM) == 1 and "## Design findings" in rest
-        assert "## Open design findings" in rest and "D1.1." in rest
+        assert f"## Open design findings\n{D11}" in rest
     else:
         assert DESIGN_ITEM not in rest
 
@@ -337,17 +338,10 @@ def test_an_overflow_hands_off_once_and_dispatches_no_fixer(loop, monkeypatch, d
     assert_one_handoff_without_fixer(loop, seen, detail)
 
 
-def test_a_code_only_round_with_an_over_cap_must_fix_section_hands_off(loop, monkeypatch):
+@pytest.mark.parametrize("last", ["x", " "])   # an ordinary overflow, and one ending in a counted trailing space
+def test_a_code_only_round_with_an_over_cap_must_fix_section_hands_off(loop, monkeypatch, last):
     seen = _watch(monkeypatch)
-    code_review_with(loop, must_fix_section(CAP + 1))
-    loop.reviews = ["changes", "pass"]
-    assert loop.run(fixer="grok", REVIEW_CONTEXT_MAX_CHARS=str(CAP)) == 0
-    assert_one_handoff_without_fixer(loop, seen, MUST_FIX_DETAIL)
-
-
-def test_trailing_spaces_in_the_must_fix_section_count_towards_the_cap(loop, monkeypatch):
-    seen = _watch(monkeypatch)
-    code_review_with(loop, must_fix_section(CAP + 1)[:-1] + " ")   # one over the cap, ends in a space
+    code_review_with(loop, must_fix_section(CAP + 1)[:-1] + last)
     loop.reviews = ["changes", "pass"]
     assert loop.run(fixer="grok", REVIEW_CONTEXT_MAX_CHARS=str(CAP)) == 0
     assert_one_handoff_without_fixer(loop, seen, MUST_FIX_DETAIL)
