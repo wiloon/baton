@@ -275,8 +275,11 @@ def test_a_capped_live_stop_records_the_door(adv, world):
     world.grant_file.unlink(missing_ok=True)
     world.comments["47"] = [review_comment(1, ("data", "open"))]
     result = stop(adv, world, grant_round="3")
-    assert result.action == "handoff"
-    assert [r for r in decisions(adv) if "data review point" in r.get("one_way_door", "")]
+    assert result.action == "handoff" and result.handed_off
+    [refusal] = [r for r in decisions(adv) if "data review point" in r.get("one_way_door", "")]
+    assert refusal["advised"] == "extra_round" and refusal["reason"] == "only tests are missing"
+    [comment] = world.posted
+    assert "Earlier grant, Advisor (DeepSeek): extra_round: only tests are missing." in comment
 
 
 def test_a_capped_observe_stop_still_records_the_hit(adv, world):

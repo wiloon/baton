@@ -873,9 +873,14 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
                 return Decision("extra_round", "granted before an interruption", advised="extra_round", previous=True)
             held, cap = grants(env, point, item, pending), max_extra_rounds(env)
             if len(held) >= cap and not (door and reserved):   # a reserved round is no new grant: its refusal is recorded
-                reason, backend = next(reversed(held.values()), ("", ""))
+                grant_id = next(reversed(held), "")
+                reason, backend = held[grant_id] if grant_id else ("", "")
+                saved = next((record for record in pending if record.get("decision_id") == grant_id), {})
+                # A door keeps the saved recommendation; an ordinary cap hand-off still quotes only the reason.
+                recommendation = saved.get("advised", "") if one_way else ""
                 return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending,
-                                Decision(rule, reason, previous=True, backend=backend, cap=cap, grants=len(held)))
+                                Decision(rule, reason, advised=recommendation, previous=True, backend=backend,
+                                         cap=cap, grants=len(held)))
         attempt = None if limit else previous_attempt(env, item, point, pending)
     except OSError as error:
         return Decision(rule, failure=f"could not read advisor state: {type(error).__name__}", previous=True)
@@ -1076,7 +1081,9 @@ def advice_note(decision):
     if decision.cap >= 0:
         note = (" Advisor was not consulted: the extra-round limit is reached "
                 f"(extra rounds granted: {decision.grants}, max_extra_rounds {decision.cap}).")
-        return note + (f" Earlier grant, {who}: {decision.reason}." if decision.grants and decision.reason else "")
+        earlier = (f"{decision.advised}: {decision.reason}" if decision.advised and decision.reason
+                   else decision.advised or decision.reason)
+        return note + (f" Earlier grant, {who}: {earlier}." if decision.grants and earlier else "")
     if decision.failure == GRANTED:
         return " Advisor was not consulted: a recovery was already granted in this episode."
     if decision.failure == USED:
