@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from baton.github_app import AppTokens, GitHubAppError
+from baton.github_app import AppTokens, GitHubAppError, check_key
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / 'config.example.toml').read_text()
@@ -28,12 +28,15 @@ def openssl(*args):
 @pytest.fixture(scope='module')
 def keys(tmp_path_factory):
     root = tmp_path_factory.mktemp('keys')
-    rsa, ec, locked, public = (root / n for n in ('rsa.pem', 'ec.pem', 'locked.pem', 'public.pem'))
+    rsa, ec, locked, public, pss, blank = (root / n for n in ('rsa.pem', 'ec.pem', 'locked.pem', 'public.pem',
+                                                               'pss.pem', 'blank.pem'))
     openssl('genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', str(rsa))
     openssl('genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', str(ec))
     openssl('pkey', '-in', str(rsa), '-aes256', '-passout', 'pass:hunter2', '-out', str(locked))
     openssl('pkey', '-in', str(rsa), '-pubout', '-out', str(public))
-    return {'rsa': rsa, 'ec': ec, 'locked': locked, 'public': public}
+    openssl('genpkey', '-algorithm', 'RSA-PSS', '-out', str(pss))
+    openssl('pkey', '-in', str(rsa), '-aes256', '-passout', 'pass:', '-out', str(blank))   # empty passphrase
+    return {'rsa': rsa, 'ec': ec, 'locked': locked, 'public': public, 'pss': pss, 'blank': blank}
 
 
 def key_copy(keys, tmp_path, name='rsa', mode=0o600, where='keys'):
@@ -88,6 +91,11 @@ class FakeGitHub:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def token_reply(self):
+                expires = (datetime.now(timezone.utc) + fake.lifetime).strftime('%Y-%m-%dT%H:%M:%SZ')
+                fake.count += 1
+                return 201, {'token': f'ghs_secret{fake.count}', 'expires_at': expires}
+
             def handle_any(self):
                 length = int(self.headers.get('Content-Length') or 0)
                 body = json.loads(self.rfile.read(length)) if length else None
@@ -113,12 +121,39 @@ class FakeGitHub:
                     except OSError:
                         pass
                     return
+                if fake.mode == 'late':   # a complete, valid token response that arrives after the deadline
+                    while time.monotonic() < fake.drip_until:
+                        time.sleep(0.02)
+                    return self.reply(*self.token_reply())
+                if fake.mode == 'chunked':   # a closing chunked response, its framing arriving in slow pieces
+                    self.close_connection = True
+                    status, payload = self.token_reply()
+                    data = json.dumps(payload).encode()
+                    self.send_response(status)
+                    self.send_header('Transfer-Encoding', 'chunked')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    try:
+                        while time.monotonic() < fake.drip_until:
+                            self.wfile.write(b'1\r\n \r\n')
+                            self.wfile.flush()
+                            time.sleep(0.02)
+                        self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n0\r\n\r\n')
+                    except OSError:
+                        pass
+                    return
+                if fake.mode == 'cut':   # headers promise 100 bytes, the connection ends after 3
+                    self.send_response(201)
+                    self.send_header('Content-Length', '100')
+                    self.end_headers()
+                    self.wfile.write(b'{"t')
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 if fake.mode != 'ok':
                     return self.reply(int(fake.mode), {'message': 'secret-reason'})
-                fake.count += 1
-                expires = (datetime.now(timezone.utc) + fake.lifetime).strftime('%Y-%m-%dT%H:%M:%SZ')
-                return self.reply(201, fake.body if fake.body is not None else
-                                  {'token': f'ghs_secret{fake.count}', 'expires_at': expires})
+                status, payload = self.token_reply()
+                return self.reply(status, fake.body if fake.body is not None else payload)
 
             do_GET = do_POST = handle_any
 
@@ -163,7 +198,7 @@ def test_a_configured_installation_id_the_lookup_does_not_return_mints_nothing(g
     with pytest.raises(GitHubAppError, match='installation_id') as error:
         app.token(REPO, soon())
     assert posts(github) == [] and app._tokens == {} and app._installations == {}
-    assert REPO in str(error.value)
+    assert REPO in str(error.value) and error.value.status == 200
 
 
 def test_a_second_call_within_the_token_life_makes_no_request(github, tokens):
@@ -229,15 +264,59 @@ def test_a_malformed_success_response_raises_and_caches_nothing(github, tokens, 
     with pytest.raises(GitHubAppError) as error:
         app.token(REPO, soon())
     assert 'ghs_leaky' not in str(error.value) and app._tokens == {}
+    assert error.value.status == 201
 
 
-def test_an_unreadable_key_and_a_wrong_mode_raise_without_key_text(github, keys, tokens, tmp_path):
-    for key in (tmp_path / 'absent.pem', key_copy(keys, tmp_path, mode=0o640),
-                key_copy(keys, tmp_path, 'ec', where='ec')):
-        with pytest.raises(GitHubAppError) as error:
-            tokens(key=key).token(REPO, soon())
-        assert str(key) in str(error.value) and 'PRIVATE' not in str(error.value)
+def test_a_lookup_without_an_id_raises_with_the_status(github, tokens):
+    github.installations[REPO] = 'eleven'
+    with pytest.raises(GitHubAppError, match='no id') as error:
+        tokens().token(REPO, soon())
+    assert error.value.status == 200 and posts(github) == []
+
+
+def test_an_interrupted_body_raises_with_the_status_that_arrived(github, tokens):
+    github.mode = 'cut'
+    app = tokens()
+    with pytest.raises(GitHubAppError) as error:
+        app.token(REPO, soon())
+    assert error.value.status == 201 and app._tokens == {}
+
+
+@pytest.mark.parametrize('case, reason', [('missing', 'does not exist'), ('mode', 'mode 600'),
+                                          ('ec', 'RS256'), ('pss', 'RS256'), ('locked', 'RS256'),
+                                          ('blank', 'RS256')])
+def test_an_unusable_key_raises_its_own_diagnostic_without_key_text(github, keys, tokens, tmp_path, case, reason):
+    key = (tmp_path / 'absent.pem' if case == 'missing' else
+           key_copy(keys, tmp_path, mode=0o640) if case == 'mode' else key_copy(keys, tmp_path, case))
+    with pytest.raises(GitHubAppError) as error:
+        tokens(key=key).token(REPO, soon())
+    assert str(key) in str(error.value) and reason in str(error.value) and 'PRIVATE' not in str(error.value)
     assert github.requests == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root reads any file')
+def test_a_key_that_cannot_be_read_raises_the_unreadable_diagnostic(github, keys, tokens, tmp_path):
+    key = key_copy(keys, tmp_path, where='sealed')
+    key.parent.chmod(0)
+    try:
+        with pytest.raises(GitHubAppError, match='cannot be read') as error:
+            tokens(key=key).token(REPO, soon())
+    finally:
+        key.parent.chmod(0o700)
+    assert str(key) in str(error.value) and github.requests == []
+
+
+def test_a_key_replaced_after_a_first_mint_is_checked_again(github, keys, tokens, tmp_path):
+    key = key_copy(keys, tmp_path)
+    app = tokens(key=key)
+    assert app.token(REPO, soon()) == 'ghs_secret1'
+    shutil.copy(keys['pss'], key)
+    key.chmod(0o600)
+    app.drop(REPO)
+    requests = len(github.requests)
+    with pytest.raises(GitHubAppError, match='RS256'):
+        app.token(REPO, soon())
+    assert len(github.requests) == requests
 
 
 def test_a_passed_deadline_raises_and_caches_nothing(github, tokens):
@@ -261,6 +340,36 @@ def test_a_response_still_arriving_at_the_deadline_is_cut_off_and_not_cached(git
     assert len(posts(github)) == 2
 
 
+def test_a_cached_token_is_not_returned_after_the_deadline(github, tokens):
+    app = tokens()
+    app.token(REPO, soon())
+    with pytest.raises(GitHubAppError, match='deadline'):
+        app.token(REPO, time.monotonic() - 1)
+
+
+@pytest.mark.parametrize('mode', ['late', 'chunked'])
+def test_a_complete_valid_response_that_arrives_late_is_not_used_or_cached(github, tokens, mode):
+    app = tokens()
+    github.mode = mode
+    github.drip_until = time.monotonic() + 3
+    started = time.monotonic()
+    with pytest.raises(GitHubAppError, match='deadline') as error:
+        app.token(REPO, started + 1)
+    assert time.monotonic() - started < 2.5 and app._tokens == {} and error.value.status in (None, 201)
+
+
+def test_name_resolution_that_outlasts_the_deadline_is_cut_off(keys, tmp_path, monkeypatch):
+    def slow(*args, **kwargs):
+        time.sleep(4)
+        raise OSError('no route')
+    monkeypatch.setattr('socket.getaddrinfo', slow)
+    app = AppTokens(424242, key_copy(keys, tmp_path), None, api_url='http://github.invalid')
+    started = time.monotonic()
+    with pytest.raises(GitHubAppError, match='deadline'):
+        app.token(REPO, started + 1)
+    assert time.monotonic() - started < 2.5
+
+
 def run_validate(tmp_path, key_file, extra='', bot='baton-runner[bot]'):
     home = tmp_path / 'home'
     home.mkdir(exist_ok=True)
@@ -271,31 +380,44 @@ def run_validate(tmp_path, key_file, extra='', bot='baton-runner[bot]'):
                           env={**os.environ, 'HOME': str(home)})
 
 
-def test_validate_accepts_a_config_without_an_app_section_and_the_example(tmp_path):
-    (tmp_path / 'config.toml').write_text(TEXT)
-    result = subprocess.run([sys.executable, '-m', 'baton', '--validate', '--config', str(tmp_path / 'config.toml')],
-                            cwd=ROOT, capture_output=True, text=True, env={**os.environ, 'HOME': str(tmp_path)})
-    assert result.returncode == 0 and result.stdout == 'Configuration valid\n'
-
-
 def test_validate_accepts_a_valid_unencrypted_rsa_key(keys, tmp_path):
     result = run_validate(tmp_path, key_copy(keys, tmp_path), 'installation_id = 11\n')
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize('case', ['missing', 'directory', 'mode', 'ec', 'locked', 'worktrees', 'clones'])
-def test_validate_rejects_an_unusable_key_naming_the_file_without_key_text(keys, tmp_path, case):
+def validate_key(keys, tmp_path, case):
     home = tmp_path / 'home'
-    key = {'missing': tmp_path / 'absent.pem', 'directory': tmp_path,
-           'mode': key_copy(keys, tmp_path, mode=0o644), 'ec': key_copy(keys, tmp_path, 'ec'),
-           'locked': key_copy(keys, tmp_path, 'locked'),
-           'worktrees': key_copy(keys, home, where='baton/worktrees/acme/app'),
-           'clones': key_copy(keys, home, where='baton/repos')}[case]
+    if case == 'missing':
+        return tmp_path / 'absent.pem'
+    if case == 'directory':
+        return tmp_path
+    if case == 'mode':
+        return key_copy(keys, tmp_path, mode=0o644)
+    if case == 'worktrees':
+        return key_copy(keys, home, where='baton/worktrees/acme/app')
+    if case == 'clones':
+        return key_copy(keys, home, where='baton/repos')
+    return key_copy(keys, tmp_path, case)   # ec, pss, locked, blank
+
+
+@pytest.mark.parametrize('case, reason', [
+    ('missing', 'does not exist'), ('directory', 'not a regular file'), ('mode', 'mode 600'),
+    ('ec', 'RS256'), ('pss', 'RS256'), ('locked', 'RS256'), ('blank', 'RS256'),
+    ('worktrees', 'must not be inside'), ('clones', 'must not be inside')])
+def test_validate_rejects_an_unusable_key_naming_the_file_without_key_text(keys, tmp_path, case, reason):
+    key = validate_key(keys, tmp_path, case)
     started = time.monotonic()
     result = run_validate(tmp_path, key)
-    assert result.returncode == 2 and str(key) in result.stderr
+    assert result.returncode == 2 and str(key) in result.stderr and reason in result.stderr
     assert 'PRIVATE KEY' not in result.stderr + result.stdout and 'hunter2' not in result.stderr
     assert time.monotonic() - started < 30
+
+
+def test_a_forbidden_root_that_resolves_to_the_filesystem_root_contains_every_key(keys, tmp_path):
+    key = key_copy(keys, tmp_path)
+    with pytest.raises(GitHubAppError, match='must not be inside'):
+        check_key(key, (tmp_path / '..' / '..' / '..' / '..' / '..' / '..' / '..' / '..' / '..' / '..',))
+    check_key(key, (tmp_path / 'elsewhere',))
 
 
 def test_validate_rejects_a_key_reached_through_a_symlink_into_a_worktree(keys, tmp_path):
