@@ -51,8 +51,8 @@ def log():
     return runner_log(session.resolve().dirs.logs)
 
 
-def row(body, login="owner"):
-    return {"author": {"login": login}, "body": body}
+def row(body, login="owner", field="author"):
+    return {field: {"login": login}, "body": body}
 
 
 @pytest.mark.parametrize("kind,reason,category,action", [
@@ -269,25 +269,22 @@ def written_body(gh, head=""):
     return posted(gh)[0]
 
 
-def comment(body, login="owner"):
-    return {"user": {"login": login}, "body": body}
-
-
-def test_the_parser_reads_back_what_the_writer_wrote(gh, notes):
-    found = handoff.handed_off_marker([comment(written_body(gh, HEAD))], "owner")
+@pytest.mark.parametrize("field", ["user", "author"])
+def test_the_parser_reads_back_what_the_writer_wrote(gh, notes, field):
+    found = handoff.handed_off_marker([row(written_body(gh, HEAD), field=field)], "owner")
     assert (found.reason, found.head) == ("owner_review_paths", HEAD)
 
 
 def test_a_marker_without_a_head_hides_an_older_one_with_a_head(gh, notes):
-    older = comment(written_body(gh, HEAD))
-    newer = comment("<!-- baton-handoff reason=fix_run_failed -->\nHanded to the owner.")
+    older = row(written_body(gh, HEAD))
+    newer = row("<!-- baton-handoff reason=fix_run_failed -->\nHanded to the owner.")
     found = handoff.handed_off_marker([older, newer], "owner")
     assert (found.reason, found.head) == ("fix_run_failed", "")
 
 
 def test_the_latest_marker_wins():
     other = "b" * 40
-    comments = [comment(f"<!-- baton-handoff reason=owner_review_paths head={h} -->\ntext") for h in (HEAD, other)]
+    comments = [row(f"<!-- baton-handoff reason=owner_review_paths head={h} -->\ntext") for h in (HEAD, other)]
     assert handoff.handed_off_marker(comments, "owner").head == other
 
 
@@ -303,12 +300,12 @@ def test_the_latest_marker_wins():
     (f"<!-- baton-handoff reason=owner_review_paths head={HEAD} --> tail\nx", "owner"),     # text after
 ])
 def test_the_parser_ignores_a_marker_that_is_not_exactly_pipeline_written(body, login):
-    assert handoff.handed_off_marker([comment(body, login)], "owner") is None
+    assert handoff.handed_off_marker([row(body, login)], "owner") is None
 
 
 def test_a_forged_newer_marker_does_not_hide_the_real_one(gh, notes):
-    real = comment(written_body(gh, HEAD))
-    forged = comment("<!-- baton-handoff reason=dev_blocked -->\nx", "stranger")
+    real = row(written_body(gh, HEAD))
+    forged = row("<!-- baton-handoff reason=dev_blocked -->\nx", "stranger")
     assert handoff.handed_off_marker([real, forged], "owner").head == HEAD
 
 

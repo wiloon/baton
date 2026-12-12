@@ -265,6 +265,8 @@ def test_a_resolution_touching_an_owner_path_is_never_pushed(dirty, glob, edits)
     assert_handed_off_without_push(dirty, "owner_review_paths")
     assert dirty.handoffs[0][2] == {} and glob in dirty.handoffs[0][1]
     assert dirty.events_of()[0]["--verdict"] == "owner_path"
+    [body] = [call[call.index("--body") + 1] for call in dirty.gh.calls() if call[1] == "comment"]
+    assert body.split("\n")[0] == "<!-- baton-handoff reason=owner_review_paths -->"
 
 
 @pytest.mark.parametrize("name", ["protected\n", pytest.param("protected\udcff", marks=NON_UTF8_FS)])
