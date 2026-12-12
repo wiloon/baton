@@ -46,7 +46,7 @@ while not (box / 'release2').exists():
 SUPERVISOR = '''import sys
 from baton import bootstrap, serve
 box = sys.argv[1]
-serve.command = lambda config, name, **kwargs: [sys.executable, box + '/tick.py', box, box + '/home/.local/state/baton/repos/acme/app/lock']
+serve.command = lambda config, name, **kwargs: [sys.executable, box + '/tick.py', box, sys.argv[2]]
 raise SystemExit(bootstrap.main(['--config', box + '/config.toml', 'serve']))
 '''
 
@@ -74,7 +74,8 @@ def test_a_tick_outlives_a_restart_in_its_own_scope_and_holds_the_drain(tmp_path
 
     subprocess.run(['systemd-run', '--user', '--quiet', '--unit', unit, '-p', 'KillMode=mixed',
                     '-p', f'WorkingDirectory={ROOT}', '-E', 'BATON_CHILD_SCOPES=1',
-                    '-E', f'PATH={os.environ["PATH"]}', '--', sys.executable, '-c', SUPERVISOR, str(tmp_path)],
+                    '-E', f'PATH={os.environ["PATH"]}', '--', sys.executable, '-c', SUPERVISOR, str(tmp_path),
+                    str(state / 'repos/acme/app/lock')],
                    check=True, capture_output=True, timeout=30)
     try:
         wait_for((tmp_path / 'started').exists)
