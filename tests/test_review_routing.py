@@ -15,7 +15,7 @@ from baton import agents, handoff, review, session, vendors
 from baton.config import load
 from baton.dispatch import dispatch as dispatch_run
 from baton.common import changed
-from conftest import sh, without_tier_tables
+from conftest import fake_agent_run, sh, without_tier_tables
 from test_review import BIN, PR, admit_stub, advised, loop, screen_run, shoot, wrote  # noqa: F401  (fixtures)
 
 
@@ -161,11 +161,11 @@ def test_an_unchanged_reply_review_on_a_dirty_worktree_proceeds_with_the_dirt_un
 def test_a_reply_reviewer_whose_adapter_writes_a_file_and_raises_leaves_the_file(loop, monkeypatch):
     rv = stub_reviewer(loop, monkeypatch)
 
-    def boom(request, hours, between=None):
+    def boom(request, real):
         (Path(request.cwd) / "dirty-from-stub.txt").write_text("x\n")
         raise RuntimeError("adapter died")
 
-    monkeypatch.setattr(review.dispatch.agents, "run", boom)
+    fake_agent_run(monkeypatch, boom)
     outcome = rv.run_review(1, "", "stub")
     assert "changed files in a read-only review: dirty-from-stub.txt; the worktree was left as it is" in outcome
     assert (Path(loop.wt) / "dirty-from-stub.txt").exists() and not loop.comments()

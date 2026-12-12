@@ -1,7 +1,7 @@
 """baton.tick and baton.dev: the tick's order, the item boundary and the dev run, around
 a real git clone, a fake `gh` and stubs for the agent runs. Ported from tests/cooldown.sh (the
 production item boundary) and the control flow of python -m baton."""
-from conftest import runner_log
+from conftest import fake_agent_run, runner_log
 import fcntl
 import hashlib
 import json
@@ -486,7 +486,7 @@ def test_fix_restore_failure_retires_the_launch_and_hands_off_once(ctx, worktree
         [{"number": 20, "headRefName": worktree.branch}] if "agent-fix" in args and "agent-fix" in labels else [])
     ctx.gh.answers["api repos/owner/app/issues/20/comments"] = "[[]]"
 
-    def run(req, cooldown_hours):
+    def run(req, real):
         requests.append(req)
         assert record.exists()
         if resume and len(requests) == 1:
@@ -507,7 +507,7 @@ def test_fix_restore_failure_retires_the_launch_and_hands_off_once(ctx, worktree
             labels.remove("agent-fix")
         return ""
 
-    monkeypatch.setattr(agents, "run", run)
+    fake_agent_run(monkeypatch, run)
     ctx.gh.answers["pr edit"] = edit
     ctx.make("pr", "20").run()
     assert failed_restore.detected and not failed_restore.git

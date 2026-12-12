@@ -13,7 +13,7 @@ import pytest
 
 from baton import agents, dev, recovery_step, restart, session
 from baton import tick as tick_module
-from conftest import make_worktree, sh
+from conftest import fake_agent_run, make_worktree, sh
 from test_fresh_start import closed_pr, queue, wt_of
 from test_tick import (DONE, _reasons, _watch_handoffs, ctx, devrun, env, implements,  # noqa: F401
                        interrupted_run, issue, label_event, label_history, make_ctx, make_devrun, make_env,
@@ -92,7 +92,7 @@ def use_production_dispatch(redo, monkeypatch):
     monkeypatch.setattr(dev.dispatch, "dispatch", redo.real_dispatch)
     monkeypatch.setattr(agents, "preflight", lambda *a, **k: None)
 
-    def run(req, cooldown_hours=None):
+    def run(req, real):
         redo.runs.append({"vendor": req.vendor, "role": req.role, "cwd": str(req.cwd), "log": str(req.log),
                           "options": {}})
         done = redo.script.pop(0)(req.cwd, req.output) if redo.script else dict(DONE)
@@ -102,7 +102,7 @@ def use_production_dispatch(redo, monkeypatch):
                                 log=str(req.log), rc=done["rc"], killed=False, cooldown_until=None, summary="",
                                 model=done.get("model", ""), no_result_line=bool(done.get("interrupted")))
 
-    monkeypatch.setattr(agents, "run", run)
+    fake_agent_run(monkeypatch, run)
 
 
 @contextlib.contextmanager

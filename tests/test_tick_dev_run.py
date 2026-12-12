@@ -15,7 +15,7 @@ import pytest
 from baton import agents, codex_cli, dev, fix, handoff, spec, tick
 from baton import common
 from baton.common import Deferred
-from conftest import sh
+from conftest import fake_agent_run, sh
 from test_tick import (  # noqa: F401  (fixtures)
     DONE, REAL_VERIFY, STOP_QUOTE, _reasons, _watch_handoffs, advance_main, advised_dev, assert_dev_base,
     assert_quote_defanged, body_of, ctx, devrun, env, implements, interrupted_run, issue, re_context,
@@ -36,7 +36,7 @@ def test_dev_restore_failure_closes_the_launch_and_hands_off_once(devrun, failed
     seen = _watch_handoffs(monkeypatch)
     calls = []
 
-    def run(req, cooldown_hours):
+    def run(req, real):
         calls.append(req.role)
         assert record.exists()
         implements()(req.cwd, devrun.body)
@@ -50,7 +50,7 @@ def test_dev_restore_failure_closes_the_launch_and_hands_off_once(devrun, failed
             labels[:] = [{"name": "ready-for-human"}]
         return ""
 
-    monkeypatch.setattr(agents, "run", run)
+    fake_agent_run(monkeypatch, run)
     devrun.gh.answers["issue edit"] = edit
     devrun.make("300").run()
     assert failed_restore.detected and not failed_restore.git

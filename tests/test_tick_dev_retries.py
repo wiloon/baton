@@ -10,7 +10,7 @@ import pytest
 
 from baton import agents, dev, fix, spec, tick
 from baton.common import Deferred
-from conftest import sh
+from conftest import fake_agent_run, sh
 from test_tick import (  # noqa: F401  (fixtures)
     DONE, REAL_VERIFY, _reasons, _watch_handoffs, advised_dev, assert_dev_base, body_of, ctx, devrun, env, fix_ctx,
     implements, issue, move_main, pr_state,
@@ -62,7 +62,7 @@ def test_dev_does_not_read_or_record_the_author_range_of_an_untrusted_verify_ret
             return 1, "lint broke", 1
         return REAL_VERIFY(runner, wt, base, vendor, kind, number, repairs=repairs, **kwargs)
 
-    def run(req, cooldown_hours):
+    def run(req, real):
         assert req.role == "fix"
         before_retry.append(attempts.read_text())
         (req.cwd / "repair.txt").write_text("repair\n")
@@ -87,7 +87,7 @@ def test_dev_does_not_read_or_record_the_author_range_of_an_untrusted_verify_ret
     monkeypatch.setattr(fix.Runner, "verify", verify)
     monkeypatch.setattr(dev.session, "run_process", process)
     monkeypatch.setattr(dev.dispatch, "dispatch", dispatch_worker)
-    monkeypatch.setattr(agents, "run", run)
+    fake_agent_run(monkeypatch, run)
     advised_dev.go()
     assert failed_restore.detected and not failed_restore.git
     assert _reasons(seen) == ["run_restore_failed"] and len(advised_dev.advice_calls) == 1

@@ -12,7 +12,7 @@ import pytest
 
 from baton import common, dispatch, readonly
 from baton.common import Request, RestoreFailed
-from conftest import grok_stream
+from conftest import fake_agent_run, grok_stream
 from test_agents import CODEX_STREAM, claude_stream
 from test_dispatch import runner   # the dispatch fixture: fake CLIs and a real git worktree
 
@@ -136,10 +136,10 @@ def test_a_changed_run_that_started_inside_a_merge_is_not_restored(dirty):
 
 
 def test_an_adapter_that_writes_a_file_and_raises_leaves_the_worktree_as_it_is(dirty, monkeypatch):
-    def boom(request, hours, between=None):
+    def boom(request, real):
         (dirty.worktree / "new.txt").write_text("x\n")
         raise RuntimeError("adapter died")
-    monkeypatch.setattr(dispatch.agents, "run", boom)
+    fake_agent_run(monkeypatch, boom)
     out = dirty.run()
     assert out["status"] == "failure" and said(out, CHANGED + "new.txt" + readonly.LEFT)
     assert (dirty.worktree / "new.txt").exists()

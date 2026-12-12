@@ -357,7 +357,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
             return text if kind == "failure" else f"RESULT: failed {text}" if kind else ""
 
         try:
-            ran = agents.run(request, cooldown_hours, between) if baseline else agents.run(request, cooldown_hours)
+            ran = agents.run(request, cooldown_hours, between=between if baseline else None)
         except Exception as error:
             if tampered := gitcontrol.restore(git_control):
                 notify.log(f"{tag}: {vendor} changed git control files; restored: {', '.join(tampered)}")

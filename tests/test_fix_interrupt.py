@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 
+from conftest import fake_agent_run
 import pytest
 
 from baton import agents, discard, dispatch, fix, fix_interrupt, handoff, restart, tick
@@ -41,7 +42,7 @@ def prod(fix_worktree, monkeypatch):  # noqa: F811
     run.slept, run.requests, run.script = [], [], []
     monkeypatch.setattr(fix_interrupt.time, "sleep", run.slept.append)
 
-    def cli(req, cooldown_hours=None):
+    def cli(req, real):
         step = run.script.pop(0)
         run.requests.append(req)
         if step.get("dirty"):
@@ -58,7 +59,7 @@ def prod(fix_worktree, monkeypatch):  # noqa: F811
             no_result_line=step.get("no_result_line", False),
             resume=Resume("s1", "m") if step.get("session") else None)
 
-    monkeypatch.setattr(agents, "run", cli)
+    fake_agent_run(monkeypatch, cli)
     run.record = Path(os.environ["STATE"], RECORD)
     run.stuck = lambda: sorted(Path(os.environ["STATE"]).glob(f"{RECORD}.stuck-*"))
     run.handoff_texts = lambda: [c[c.index("--body") + 1] for c in run.fake_gh.calls() if c[:2] == ["pr", "comment"]
@@ -95,14 +96,12 @@ def test_fix_verify_cli_hands_off_an_untrusted_repair_once(prod, failed_restore,
     prod.verify_script("lint failed")
     notices = []
     monkeypatch.setattr(handoff.notify, "notify", lambda title, text: notices.append((title, text)))
-    underlying = agents.run
-
-    def run(*args):
-        result = underlying(*args)
+    def run(req, real):
+        result = real()
         failed_restore.armed = True
         return result
 
-    monkeypatch.setattr(agents, "run", run)
+    fake_agent_run(monkeypatch, run)
     prod.script = [ok()]
     assert prod.verify()["rc"] == 1
     assert failed_restore.detected and not failed_restore.git

@@ -9,7 +9,7 @@ import pytest
 
 from baton import agents, session, checkpoint, conflict_fix, dispatch, fix, merge, review, tick, vendors
 from baton.common import Deferred, MAINTENANCE_PREFIX, PushResult
-from conftest import sh
+from conftest import fake_agent_run, sh
 from test_merge import CLEAN, PR as MERGE_PR, run  # noqa: F401 (fixture)
 from test_review import DEFERRED, PR as LOOP_PR, REAL_MERGE, loop  # noqa: F401 (fixture)
 
@@ -185,14 +185,14 @@ def test_conflict_fix_restore_failure_keeps_merge_state_and_hands_off_once(dirty
                                      "reviewer": "codex", "round": 1, "step": "merge", "fix_head": "",
                                      "ISSUE": "297", "merge_head": dirty.head, "code_verdict": "pass"})
 
-    def run(req, cooldown_hours):
+    def run(req, real):
         resolver(dirty.wt, dirty.agents)(req.vendor, req.role, req.prompt, "", req.cwd)
         failed_restore.armed = True
         return agents.RunResult(status="success", rc=0, outcome="RESULT: fixed", reply="",
                                 usage="", log=str(req.log), model="m", cooldown_until=None, summary="", killed=False)
 
     monkeypatch.setattr(dispatch, "dispatch", REAL_DISPATCH)
-    monkeypatch.setattr(agents, "run", run)
+    fake_agent_run(monkeypatch, run)
     tick.Tick(dirty.env, ("review", pr)).run()
     assert failed_restore.detected and not failed_restore.git
     assert Path(dirty.env["STATE"], f"conflict-merge-{pr}").is_file() and not dirty.pending.exists()
