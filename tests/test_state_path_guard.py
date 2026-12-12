@@ -9,26 +9,31 @@ from pathlib import Path
 import pytest
 
 import baton
+from guard_scan import python_sources, walk_in_context
 
 PACKAGE = Path(baton.__file__).parent
 STATE_NAME = re.compile(r"quota-|credential-|cooldown-until|vendor-leases")
 OWNER = "vendor_state.py"
 
-# (file, enclosing function or assigned name, text the literal must contain): each tied to its existing use.
+# (file, enclosing function or assigned name, text the literal must contain, the exact statement or None):
+# each tied to its existing use. The two that build a real path name the whole statement, so another path built
+# in the same function is still reported.
 ALLOWED = [
-    ("migrate.py", "GLOBAL_STATE", "vendor-leases"),
-    ("migrate.py", "GLOBAL_STATE", "cooldown-until"),
-    ("migrate.py", "SHARED_LOG", "quota-probe-"),
-    ("log_retention.py", "PROBE_TAG", "quota-probe-"),
-    ("settle.py", "_probe", "-quota-probe-"),
-    ("settle.py", "main", "--cooldown-until"),
-    ("statefile.py", "locked", "quota-locks"),
-    ("tick.py", "housekeeping", "cooldown-until"),
+    ("migrate.py", "GLOBAL_STATE", "vendor-leases", None),
+    ("migrate.py", "GLOBAL_STATE", "cooldown-until", None),
+    ("migrate.py", "SHARED_LOG", "quota-probe-", None),
+    ("log_retention.py", "PROBE_TAG", "quota-probe-", None),
+    ("settle.py", "_probe", "-quota-probe-", None),
+    ("settle.py", "main", "--cooldown-until", None),
+    ("statefile.py", "locked", "quota-locks",
+     "path = Path(state) / 'quota-locks' / 'shared-state'"),
+    ("tick.py", "housekeeping", "cooldown-until",
+     "old, new = (runner_state / 'cooldown-until', vendors.state_path_cooldown(runner_state, 'claude'))"),
 ]
 
 
 def literals(tree):
-    """(line, enclosing function or assigned name, text) of every string literal that is not a docstring."""
+    """(line, enclosing function or assigned name, text, statement source) of every non-docstring string literal."""
     docstrings = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -36,29 +41,31 @@ def literals(tree):
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
                 docstrings.add(id(first.value))
     found = []
-
-    def walk(node, context):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            context = node.name
-        elif isinstance(node, ast.Assign) and not context and isinstance(node.targets[0], ast.Name):
-            context = node.targets[0].id
+    for node, function, statement in walk_in_context(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
-            found.append((node.lineno, context, node.value))
-        for child in ast.iter_child_nodes(node):
-            walk(child, context)
-    walk(tree, "")
+            context = function
+            if not context and isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Name):
+                context = statement.targets[0].id
+            found.append((node.lineno, context, node.value, ast.unparse(statement)))
     return found
 
 
+def allowed(name, context, text, statement):
+    return any((name, context) == (file, where) and needle in text and exact in (None, statement)
+               for file, where, needle, exact in ALLOWED)
+
+
+def hits_in(name, tree):
+    return [f"{name}:{line} ({context}) {text!r}" for line, context, text, statement in literals(tree)
+            if STATE_NAME.search(text) and name != OWNER and not allowed(name, context, text, statement)]
+
+
 def hits(name, source):
-    return [f"{name}:{line} ({context}) {text!r}" for line, context, text in literals(ast.parse(source))
-            if STATE_NAME.search(text) and name != OWNER
-            and not any((name, context) == (file, where) and needle in text for file, where, needle in ALLOWED)]
+    return hits_in(name, ast.parse(source))
 
 
 def offenders(package):
-    return [hit for path in sorted(package.rglob("*.py"))
-            for hit in hits(path.relative_to(package).as_posix(), path.read_text())]
+    return [hit for name, tree in python_sources(package) for hit in hits_in(name, tree)]
 
 
 def test_only_vendor_state_builds_a_runner_wide_state_path():
@@ -84,3 +91,9 @@ def test_the_scan_ignores_docstrings_and_the_owner_module():
 def test_an_exception_matches_the_construct_not_the_whole_file():
     assert hits("settle.py", 'def other(state):\n    return state / "quota-x.json"\n') != []
     assert hits("settle.py", 'def main(a):\n    a.add_argument("--cooldown-until")\n') == []
+
+
+def test_an_exempt_function_may_not_build_another_state_path():
+    assert hits("statefile.py", "def locked(state, vendor):\n    return Path(state) / 'quota-locks' / vendor\n") != []
+    assert hits("tick.py", "def housekeeping(runner_state, vendor):\n    return runner_state / f'{vendor}-cooldown-until'\n") != []
+    assert hits("statefile.py", "def locked(state):\n    path = Path(state) / 'quota-locks' / 'shared-state'\n") == []
