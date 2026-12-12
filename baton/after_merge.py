@@ -167,26 +167,26 @@ def _combined_author(authors):
 
 def _new_bug(pr, text, seen):
     """(title, dedup key) of the side bug in TEXT, recording the key in SEEN; (title, None) when it
-    is already filed or the PR names it by number. The title is the defanged text file_bug files."""
-    bug = defang_markers(text).split("\n", 1)[0].split(" — ", 1)[0]
+    is already filed or the PR names it by number. The title is the defanged, capped one file_bug
+    files, and CLEAN is the defanged body text."""
+    clean = defang_markers(text).rstrip("\n")
+    bug = clean.split("\n", 1)[0].split(" — ", 1)[0][:120]
     key = md.bug_key(bug)
     if key in seen or NAMED_ISSUE.match(text):
         log(f"PR #{pr}: side bug already filed: {bug}")
-        return bug, None
+        return bug, None, clean
     seen.add(key)
-    return bug, key
+    return bug, key, clean
 
 
-def file_bug(pr, src, text, *, author=("", "")):
-    """The new issue's number, or None when gh failed."""
-    clean = defang_markers(text).rstrip("\n")
-    bug = clean.split("\n", 1)[0].split(" — ", 1)[0]
+def file_bug(pr, src, bug, clean, *, author=("", "")):
+    """The new issue's number, or None when gh failed. BUG and CLEAN come from _new_bug."""
     labels = ("needs-triage",)
     body = f"{clean}\n\nFound while working on {src}, outside its scope."
     if author[0]:
         body = prepend_author_marker(body, format_author_marker(author[0], author[1]))
     created, applied = create_issue(
-        repo(), title=bug[:120], labels=labels,
+        repo(), title=bug, labels=labels,
         body=body,
         allow_unlabelled=True, context=f"PR #{pr}: side bug")
     if created.returncode != 0:
@@ -214,10 +214,10 @@ def file_pr_bugs(pr, issue):
     for kind, text in md.items(md.section("Follow-ups", pr_body(pr) or "")):
         if kind != "bug":
             continue
-        bug, key = _new_bug(pr, text, seen)
+        bug, key, clean = _new_bug(pr, text, seen)
         if key is None:
             continue
-        if number := file_bug(pr, src, text, author=author):
+        if number := file_bug(pr, src, bug, clean, author=author):
             with open(done, "a") as file:
                 file.write(key + "\n")
             filed.append(f"- #{number} {bug}")
@@ -259,9 +259,10 @@ def follow_ups(pr, issue):
     for source_author, section_text in noted_sources:
         for kind, text in md.items(section_text):
             if kind == "bug":
-                if _new_bug(pr, text, seen)[1] is not None:
-                    file_bug(pr, src, text, author=source_author)
-            elif not drop_nits and worth_filing(pr, ranges, adopted, text):
+                bug, key, clean = _new_bug(pr, text, seen)
+                if key is not None:
+                    file_bug(pr, src, bug, clean, author=source_author)
+            elif not drop_nits and worth_filing(pr, ranges, adopted, defang_markers(text)):
                 other += f"- {defang_markers(text)}\n"
                 followup_authors.append(source_author)
 
@@ -275,7 +276,7 @@ def follow_ups(pr, issue):
         while lines and not lines[0]:
             lines.pop(0)
         for _, text in md.items("\n".join(lines).rstrip("\n")):
-            if worth_filing(pr, ranges, adopted, text):
+            if worth_filing(pr, ranges, adopted, defang_markers(text)):
                 nits += f"- {defang_markers(text)}\n"
                 followup_authors.append(source_author)
 

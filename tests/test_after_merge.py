@@ -652,7 +652,7 @@ def test_the_combined_follow_up_issue_keeps_a_model_the_code_and_screenshot_revi
 
 RAW = MARKER_PREFIX + "review round=1 -->"
 DEFANGED = RAW.replace(MARKER_PREFIX, "<!-- baton​-")
-STANDALONE = MARKER_PREFIX + "author: vendor=codex -->"
+STANDALONE = MARKER_PREFIX + "author: vendor=claude model=item-model -->"
 
 
 def quoting(title):
@@ -680,10 +680,32 @@ def test_file_pr_bugs_defangs_an_inline_marker_and_follow_ups_does_not_file_it_a
 ])
 def test_follow_ups_defangs_review_items(gh, section, item):
     gh.set(title="feat: example", body="## Follow-ups\nnone",
-           comments=comments(f"{role_marker('review')}\n## {section}\n{item}"))
+           comments=comments(f"{role_marker('review', 'gpt-6.2-sol')}\n## {section}\n{item}"))
     after_merge.follow_ups("30", "7")
     [issue] = gh.created()
     assert f"quotes {DEFANGED} inline" in issue["body"]
     assert STANDALONE not in issue["body"] and RAW not in issue["body"]
     assert "detail line" in issue["body"]
-    assert issue["body"].startswith("<!-- baton-author: vendor=codex")
+    assert issue["body"].split("\n")[0] == "<!-- baton-author: vendor=codex model=gpt-6.2-sol -->"
+
+
+def test_a_title_crossing_the_cap_is_filed_deduped_and_posted_as_one_capped_title(gh):
+    long_title = "x" * 100 + f" quotes {RAW} inline"
+    gh.set(body=f"## Follow-ups\n- [bug] {long_title} — a.py:1", comments=[], title="t")
+    after_merge.file_pr_bugs("5", "7")
+    [issue] = gh.created()
+    assert len(issue["title"]) == 120 and issue["title"] != long_title
+    assert f"- #900 {issue['title']}" in gh.pr["comments"][-1]["body"]
+    # another PR lists the same bug while the first issue is open: read back from the open list
+    gh.set(body=f"## Follow-ups\n- [bug] {long_title} — a.py:1", comments=[], title="t")
+    after_merge.file_pr_bugs("6", "7")
+    assert len(gh.created()) == 1
+
+
+def test_a_citation_on_a_dropped_marker_line_cannot_suppress_a_nit(gh):
+    gh.set(title="t", body="", diff=DIFF, comments=comments(
+        f"{role_marker('review', 'gpt-6.2-sol')}\n## Nits\n"
+        f"- Stale helper wording\n  {STANDALONE} api/billing_startup_test.go:100"))
+    after_merge.follow_ups(1, "2")
+    [issue] = gh.created()
+    assert "Stale helper wording" in issue["body"]
