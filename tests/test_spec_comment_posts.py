@@ -12,8 +12,8 @@ import pytest
 from baton import dev, handoff, session, spec, tick
 from baton.common import Deferred
 from test_spec import (  # noqa: F401  (fixtures)
-    ACCEPT, CHANGES, GATED, N, VERDICT_BODY, _flaky_calls, _spec_clock, advised, gated, loop, refused, reviser,
-    spec_handoffs,
+    ACCEPT, CHANGES, GATED, N, VERDICT_BODY, _flaky_calls, _spec_clock, advised, comments_down, gated, loop,
+    refused, reviser, spec_handoffs,
 )
 
 
@@ -188,16 +188,10 @@ def test_a_transient_spec_reply_post_defers_then_recovers_without_a_second_worke
 def _defer_review_post(loop, monkeypatch, *, script=None):
     """Run one round whose review post fails transiently; return the clock."""
     clock = _spec_clock(monkeypatch)
-    call = spec.pr_helpers.call
     loop.gh.comments = []
     loop.script = script or [CHANGES, reviser(), ACCEPT]
 
-    def unavailable(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment") and clock["now"] < 1_060:
-            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+    comments_down(monkeypatch, clock)
     with pytest.raises(Deferred, match="spec_review_comment_post_failed"):
         loop.run()
     return clock

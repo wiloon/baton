@@ -13,8 +13,8 @@ import pytest
 from baton import dev, handoff, session, spec, tick
 from baton.common import Deferred
 from test_spec import (  # noqa: F401  (fixtures)
-    ACCEPT, CHANGES, EXCERPT, N, _flaky_calls, _spec_clock, advice, advised, denied_failure, loop, reviser,
-    spec_handoffs, wall_clock,
+    ACCEPT, CHANGES, EXCERPT, N, _flaky_calls, _spec_clock, advice, advised, comments_down, denied_failure, loop,
+    reviser, spec_handoffs, wall_clock,
 )
 
 
@@ -277,15 +277,9 @@ def test_an_accept_post_stops_on_changed_input_closure_or_permanent_failure(loop
 @pytest.mark.parametrize("damage", ["malformed JSON", "invalid binding", "missing retry", "missing waiting"])
 def test_a_damaged_accept_post_fails_closed_through_tick(loop, monkeypatch, spec_handoffs, damage):
     clock = _spec_clock(monkeypatch)
-    call = spec.pr_helpers.call
     loop.script = [ACCEPT]
 
-    def unavailable(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment") and clock["now"] < 1_060:
-            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+    comments_down(monkeypatch, clock)
     with pytest.raises(Deferred, match="spec_accept_post_failed"):
         loop.run()
     reason = "spec_accept_post_failed"
@@ -532,15 +526,9 @@ def test_a_grok_accept_verdict_neither_clears_nor_blocks_a_saved_accept(loop, mo
 
 def _defer_accept_verdict(loop, monkeypatch):
     clock = _spec_clock(monkeypatch)
-    call = spec.pr_helpers.call
     loop.script = [ACCEPT]
 
-    def unavailable(*args, input=None, limit=None):
-        if args[:2] == ("issue", "comment") and clock["now"] < 1_060:
-            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+    comments_down(monkeypatch, clock)
     with pytest.raises(Deferred, match="spec_accept_post_failed"):
         loop.run()
     return clock

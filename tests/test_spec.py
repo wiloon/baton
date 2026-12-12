@@ -279,6 +279,18 @@ def loop(worktree, tmp_path, monkeypatch):
     return state
 
 
+def comments_down(monkeypatch, clock, until=1_060):
+    """GitHub answers every issue comment with a 503 while CLOCK is before UNTIL."""
+    call = spec.pr_helpers.call
+
+    def unavailable(*args, input=None, limit=None):
+        if args[:2] == ("issue", "comment") and clock["now"] < until:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
+        return call(*args, input=input, limit=limit)
+
+    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+
+
 def reviser(comment="done", body=None, commit=False, outcome="SPEC: revised", model=""):
     """A reviser run: writes its reply (and body, ADR commit) where the prompt points."""
     def run(vendor, output, cwd):
