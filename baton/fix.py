@@ -27,8 +27,8 @@ import tempfile
 import time
 import uuid
 
-from . import names, agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, md, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
-from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, git_result, outcome_line, push
+from . import agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, md, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
+from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, git_result, outcome_line, push, strip_markers
 
 REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
@@ -961,7 +961,7 @@ class Runner:
             return "paused" if any(label["name"] == "ready-for-human" for label in labels) else "ok"
 
         try:
-            data = pr_helpers.view(pr, "state,labels,headRefOid,body")
+            data = pr_helpers.view(pr, "state,labels,headRefOid,body,headRefName")
         except ValueError:
             return "retry"
         if data is None:
@@ -994,11 +994,17 @@ class Runner:
         body = (data.get("body") or "").rstrip("\n")
         if body == binding["intended"]:
             return "landed"
+        branch = data.get("headRefName") or ""
+
+        def absent():
+            # Same read as the reconciliation: a resend never publishes a body that makes a partial task PR.
+            return "refused" if pr_contract.creates_partial_task(body, binding["intended"], branch) else "absent"
+
         if body == binding["starting"]:
-            return "absent"
+            return absent()
         if pending_description and body == pending_description:
             # Section 5: a failed description edit that landed after all is the new starting body.
-            return "absent" if binding["intended"] != pending_description else "landed"
+            return absent() if binding["intended"] != pending_description else "landed"
         self.changed_input = "the PR description"
         return "changed"
 
@@ -1021,9 +1027,9 @@ class Runner:
 
         status = reconcile()
         edited = None
-        if status == "absent" and reason == owner_handoff.FIX_TASK and self.creates_partial_task(pr, binding):
+        if status == "refused":
             notify.log(f"PR #{pr}: task completion change to partial not applied; {PARTIAL_REFUSED}")
-            self.clear_task_write(pr)
+            owner_handoff.clear_retry(self.env, episode, reason, str(pr))
             return "refused"
         if status == "absent":
             edited = pr_helpers.gh(
@@ -1121,6 +1127,10 @@ class Runner:
             # Keep the pre-resume attempts: resume already consumed one on disk (#151).
 
         outcome = self.run_meta_write(pr, reason, title, text, binding, pending, initial)
+        if outcome == "refused":   # the refreshed checks would make a partial task PR: publish none
+            if binding["consume"]:
+                pr_helpers.checks_file(self.ctx, pr).unlink(missing_ok=True)
+            return self.finish_checks(pr, binding, resumed=not initial)
         if outcome != "landed":
             return outcome
         if binding["consume"]:
@@ -1244,12 +1254,6 @@ class Runner:
             f"Discarded the PR description request from {fixer}.\n\n{detail}",
         )
 
-    def creates_partial_task(self, pr, binding):
-        """Whether the saved write's intended body would make the live PR a partial task PR (ADR 0043)."""
-        live = pr_helpers.view(pr, "headRefName,body")
-        return bool(live) and pr_contract.creates_partial_task(
-            (live.get("body") or "").rstrip("\n"), binding["intended"], live.get("headRefName", ""))
-
     def clear_description_write(self, pr):
         from . import handoff as owner_handoff
         owner_handoff.clear_retry(self.env, self.push_episode(pr), owner_handoff.FIX_DESCRIPTION, str(pr))
@@ -1326,9 +1330,9 @@ class Runner:
                 return 0, False, detail, False, True
             prepared = pr_helpers._prepare_request(path.read_text(), issue, original_completion, want or None)
             branch = current.get("headRefName", "")
-            if not want and not (pr_contract.MARKER.search(before) or names.BRANCH_RE.fullmatch(branch)):
+            if not want and original_completion == "partial" and not pr_contract.task_pr(before, branch):
                 # An owner `Refs #N` branch stays a non-task PR: no baton-task marker is published.
-                prepared = pr_contract.drop_marker(prepared)
+                prepared = strip_markers(prepared).lstrip("\n")
         except ValueError as error:
             pr_helpers.remove_body_request(path)
             return 0, False, str(error), False, True
@@ -1402,7 +1406,7 @@ class Runner:
 
         # Initial attempt just read the body while building the binding; resume revalidates first.
         status = "absent" if initial else reconcile()
-        if status == "absent" and not initial and self.creates_partial_task(pr, binding):
+        if status == "refused":
             return {"status": "discard", "detail": PARTIAL_REFUSED}
         edited = None
         unconfirmed = status == "retry"
