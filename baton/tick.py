@@ -41,7 +41,7 @@ import sys
 import tempfile
 import time
 
-from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, inherit, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_contract, review, spec, statefile, tiers, tmp_sweep, vendors
+from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, hooks as telemetry, inherit, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_commands, pr_contract, review, spec, statefile, tiers, tmp_sweep, vendors
 from .common import Deferred, RestoreFailed, git
 from .eligibility import open_blockers, priority_of
 
@@ -379,7 +379,7 @@ class Tick:
             print("python -m baton pr N takes an agent/issue-N PR; for the owner's own PR use python -m baton review N", file=sys.stderr)
             return 2
         self.tried, self.flight, self.fix_stopped = set(), None, set()
-        for step in (self.stopped_fixes, self.pending_openings, self.p0_pass, self.pending_reviews, self.pick_review, self.pick_fix,
+        for step in (self.stopped_fixes, self.owner_commands, self.pending_openings, self.p0_pass, self.pending_reviews, self.pick_review, self.pick_fix,
                      self.pick_issue):
             done = step()
             if done is not None:
@@ -452,6 +452,12 @@ class Tick:
                 fix_interrupt.check(runner, pr)
             except Exception as exc:   # one PR's failure ends neither its record nor the tick
                 self.log(f"PR #{pr}: handing off the interrupted fix failed: {exc}")
+        return None
+
+    def owner_commands(self):
+        """The owner's `/baton review` and `/baton fix` comments on held PRs (#697), before any picker
+        so a P0 pass sees the labels they set. Never ends the tick."""
+        pr_commands.run(self)
         return None
 
     # --- P0 goes first (ADR 0010) -----------------------------------------------------------

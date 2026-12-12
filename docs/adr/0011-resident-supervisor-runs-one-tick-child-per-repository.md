@@ -45,15 +45,14 @@ ADR 0003's "no API" part and its local maintenance flag stand.
 - The supervisor keeps running the code it started with. Every deploy runs, in order:
   `maintenance on --wait`, checkout, migrate, `systemctl --user try-restart baton-serve`,
   `maintenance off`.
-- SIGTERM drains and never interrupts, as ADR 0003 asks of a resident process: the supervisor
-  starts nothing new, does not signal its running children, waits for them and then exits.
-- The unit sets `KillMode=mixed`, so a stop signals only the supervisor, and `TimeoutStopSec=2h`
-  (the deploy's drain timeout), so a stuck child cannot block a stop forever. When that expires,
-  systemd kills everything left in the unit. It also kills the children if the supervisor itself
-  dies.
-- `systemctl --user kill baton-serve` is the immediate abort: it signals every process in the
-  unit, children and agent CLIs included. It is not a stop: unless a stop is already pending,
-  `Restart=always` starts the supervisor again.
+- (Superseded by ADR 0042.) SIGTERM drained and never interrupted, as ADR 0003 asks of a resident
+  process: the supervisor started nothing new, did not signal its running children, waited for
+  them and then exited. Now SIGTERM makes it exit within a second and leave its children running
+  in their own scopes; the deploy's `maintenance on --wait` is what waits for them.
+- (Superseded by ADR 0042.) The unit set `KillMode=mixed` and `TimeoutStopSec=2h`; it keeps
+  `KillMode=mixed` with `TimeoutStopSec=30s`, since a stop no longer waits for children.
+- (Superseded by ADR 0042.) `systemctl --user kill baton-serve` was the immediate abort; children
+  now live in `baton-children.slice`, so it no longer signals them.
 
 ## Considered options
 
@@ -79,3 +78,5 @@ ADR 0003's "no API" part and its local maintenance flag stand.
 ADR 0026 amends it: a supervisor stop no longer waits for its children, which finish on their own release. ADR 0027 lets a repository run up to its `max_items` children.
 
 ADR 0034 amends its failure rule: the backoff is capped at 15 minutes, and the third consecutive failure alerts the owner.
+
+ADR 0042 amends its shutdown: SIGTERM exits within a second and leaves the children running in their own scopes, and a deploy waits on their locks.

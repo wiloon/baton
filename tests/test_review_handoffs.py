@@ -693,12 +693,12 @@ def pre_review_outage(loop, monkeypatch):
     return start
 
 
-def fail_pre_review_read(monkeypatch, result):
-    """Answer the PR view the review reads before it runs with RESULT (a CompletedProcess builder)."""
+def fail_pre_review_read(monkeypatch, result, match=only_view):
+    """Answer the read MATCH accepts before a review with RESULT (a CompletedProcess builder)."""
     call = review.pr_helpers.call
 
     def answer(*args, **kwargs):
-        return result(call(*args, **kwargs)) if only_view(args) else call(*args, **kwargs)
+        return result(call(*args, **kwargs)) if match(args) else call(*args, **kwargs)
     monkeypatch.setattr(review.pr_helpers, "call", answer)
 
 
@@ -724,40 +724,95 @@ def test_a_due_pre_review_retry_that_reads_runs_the_review_and_clears_the_record
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
 
 
-def test_a_pre_review_read_that_fails_every_attempt_hands_off_once(loop, monkeypatch):
-    clock, _ = conftest.gh_outage(monkeypatch, review.pr_helpers, only_view, until=10**9)
+def handoff_comments(loop, reason):
+    return [args for args in loop.gh.calls() if args[:2] == ["pr", "comment"]
+            and args[args.index("--body") + 1].startswith(f"<!-- baton-handoff reason={reason} -->")]
+
+
+def assert_read_failed_handoff(loop, seen, comments):
+    """One handoff as review_pr_read_failed, titled for the read, no retry file and no second failure comment."""
+    _one_handoff(loop, seen, "review_pr_read_failed")
+    assert seen["notices"][0][0] == f"PR #{PR} could not be read before review"
+    assert len(handoff_comments(loop, "review_pr_read_failed")) == comments
+    assert not handoff_comments(loop, "review_comment_missing")
+    assert not [c for c in loop.comments() if "review failed" in c.lower()]
+    assert not loop.agents and loop.merged == []
+    assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+    assert not list(Path(loop.env["STATE"]).glob("handoff-waiting-*"))
+
+
+@pytest.mark.parametrize("match, comments", [(only_view, 1), (only_history, 0)])
+def test_a_pre_review_read_that_fails_every_attempt_hands_off_once(loop, monkeypatch, match, comments):
+    seen = _watch(monkeypatch)
+    clock, _ = conftest.gh_outage(monkeypatch, review.pr_helpers, match, until=10**9)
     loop.reviews[:] = ["pass"]
     assert loop.run() == 75
+    assert pre_review_retry(loop)["attempts"] == 0
     clock["now"] = 1_060
     assert loop.run() == 75
     clock["now"] = 1_360
     assert loop.run() == 0
-    assert not loop.agents and loop.merged == []
-    assert len([args for args in loop.gh.calls() if args[:2] == ["pr", "edit"] and "ready-for-human" in args
-                and "--add-label" in args]) == 1
-    assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+    assert_read_failed_handoff(loop, seen, comments)
 
 
 @pytest.mark.parametrize("failure", ["http-401", "malformed"])
 def test_a_non_transient_pre_review_failure_hands_off_at_once(loop, monkeypatch, failure):
     from subprocess import CompletedProcess
+    seen = _watch(monkeypatch)
     if failure == "http-401":
         fail_pre_review_read(monkeypatch, lambda r: CompletedProcess(r.args, 1, "", "HTTP 401 bad credentials"))
     else:
         fail_pre_review_read(monkeypatch, lambda r: CompletedProcess(r.args, 0, "{not json", ""))
     loop.reviews[:] = ["pass"]
     assert loop.run() == 0
-    assert not loop.agents
-    assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
-    assert loop.labelled("ready-for-human")
+    assert_read_failed_handoff(loop, seen, 1)
 
 
-def test_a_pre_review_head_mismatch_hands_off_at_once(loop):
+def test_a_non_transient_pre_review_history_failure_hands_off_at_once(loop, monkeypatch):
+    from subprocess import CompletedProcess
+    seen = _watch(monkeypatch)
+    fail_pre_review_read(monkeypatch, lambda r: CompletedProcess(r.args, 1, "", "HTTP 401 bad credentials"),
+                         match=only_history)
+    loop.reviews[:] = ["pass"]
+    assert loop.run() == 0
+    assert_read_failed_handoff(loop, seen, 0)
+
+
+def test_a_pre_review_retry_written_by_the_previous_release_keeps_its_budget(loop, monkeypatch):
+    seen = _watch(monkeypatch)
+    clock, hits = conftest.gh_outage(monkeypatch, review.pr_helpers, only_view, until=10**9)
+    loop.reviews[:] = ["pass"]
+    env = session.resolve(loop.env)
+    binding = {"pr": str(PR), "round": 1, "head": loop.gh.pr["headRefOid"], "base": "pre-review",
+               "digest": "0" * 64, "issue": "", "screenshot_digest": "", "read": "review"}
+    handoff.prepare_retry(env, "297", PRE_REVIEW, str(PR), binding)
+    path = handoff.retry_path(env, "297", PRE_REVIEW, str(PR))
+    saved = json.loads(path.read_text())
+    path.write_text(json.dumps({**saved, "attempts": 1, "due": 1_300}))
+    assert loop.run() == 75 and not hits   # waits until due, with no read
+    clock["now"] = 1_300
+    assert loop.run() == 0                  # attempt 2 of 2 remaining reads fails, and the budget is spent
+    assert_read_failed_handoff(loop, seen, 1)
+
+
+def test_a_pre_review_head_mismatch_hands_off_at_once(loop, monkeypatch):
+    seen = _watch(monkeypatch)
     loop.reviews[:] = ["pass"]
     loop.gh.set(headRefOid="f" * 40)
     assert loop.run() == 0
     assert not loop.agents and loop.labelled("ready-for-human")
+    assert seen["reasons"] == [("review_comment_missing", "--reason", "review_comment_missing")]
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+
+
+def test_a_closed_pr_before_a_review_does_not_hand_off_as_a_read_failure(loop, monkeypatch):
+    seen = _watch(monkeypatch)
+    loop.reviews[:] = ["pass"]
+    loop.gh.set(state="CLOSED")
+    loop.run()
+    assert not loop.agents
+    assert ("review_pr_read_failed", "--reason", "review_pr_read_failed") not in seen["reasons"]
+    assert not handoff_comments(loop, "review_pr_read_failed")
 
 
 def test_a_leftover_fixer_record_hands_off_without_being_resumed(loop, monkeypatch):

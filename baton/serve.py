@@ -5,9 +5,18 @@ It schedules and, under contention, lists GitHub read-only to order work by prio
 repositories. It never writes to GitHub or a repository's state and never calls an agent CLI. A
 child is `python -m baton --repo OWNER/NAME --serve-child` with optional `--issue N` or
 `--no-new-issue`, and `--resume-rank R` while a higher-priority new issue waits. The rotation and every timer are in memory; after a restart the locks and GitHub
-say what there is to do. <state>/serve.json is for telemetry, never read back. SIGTERM drains:
-nothing new starts, no child is signalled, and it exits after them.
+say what there is to do. <state>/serve.json is for telemetry, never read back.
+
+A child outlives the supervisor (ADR 0026 rule 2, ADR 0042, #517). Before it starts one, the
+supervisor takes a flock on <state>/repos/<owner>/<name>/serve-child.<pid>.<n>.lock and hands the
+descriptor to the child, so the lock lives exactly as long as the child. Every loop it probes those
+files: a held one is a live child (of this supervisor or an earlier one), a free one is removed.
+Under baton-serve.service (BATON_CHILD_SCOPES=1) each child runs in its own systemd scope in
+baton-children.slice, so a stop or restart never signals it. SIGTERM raises Stopping wherever the
+supervisor is; it exits within one second and leaves its children running.
 """
+import fcntl
+import itertools
 import json
 import os
 import queue
@@ -16,18 +25,25 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 from . import eligibility, maintenance, notify, statefile
-from .config import load as load_config
+from .config import load as load_config, repo_dirs
 from .tick import rotation
 
-POLL = 0.5   # how often a wait looks for an exited child or a stop
+POLL = 0.5   # how often a wait looks for an exited child
 MAX_BACKOFF = 900   # ADR 0034
 ALERT_AFTER = 3   # consecutive failures that send one alert per streak
-NOTIFY_DRAIN = 60   # seconds a shutdown waits for queued notifications
+NOTIFY_DRAIN = 1   # seconds from SIGTERM: the one deadline of a shutdown
 CHAIN = 80   # a child's exit code after a partial slice merged: start it again at once
 IDLE = 81    # an assigned child that ran no item: due at once, that assignment suppressed
 STATUS = 'serve.json'
+LOCKS = 'serve-child.*.lock'   # in <state>/repos/<owner>/<name>/
+SLICE = 'baton-children.slice'
+
+
+class Stopping(BaseException):
+    """Raised by the SIGTERM handler; a BaseException, so no `except Exception` swallows it."""
 
 
 def command(config_path, name, *, issue=None, no_new_issue=False, resume_rank=None):
@@ -41,9 +57,20 @@ def command(config_path, name, *, issue=None, no_new_issue=False, resume_rank=No
     return argv
 
 
-def spawn_child(config_path, name, *, issue=None, no_new_issue=False, resume_rank=None):
-    return subprocess.Popen(command(config_path, name, issue=issue, no_new_issue=no_new_issue,
-                                    resume_rank=resume_rank), stdin=subprocess.DEVNULL)
+def scope_command(argv, name):
+    """ARGV in its own scope in SLICE, so stopping the unit never signals it (ADR 0042)."""
+    unit = f'baton-child-{name.replace("/", "-")}-{uuid.uuid4().hex[:8]}'
+    return ['systemd-run', '--user', '--scope', '--collect', '--quiet', f'--slice={SLICE}',
+            '--unit', unit, '--', *argv]
+
+
+def spawn_child(config_path, name, *, issue=None, no_new_issue=False, resume_rank=None, lock_fd=None):
+    """Start the child and hand it LOCK_FD. With BATON_CHILD_SCOPES set there is no fallback to a
+    plain Popen: a child in the service cgroup would die with the supervisor."""
+    argv = command(config_path, name, issue=issue, no_new_issue=no_new_issue, resume_rank=resume_rank)
+    if os.environ.get('BATON_CHILD_SCOPES'):
+        argv = scope_command(argv, name)
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, pass_fds=() if lock_fd is None else (lock_fd,))
 
 
 def priority_label(rank):
@@ -74,21 +101,74 @@ class Supervisor:
         self.suppress = {}    # turn_key() -> clock until which it is left out of ranking
         self.yields = {}      # repository -> (waiting issue, repository ahead, issue ahead), as logged
         self.owner_cache = {}   # (repo, issue, updatedAt) -> the owner check, across listing passes
-        self.stopping = self.drain_logged = False
+        self.foreign = set()   # repositories whose child lock is held by a child that is not ours
+        self.numbers = itertools.count(1)   # the n of serve-child.<pid>.<n>.lock
+        self.lock_paths = {}   # repository -> the lock file of its own child
+        self.stopped_at = None   # clock at SIGTERM
         self.problem = ''
 
     def stop(self):
-        """Drain. Only sets a flag: it runs in a signal handler."""
-        self.stopping = True
+        """The SIGTERM handler: raise Stopping in whatever the supervisor is doing (a blocked flock,
+        a sleep, a subprocess wait). The first call only; no child is signalled."""
+        if self.stopped_at is None:
+            self.stopped_at = self.clock()
+            raise Stopping
 
     def run(self):
+        """Loops until Stopping is raised (see main)."""
         while True:
-            stopping = self.stopping
-            delay = self.step()
-            if self.stopping and not self.children:
-                self.drain_outbox()
-                return 0
-            self.wait(delay, stopping)
+            self.wait(self.step())
+
+    def shutdown(self):
+        """After Stopping: send queued notifications until the one deadline, leave the children."""
+        self.log(f'stopping, {len(self.running())} running')
+        self.drain_outbox()
+        if self.outbox.unfinished_tasks:
+            self.log(f'stopping, {self.outbox.unfinished_tasks} notifications not sent')
+        return 0
+
+    def running(self):
+        """The live set: our own children and those whose child lock is held."""
+        return set(self.children) | self.foreign
+
+    def lock_child(self, name):
+        """Create and take the exclusive child lock for NAME's next child; (fd, path)."""
+        state = repo_dirs(self.config.paths, self.config.repo(name)).state
+        state.mkdir(parents=True, exist_ok=True)
+        path = state / f'serve-child.{os.getpid()}.{next(self.numbers)}.lock'
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            os.close(fd)
+            path.unlink(missing_ok=True)
+            raise
+        return fd, path
+
+    def probe(self):
+        """Probe every child lock under <state>/repos: a held one is a live child of the repository
+        its directory names (also one no longer in the config), a free one is removed. A repository
+        whose old child just ended is due after a poll: its exit code is unknown."""
+        live = set()
+        for path in sorted((self.config.paths.state / 'repos').glob(f'*/*/{LOCKS}')):
+            name = f'{path.parent.parent.name}/{path.parent.name}'
+            if name in self.children:
+                continue
+            try:
+                fd = os.open(path, os.O_RDWR)
+            except OSError:
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                live.add(name)
+            else:
+                path.unlink(missing_ok=True)
+            finally:
+                os.close(fd)
+        for name in self.foreign - live - set(self.children):
+            self.eligible[name] = self.clock() + self.config.serve.poll_seconds
+        self.foreign = live
 
     def send(self, name, title, text):
         notify.send(self.config, name, title, text)
@@ -111,18 +191,18 @@ class Supervisor:
                 self.outbox.task_done()
 
     def drain_outbox(self):
-        """Wait at most NOTIFY_DRAIN seconds until nothing is queued or in flight."""
-        deadline = self.clock() + NOTIFY_DRAIN
+        """Wait until nothing is queued or in flight, but only until NOTIFY_DRAIN after SIGTERM."""
+        deadline = self.stopped_at + NOTIFY_DRAIN
         while self.outbox.unfinished_tasks:
             remaining = deadline - self.clock()
             if remaining <= 0:
                 return
             self.sleep(min(POLL, remaining))
 
-    def wait(self, seconds, stopping):
-        """Up to SECONDS; less when a child exits or a stop arrives (STOPPING: as it was before)."""
+    def wait(self, seconds):
+        """Up to SECONDS; less when a child exits."""
         deadline = self.clock() + seconds
-        while self.stopping == stopping and all(child.poll() is None for child in self.children.values()):
+        while all(child.poll() is None for child in self.children.values()):
             remaining = deadline - self.clock()
             if remaining <= 0:
                 return
@@ -132,10 +212,9 @@ class Supervisor:
         """One loop: reap, read the config, start what is due. Returns how long to wait."""
         self.reap()
         valid = self.read_config()
-        if self.stopping and not self.drain_logged:
-            self.drain_logged = True
-            self.log(f'draining, {len(self.children)} running')
-        if valid and not self.stopping:
+        if self.config is not None:
+            self.probe()
+        if valid:
             self.schedule()
         self.write_status()
         delay = self.config.serve.poll_seconds if self.config else 60
@@ -149,6 +228,8 @@ class Supervisor:
             if code is None:
                 continue
             del self.children[name]
+            if name in self.lock_paths:
+                self.lock_paths.pop(name).unlink(missing_ok=True)
             self.log(f'{name} exited {code}')
             self.settle(name, code)
 
@@ -225,20 +306,19 @@ class Supervisor:
         names = [repo.gh_repo for repo in config.repos]
         order = rotation(names, self.last)
         due = [name for name in order
-               if name not in self.children and self.eligible.get(name, now) <= now]
-        free = config.scheduling.max_parallel - len(self.children)
-        if free <= 0 or not due or self.stopping:
+               if name not in self.running() and self.eligible.get(name, now) <= now]
+        free = config.scheduling.max_parallel - len(self.running())
+        if free <= 0 or not due:
             return
         listings, bar = {}, None
         if len(due) <= free:
             starts = [(name, None, False) for name in due]
         else:
-            listings = self.list_repos(config, due, clock=self.clock, stop=lambda: self.stopping,
-                                       cache=self.owner_cache, log=self.log)
+            listings = self.list_repos(config, due, clock=self.clock, cache=self.owner_cache, log=self.log)
             # Children that finished while we listed are reaped so slots stay accurate.
             self.reap()
-            free = config.scheduling.max_parallel - len(self.children)
-            due = [name for name in due if name not in self.children]
+            free = config.scheduling.max_parallel - len(self.running())
+            due = [name for name in due if name not in self.running()]
             if free <= 0 or not due:
                 return
             starts = eligibility.rank(
@@ -248,14 +328,13 @@ class Supervisor:
             bar = waiting[0] if waiting else None
             self.log_yields(due, listings, starts[:free], waiting)
         for name, issue, no_new in starts:
-            if self.stopping or len(self.children) >= config.scheduling.max_parallel:
+            if len(self.running()) >= config.scheduling.max_parallel:
                 return
-            if name in self.children or self.eligible.get(name, self.clock()) > self.clock():
+            if name in self.running() or self.eligible.get(name, self.clock()) > self.clock():
                 continue
             resume = bar if name in listings and not listings[name].failed else None
             try:
-                self.children[name] = self.spawn(self.config_path, name, issue=issue,
-                                                 no_new_issue=no_new, resume_rank=resume)
+                self.start(name, issue, no_new, resume)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 self.log(f'{name} could not start: {type(error).__name__}')
                 self.settle(name, None)
@@ -268,6 +347,20 @@ class Supervisor:
                 self.assignment[name] = eligibility.turn_key(name, issue, no_new, resume)[1:]
             else:
                 self.assignment.pop(name, None)
+
+    def start(self, name, issue, no_new, resume):
+        """Take NAME's child lock, start the child with it, close our copy: the lock is then held
+        exactly as long as the child lives, with no window between start and lock."""
+        fd, path = self.lock_child(name)
+        try:
+            self.children[name] = self.spawn(self.config_path, name, issue=issue, no_new_issue=no_new,
+                                             resume_rank=resume, lock_fd=fd)
+        except Exception:   # not Stopping: a child may exist by then, and its lock file must stay
+            path.unlink(missing_ok=True)
+            raise
+        finally:
+            os.close(fd)
+        self.lock_paths[name] = path
 
     def log_yields(self, due, listings, served, waiting):
         """Log in-flight work that waits for higher-priority work: when it starts to, or when the
@@ -300,7 +393,7 @@ class Supervisor:
     def write_status(self):
         if self.config is None:
             return
-        status = {'pid': os.getpid(), 'heartbeat': time.time(), 'running': sorted(self.children)}
+        status = {'pid': os.getpid(), 'heartbeat': time.time(), 'running': sorted(self.running())}
         try:
             statefile.replace(self.config.paths.state / STATUS, json.dumps(status) + '\n')
         except OSError as error:
@@ -321,5 +414,8 @@ class Supervisor:
 
 def main(config):
     supervisor = Supervisor(config.source)
-    signal.signal(signal.SIGTERM, lambda *_: supervisor.stop())
-    return supervisor.run()
+    try:
+        signal.signal(signal.SIGTERM, lambda *_: supervisor.stop())
+        supervisor.run()
+    except Stopping:
+        return supervisor.shutdown()

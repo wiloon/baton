@@ -104,6 +104,9 @@ def main(argv=None):
         vendor_rename.drop(config)
     if serving:
         from . import serve
+        # The listing's gh calls resolve a session; with several repositories none could be chosen
+        # and every listing failed. They only need the tools environment, which is shared.
+        session.bind(session.create(config, repo=config.repos[0]))
         return serve.main(config)
     # By hand and for `serve`'s child: the named (or only) repository. The timer: every configured
     # repository, in turn.

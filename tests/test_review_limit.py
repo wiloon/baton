@@ -297,7 +297,7 @@ def test_the_limit_snapshot_labels_the_screenshot_must_fix_with_its_round(advise
 def test_an_oversized_early_review_cannot_push_the_latest_points_out_of_the_snapshot(advised, monkeypatch):
     allow(monkeypatch, 3, snapshot_chars=4000)
     advised.reviews[:] = ["changes"] * 3
-    advised.review_texts = ["## Must fix\n" + "x" * 30000, "## Must fix\nPREVIOUS-POINT",
+    advised.review_texts = ["x" * 30000 + "\n## Must fix\nEARLY-POINT", "## Must fix\nPREVIOUS-POINT",
                             "## Must fix\nCURRENT-POINT"]
     advised.advice = [GRANT, {"action": "handoff", "reason": "needs the owner", "evidence": []}]
     assert advised.run(fixer="grok") == 0

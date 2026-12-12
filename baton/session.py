@@ -77,6 +77,13 @@ def run_process(*args, **kwargs):
     return subprocess.run(*args, **kwargs)
 
 
+def start_process(*args, **kwargs):
+    """`subprocess.Popen` with the session's tools environment, as run_process does."""
+    import subprocess
+    kwargs.setdefault('env', resolve().tools)
+    return subprocess.Popen(*args, **kwargs)
+
+
 def scoped(function):
     """Bind explicit dependencies for helper calls for this function's duration only."""
     from functools import wraps

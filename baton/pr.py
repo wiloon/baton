@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -51,8 +52,24 @@ def retry(backoff):
 
 def call(*args, input=None, limit=None, kill=False):
     """One `gh ARGS` run. KILL uses SIGKILL at the limit for hard deadlines."""
-    command = ["gh", *args] if limit is None else ["timeout", *(["-s", "KILL"] if kill else []), str(limit), "gh", *args]
-    return session.run_process(command, input=input, text=True, capture_output=True, check=False)
+    if limit is None:
+        return session.run_process(["gh", *args], input=input, text=True, capture_output=True, check=False)
+    command = ["timeout", *(["-s", "KILL"] if kill else []), str(limit), "gh", *args]
+    # `timeout` leads its own process group from the start, so an interrupted wait can kill the
+    # whole tree: subprocess.run would kill only `timeout` and leave `gh` running (#517).
+    process = session.start_process(command, stdin=None if input is None else subprocess.PIPE, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(input)
+    except BaseException:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.kill()
+        process.wait()
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 def transient(result):

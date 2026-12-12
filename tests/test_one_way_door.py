@@ -8,7 +8,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from baton import advisor, handoff, session
+from baton import advisor, handoff, pr_commands, session
 from conftest import runner_log
 from test_advisor import adv  # noqa: F401  (fixture)
 from test_review import advised, loop  # noqa: F401  (fixtures)
@@ -91,9 +91,10 @@ def decisions(adv):
 
 
 def rule_reads(world):
-    """The gh calls only the one-way-door rule makes: PR listings, files, labels and PR links."""
-    return [call for call in world.gh_args() if call.startswith(("pr list", "pr view", "issue view"))
-            or "/pulls/" in call]
+    """The gh calls only the one-way-door rule makes: PR listings, files, labels and PR links. The
+    hand-off comment's own `Next:` read (`handoff._owner_action`) is not a rule read."""
+    return [call for call in world.gh_args() if (call.startswith(("pr list", "pr view", "issue view"))
+            or "/pulls/" in call) and not call.endswith(pr_commands.PR_FIELDS)]
 
 
 def settings(adv, **values):
