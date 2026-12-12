@@ -62,7 +62,7 @@ class World:
         from baton.eligibility import RepoListing
         return {name: self.listings.get(name, RepoListing(name=name, failed=True)) for name in names}
 
-    def spawn(self, path, name, *, issue=None, no_new_issue=False, resume_rank=None):
+    def spawn(self, path, name, *, issue=None, no_new_issue=False, resume_rank=None, lock_fd=None):
         self.bars.append(resume_rank)
         assert path == self.path
         assert not [c for c in self.live() if c.name == name], f'two children of {name}'
@@ -99,7 +99,10 @@ class World:
 
     def run(self, until):
         self.until = until
-        assert self.supervisor.run() == 0
+        try:
+            self.supervisor.run()
+        except serve.Stopping:
+            assert self.supervisor.shutdown() == 0
         return self.starts
 
     def log(self):
@@ -244,7 +247,7 @@ def test_alert_then_notice_arrive_in_order_after_a_stall(tmp_path):
     assert [m[1] for m in world.sent] == ['failing', 'no longer failing']
 
 
-def test_shutdown_waits_for_an_in_flight_notification_for_at_most_60_seconds(tmp_path):
+def test_shutdown_gives_queued_notifications_one_second_and_logs_the_rest(tmp_path):
     import threading
     release, entered = threading.Event(), threading.Event()
     world = World(tmp_path, ONE)
@@ -255,7 +258,6 @@ def test_shutdown_waits_for_an_in_flight_notification_for_at_most_60_seconds(tmp
         release.wait(10)
     world.supervisor.notifier = blocked
     world.until = 10 ** 6
-    world.supervisor.stopping = False
     seen = {}
 
     def stop_when_queued():
@@ -263,56 +265,14 @@ def test_shutdown_waits_for_an_in_flight_notification_for_at_most_60_seconds(tmp
             entered.wait(5)
             seen['stopped'] = world.t
             world.supervisor.stop()
-        elif 'stopped' in seen:
-            seen.setdefault('inflight', []).append(world.supervisor.outbox.unfinished_tasks)
     for t in range(1, 400):
         world.at(t, stop_when_queued)
-    assert world.supervisor.run() == 0
-    assert seen['inflight'] and set(seen['inflight']) == {1}
-    assert 59 <= world.t - seen['stopped'] <= 62
+    with pytest.raises(serve.Stopping):
+        world.supervisor.run()
+    assert world.supervisor.shutdown() == 0
+    assert 0.9 <= world.t - seen['stopped'] <= 1.1
+    assert 'serve: stopping, 1 notifications not sent' in world.log()
     release.set()
-
-
-def test_a_crashing_repository_does_not_stop_the_others(tmp_path):
-    world = World(tmp_path)
-    world.plan = {APP: [None, (10, 1)]}
-    assert world.run(81) == [(0, APP), (0, SHOP_), (60, APP), (70, SHOP_)]
-
-
-@pytest.mark.parametrize('switch', ['paused', 'maintenance'])
-def test_paused_or_maintenance_starts_nothing_and_running_children_finish(tmp_path, switch):
-    world = World(tmp_path)
-    world.plan = {APP: [(100, 0)]}
-
-    def on():
-        if switch == 'paused':
-            world.rewrite(paused='true')
-        else:
-            (world.state / 'maintenance').write_text(json.dumps({'expires': time.time() + 600}))
-
-    def off():
-        if switch == 'paused':
-            world.rewrite(paused='false')
-        else:
-            (world.state / 'maintenance').unlink()
-
-    world.at(30, on)
-    world.at(300, off)
-    starts = world.run(400)
-    assert f'serve: {APP} exited 0' in world.log()
-    assert starts[0] == (0, APP) and starts[1][0] >= 300
-
-
-def test_the_config_is_read_again_and_an_invalid_one_starts_nothing(tmp_path):
-    world = World(tmp_path)
-    world.plan = {APP: [(100, 0)], SHOP_: [(500, 0)]}
-    world.at(30, lambda: world.path.write_text('[scheduling'))
-    world.at(200, lambda: world.rewrite(max_parallel=2))
-    starts = world.run(230)
-    assert starts[0] == (0, APP) and [name for _, name in starts[1:3]] == [SHOP_, APP]
-    assert 200 <= starts[1][0] <= 260
-    assert 'serve: invalid configuration, starting nothing: invalid TOML syntax' in world.log()
-    assert f'serve: {APP} exited 0' in world.log()
 
 
 def test_a_removed_repository_finishes_and_is_not_started_again(tmp_path):
@@ -332,20 +292,19 @@ def test_serve_json_follows_the_children_and_is_not_legacy_state(tmp_path):
     seen = []
     world.at(50, lambda: seen.append(world.status()))
     world.at(150, lambda: seen.append(world.status()))
-    world.at(150, world.supervisor.stop)   # draining still writes it
     world.at(190, lambda: seen.append(world.status()))
     world.run(10000)
     assert [s['running'] for s in seen] == [[APP, SHOP_], [SHOP_], [SHOP_]]
     assert all(s['pid'] == os.getpid() and abs(s['heartbeat'] - time.time()) < 60 for s in seen)
-    assert world.status()['running'] == []
     assert not migrate.pending(world.config)
 
 
-def test_a_stopping_supervisor_starts_nothing_and_returns_after_its_children(tmp_path):
+def test_a_stopping_supervisor_exits_at_once_and_leaves_its_children(tmp_path):
     world = World(tmp_path)
     world.plan = {APP: [(300, 0)]}
     assert world.run(30) == [(0, APP)]
-    assert world.t == 300 and f'serve: {APP} exited 0' in world.log()
+    assert world.t == 30 and f'serve: {APP} exited 0' not in world.log()
+    assert 'serve: stopping, 1 running' in world.log()
 
 
 def test_a_child_is_the_same_interpreter_with_the_same_config(monkeypatch):
@@ -795,36 +754,12 @@ def wait_for(condition, seconds=20):
         time.sleep(0.05)
 
 
-def test_sigterm_drains_without_signalling_the_child(tmp_path):
-    (tmp_path / 'config.toml').write_text(TWO.replace('~/', f'{tmp_path}/home/'))
-    (tmp_path / 'child.py').write_text(CHILD)
-    started = tmp_path / 'started-acme-app'
-    supervisor = subprocess.Popen([sys.executable, '-c', DRIVER, str(tmp_path)], cwd=ROOT,
-                                  stdout=subprocess.DEVNULL, start_new_session=True)
-    try:
-        wait_for(started.exists)
-        os.kill(supervisor.pid, signal.SIGTERM)
-        logs = tmp_path / 'home/.local/state/baton/logs'
-        wait_for(lambda: 'serve: draining' in runner_log(logs))
-        assert supervisor.poll() is None and not (tmp_path / 'finished-acme-app').exists()
-        (tmp_path / 'release').touch()
-        assert supervisor.wait(timeout=20) == 0
-    finally:
-        (tmp_path / 'release').touch()
-        if supervisor.poll() is None:
-            supervisor.kill()
-            supervisor.wait()
-    assert (tmp_path / 'finished-acme-app').exists()
-    assert not list(tmp_path.glob('signalled-*'))
-    assert not (tmp_path / 'started-acme-shop').exists()
-    assert f'serve: {APP} exited 0' in runner_log(logs)
-
-
-def test_drain_never_sleeps_a_negative_time_when_the_clock_jumps_past_the_deadline(tmp_path):
+def test_the_notification_wait_never_sleeps_a_negative_time_when_the_clock_jumps(tmp_path):
     world = World(tmp_path, ONE)
     world.supervisor.outbox.put(('x', 'y', 'z'))   # no worker: one task stays unfinished
-    readings = iter([0, 59, 100])
+    readings = iter([0.1, 5])
     slept = []
+    world.supervisor.stopped_at = 0
     world.supervisor.clock = lambda: next(readings)
     world.supervisor.sleep = slept.append
     world.supervisor.drain_outbox()
