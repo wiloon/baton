@@ -5,8 +5,11 @@ import re
 import pytest
 
 from baton import dev, spec
+from baton.common import Deferred
 from baton.common import parse_author_marker
-from test_spec import ACCEPT, CHANGES, N, OWNER_BODY, loop, reviser  # noqa: F401  (fixtures)
+from test_spec import (  # noqa: F401  (fixtures)
+    ACCEPT, CHANGES, N, OWNER_BODY, _flaky_calls, _spec_clock, loop, record_bodies, reviser,
+)
 
 SCAN = "<!-- baton-scan source=intake -->"
 AUTHOR = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->"
@@ -62,6 +65,23 @@ def test_a_reported_model_is_named_in_the_review_the_reply_and_the_verdict(loop)
     assert loop.run() is True
     heads = [loop.gh.posted(f"<!-- baton-{kind}")[0].split("\n", 1)[0] for kind in ("spec-review", "spec-reply", "verdict")]
     assert [head.rsplit(" model=", 1)[1] for head in heads] == ["model-r -->", "model-v -->", "model-r2 -->"]
+
+
+def test_a_saved_review_post_replays_the_first_bytes_with_the_original_model(loop, monkeypatch):
+    clock = _spec_clock(monkeypatch)
+    hits, texts = [], []
+    loop.gh.comments = []
+    loop.script = [{**CHANGES, "model": "model-r"}, reviser(), ACCEPT]
+    _flaky_calls(monkeypatch, clock, hits, ("issue", "comment"), body=lambda text: text.startswith("<!-- baton-spec-review"))
+    record_bodies(monkeypatch, ("issue", "comment"), texts)
+    with pytest.raises(Deferred, match="spec_review_comment_post_failed"):
+        loop.run()
+    clock["now"] = 1_060
+    assert loop.run() is True
+    reviews = [text for text in texts if text.startswith("<!-- baton-spec-review round=1")]
+    assert len(reviews) >= 2 and len(set(reviews)) == 1 and set(hits) == {1_000, 1_060}
+    assert re.match(r"<!-- baton-spec-review round=1 by=\w+ model=model-r -->\n", reviews[0])
+    assert [run["role"] for run in loop.runs] == ["spec_review", "spec", "spec_review"]
 
 
 def test_a_reject_note_names_the_reviewer_model(loop):
