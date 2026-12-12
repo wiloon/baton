@@ -221,6 +221,9 @@ class AppTokens:
                 while not response.isclosed():
                     state["sock"].settimeout(max(deadline - time.monotonic(), 0.001))
                     chunks.append(response.read1(READ_CHUNK))
+                # read1() closes on EOF even when bytes promised by Content-Length are still pending.
+                if response.length:
+                    raise http.client.IncompleteRead(b"", response.length)
                 state["data"] = b"".join(chunks)
             except Exception as error:   # reported to the caller as a typed error below
                 state["error"] = error

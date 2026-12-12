@@ -88,10 +88,10 @@ class FakeGitHub:
             def log_message(self, *args):
                 pass
 
-            def reply(self, status, payload):
+            def reply(self, status, payload, *, missing_bytes=0):
                 data = json.dumps(payload).encode()
                 self.send_response(status)
-                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Content-Length', str(len(data) + missing_bytes))
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -146,14 +146,9 @@ class FakeGitHub:
                     except OSError:
                         pass
                     return
-                if fake.mode == 'cut':   # headers promise 100 bytes, the connection ends after 3
-                    self.send_response(201)
-                    self.send_header('Content-Length', '100')
-                    self.end_headers()
-                    self.wfile.write(b'{"t')
-                    self.wfile.flush()
+                if fake.mode == 'cut':   # valid JSON arrives, then the connection closes one byte early
                     self.close_connection = True
-                    return
+                    return self.reply(*self.token_reply(), missing_bytes=1)
                 if fake.mode != 'ok':
                     return self.reply(int(fake.mode), {'message': 'secret-reason'})
                 status, payload = self.token_reply()
@@ -278,7 +273,7 @@ def test_a_lookup_without_an_id_raises_with_the_status(github, tokens):
     assert error.value.status == 200 and posts(github) == []
 
 
-def test_an_interrupted_body_raises_with_the_status_that_arrived(github, tokens):
+def test_valid_token_json_shorter_than_content_length_raises_with_the_status(github, tokens):
     github.mode = 'cut'
     app = tokens()
     with pytest.raises(GitHubAppError) as error:
