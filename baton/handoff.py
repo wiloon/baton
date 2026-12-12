@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from . import advisor, agents, notify, recovery, statefile
+from . import advisor, agents, notify, pr_contract, recovery, statefile
 from . import pr as pr_helpers
 from .common import parse_role_header
 from .quota import atomic_json
@@ -834,6 +834,24 @@ OWNER_ACTION = {
           "or `agent-fix` (fix).",
 }
 REASON_ACTION = {SPEC_ADR_MERGE: "resolve and merge the ADR PR, then remove `ready-for-human`."}
+COMMAND_ACTION = ("Check the reason above; to have baton take this PR again, comment `/baton review` (review) "
+                  "or `/baton fix <text>` (fix), or add `agent-review` / `agent-fix`.")
+
+
+def _owner_action(env, reason, kind, number):
+    """The `Next:` text of a handoff. A PR the owner's comment commands act on (#697) names them; any
+    other PR, or one that cannot be read, keeps the label text."""
+    if reason in REASON_ACTION or kind != "pr":
+        return REASON_ACTION.get(reason, OWNER_ACTION[kind])
+    result = pr_helpers.gh("pr", "view", str(number), "-R", env.repo.gh_repo, "--json",
+                           "state,isDraft,isCrossRepository,headRefName,author")
+    try:
+        data = json.loads(result.stdout) if result.returncode == 0 else None
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and pr_contract.route(data, env.owner) == "agent":
+        return COMMAND_ACTION
+    return OWNER_ACTION[kind]
 
 
 def _sanitize(env, text):
@@ -885,7 +903,7 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision):
     parts = [f"Handed to the owner: `{reason}` (category {entry.category}).", _sanitize(env, why)]
     if decision:
         parts.append(_sanitize(env, advisor.handoff_note(decision)))
-    parts.append(f"Next: {REASON_ACTION.get(reason, OWNER_ACTION[kind])}")
+    parts.append(f"Next: {_owner_action(env, reason, kind, number)}")
     body = "\n\n".join([f"<!-- baton-handoff reason={reason} -->\n{parts[0]}", *filter(None, parts[1:])])
     history, result = _comment_history(env, number)
     if history is None:
