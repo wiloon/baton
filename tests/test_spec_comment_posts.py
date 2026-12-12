@@ -13,7 +13,7 @@ import pytest
 from baton import dev, handoff, session, spec, tick
 from baton.common import Deferred
 from test_spec import (  # noqa: F401  (fixtures)
-    ACCEPT, CHANGES, GATED, N, VERDICT_BODY, _flaky_calls, _spec_clock, advised, comments_down, defers, gated, loop,
+    ACCEPT, CHANGES, GATED, N, VERDICT_BODY, _flaky_calls, _spec_clock, record_bodies, advised, comments_down, defers, gated, loop,
     refused, reviser, spec_handoffs,
 )
 
@@ -538,13 +538,12 @@ def test_a_stop_before_the_limit_decision_keeps_the_saved_post(loop, monkeypatch
     clock = _spec_clock(monkeypatch)
     loop.script = [CHANGES, reviser(), CHANGES, reviser(), {**CHANGES, "model": "model-r"}]
     call, at_limit = spec.pr_helpers.call, spec.Spec.at_limit
-    post_times, payloads = [], []
+    post_times, texts = [], []
 
     def unavailable(*args, input=None, limit=None):
         body = args[args.index("--body") + 1] if "--body" in args else ""
         if args[:2] == ("issue", "comment") and body.startswith("<!-- baton-spec-review round=3"):
             post_times.append(clock["now"])
-            payloads.append(body)
             if clock["now"] < 1_360:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, input=input, limit=limit)
@@ -569,6 +568,7 @@ def test_a_stop_before_the_limit_decision_keeps_the_saved_post(loop, monkeypatch
     assert "handoff spec_limit " in loop.log()
     assert "handoff spec_review_comment_post_failed " not in loop.log()
     assert post_times == [1_000] * 4 + [1_060] * 4 + [1_360]
+    payloads = [text for text in texts if text.startswith("<!-- baton-spec-review round=3")]
     assert len(set(payloads)) == 1 and re.match(r"<!-- baton-spec-review round=3 by=\w+ model=model-r -->\n", payloads[0])
     assert len(loop.runs) == 5
 
