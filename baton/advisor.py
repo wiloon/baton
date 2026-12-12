@@ -504,6 +504,23 @@ def saved_attempt(env, point, item, task_kind):
         return None
 
 
+def pending_door(env, point, item, task_kind):
+    """(decision, options, why) of the unfinished one-way-door decision at POINT for ITEM, read locally
+    so a second hand-off call repeats it without asking again; None when there is none."""
+    env = session.resolve(env)
+    try:
+        pending = pending_decisions(env, task_kind, item)
+    except OSError:
+        return None
+    for record in reversed(pending):
+        if record["point"] == point and record.get("one_way_door"):
+            decision = Decision(HANDOFF, record.get("reason", ""), tuple(record.get("evidence") or ()),
+                                record.get("advised", ""), record.get("failure") or "", previous=True,
+                                backend=record.get("backend") or "deepseek", facts=record.get("facts", ""))
+            return decision, tuple(record.get("actions") or ()), record["one_way_door"]
+    return None
+
+
 def redaction_values(env):
     """What advise() redacts, for a caller that must redact text before capping it."""
     values = secret_values(env)
@@ -804,11 +821,13 @@ class Unrevalidated(str):
 
 
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
-           category=None, task=None, grant_round="", fields=None, loop_facts=False, facts=""):
+           category=None, task=None, grant_round="", fields=None, loop_facts=False, facts="", one_way=""):
     """The action to execute at POINT for ITEM (a PR or issue number). ACTIONS always contains
     HANDOFF. REVALIDATE() is called before a non-handoff action executes and must return True when
     the state still matches the snapshot, or else False or an Unrevalidated reason. MODE overrides the configured global mode when the
-    caller already applied ADR 0008's ceiling (#125). TASK is a ReplyTask. At a round limit
+    caller already applied ADR 0008's ceiling (#125). ONE_WAY is why the stop is a one-way door
+    (ADR 0032), "" when it is not: it is recorded, and live it refuses every recovery and resumes no
+    reserved round. TASK is a ReplyTask. At a round limit
     (ADR 0014) GRANT_ROUND names the completed round, which is granted at most once. Never raises."""
     env = session.resolve(env)
     task_kind = task_kind or ("issue" if point.startswith("spec_") else "pr")
@@ -820,12 +839,15 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     try:
         pending = pending_decisions(env, task_kind, item)
         limit = point in LIMIT_POINTS and any(action in actions for action in GRANTING)
+        door = bool(one_way) and effective == "live"
+        reserved = False
         if limit:
-            if effective == "live" and grant_round and grant_round in reservations(env, point, item).values():
+            reserved = bool(effective == "live" and grant_round and grant_round in reservations(env, point, item).values())
+            if reserved and not door:
                 notify.log(f"advisor {point} #{item}: resuming the round already granted")
                 return Decision("extra_round", "granted before an interruption", advised="extra_round", previous=True)
             held, cap = grants(env, point, item, pending), max_extra_rounds(env)
-            if len(held) >= cap:
+            if len(held) >= cap and not (door and reserved):   # a reserved round is no new grant: its refusal is recorded
                 reason, backend = next(reversed(held.values()), ("", ""))
                 return Decision(rule, reason, previous=True, backend=backend, cap=cap, grants=len(held))
         attempt = None if limit else previous_attempt(env, item, point, pending)
@@ -864,7 +886,7 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
               "task_kind": task_kind, "episode": pending[0]["episode"] if pending else decision_id,
               "decision_id": decision_id, "snapshot_sha": digest, "actions": list(actions),
               "prompt_version": version, "mode": effective, "rule": rule, **(task.fields if task else {}),
-              **(fields or {}), **({"facts": facts} if facts else {})}
+              **(fields or {}), **({"facts": facts} if facts else {}), **({"one_way_door": one_way} if one_way else {})}
     tries = []
     for backend in cfg.backend_order:
         tries.append(attempt_backend(env, cfg, backend, key, key_failure, text, actions, category=category,
@@ -891,7 +913,10 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     observed_only, usage = chosen.observed_only, chosen.usage
     profile = {} if failure else chosen.profile
     executed = rule
-    if not failure and advised != rule and effective == "live":
+    refusal = f"one-way door: {one_way}"
+    if not failure and advised != rule and effective == "live" and door:
+        failure = refusal
+    elif not failure and advised != rule and effective == "live":
         try:
             fresh = revalidate() if revalidate else True
         except Exception as error:
@@ -904,6 +929,8 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
             executed = advised
         else:
             failure = "stale snapshot: the state changed before acting"
+    if door and reserved and not failure.endswith(refusal):
+        failure = f"{failure}; {refusal}" if failure else refusal
     resumed = False
     try:
         if executed != rule and limit:

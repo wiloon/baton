@@ -334,6 +334,20 @@ def test_owner_review_paths_default_empty_and_reject_absolute_paths(tmp_path):
             config.load(broken, home=tmp_path)
 
 
+def test_one_way_door_settings_default_empty_and_reject_unrooted_globs(tmp_path):
+    head, repo = TEXT.split('\n[[repos]]\n', 1)
+    def load(extra):
+        text = head + '\n[[repos]]\n' + repo.replace('\nowner_review_paths = []\n', f'\nowner_review_paths = []\n{extra}', 1)
+        return config.load(write(tmp_path, text), home=tmp_path).repos[0]
+    plain = load('')
+    assert (plain.one_way_door_paths, plain.one_way_door_labels) == ((), ())
+    listed = load('\none_way_door_paths = ["migrations/*"]\none_way_door_labels = ["security"]\n')
+    assert (listed.one_way_door_paths, listed.one_way_door_labels) == (("migrations/*",), ("security",))
+    for bad in ('"/etc/passwd"', '"../x"', '"a/../x"'):
+        with pytest.raises(config.ConfigError, match='one_way_door_paths'):
+            load(f'\none_way_door_paths = [{bad}]\n')
+
+
 def test_repository_advisor_excerpt_flags_default_off_and_opt_in(tmp_path):
     # Older repository config that omits the excerpt flags keeps them false.
     head, repo = TEXT.split('\n[[repos]]\n', 1)
