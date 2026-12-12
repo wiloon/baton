@@ -335,17 +335,14 @@ def fix_round_feedback(code, screenshot, limit, open_block="", shared=False):
     DesignOverflow takes precedence over MustFixOverflow, which is raised when the section alone
     exceeds LIMIT."""
     head, lines, kept = split_must_fix(code)
-    section = "\n".join(lines).rstrip()
-    if not shared:
-        if len(section) > limit:
-            raise MustFixOverflow
-        return code
-    if not section:
-        return combined_feedback(code, screenshot, limit, open_block)
-    feedback = combined_feedback("\n".join([head, *kept]), screenshot, limit, open_block)
+    section = "\n".join(lines).rstrip("\n")
+    if shared:
+        feedback = combined_feedback("\n".join([head, *kept]) if section else code, screenshot, limit, open_block)
     if len(section) > limit:
         raise MustFixOverflow
-    return f"{section}\n\n{feedback}"
+    if not shared:
+        return code
+    return f"{section}\n\n{feedback}" if section else feedback
 
 
 def combined_feedback(code, screenshot, limit, open_block=""):

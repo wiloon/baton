@@ -6,8 +6,9 @@ from baton import review, session
 from baton.common import Deferred
 from test_review import BIN, PR, loop, screen_run   # noqa: F401  (loop is a fixture)
 
+DESIGN_ITEM = "1. checks 1 — a.css: bottom 24 px vs top 18 px; unequal optical gap; cut bottom padding to 18 px"
 FOUND = ("## Must fix\nnone\n\n## Nits\nnone\n\n## Design findings\n"
-         "1. checks 1 — a.css: bottom 24 px vs top 18 px; unequal optical gap; cut bottom padding to 18 px\n\n"
+         f"{DESIGN_ITEM}\n\n"
          "## Checks\n1. verified\n\n## Screenshots\n- a.png — ok")
 
 
