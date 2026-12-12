@@ -190,6 +190,47 @@ def test_a_flaky_comparison_on_the_pr_fix_path_hands_off_once_as_main_broken(bas
     assert len(repair_runs(based)) == (2 if retrying else 0)
 
 
+def progressed_resume(based, monkeypatch, *results, repair=False):
+    """A granted retry commits, the verify after it is cut short; the next tick resumes in finish_progressed."""
+    based.verifies(*results)
+    based.advice = [{"action": "retry_step", "reason": "transient worker failure",
+                     "evidence": ["Decision point: fix_run_failed"]}]
+    based.agent({"outcome": "RESULT: failed boom", "commit": False},
+                {"outcome": "RESULT: fixed", "commit": True, "reply": "RESULT: fixed"}, *([{"commit": True}] if repair else []))
+    verify, calls = fix.Runner.verify, []
+
+    def blocked_once(self, *args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise Deferred("claude", "short block")
+        return verify(self, *args, **kwargs)
+
+    monkeypatch.setattr(fix.Runner, "verify", blocked_once)
+    assert based.fix()["rc"] == 75
+
+
+def test_a_flaky_comparison_on_a_progressed_resume_hands_off_once_as_main_broken(based, monkeypatch):
+    reasons = []
+    perform = handoff.perform
+    monkeypatch.setattr(handoff, "perform", lambda env, reason, *a, **k: reasons.append(reason) or perform(env, reason, *a, **k))
+    based.script[:] = [FLAKY]
+    progressed_resume(based, monkeypatch, RED, RED, RED, RED)
+    based.advice[:] = [{"action": "handoff", "reason": "main is broken", "evidence": ["Decision point: main_broken"]}]
+    pushed = based.pushed()
+    assert based.fix()["rc"] == 1 and based.labelled()
+    assert reasons.count("main_broken") == 1 and "fix_verify_failed" not in reasons
+    snapshot, actions = based.advice_calls[-1]
+    assert tuple(actions) == ("handoff",) and "Base comparison at origin/main" in snapshot
+    assert based.pushed() == pushed
+
+
+def test_a_green_verify_on_a_progressed_resume_writes_the_follow_up_restored_from_the_budget(based, monkeypatch):
+    based.script[:] = [BASE_AND_OURS]
+    progressed_resume(based, monkeypatch, RED, "pass", repair=True)
+    assert based.fix()["rc"] == 0 and based.pushed() and not based.labelled()
+    assert based.body().count(ENTRY) == 1 and "e2e/a.spec.ts › adds a card" in based.body()
+
+
 def test_standalone_verify_and_an_unmarked_fix_make_no_baseline_calls(hooked):
     hooked.verifies(RED)
     hooked.agent({"commit": True}, {"commit": True})
