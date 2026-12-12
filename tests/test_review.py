@@ -2660,19 +2660,7 @@ def test_a_missing_review_comment_defers_then_recovers_without_a_second_worker(l
     monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
     loop.reviews = ["changes", "pass"]
     hidden = {"on": True}
-    call = review.pr_helpers.call
-    marker = "<!-- baton-review round=1 "
-
-    def hide_until_due(*args, **kwargs):
-        result = call(*args, **kwargs)
-        if args[:2] != ("pr", "view") or not any("comments,labels" in arg for arg in args) or not hidden["on"] or loop.fixes:
-            return result
-        data = json.loads(result.stdout)
-        data["comments"] = [c for c in data["comments"] if not c["body"].startswith(marker)]
-        from subprocess import CompletedProcess
-        return CompletedProcess(result.args, result.returncode, json.dumps(data), result.stderr)
-
-    monkeypatch.setattr(review.pr_helpers, "call", hide_until_due)
+    hide_review_comment(loop, monkeypatch, active=lambda: hidden["on"])
     assert loop.run(fixer="grok", reviewer="claude") == 75
     assert not loop.fixes and not loop.labelled("ready-for-human")
     saved = handoff.load_retry(session.resolve(loop.env), "297", "review_comment_missing", str(PR))
@@ -2695,19 +2683,15 @@ def test_a_missing_review_comment_defers_then_recovers_without_a_second_worker(l
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
 
 
-@pytest.mark.parametrize("change", ["head", "base", "closed"])
-def test_a_head_or_base_change_during_feedback_deferral_stops_the_saved_fix(loop, monkeypatch, change):
-    """A review_comment_missing retry is bound to the reviewed head and base branch (#151)."""
-    from baton import handoff
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    loop.reviews = ["changes", "pass"]
+def hide_review_comment(loop, monkeypatch, until_fixed=True, active=lambda: True):
+    """Hide the round-1 review comment from the fixer's feedback read while ACTIVE() (until a fix ran, when UNTIL_FIXED)."""
     call = review.pr_helpers.call
     marker = "<!-- baton-review round=1 "
 
     def hide_comment(*args, **kwargs):
         result = call(*args, **kwargs)
-        if args[:2] != ("pr", "view") or not any("comments,labels" in arg for arg in args) or loop.fixes:
+        if args[:2] != ("pr", "view") or not any("comments,labels" in arg for arg in args) or (
+                until_fixed and loop.fixes) or not active():
             return result
         data = json.loads(result.stdout)
         data["comments"] = [c for c in data["comments"] if not c["body"].startswith(marker)]
@@ -2715,6 +2699,16 @@ def test_a_head_or_base_change_during_feedback_deferral_stops_the_saved_fix(loop
         return CompletedProcess(result.args, result.returncode, json.dumps(data), result.stderr)
 
     monkeypatch.setattr(review.pr_helpers, "call", hide_comment)
+
+
+@pytest.mark.parametrize("change", ["head", "base", "closed"])
+def test_a_head_or_base_change_during_feedback_deferral_stops_the_saved_fix(loop, monkeypatch, change):
+    """A review_comment_missing retry is bound to the reviewed head and base branch (#151)."""
+    from baton import handoff
+    clock = {"now": 1_000}
+    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
+    loop.reviews = ["changes", "pass"]
+    hide_review_comment(loop, monkeypatch)
     assert loop.run(fixer="grok", reviewer="claude") == 75
     assert not loop.fixes
     if change == "head":
@@ -2727,6 +2721,130 @@ def test_a_head_or_base_change_during_feedback_deferral_stops_the_saved_fix(loop
     assert loop.run(fixer="grok", reviewer="claude") == 0
     assert not loop.fixes and loop.labelled("ready-for-human") == (change != "closed")
     assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+
+
+# --- a transient PR read before the review waits on the category-1 backoff (#858) ----------
+
+PRE_REVIEW = "review_comment_missing"
+
+
+def pre_review_retry(loop):
+    return handoff.load_retry(session.resolve(loop.env), "297", PRE_REVIEW, str(PR))
+
+
+def only_view(args):
+    return args[:2] == ("pr", "view") and any("title,labels" in arg for arg in args)
+
+
+def only_history(args):
+    return args[:1] == ("api",) and "--slurp" in args
+
+
+@pytest.fixture
+def pre_review_outage(loop, monkeypatch):
+    """Start an outage of the reads MATCH accepts, ending at UNTIL; returns the clock. The review is a pass."""
+    monkeypatch.setattr(review.Review, "recover_worker",
+                        lambda *a, **k: pytest.fail("recover_worker called for a pre-review read"))
+    loop.reviews[:] = ["pass"]
+
+    def start(match, until=1_060):
+        return conftest.gh_outage(monkeypatch, review.pr_helpers, match, until=until)[0]
+    return start
+
+
+def fail_pre_review_read(monkeypatch, result):
+    """Answer the PR view the review reads before it runs with RESULT (a CompletedProcess builder)."""
+    call = review.pr_helpers.call
+
+    def answer(*args, **kwargs):
+        return result(call(*args, **kwargs)) if only_view(args) else call(*args, **kwargs)
+    monkeypatch.setattr(review.pr_helpers, "call", answer)
+
+
+@pytest.mark.parametrize("match", [only_view, only_history])
+def test_a_transient_pre_review_read_schedules_a_category_one_retry(loop, pre_review_outage, match):
+    pre_review_outage(match)
+    assert loop.run() == 75
+    assert not loop.agents and not loop.labelled("ready-for-human")
+    saved = pre_review_retry(loop)
+    assert saved["attempts"] == 0
+    assert saved["continuation"] == {"pr": str(PR), "round": 1, "head": loop.gh.pr["headRefOid"],
+                                     "base": "pre-review", "digest": "0" * 64, "issue": "",
+                                     "screenshot_digest": "", "read": "review"}
+
+
+@pytest.mark.parametrize("match", [only_view, only_history])
+def test_a_due_pre_review_retry_that_reads_runs_the_review_and_clears_the_record(loop, pre_review_outage, match):
+    clock = pre_review_outage(match)
+    assert loop.run() == 75
+    clock["now"] = 1_060
+    assert loop.run() == 0
+    assert len(loop.agents) == 1 and loop.merged == [PR] and not loop.labelled("ready-for-human")
+    assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+
+
+def test_a_pre_review_read_that_fails_every_attempt_hands_off_once(loop, monkeypatch):
+    clock, _ = conftest.gh_outage(monkeypatch, review.pr_helpers, only_view, until=10**9)
+    loop.reviews[:] = ["pass"]
+    assert loop.run() == 75
+    clock["now"] = 1_060
+    assert loop.run() == 75
+    clock["now"] = 1_360
+    assert loop.run() == 0
+    assert not loop.agents and loop.merged == []
+    assert len([args for args in loop.gh.calls() if args[:2] == ["pr", "edit"] and "ready-for-human" in args
+                and "--add-label" in args]) == 1
+    assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+
+
+@pytest.mark.parametrize("failure", ["http-401", "malformed"])
+def test_a_non_transient_pre_review_failure_hands_off_at_once(loop, monkeypatch, failure):
+    from subprocess import CompletedProcess
+    if failure == "http-401":
+        fail_pre_review_read(monkeypatch, lambda r: CompletedProcess(r.args, 1, "", "HTTP 401 bad credentials"))
+    else:
+        fail_pre_review_read(monkeypatch, lambda r: CompletedProcess(r.args, 0, "{not json", ""))
+    loop.reviews[:] = ["pass"]
+    assert loop.run() == 0
+    assert not loop.agents
+    assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+    assert loop.labelled("ready-for-human")
+
+
+def test_a_pre_review_head_mismatch_hands_off_at_once(loop):
+    loop.reviews[:] = ["pass"]
+    loop.gh.set(headRefOid="f" * 40)
+    assert loop.run() == 0
+    assert not loop.agents and loop.labelled("ready-for-human")
+    assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+
+
+def test_a_leftover_fixer_record_hands_off_without_being_resumed(loop, monkeypatch):
+    clock = {"now": 1_000}
+    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
+    loop.reviews = ["changes", "pass"]
+    hide_review_comment(loop, monkeypatch, until_fixed=False)
+    assert loop.run(fixer="grok", reviewer="claude") == 75
+    saved = pre_review_retry(loop)
+    assert saved["continuation"].get("read") != "review"
+    Path(loop.env["STATE"], f"review-pending-{PR}").unlink()   # a fresh loop reaches the review read
+    monkeypatch.setattr(review.Review, "recover_worker",
+                        lambda *a, **k: pytest.fail("recover_worker called after a leftover record"))
+    reviewed = len(loop.agents)
+    clock["now"] = 1_060
+    assert loop.run(fixer="grok", reviewer="claude") == 0
+    assert len(loop.agents) == reviewed and loop.labelled("ready-for-human")
+    assert not list(Path(loop.env["STATE"]).glob("handoff-retry-*"))
+
+
+def test_a_due_pre_review_retry_that_sees_ready_for_human_stays_paused(loop, pre_review_outage):
+    clock = pre_review_outage(only_view)
+    assert loop.run() == 75
+    loop.gh.set(labels=[{"name": "ready-for-human"}])
+    clock["now"] = 1_060
+    assert loop.run() == 75
+    assert not loop.agents and not loop.labelled("ready-for-human")
+    assert pre_review_retry(loop)["attempts"] == 0
 
 
 @pytest.mark.parametrize("change", ["push", "comment", "issue", "screenshot"])

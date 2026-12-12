@@ -323,7 +323,7 @@ class Runner:
 
     def capture_push_feedback(self, pr):
         from .review import owner_feedback_digest, read_feedback_history
-        history = read_feedback_history(self.repo, pr, pr_helpers.gh)
+        history, _ = read_feedback_history(self.repo, pr, pr_helpers.gh)
         return owner_feedback_digest(self.env.owner, history) if history is not None else None
 
     def push_disposition(self, pr, binding):
