@@ -20,7 +20,8 @@ PASS_BUDGET = 60         # seconds for one listing pass
 HOUR = 3600
 
 SPEC_PENDING = (
-    "spec_comments_read_failed", "spec_decisions_read_failed", "spec_pending_adr_read_failed",
+    "spec_comments_read_failed", "spec_decisions_read_failed", "spec_adr_tracking_read_failed",
+    "spec_pending_adr_read_failed",
     *handoff.SPEC_WRITE_POSTS, *handoff.ISSUE_PUSHES, handoff.SPEC_ADR_MERGE,
 )
 # Held PR writes: a PR with one of these is never preempted.

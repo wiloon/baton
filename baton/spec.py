@@ -34,7 +34,7 @@ import sys
 import time
 
 from . import advisor, agents, checks as check_section, closing_check, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, tiers, vendors
-from .common import (Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, child_env, format_author_marker, git,
+from .common import (ADR_CITATION, Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, child_env, format_author_marker, git,
                      last_line, marker_vendor as resolve_marker_vendor, MARKER_VENDOR, parse_author_marker, permission_denials, prepend_author_marker, push, push_transient,
                      defang_markers, defang_value, strip_markers)
 from .quota import atomic_json
@@ -471,8 +471,7 @@ def adr_blobs(cwd, texts, revision, limit):
             documents[name.removeprefix("docs/adr/")] = oid
     names = []
     for text in texts:
-        for match in re.finditer(r"docs/adr/([A-Za-z0-9][A-Za-z0-9._-]*\.md)|\bADR[ -]?0*(\d{1,4})\b",
-                                 text or "", re.IGNORECASE):
+        for match in ADR_CITATION.finditer(text or ""):
             if match.group(1):
                 names.append(match.group(1))
             else:
@@ -3228,7 +3227,12 @@ class Spec:
                                         "spec_decisions_read_failed")
             if decisions is None:
                 return False
-            context.write_text(review.issue_context(env, n, data=issue_payload) + decisions)
+            tracking = self.retry_read(lambda: review.adr_tracking_issues(env, [issue_payload["body"]], n),
+                                       "Could not list the open issues that implement the ADRs this issue cites.",
+                                       "spec_adr_tracking_read_failed")
+            if tracking is None:
+                return False
+            context.write_text(review.issue_context(env, n, data=issue_payload) + decisions + tracking)
             if step == "review":
                 result = self.review_round(round, max_rounds, context, issue_payload)
                 self.moved = None

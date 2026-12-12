@@ -275,6 +275,9 @@ elif args[:1] == ["api"] and args[1].endswith("/parent"):
     print(json.dumps(answer))
 elif args[:1] == ["api"]:
     print(json.dumps(pr.get("inline", [])))
+elif args[:2] == ["issue", "list"] and fails("issue-list"):
+    print("gh: HTTP 503 unavailable" if fails("issue-list-transient") else "gh: bad request (HTTP 400)", file=sys.stderr)
+    sys.exit(1)
 elif args[:2] == ["issue", "list"]:
     # A just-created issue is listed at once but not yet in the search index (#52).
     issues = [t if isinstance(t, dict) else {"title": t} for t in pr.get("open_issues", [])]
@@ -287,10 +290,15 @@ elif args[:2] == ["issue", "view"] and "--jq" in args:
     print(pr.get("issues", {}).get(args[2], {}).get(args[args.index("--jq") + 1].lstrip("."), ""))
 elif args[:2] == ["issue", "view"] and "title" in args[args.index("--json") + 1]:
     print(json.dumps(pr.get("issues", {}).get(args[2], {})))
+elif args[:2] == ["issue", "view"] and fails("issue-body") and args[args.index("--json") + 1] == "body":
+    print("gh: HTTP 500", file=sys.stderr)
+    sys.exit(1)
 elif args[:2] == ["issue", "view"]:
-    data = {"labels": [{"name": n} for n in pr.get("issue_labels", {}).get(args[2], [])]}
+    data ={"labels": [{"name": n} for n in pr.get("issue_labels", {}).get(args[2], [])]}
     if "state" in args[args.index("--json") + 1].split(","):
         data["state"] = pr.get("issues", {}).get(args[2], {}).get("state", "OPEN")
+    if "body" in args[args.index("--json") + 1].split(","):
+        data["body"] = pr.get("issues", {}).get(args[2], {}).get("body", "")
     print(json.dumps(data))
 elif args[:2] == ["issue", "comment"]:
     if fails("issue-comment"):

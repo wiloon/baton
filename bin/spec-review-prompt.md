@@ -16,6 +16,7 @@ You are the {{VENDOR}} agent, running unattended as a **read-only spec reviewer*
    - **Gaps:** behaviour the issue leaves open (error cases, edge inputs, concurrency, migrations, what the UI shows), acceptance criteria that can't be tested, missing tests. An edge input or a concurrency gap is a point only when normal operation can hit it; otherwise it is a follow-up (below).
    - **Wrong or risky plans:** a fix that breaks another caller (follow the call path end to end, into every caller), a plan that conflicts with an ADR, AGENTS.md or a principle, a smaller or more correct alternative.
    - **Agent limits:** agents have no GitHub access, so a plan can't ask one to file an issue. A bug outside the issue goes under the PR's `## Follow-ups` as `[bug]`: the runner files it when the PR opens and posts its number on the PR, and a fix round writes that number where the PR refers to it.
+   {{> adr-tracked}}
    {{> gate-rule}}
    {{> checks-keep}}
    {{REPO_NOTES}}

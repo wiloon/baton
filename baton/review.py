@@ -25,11 +25,13 @@ import time
 from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, runner_facts, scratch, tiers, vendors
-from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, git, defang_markers, model_suffix
+from .common import Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, cited_adr_keys, git, defang_markers, model_suffix
+from .eligibility import every_page
 from . import recovery as task_recovery
 
 REPLY_CAP = 60000
 ALREADY = "handed_off"   # fail_reason: review_allowed already handed the PR over
+LOCAL_FAILURES = ("review_author_state_failed", "review_adr_tracking_failed")   # no other vendor would fare differently
 REVIEWED = ("REVIEW: pass", "REVIEW: changes")
 DEFERRED_POST = "RESULT: deferred category-1"
 MARKER_LINE = re.compile(r"^(REVIEW|RESULT): ")
@@ -143,6 +145,49 @@ def issue_context(env, issue, data=None):
         except (ValueError, TypeError):
             return ""
     return issue_context_from(issue, data, owner, limit)
+
+
+@session.scoped
+def adr_tracking_issues(env, texts, issue):
+    """(block, transient): a `<adr-tracking-issues>` section of `#N title` lines for every open issue
+    (pull requests excluded, ISSUE itself left out) whose title or body cites an ADR that TEXTS cite.
+
+    "" when TEXTS cite no ADR (no read is made) or no such issue is open; block None when a read failed,
+    with whether that failure is transient (the contract of `spec.read_decisions`)."""
+    env = session.resolve(env)
+    keys = cited_adr_keys(texts)
+    if not keys:
+        return "", False
+    repo, failures = env.repo.gh_repo, []
+
+    def gh_json(*args):
+        result = pr_helpers.gh(*args)
+        try:
+            if result.returncode == 0:
+                return json.loads(result.stdout)
+        except (ValueError, TypeError):
+            pass
+        failures.append(pr_helpers.transient(result) if result.returncode else False)
+        return None
+
+    listed = gh_json("issue", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", "number,title,body")
+    if isinstance(listed, list) and len(listed) == 100:
+        issues = every_page(gh_json, repo, "issues?state=open")
+        listed = None if issues is None else [item for item in issues if "pull_request" not in item]
+    if not isinstance(listed, list):
+        return None, bool(failures) and failures[-1]
+    lines = []
+    for item in listed:
+        try:
+            number, title, body = item["number"], item["title"] or "", item.get("body") or ""
+        except (KeyError, TypeError):
+            return None, False
+        if str(number) != str(issue) and keys & cited_adr_keys([title, body]):
+            lines.append(f"- #{number} {defang_markers(title)}")
+    if not lines:
+        return "", False
+    return ("<adr-tracking-issues>\nOpen issues that implement a decision of an ADR cited here:\n"
+            + "\n".join(lines) + "\n</adr-tracking-issues>\n"), False
 
 
 @session.scoped
@@ -588,14 +633,14 @@ class Review:
             self.env, self.issue or self.pr, self.pr, reason, role, vendor, detail, fingerprint, binding,
             lambda text=detail, **kw: self.handoff(reason, title, f"{text} {self.url}",
                                                    fallback=fallback, **kw),
-            local=reason == "review_author_state_failed", **self.retry_picker(pinned))
+            local=reason in LOCAL_FAILURES, **self.retry_picker(pinned))
         return (result[0]["action"], result[1]) if result else (owner_handoff.HANDOFF, vendor)
 
     def resume_worker(self, role, *, pinned=False):
         prefix = "screenshot_" if role == "screenshot_reviewer" else "review_"
         return task_recovery.resume(
             self.env, self.issue or self.pr, self.pr,
-            lambda reason: reason.startswith(prefix) and reason != "review_author_state_failed",
+            lambda reason: reason.startswith(prefix) and reason not in LOCAL_FAILURES,
             lambda: self.retry_binding(role),
             lambda text: self.handoff("review_run_failed" if role == "reviewer" else "screenshot_run_failed",
                                       f"PR #{self.pr} needs you", text),
@@ -1095,6 +1140,17 @@ class Review:
                           verdict_round=str(round), verdict_digest="", screenshot_digest="", feedback_waiting="",
                           post_waiting="", post_outcome="", findings_by="", findings_model="")
         text = review_context(self.env, pr, data["linked_issue"], data=data)
+        scanned = [data["body"]]
+        if re.fullmatch(r"\d+", str(data["linked_issue"] or "")):
+            shown = pr_helpers.gh("issue", "view", str(data["linked_issue"]), "-R", self.repo, "--json", "body")
+            try:
+                scanned.append(json.loads(shown.stdout)["body"] if shown.returncode == 0 else None)
+            except (ValueError, TypeError, KeyError):
+                scanned.append(None)
+        tracking, _ = (None, False) if None in scanned else adr_tracking_issues(self.env, scanned, data["linked_issue"])
+        if tracking is None:
+            return self.failed("review_adr_tracking_failed", "RESULT: failed listing open issues for ADR tracking")
+        text += tracking
         try:
             pr_helpers.preflight(pr)
         except ValueError as error:

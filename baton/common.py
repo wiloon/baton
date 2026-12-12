@@ -37,6 +37,23 @@ class Exhausted(Exception):
         self.role, self.reason = role, reason or f"no eligible vendor for {role}"
 
 
+# What cites an ADR: `docs/adr/<file>.md`, or `ADR` plus an optional space or hyphen and a number.
+ADR_CITATION = re.compile(r"docs/adr/([A-Za-z0-9][A-Za-z0-9._-]*\.md)|\bADR[ -]?0*(\d{1,4})\b", re.IGNORECASE)
+
+
+def cited_adr_keys(texts):
+    """The ADRs TEXTS cite, as a set: a number (`38`) or, for a file without a number prefix, its name."""
+    keys = set()
+    for text in texts:
+        for match in ADR_CITATION.finditer(text or ""):
+            if match.group(2):
+                keys.add(str(int(match.group(2))))
+                continue
+            prefix = re.match(r"(\d+)-", match.group(1))
+            keys.add(str(int(prefix.group(1))) if prefix else match.group(1))
+    return keys
+
+
 READONLY_ROLES = {"review", "screenshot_review", "spec_review"}
 # dev and fix may need package downloads to run tests; GitHub credentials stay invalid.
 NETWORK_ROLES = {"dev", "fix"}
