@@ -20,6 +20,8 @@ from baton.common import Deferred, MARKER_PREFIX
 import conftest
 from conftest import grok_stream, full_text, sh, watch_retirement
 from test_agy import with_agy
+from test_review_design import DESIGN_ITEM
+from test_review_design_rounds import D11
 from test_review import (  # noqa: F401  (fixtures)
     BIN, CHECKS_BODY, PR, REAL_FIX, _one_handoff, _tick, _watch, headroom, loop, rest, resume_split_review, roles,
     screen_run, screenshot_comments, shoot, wrote,
@@ -261,33 +263,127 @@ def test_a_failed_code_review_never_starts_the_screenshot_review(loop):
     assert loop.labelled("ready-for-human")
 
 
+CAP = 700
+MUST_FIX_DETAIL = "code-review Must fix findings exceed review_context_max_chars"
+DESIGN_DETAIL = "design findings exceed review_context_max_chars"
+
+
+def must_fix_section(length):
+    """A code-review `## Must fix` section exactly LENGTH characters long, its first item distinctive."""
+    return ("## Must fix\n1. MUSTFIX-FIRST " + "w" * CAP * 2)[:length]
+
+
+def code_review_with(loop, section, pad="pad " * 400):
+    loop.review_text = f"{pad}\n{section}\n## Nits\nnone"
+
+
+def shot_review_with(loop, design=""):
+    loop.screen_text = ("shot review\n## Must fix\n1. SHOT finding\n## Nits\nnone"
+                        + (f"\n\n## Design findings\n{design}" if design else "")
+                        + "\n\n## Checks\n1. verified\n\n## Screenshots\n- a.png — ok")
+
+
+def fix_round(loop, cap=CAP):
+    loop.reviews, loop.screens = ["changes", "pass"], ["changes", "pass"]
+    return screen_run(loop, REVIEW_CONTEXT_MAX_CHARS=str(cap))
+
+
+def assert_one_handoff_without_fixer(loop, seen, detail):
+    assert not loop.fixes and not loop.merged
+    _one_handoff(loop, seen, "review_run_failed")
+    text = handoff_text(loop, seen)
+    assert detail in text and (MUST_FIX_DETAIL in text) == (detail == MUST_FIX_DETAIL)
+
+
+def the_rest(feedback, section):
+    assert feedback.count(section) == 1   # the full section, once
+    return feedback.replace(f"{section}\n\n", "", 1)
+
+
+def handoff_text(loop, seen):
+    return " ".join([*loop.comments(), *(text for _, text in seen["notices"])])
+
+
+@pytest.mark.parametrize("design", ["", DESIGN_ITEM])
+def test_the_fixer_gets_the_whole_must_fix_section_once_and_the_rest_within_the_cap(loop, design):
+    section = must_fix_section(400)
+    code_review_with(loop, section)
+    shot_review_with(loop, design)
+    assert fix_round(loop) == 0
+    rest = the_rest(loop.fixes[0]["feedback"], section)
+    assert len(rest) <= CAP and "MUSTFIX-FIRST" not in rest   # not repeated, whole or clipped
+    assert "SHOT finding" in rest and "<!-- baton-review" in rest
+    if design:   # the screenshot comment's record and the open-findings record are both whole
+        assert rest.count(DESIGN_ITEM) == 1 and "## Design findings" in rest
+        assert f"## Open design findings\n{D11}" in rest
+    else:
+        assert DESIGN_ITEM not in rest
+
+
+def test_a_must_fix_section_exactly_at_the_cap_is_dispatched_whole(loop):
+    section = must_fix_section(CAP)
+    code_review_with(loop, section)
+    shot_review_with(loop, DESIGN_ITEM)
+    assert fix_round(loop) == 0
+    assert len(the_rest(loop.fixes[0]["feedback"], section)) <= CAP
+
+
+@pytest.mark.parametrize("delta, design_over, detail", [
+    (0, True, DESIGN_DETAIL), (1, False, MUST_FIX_DETAIL), (1, True, DESIGN_DETAIL)])
+def test_an_overflow_hands_off_once_and_dispatches_no_fixer(loop, monkeypatch, delta, design_over, detail):
+    seen = _watch(monkeypatch)
+    code_review_with(loop, must_fix_section(CAP + delta))
+    shot_review_with(loop, DESIGN_ITEM + " " + "d" * CAP if design_over else DESIGN_ITEM)
+    assert fix_round(loop) == 0
+    assert_one_handoff_without_fixer(loop, seen, detail)
+
+
+@pytest.mark.parametrize("last", ["x", " "])   # an ordinary overflow, and one ending in a counted trailing space
+def test_a_code_only_round_with_an_over_cap_must_fix_section_hands_off(loop, monkeypatch, last):
+    seen = _watch(monkeypatch)
+    code_review_with(loop, must_fix_section(CAP + 1)[:-1] + last)
+    loop.reviews = ["changes", "pass"]
+    assert loop.run(fixer="grok", REVIEW_CONTEXT_MAX_CHARS=str(CAP)) == 0
+    assert_one_handoff_without_fixer(loop, seen, MUST_FIX_DETAIL)
+
+
+def test_a_code_only_round_whose_must_fix_section_fits_gets_the_whole_comment(loop):
+    section = must_fix_section(CAP)
+    code_review_with(loop, section)
+    loop.reviews = ["changes", "pass"]
+    assert loop.run(fixer="grok", REVIEW_CONTEXT_MAX_CHARS=str(CAP)) == 0
+    feedback = loop.fixes[0]["feedback"]
+    assert feedback == loop.comments()[0]   # the whole round-one comment, Nits included
+    assert section in feedback and "## Nits" in feedback
+
+
 @pytest.mark.parametrize("longer", ["screenshot", "code"])
-def test_the_combined_feedback_is_bounded_and_keeps_both_sets_of_findings(loop, longer):
+def test_the_combined_feedback_rest_is_bounded_and_keeps_both_sets_of_findings(loop, longer):
     short = "short review\n## Must fix\n1. {} finding\n## Nits\nnone"
     long = "pad " * 400 + "\n## Must fix\n1. {} finding\n## Nits\nnone"
     loop.review_text = (long if longer == "code" else short).format("CODE")
     loop.screen_text = (long if longer == "screenshot" else short).format("SHOT")
-    loop.reviews, loop.screens = ["changes", "pass"], ["changes", "pass"]
-    screen_run(loop, REVIEW_CONTEXT_MAX_CHARS="700")
+    fix_round(loop, 700)
     feedback = loop.fixes[0]["feedback"]
-    assert len(feedback) <= 700
-    assert "CODE finding" in feedback and "SHOT finding" in feedback
+    rest = the_rest(feedback, "## Must fix\n1. CODE finding")
+    assert len(rest) <= 700 and "SHOT finding" in rest
     assert feedback.index("<!-- baton-review") < feedback.index("<!-- baton-screenshot-review")
-    # The unused share of the shorter comment goes to the longer one: the short one is whole.
-    whole = "short review\n## Must fix\n1. {} finding\n## Nits\nnone"
-    assert whole.format("CODE" if longer == "screenshot" else "SHOT") in feedback
+    if longer == "code":   # the unused share of the shorter comment goes to the longer one
+        assert short.format("SHOT") in feedback
 
 
 @pytest.mark.parametrize("limit", [1, 24])
 def test_tight_feedback_budgets_keep_findings_before_markers(loop, limit):
     loop.review_text = "## Must fix\n1. Fix code\n## Nits\nnone"
     loop.screen_text = "## Must fix\n1. Fix PNG\n## Nits\nnone"
-    loop.reviews, loop.screens = ["changes", "pass"], ["changes", "pass"]
-    assert screen_run(loop, REVIEW_CONTEXT_MAX_CHARS=str(limit)) == 0
-    feedback = loop.fixes[0]["feedback"]
-    assert 0 < len(feedback) <= limit
-    if limit > 1:
-        assert "1. Fix code\n\n1. Fix PNG" == feedback
+    assert fix_round(loop, limit) == 0
+    if limit == 1:   # the code review's section is over the cap: handed off, no fixer
+        assert not loop.fixes and loop.labelled("ready-for-human")
+    else:
+        feedback = loop.fixes[0]["feedback"]
+        section = "## Must fix\n1. Fix code"
+        assert feedback.startswith(f"{section}\n\n")
+        assert len(feedback) - len(section) - 2 <= limit and "1. Fix PNG" in feedback
 
 
 def test_the_code_prompts_leave_the_screenshots_to_their_own_run(loop, monkeypatch):

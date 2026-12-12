@@ -294,14 +294,20 @@ def agent_review(repo, owner, pr, round):
     return agent_comment(repo, owner, pr, "baton-review", round)
 
 
-def must_fix_first(text):
-    """Return the marker and Must fix section, other sections, and bare findings."""
+def split_must_fix(text):
+    """Return the marker line, the `## Must fix` section's lines and the other lines."""
     head, _, rest = text.partition("\n")
     kept, section, on = [], [], False
     for line in rest.split("\n"):
         if line.startswith("## "):
             on = line.startswith("## Must fix")
         (section if on else kept).append(line)
+    return head, section, kept
+
+
+def must_fix_first(text):
+    """Return the marker and Must fix section, other sections, and bare findings."""
+    head, section, kept = split_must_fix(text)
     findings = "\n".join(section[1:]).strip()
     if findings.lower() in ("none", "none."):
         findings = ""
@@ -316,6 +322,27 @@ def applied_grants(saved):
 
 class DesignOverflow(Exception):
     """The design records alone do not fit review_context_max_chars (#96)."""
+
+
+class MustFixOverflow(Exception):
+    """The code review's `## Must fix` section alone does not fit review_context_max_chars."""
+
+
+def fix_round_feedback(code, screenshot, limit, open_block="", shared=False):
+    """The feedback of a fix round. The code review's `## Must fix` section is never cut: on a
+    shared round (SHARED: a screenshot review or open design findings) it leads as its own block,
+    outside LIMIT, and the rest goes through combined_feedback; a code-only round gets CODE whole.
+    DesignOverflow takes precedence over MustFixOverflow, which is raised when the section alone
+    exceeds LIMIT."""
+    head, lines, kept = split_must_fix(code)
+    section = "\n".join(lines).rstrip("\n")
+    if shared:
+        feedback = combined_feedback("\n".join([head, *kept]) if section else code, screenshot, limit, open_block)
+    if len(section) > limit:
+        raise MustFixOverflow
+    if not shared:
+        return code
+    return f"{section}\n\n{feedback}" if section else feedback
 
 
 def combined_feedback(code, screenshot, limit, open_block=""):
@@ -921,13 +948,12 @@ class Review:
                 cap = int(self.env.config.scheduling.review_context_max_chars or 20000)
                 open_block = f"## Open design findings\n{design_findings.block(self.design)}" if self.design else ""
                 try:
-                    if screenshot or open_block:
-                        return combined_feedback(code, shots, cap, open_block), None
-                except DesignOverflow:
+                    return fix_round_feedback(code, shots, cap, open_block, bool(screenshot or open_block)), None
+                except (DesignOverflow, MustFixOverflow) as overflow:
+                    what = "design" if isinstance(overflow, DesignOverflow) else "code-review Must fix"
                     self.handoff("review_run_failed", f"PR #{pr} review failed",
-                                 f"design findings exceed review_context_max_chars. {self.url}")
+                                 f"{what} findings exceed review_context_max_chars. {self.url}")
                     return "", 0
-                return code, None
             retryable = True
 
         if binding is None or not retryable:
