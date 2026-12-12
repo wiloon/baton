@@ -538,7 +538,8 @@ def test_a_stop_before_the_limit_decision_keeps_the_saved_post(loop, monkeypatch
     clock = _spec_clock(monkeypatch)
     loop.script = [CHANGES, reviser(), CHANGES, reviser(), {**CHANGES, "model": "model-r"}]
     call, at_limit = spec.pr_helpers.call, spec.Spec.at_limit
-    post_times, texts = [], []
+    post_times = []
+    texts = []
 
     def unavailable(*args, input=None, limit=None):
         body = args[args.index("--body") + 1] if "--body" in args else ""
@@ -552,6 +553,7 @@ def test_a_stop_before_the_limit_decision_keeps_the_saved_post(loop, monkeypatch
         raise InterruptedError("runner stopped before the limit decision")
 
     monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+    record_bodies(monkeypatch, ("issue", "comment"), texts)
     monkeypatch.setattr(spec.Spec, "at_limit", stopped)
     for now in (1_000, 1_060):
         clock["now"] = now
@@ -568,7 +570,7 @@ def test_a_stop_before_the_limit_decision_keeps_the_saved_post(loop, monkeypatch
     assert "handoff spec_limit " in loop.log()
     assert "handoff spec_review_comment_post_failed " not in loop.log()
     assert post_times == [1_000] * 4 + [1_060] * 4 + [1_360]
-    payloads = [text for text in texts if text.startswith("<!-- baton-spec-review round=3")]
+    payloads =[text for text in texts if text.startswith("<!-- baton-spec-review round=3")]
     assert len(set(payloads)) == 1 and re.match(r"<!-- baton-spec-review round=3 by=\w+ model=model-r -->\n", payloads[0])
     assert len(loop.runs) == 5
 
