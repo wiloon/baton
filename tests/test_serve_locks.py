@@ -194,9 +194,27 @@ def test_scope_mode_never_falls_back_to_popen_of_the_command(monkeypatch):
     assert len(calls) == 1 and calls[0][0] == 'systemd-run'
 
 
-def test_the_launcher_reports_the_childs_exit_code(tmp_path):
-    process = subprocess.Popen([sys.executable, '-c', 'raise SystemExit(7)'], stdin=subprocess.DEVNULL)
-    assert process.wait() == 7   # in scope mode systemd-run execs the command in place: same process
+FAKE_SYSTEMD_RUN = """#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
+"""
+
+
+@pytest.mark.parametrize('scopes', [False, True])
+def test_the_launcher_reports_the_childs_exit_code(tmp_path, monkeypatch, scopes):
+    # in scope mode systemd-run execs the command in place; a stand-in on PATH does the same
+    fake = tmp_path / 'bin' / 'systemd-run'
+    fake.parent.mkdir()
+    fake.write_text(FAKE_SYSTEMD_RUN)
+    fake.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{fake.parent}{os.pathsep}{os.environ["PATH"]}')
+    monkeypatch.setattr(serve, 'command', lambda *args, **kwargs: [sys.executable, '-c', 'raise SystemExit(7)'])
+    if scopes:
+        monkeypatch.setenv('BATON_CHILD_SCOPES', '1')
+    else:
+        monkeypatch.delenv('BATON_CHILD_SCOPES', raising=False)
+    assert serve.spawn_child(Path('/etc/baton.toml'), APP).wait(timeout=20) == 7
 
 
 @pytest.mark.parametrize('kind', ['spawn', 'exit'])

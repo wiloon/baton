@@ -275,6 +275,48 @@ def test_shutdown_gives_queued_notifications_one_second_and_logs_the_rest(tmp_pa
     release.set()
 
 
+def test_a_crashing_repository_does_not_stop_the_others(tmp_path):
+    world = World(tmp_path)
+    world.plan = {APP: [None, (10, 1)]}
+    assert world.run(81) == [(0, APP), (0, SHOP_), (60, APP), (70, SHOP_)]
+
+
+@pytest.mark.parametrize('switch', ['paused', 'maintenance'])
+def test_paused_or_maintenance_starts_nothing_and_running_children_finish(tmp_path, switch):
+    world = World(tmp_path)
+    world.plan = {APP: [(100, 0)]}
+
+    def on():
+        if switch == 'paused':
+            world.rewrite(paused='true')
+        else:
+            (world.state / 'maintenance').write_text(json.dumps({'expires': time.time() + 600}))
+
+    def off():
+        if switch == 'paused':
+            world.rewrite(paused='false')
+        else:
+            (world.state / 'maintenance').unlink()
+
+    world.at(30, on)
+    world.at(300, off)
+    starts = world.run(400)
+    assert f'serve: {APP} exited 0' in world.log()
+    assert starts[0] == (0, APP) and starts[1][0] >= 300
+
+
+def test_the_config_is_read_again_and_an_invalid_one_starts_nothing(tmp_path):
+    world = World(tmp_path)
+    world.plan = {APP: [(100, 0)], SHOP_: [(500, 0)]}
+    world.at(30, lambda: world.path.write_text('[scheduling'))
+    world.at(200, lambda: world.rewrite(max_parallel=2))
+    starts = world.run(230)
+    assert starts[0] == (0, APP) and [name for _, name in starts[1:3]] == [SHOP_, APP]
+    assert 200 <= starts[1][0] <= 260
+    assert 'serve: invalid configuration, starting nothing: invalid TOML syntax' in world.log()
+    assert f'serve: {APP} exited 0' in world.log()
+
+
 def test_a_removed_repository_finishes_and_is_not_started_again(tmp_path):
     world = World(tmp_path, max_parallel=2)
     world.plan = {SHOP_: [(100, 0)]}

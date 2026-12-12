@@ -46,7 +46,7 @@ while not (box / 'release2').exists():
 SUPERVISOR = '''import sys
 from baton import bootstrap, serve
 box = sys.argv[1]
-serve.command = lambda config, name, **kwargs: [sys.executable, box + '/tick.py', box, box + '/work.lock']
+serve.command = lambda config, name, **kwargs: [sys.executable, box + '/tick.py', box, box + '/home/.local/state/baton/repos/acme/app/lock']
 raise SystemExit(bootstrap.main(['--config', box + '/config.toml', 'serve']))
 '''
 
@@ -63,7 +63,7 @@ def test_a_tick_outlives_a_restart_in_its_own_scope_and_holds_the_drain(tmp_path
     state = tmp_path / 'home/.local/state/baton'
     (tmp_path / 'config.toml').write_text(ONE.replace('~/', f'{tmp_path}/home/'))
     (tmp_path / 'tick.py').write_text(TICK)
-    (tmp_path / 'work.lock').touch()
+    (state / 'repos/acme/app').mkdir(parents=True)   # the repository lock `maintenance on --wait` watches
     unit = f'baton-test-serve-{uuid.uuid4().hex[:8]}'
     scope = None
     maintenance = [sys.executable, '-m', 'baton.maintenance', '--config', str(tmp_path / 'config.toml')]
