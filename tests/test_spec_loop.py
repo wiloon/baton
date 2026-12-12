@@ -14,8 +14,8 @@ import pytest
 from baton import dev, handoff, session, spec, tick
 from baton.common import Deferred, RestoreFailed
 from test_spec import (  # noqa: F401  (fixtures)
-    ACCEPT, BIN, CHANGES, EDITED, N, REVISED, _flaky_calls, _spec_clock, decision_blockers, denied_failure, gated,
-    loop, refused, reviser, spec_handoffs,
+    ACCEPT, BIN, CHANGES, EDITED, N, REVISED, _flaky_calls, _spec_clock, decision_blockers, defers, denied_failure,
+    gated, loop, refused, reviser, spec_handoffs,
 )
 
 
@@ -262,9 +262,7 @@ def test_a_changed_body_during_body_edit_deferral_hands_off(loop, monkeypatch):
             return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, input=input, limit=limit)
 
-    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
-    with pytest.raises(Deferred, match="spec_body_edit_failed"):
-        loop.run()
+    defers(loop.run, monkeypatch, unavailable, "spec_body_edit_failed")
     loop.gh.body = "Owner changed the issue\n"
     clock["now"] = 1_060
     assert loop.run() is False

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from baton import merge, session, spec
+from baton.common import Deferred
 from baton.config import load
 from conftest import flaky_gh, issue_snapshot_pages, sh
 
@@ -289,6 +290,13 @@ def comments_down(monkeypatch, clock, until=1_060):
         return call(*args, input=input, limit=limit)
 
     monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
+
+
+def defers(run, monkeypatch, gh_call, reason=None):
+    """RUN, with GH_CALL standing in for the GitHub CLI, must defer (with REASON, when one is given)."""
+    monkeypatch.setattr(spec.pr_helpers, "call", gh_call)
+    with pytest.raises(Deferred, match=reason):
+        run()
 
 
 def reviser(comment="done", body=None, commit=False, outcome="SPEC: revised", model=""):

@@ -12,7 +12,7 @@ import pytest
 from baton import dev, handoff, session, spec, tick
 from baton.common import Deferred
 from test_spec import (  # noqa: F401  (fixtures)
-    ACCEPT, CHANGES, GATED, N, VERDICT_BODY, _flaky_calls, _spec_clock, advised, comments_down, gated, loop,
+    ACCEPT, CHANGES, GATED, N, VERDICT_BODY, _flaky_calls, _spec_clock, advised, comments_down, defers, gated, loop,
     refused, reviser, spec_handoffs,
 )
 
@@ -383,9 +383,7 @@ def test_the_limit_advisor_sees_the_issue_body_on_a_resumed_post(advised, monkey
             return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, input=input, limit=limit)
 
-    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
-    with pytest.raises(Deferred):
-        advised.run()
+    defers(advised.run, monkeypatch, unavailable)
     clock["now"] = 1_060
     assert advised.run() is False
     snapshot, = advised.advice_calls
@@ -436,9 +434,7 @@ def test_tick_resumes_a_questions_reply_to_its_owner_handoff(loop, monkeypatch, 
             return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, input=input, limit=limit)
 
-    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
-    with pytest.raises(Deferred, match="spec_reply_post_failed"):
-        loop.run()
+    defers(loop.run, monkeypatch, unavailable, "spec_reply_post_failed")
     clock["now"] = 1_060
     if interrupted:
         original = spec.Spec.handoff

@@ -13,8 +13,8 @@ import pytest
 from baton import dev, handoff, session, spec, tick
 from baton.common import Deferred
 from test_spec import (  # noqa: F401  (fixtures)
-    ACCEPT, CHANGES, EXCERPT, N, _flaky_calls, _spec_clock, advice, advised, comments_down, denied_failure, loop,
-    reviser, spec_handoffs, wall_clock,
+    ACCEPT, CHANGES, EXCERPT, N, _flaky_calls, _spec_clock, advice, advised, comments_down, defers, denied_failure,
+    loop, reviser, spec_handoffs, wall_clock,
 )
 
 
@@ -426,9 +426,7 @@ def test_accept_ticks_gate_and_budget_the_first_remote_read(loop, monkeypatch, s
             return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
         return call(*args, input=input, limit=limit)
 
-    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
-    with pytest.raises(Deferred, match="spec_accept_post_failed"):
-        loop.run()
+    defers(loop.run, monkeypatch, unavailable, "spec_accept_post_failed")
     initial_writes = writes.copy()
     for now, argv, expected in [
         (1_059, (), []), (1_059, (N,), []), (1_060, (), [1_060]),
