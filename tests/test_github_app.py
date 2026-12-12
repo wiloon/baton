@@ -28,15 +28,19 @@ def openssl(*args):
 @pytest.fixture(scope='module')
 def keys(tmp_path_factory):
     root = tmp_path_factory.mktemp('keys')
-    rsa, ec, locked, public, pss, blank = (root / n for n in ('rsa.pem', 'ec.pem', 'locked.pem', 'public.pem',
-                                                               'pss.pem', 'blank.pem'))
+    keys = {name: root / f'{name}.pem' for name in ('rsa', 'ec', 'public', 'pss', 'locked', 'blank', 'matching',
+                                                       'traditional')}
+    rsa, ec, public, pss = (keys[name] for name in ('rsa', 'ec', 'public', 'pss'))
     openssl('genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', str(rsa))
     openssl('genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', str(ec))
-    openssl('pkey', '-in', str(rsa), '-aes256', '-passout', 'pass:hunter2', '-out', str(locked))
     openssl('pkey', '-in', str(rsa), '-pubout', '-out', str(public))
     openssl('genpkey', '-algorithm', 'RSA-PSS', '-out', str(pss))
-    openssl('pkey', '-in', str(rsa), '-aes256', '-passout', 'pass:', '-out', str(blank))   # empty passphrase
-    return {'rsa': rsa, 'ec': ec, 'locked': locked, 'public': public, 'pss': pss, 'blank': blank}
+    for name, passphrase in [('locked', 'hunter2'), ('blank', ''), ('matching', 'baton-never-the-passphrase'),
+                             ('traditional', 'baton-never-the-passphrase')]:
+        format_args = ['-traditional'] if name == 'traditional' else []
+        openssl('pkey', '-in', str(rsa), '-aes256', '-passout', f'pass:{passphrase}', *format_args,
+                '-out', str(keys[name]))
+    return keys
 
 
 def key_copy(keys, tmp_path, name='rsa', mode=0o600, where='keys'):
@@ -284,7 +288,7 @@ def test_an_interrupted_body_raises_with_the_status_that_arrived(github, tokens)
 
 @pytest.mark.parametrize('case, reason', [('missing', 'does not exist'), ('mode', 'mode 600'),
                                           ('ec', 'RS256'), ('pss', 'RS256'), ('locked', 'RS256'),
-                                          ('blank', 'RS256')])
+                                          ('blank', 'RS256'), ('matching', 'RS256'), ('traditional', 'RS256')])
 def test_an_unusable_key_raises_its_own_diagnostic_without_key_text(github, keys, tokens, tmp_path, case, reason):
     key = (tmp_path / 'absent.pem' if case == 'missing' else
            key_copy(keys, tmp_path, mode=0o640) if case == 'mode' else key_copy(keys, tmp_path, case))
@@ -317,6 +321,23 @@ def test_a_key_replaced_after_a_first_mint_is_checked_again(github, keys, tokens
     with pytest.raises(GitHubAppError, match='RS256'):
         app.token(REPO, soon())
     assert len(github.requests) == requests
+
+
+def test_a_key_replaced_during_a_mint_cannot_change_the_signature(github, keys, tokens, tmp_path, monkeypatch):
+    key = key_copy(keys, tmp_path)
+    replacement = key_copy(keys, tmp_path, 'pss', where='replacement')
+    run = subprocess.run
+
+    def replace_after_probe(command, *args, **kwargs):
+        result = run(command, *args, **kwargs)
+        if command[:2] == ['openssl', 'pkey'] and '-pubout' in command:
+            replacement.replace(key)
+        return result
+
+    monkeypatch.setattr(subprocess, 'run', replace_after_probe)
+    assert tokens(key=key).token(REPO, soon()) == 'ghs_secret1'
+    assert not replacement.exists()
+    assert github.jwt_ok == [True, True]
 
 
 def test_a_passed_deadline_raises_and_caches_nothing(github, tokens):
@@ -397,12 +418,13 @@ def validate_key(keys, tmp_path, case):
         return key_copy(keys, home, where='baton/worktrees/acme/app')
     if case == 'clones':
         return key_copy(keys, home, where='baton/repos')
-    return key_copy(keys, tmp_path, case)   # ec, pss, locked, blank
+    return key_copy(keys, tmp_path, case)
 
 
 @pytest.mark.parametrize('case, reason', [
     ('missing', 'does not exist'), ('directory', 'not a regular file'), ('mode', 'mode 600'),
     ('ec', 'RS256'), ('pss', 'RS256'), ('locked', 'RS256'), ('blank', 'RS256'),
+    ('matching', 'RS256'), ('traditional', 'RS256'),
     ('worktrees', 'must not be inside'), ('clones', 'must not be inside')])
 def test_validate_rejects_an_unusable_key_naming_the_file_without_key_text(keys, tmp_path, case, reason):
     key = validate_key(keys, tmp_path, case)

@@ -13,6 +13,7 @@ import os
 import socket
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -33,22 +34,24 @@ class GitHubAppError(Exception):
         self.status = status
 
 
-# A key encrypted under this passphrase (or under the empty one) is not read: only an unencrypted key passes.
-WRONG_PASSPHRASE = "pass:baton-never-the-passphrase"
-
-
-def _openssl(args, *, stdin=b"", timeout, passin=True):
+def _openssl(args, *, stdin, timeout, passin=True, pass_fds=()):
     """Run openssl non-interactively; returns stdout. Raises OSError, SubprocessError on failure."""
-    command = ["openssl", *args, *(["-passin", WRONG_PASSPHRASE] if passin else [])]
-    return subprocess.run(command, input=stdin, capture_output=True, timeout=timeout, check=True).stdout
+    # This value prevents prompts. The PEM check, independent of this value, rejects encrypted keys.
+    command = ["openssl", args[0], *(["-passin", "pass:baton-never-the-passphrase"] if passin else []), *args[1:]]
+    return subprocess.run(command, input=stdin, capture_output=True, timeout=timeout, check=True,
+                          pass_fds=pass_fds).stdout
 
 
-def probe_key(key_file, run):
-    """True when KEY_FILE is an unencrypted plain RSA private key, the only kind RS256 (PKCS#1 v1.5) signs with.
+def probe_key(key, run):
+    """True when KEY is an unencrypted plain RSA private key, the only kind RS256 (PKCS#1 v1.5) signs with.
 
     RUN(args, stdin, passin) runs openssl and returns stdout, or raises. The public half names the key
     algorithm: rsaEncryption, not RSA-PSS (which `openssl rsa` and `dgst -sign` also take) or EC."""
-    public = run(["pkey", "-in", str(key_file), "-pubout"], b"", True)
+    # Encrypted PKCS#8 names encryption in the PEM label. Traditional PEM uses a Proc-Type header.
+    for line in key.splitlines():
+        if (line.lstrip().startswith(b"-----BEGIN ") or b":" in line) and b"ENCRYPTED" in line.upper():
+            return False
+    public = run(["pkey", "-inform", "PEM", "-pubout"], key, True)
     return b":rsaEncryption" in run(["asn1parse"], public, False)
 
 
@@ -78,7 +81,11 @@ def check_key(key_file, forbidden_roots=()):
         if real.is_relative_to(Path(root).resolve()):
             raise fail(f"must not be inside {root}; keep the key outside every worktree")
     try:
-        usable = probe_key(key_file, lambda args, stdin, passin: _openssl(
+        key = real.read_bytes()
+    except OSError:
+        raise fail("cannot be read") from None
+    try:
+        usable = probe_key(key, lambda args, stdin, passin: _openssl(
             args, stdin=stdin, timeout=OPENSSL_CHECK_SECONDS, passin=passin))
     except subprocess.TimeoutExpired:
         raise fail("openssl timed out checking the key") from None
@@ -163,20 +170,28 @@ class AppTokens:
         return token
 
     def _jwt(self, repo, deadline):
-        # Checked on every mint, right before signing the file that is signed with: `dgst -sign` would also
-        # sign with an EC or RSA-PSS key, which GitHub rejects, and the file may have been replaced.
-        if not probe_key(self.key_file, lambda args, stdin, passin: self._openssl_key(repo, args, stdin, deadline, passin)):
+        try:
+            key = Path(self.key_file).read_bytes()
+        except OSError:
+            raise self._error(repo, "key file cannot be read") from None
+        if not probe_key(key, lambda args, stdin, passin: self._openssl_key(repo, args, stdin, deadline, passin)):
             raise self._error(repo, "the key is not an unencrypted RSA private key that can sign RS256")
         now = int(time.time())
         head = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
         body = _b64(json.dumps({"iat": now - 60, "exp": now + 540, "iss": self.app_id}).encode())
         signing_input = head + b"." + body
-        signature = self._openssl_key(repo, ["dgst", "-sha256", "-sign", str(self.key_file)], signing_input, deadline)
+        # Give dgst the JWT bytes on an inherited file descriptor so the key can stay on stdin.
+        with tempfile.TemporaryFile() as message:
+            message.write(signing_input)
+            message.seek(0)
+            fd = message.fileno()
+            signature = self._openssl_key(repo, ["dgst", "-sha256", "-sign", "/dev/stdin", f"/dev/fd/{fd}"],
+                                          key, deadline, pass_fds=(fd,))
         return (signing_input + b"." + _b64(signature)).decode()
 
-    def _openssl_key(self, repo, args, stdin, deadline, passin=True):
+    def _openssl_key(self, repo, args, stdin, deadline, passin=True, pass_fds=()):
         try:
-            return _openssl(args, stdin=stdin, timeout=self._left(repo, deadline), passin=passin)
+            return _openssl(args, stdin=stdin, timeout=self._left(repo, deadline), passin=passin, pass_fds=pass_fds)
         except subprocess.TimeoutExpired:
             raise self._error(repo, "deadline passed while running openssl") from None
         except (OSError, subprocess.SubprocessError):
