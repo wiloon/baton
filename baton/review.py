@@ -1090,17 +1090,19 @@ class Review:
     def read_review_inputs(self, round, head):
         """Read the PR before a review; returns (data, None) to run it, else (None, outcome).
 
-        A transient `gh` failure waits on the category-1 retry of `review_comment_missing`, bound to the
-        pre-review read so it never equals the fixer's checkpoint binding (#858)."""
+        A transient `gh` failure waits on the category-1 retry stored under `review_comment_missing` (the
+        on-disk key stays across releases, ADR 0008), bound to the pre-review read so it never equals the
+        fixer's checkpoint binding (#858). A read that cannot succeed hands off as `review_pr_read_failed`."""
         pr = str(self.pr)
         episode = self.issue or pr
         reason = "review_comment_missing"
-        title = f"PR #{pr} review comment missing"
+        title = f"PR #{pr} could not be read before review"
         text = f"The PR could not be read before the review of round {round}. {self.url}"
         binding = {"pr": pr, "round": round, "head": head, "base": "pre-review", "digest": "0" * 64,
                    "issue": "", "screenshot_digest": "", "read": "review"}
 
-        def handed_off():
+        def read_failed():
+            self.handoff("review_pr_read_failed", title, text)
             self.fail_reason = ALREADY
             return None, "RESULT: failed reading the PR revision for review"
 
@@ -1108,25 +1110,25 @@ class Review:
             pending = owner_handoff.load_retry(self.env, episode, reason, pr)
         except owner_handoff.RetryUnreadable as exc:
             notify.log(f"PR #{pr}: review read retry unreadable: {exc}")
-            self.handoff(reason, title, text)
-            return handed_off()
+            return read_failed()
         if pending and pending["continuation"] != binding:
-            self.handoff(reason, title, text)
-            return handed_off()
+            return read_failed()
         if pending:
-            result = self.handoff(reason, title, text, resume=True)
+            result = self.handoff(reason, title, text, resume=True, fallback=True)
             if result.action == owner_handoff.DEFER:
                 return None, DEFERRED_POST
             if result.action != owner_handoff.RETRY:
-                return handed_off()
+                return read_failed()
         data, status, transient = self.read_post_inputs_transient()
         if status == "paused":
             if pending:
                 owner_handoff.restore_retry(self.env, episode, reason, pr, pending)
             return None, DEFERRED_POST
         if status == "retry" and transient:
-            result = self.handoff(reason, title, text, transient=True, continuation=binding)
-            return (None, DEFERRED_POST) if result.action == owner_handoff.DEFER else handed_off()
+            result = self.handoff(reason, title, text, transient=True, continuation=binding, fallback=True)
+            return (None, DEFERRED_POST) if result.action == owner_handoff.DEFER else read_failed()
+        if status == "retry":
+            return read_failed()
         if pending:
             owner_handoff.clear_retry(self.env, episode, reason, pr)
         if not data or data["headRefOid"] != head:
