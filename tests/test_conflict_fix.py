@@ -63,10 +63,11 @@ def dirty(run, monkeypatch):
     s.head = sh(s.wt, "git", "rev-parse", "HEAD")
     s.gh.set(headRefOid=s.head, baseRefName="main", mergeStateStatus="DIRTY", body=CLEAN,
              issues={"297": {"state": "OPEN", "title": "Issue title 297", "body": "Issue body 297"}})
-    s.agents, s.verified, s.verify_rc, s.tasks, s.handoffs = [], [], 0, [], []
+    s.agents, s.verified, s.verify_rc, s.tasks, s.handoffs, s.compared = [], [], 0, [], [], []
 
     def verify(runner, wt, base, vendor, kind, number, **kwargs):
         s.verified.append((base, vendor, kind, str(number)))
+        s.compared.append(runner.compare_base)
         return s.verify_rc, "typecheck failed" if s.verify_rc else "", 0
     monkeypatch.setattr(fix.Runner, "verify", verify)
     monkeypatch.setattr(merge.pick, "choose", lambda *a, **k: "claude")
@@ -127,6 +128,12 @@ def test_a_clean_merge_is_pushed_and_goes_back_to_review(dirty):
     assert not dirty.authors("authors").exists()
     assert dirty.marker(base).exists()
     assert dirty.events_of() == [{"--head-sha": dirty.head, "--verdict": "clean"}]
+
+
+def test_a_conflict_fix_verifies_without_the_base_comparison(dirty):
+    advance_main(dirty.repo)
+    assert dirty.finish() == 0
+    assert dirty.compared == [False]
 
 
 def test_a_clean_merge_that_fails_verification_leaves_the_remote_head_untouched(dirty):

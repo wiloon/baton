@@ -27,7 +27,7 @@ import tempfile
 import time
 import uuid
 
-from . import agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
+from . import agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, md, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
 from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, git_result, outcome_line, push
 
 REPLY_CAP = 60000
@@ -138,10 +138,11 @@ class Runner:
         self.repo, self.self_dir = env.repo.gh_repo, Path(str(env.config.paths.self_dir))
         self.max_verify = int(env.config.scheduling.max_verify_fixes or 2)
         self.pr, self.reply, self.gate_result = pr, "", ""
-        self.compare_base = False  # dev.run sets it: a red pre-review verify is compared with the pinned base (ADR 0041)
+        self.compare_base = False  # dev.run and the review loop's fix step set it: a red verify is compared with the pinned base (ADR 0041)
         self.verify_outcome = {"disposition": "failed", "comparison": None}
         self.confirmed = baseline.Comparison(sha="")   # failures confirmed on the pinned base, across red checks
         self.base_seen = {}        # their base runs, reused for the same SHA
+        self.restored_follow_ups = []   # the `[bug]` entries a saved continuation carried here (#748)
         self.handed_off = False    # set once handoff() labels the PR; callers tell it apart from rc 1
         self.push_feedback = None
         self.changed_input = ""
@@ -231,6 +232,7 @@ class Runner:
         budget = {"verify_repairs": max(0, self.max_verify - repairs_used),
                   "repairs_used": repairs_used, "authors": self.attempt_authors, "head": head,
                   "base_sha": getattr(self, "verified_base", ""),
+                  "follow_ups": self.follow_up_entries(f"https://github.com/{self.repo}/pull/{pr}"),
                   "base_note": self.base_evidence,
                   "validation_error": validation_error}
         def binding():
@@ -402,7 +404,7 @@ class Runner:
             pr, who, url, consume=False, pending=waiting, fixer=binding.get("fixer") or "",
             description_rc=binding.get("description_rc") or 0,
             description_reason=binding.get("description_reason") or "",
-            clear_cursor=bool(binding.get("clear_cursor")))
+            clear_cursor=bool(binding.get("clear_cursor")), follow_ups=binding.get("follow_ups") or ())
 
     def acknowledge_push(self, pr):
         """Retire a push after the caller has durably advanced."""
@@ -551,7 +553,7 @@ class Runner:
                 "description_reason": description_reason or "", "who": who, "fixer": fixer,
                 "clear_cursor": clear_cursor, "feedback": self.push_feedback,
                 "caller": self.push_caller, "ci_head": self.ci_failed_head,
-                "base_note": self.base_evidence,
+                "base_note": self.base_evidence, "follow_ups": self.follow_up_entries(url),
             }
             if recovery_context is not None:
                 binding["recovery"] = recovery_context
@@ -657,6 +659,27 @@ class Runner:
             raise Deferred(vendor, out["defer"])
         return out
 
+    def follow_up_entries(self, url):
+        """The `[bug]` entries for the failures confirmed on the pinned base, URL being the task: those a
+        saved continuation restored and this runner's own, redacted (ADR 0041, #748)."""
+        if not self.confirmed.outcomes:
+            return list(self.restored_follow_ups)
+        from . import advisor
+        values = advisor.redaction_values(self.env)
+        own = baseline.follow_ups(self.confirmed, url, redact=lambda text: advisor.redact(text, values))
+        return [*self.restored_follow_ups, *(entry for entry in own if entry not in self.restored_follow_ups)]
+
+    def stop_if_main_broken(self, pr, failure, rounds, who=""):
+        """The one handoff of a verify that stopped because main fails the same checks (no retry grant,
+        repair or push can fix it); None for any other outcome."""
+        if self.verify_outcome["disposition"] != "main_broken":
+            return None
+        from . import advisor
+        return self.handoff(pr, "main_broken", f"{who}PR #{pr}: main fails the same checks", failure,
+                            snapshot=f"Decision point: main_broken. Repository {self.repo}, PR #{pr}.\n{failure}",
+                            observed_actions=(advisor.HANDOFF,),
+                            before_labels=lambda: self.verify_failed(pr, failure, rounds))
+
     # --- verify, with repair runs ---
     def e2e_gate(self, kind, number):
         """The gate hook's arguments the task's issue asks for, "" for none; ValueError when
@@ -750,7 +773,7 @@ class Runner:
             return verdict
         if gate:   # verify.sh skips the gate after a red check: run it alone, through the same script
             gate_id = uuid.uuid4().hex
-            done = self.run_script(wt, base, f"{tag}-gate", gate, gate_only=True, run_id=gate_id, **self.verify_numbers(kind, number))
+            done = self.run_script(wt, self.verified_base, f"{tag}-gate", gate, gate_only=True, run_id=gate_id, **self.verify_numbers(kind, number))
             if done.returncode:
                 self.record_disposition(gate_id, "gate_failed")
                 verdict["failure"] = (done.stdout + done.stderr).rstrip("\n")
@@ -807,7 +830,7 @@ class Runner:
             results = Path(tempfile.mkdtemp(prefix="baton-results-")) / "results"   # the hook's evidence, not the log
             run_id, judged = uuid.uuid4().hex, "failed"
             try:
-                done = self.run_script(wt, base, tag, gate, results, run_id=run_id, **self.verify_numbers(kind, number))
+                done = self.run_script(wt, self.verified_base, tag, gate, results, run_id=run_id, **self.verify_numbers(kind, number))
                 results_text = results.read_text(errors="replace") if self.env.repo.verify_hook and results.is_file() else ""
             finally:
                 shutil.rmtree(results.parent, ignore_errors=True)
@@ -1032,8 +1055,9 @@ class Runner:
         return self.handoff(pr, reason, title, text + (pr_helpers.why(edited) if edited is not None else ""))
 
     def refresh_checks(self, pr, who, url, *, consume=False, pending=None, description_rc=0,
-                       description_reason="", clear_cursor=False, fixer=""):
-        """Save before refreshing checks, or consume a due attempt (#151)."""
+                       description_reason="", clear_cursor=False, fixer="", follow_ups=()):
+        """Save before refreshing checks, or consume a due attempt (#151). FOLLOW_UPS are the `[bug]`
+        entries of the base failures confirmed on the way here: they go into the saved intended body (#748)."""
         from . import handoff as owner_handoff
         reason = owner_handoff.FIX_CHECKS
         title = f"{who}PR #{pr}: Checks not refreshed"
@@ -1051,6 +1075,8 @@ class Runner:
             if current is None:
                 return self.handoff(pr, reason, title, text)
             intended = pr_contract.set_checks(current, checks).rstrip("\n")
+            if follow_ups:
+                intended = md.add_items("Follow-ups", intended, list(follow_ups)).rstrip("\n")   # replay-safe
             if intended == current:
                 if consume:
                     file.unlink(missing_ok=True)
@@ -1726,6 +1752,8 @@ class Runner:
             if not self.record(pr, fixer, wt, agent_head, model if rounds == 0 else "unknown", cursor_base):
                 return 1
             if rc != 0:
+                if (stopped := self.stop_if_main_broken(pr, failure, rounds)) is not None:
+                    return stopped
                 action, fixer, remaining = self.recover(pr, "fix_verify_failed",
                                                         f"PR #{pr}: local CI verification failed",
                                                         recovery.verify_status(repairs_used=rounds, max_repairs=self.max_verify,
@@ -1738,6 +1766,8 @@ class Runner:
                                                 repairs_before=rounds)
                 rounds = more
                 if rc != 0:
+                    if (stopped := self.stop_if_main_broken(pr, failure, rounds)) is not None:
+                        return stopped
                     return self.handoff(pr, "fix_verify_failed", f"PR #{pr}: local CI verification failed", url,
                                         before_labels=lambda: self.verify_failed(pr, failure, rounds))
             rc = self.push_with_retry(
@@ -2053,6 +2083,8 @@ class Runner:
                 if not self.record(pr, fixer, wt, start, "", head if self.prior_author else ""):
                     return 1
                 recorded_before_retry = True
+                if (stopped := self.stop_if_main_broken(pr, failure, rounds, who)) is not None:
+                    return stopped
                 action, alt, remaining = self.recover(pr, "fix_verify_failed",
                                                       f"{name} PR #{pr}: local CI verification failed",
                                                       recovery.verify_status(repairs_used=rounds, max_repairs=self.max_verify,
@@ -2065,6 +2097,8 @@ class Runner:
                                                 repairs_before=rounds)
                 rounds = more
                 if rc != 0:
+                    if (stopped := self.stop_if_main_broken(pr, failure, rounds, who)) is not None:
+                        return stopped
                     return self.handoff(pr, "fix_verify_failed", f"{name} PR #{pr}: local CI verification failed", url,
                                         before_labels=lambda: self.verify_failed(pr, failure, rounds))
         try:
@@ -2120,10 +2154,13 @@ class Runner:
     def finish_progressed(self, pr, wt, fixer, head, budget):
         """Continue a completed worker step (its commits and reply exist) with its verification."""
         self.last_fixer = fixer
+        self.restored_follow_ups = list(budget.get("follow_ups", ()))
         rc, failure, rounds = self.verify_retry(
             wt, budget.get("base_sha") or "origin/main", fixer, "pr", pr,
             repairs=budget.get("verify_repairs", self.max_verify), repairs_before=budget.get("repairs_used", 0))
         if rc:
+            if (stopped := self.stop_if_main_broken(pr, failure, rounds)) is not None:
+                return stopped
             return self.handoff(pr, "fix_verify_failed", f"PR #{pr}: local CI verification failed", failure,
                                 before_labels=lambda: self.verify_failed(pr, failure, rounds))
         if not self.record(pr, fixer, wt, head, "unknown", ""):
@@ -2256,10 +2293,13 @@ def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered
     runner.base_evidence = budget.get("base_note")   # a new dispatch below replaces it
     if record["reason"] == "fix_verify_failed":
         runner.last_fixer = task.get("fixer", fixer)
+        runner.restored_follow_ups = list(budget.get("follow_ups", ()))
         rc, failure, rounds = runner.verify_retry(wt, budget.get("base_sha") or "origin/main", fixer, "pr", pr,
                                                   repairs=budget["verify_repairs"],
                                             repairs_before=budget["repairs_used"])
         if rc:
+            if (stopped := runner.stop_if_main_broken(pr, failure, rounds)) is not None:
+                return stopped
             return runner.handoff(pr, "fix_verify_failed", f"PR #{pr}: local CI verification failed", failure,
                                   before_labels=lambda: runner.verify_failed(pr, failure, rounds))
         last = runner.last_fixer

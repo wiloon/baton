@@ -1102,3 +1102,14 @@ def test_the_alternate_fixer_cannot_take_the_sole_pool_reviewer(loop, monkeypatc
     monkeypatch.setattr(fix, "fix_pr", lambda runner, *a, **k: (seen.append(list(runner.retry_exclusions)), 80)[1])
     loop.run(fixer="grok")
     assert seen and "claude" in seen[0]
+
+
+@pytest.mark.parametrize("base, compares", [("main", True), ("release", False)])
+def test_only_a_review_fix_step_on_a_main_based_pr_compares_failures_with_the_base(loop, monkeypatch, base, compares):
+    from baton import fix
+    loop.gh.set(baseRefName=base)
+    loop.reviews[:] = ["changes"]
+    seen = []
+    monkeypatch.setattr(fix, "fix_pr", lambda runner, *a, **k: (seen.append(runner.compare_base), 80)[1])
+    loop.run(fixer="grok")
+    assert seen == [compares]

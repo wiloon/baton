@@ -213,6 +213,15 @@ def test_a_ci_repair_that_already_handed_off_makes_no_provider_call_and_no_secon
     assert not run.merged()
 
 
+def test_a_ci_repair_runs_without_the_base_comparison(run, repair, observing, monkeypatch):
+    compared = []
+    monkeypatch.setattr(merge.fix, "fix_pr", lambda runner, *a, **k: (compared.append(runner.compare_base), 1)[1])
+    run.gh.set(state="OPEN")
+    run.gh.watches((1, ""))
+    run.go()
+    assert compared == [False]
+
+
 def test_a_ci_repair_that_fails_without_a_handoff_is_handed_off_by_the_merge_gate(run, repair, observing,
                                                                                   monkeypatch):
     monkeypatch.setattr(merge.fix, "fix_pr", lambda runner, pr, wt, fixer, source, feedback, head="": 1)
