@@ -1,22 +1,15 @@
 """ADR 0045 decision 3 (#714): no path that posts or parses agent or owner text calls `strip_markers`,
 and agent verdict lines survive an inline raw marker quote."""
 import ast
-import json
 from pathlib import Path
 
-import pytest
-
 import baton
-from baton import claude_cli
-from baton.common import Request, defang_markers, has_result_line, outcome_line
+from baton.common import defang_markers, has_result_line, outcome_line
+from test_agents import claude_stream, env  # noqa: F401  (fixture)
 
 RAW = "<!-- " + "baton-x -->"
 PROSE = "The old marker was " + "<!-- " + "baton-example RESULT: fixed -->"
 PACKAGE = Path(baton.__file__).parent
-
-# (file relative to the package, enclosing function) -> why that call reads back runner-authored text.
-ALLOWED = {}
-
 
 def strip_marker_calls(package):
     """(file, line, enclosing function) of every call of `strip_markers` under PACKAGE, aliases included."""
@@ -53,8 +46,8 @@ def strip_marker_calls(package):
 
 
 def offenders(package):
-    return [f"{file}:{line} ({function})" for file, line, function in strip_marker_calls(package)
-            if (file, function) not in ALLOWED]
+    """Every call is an offender: no exception exists, so a second call in any function is reported too."""
+    return [f"{file}:{line} ({function})" for file, line, function in strip_marker_calls(package)]
 
 
 def test_no_agent_text_path_calls_strip_markers():
@@ -87,22 +80,13 @@ def test_an_indented_verdict_line_is_still_recognised():
     assert outcome_line("done\n   RESULT: fixed", ("RESULT",)) == "RESULT: fixed"
 
 
-def claude_run(tmp_path, monkeypatch, final):
-    def cli(args, log, minutes, child, **kwargs):
-        log.write_text(json.dumps({"type": "result", "subtype": "success", "result": final}) + "\n")
-        return 0
-
-    monkeypatch.setattr(claude_cli, "run_cli", cli)
-    settings = Path(baton.__file__).parent.parent / "bin" / "settings.json"
-    return claude_cli.run(Request(vendor="claude", role="dev", prompt="p", cwd=tmp_path, log=tmp_path / "run.jsonl",
-                                  minutes=1, settings=str(settings)))
-
-
-def test_the_claude_adapter_keeps_a_verdict_line_with_an_inline_raw_quote(tmp_path, monkeypatch):
-    run = claude_run(tmp_path, monkeypatch, "work\nRESULT: done see " + RAW)
+def test_the_claude_adapter_keeps_a_verdict_line_with_an_inline_raw_quote(env):
+    env.plan(stream=claude_stream("work\nRESULT: done see " + RAW))
+    run = env.run("claude", "dev")
     assert run.outcome == defang_markers("RESULT: done see " + RAW) and run.no_result_line is False
 
 
-def test_the_claude_adapter_takes_no_verdict_from_prose(tmp_path, monkeypatch):
-    run = claude_run(tmp_path, monkeypatch, PROSE)
+def test_the_claude_adapter_takes_no_verdict_from_prose(env):
+    env.plan(stream=claude_stream(PROSE))
+    run = env.run("claude", "dev")
     assert run.no_verdict is True and run.no_result_line is True
