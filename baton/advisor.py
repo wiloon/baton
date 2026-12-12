@@ -820,7 +820,7 @@ class Unrevalidated(str):
     """Why a revalidate() could not confirm the state, when that is not a found change."""
 
 
-def door_hit(env, point, item, task_kind, mode, rule, actions, one_way, pending, prior, digest=""):
+def door_hit(env, point, item, task_kind, mode, rule, actions, one_way, pending, prior, digest="", question=""):
     """PRIOR, a decision returned without a new advisor call, after the one-way door it stops at is
     recorded (ADR 0032): live it refuses with the prior recommendation kept and grants nothing."""
     if not one_way:
@@ -836,7 +836,7 @@ def door_hit(env, point, item, task_kind, mode, rule, actions, one_way, pending,
                          "decision_id": decision_id, "snapshot_sha": digest, "actions": list(actions), "mode": mode,
                          "rule": rule, "prompt_version": PROMPT_VERSION, "backend": prior.backend, "advised": prior.advised,
                          "reason": prior.reason, "evidence": list(prior.evidence), "executed": rule, "failure": failure,
-                         "one_way_door": one_way})
+                         "one_way_door": one_way, **({"question": question} if question else {})})
         except OSError as error:
             notify.log(f"advisor {point} #{item}: could not record the one-way door: {type(error).__name__}")
     if not live:
@@ -846,7 +846,7 @@ def door_hit(env, point, item, task_kind, mode, rule, actions, one_way, pending,
 
 
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
-           category=None, task=None, grant_round="", fields=None, loop_facts=False, facts="", one_way=""):
+           category=None, task=None, grant_round="", fields=None, loop_facts=False, facts="", one_way="", question=""):
     """The action to execute at POINT for ITEM (a PR or issue number). ACTIONS always contains
     HANDOFF. REVALIDATE() is called before a non-handoff action executes and must return True when
     the state still matches the snapshot, or else False or an Unrevalidated reason. MODE overrides the configured global mode when the
@@ -880,12 +880,12 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
                 recommendation = saved.get("advised", "") if one_way else ""
                 return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending,
                                 Decision(rule, reason, advised=recommendation, previous=True, backend=backend,
-                                         cap=cap, grants=len(held)))
+                                         cap=cap, grants=len(held)), question=question)
         attempt = None if limit else previous_attempt(env, item, point, pending)
     except OSError as error:
         return Decision(rule, failure=f"could not read advisor state: {type(error).__name__}", previous=True)
     if attempt:
-        return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending, attempt)
+        return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending, attempt, question=question)
     started = time.monotonic()
     try:
         key = credentials.load(cfg.env_file, (KEY,)).get(KEY, "")
@@ -907,7 +907,7 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
             return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending,
                             Decision(rule, record.get("reason", ""), tuple(record.get("evidence") or ()),
                                      record.get("advised", ""), "duplicate snapshot", previous=True,
-                                     backend=record.get("backend") or "deepseek"), digest)
+                                     backend=record.get("backend") or "deepseek"), digest, question)
     decision_id = uuid4().hex
     answering = "answer_spec_questions" in actions
     version = (task.version if task else QUESTIONS_PROMPT_VERSION if answering
@@ -918,7 +918,8 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
               "task_kind": task_kind, "episode": pending[0]["episode"] if pending else decision_id,
               "decision_id": decision_id, "snapshot_sha": digest, "actions": list(actions),
               "prompt_version": version, "mode": effective, "rule": rule, **(task.fields if task else {}),
-              **(fields or {}), **({"facts": facts} if facts else {}), **({"one_way_door": one_way} if one_way else {})}
+              **(fields or {}), **({"facts": facts} if facts else {}), **({"one_way_door": one_way} if one_way else {}),
+              **({"question": question} if question else {})}
     tries = []
     for backend in cfg.backend_order:
         tries.append(attempt_backend(env, cfg, backend, key, key_failure, text, actions, category=category,

@@ -1207,7 +1207,8 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     decision = advisor.advise(env, reason, number, snapshot, offered, task_kind=kind,
                              revalidate=revalidate, rule=HANDOFF, mode=mode,
                              category=entry.category if typed else None, grant_round=grant_round, fields=fields,
-                             loop_facts=loop_facts, facts=facts, one_way=door)
+                             loop_facts=loop_facts, facts=facts, one_way=door,
+                             question=_sanitize(env, text() if callable(text) else text) if door else "")
     if door and mode == "live":
         return finish(decision, (door, tuple(dict.fromkeys((*offered, HANDOFF)))))
     if decision.action == HANDOFF:
