@@ -1,7 +1,7 @@
 """baton.dispatch and baton.hooks: one run from start to settled, with the telemetry
 record around it, against fake CLIs and a fake bin/telemetry.py. Ported from the telemetry
 and dispatch sections of tests/roles.sh and tests/cooldown.sh."""
-from conftest import runner_log, runs_counter
+from conftest import fake_agent_run, runner_log, runs_counter
 import json
 import os
 from pathlib import Path
@@ -313,20 +313,20 @@ def test_a_run_in_flight_does_not_defer_another_run_of_its_vendor(runner):
 def test_a_run_in_flight_does_not_stop_a_probe_and_a_probe_does_not_stop_a_run(runner, monkeypatch):
     from baton import settle
     runner.plan(stream=claude_stream("fine\nREVIEW: pass"))
-    real_run, probes, during_probe = dispatch.agents.run, [], []
+    probes, during_probe = [], []
 
     def probe_request(state, logs, vendor, model, settings=None):
         probes.append(vendor)
         monkeypatch.setattr(dispatch.agents, "run", real_run)
         during_probe.append(runner.run())
 
-    def run_and_probe(*args):
+    def run_and_probe(request, real):
         monkeypatch.setattr(settle, "_probe", probe_request)
         probes.append(settle.probe(str(runner.state_dir), str(runner.root / "logs"), "claude", "m",
                                    needed=lambda: True))
-        return real_run(*args)
+        return real()
 
-    monkeypatch.setattr(dispatch.agents, "run", run_and_probe)
+    real_run = fake_agent_run(monkeypatch, run_and_probe)
     out = runner.run()
     assert probes == ["claude", True] and out["outcome"] == "REVIEW: pass"
     assert [(o["outcome"], o["defer"]) for o in during_probe] == [("REVIEW: pass", "")]
@@ -533,9 +533,9 @@ def test_the_run_record_carries_the_effort_of_the_selected_route(runner, vendor,
 
 
 def test_an_adapter_error_still_names_the_tier(runner, monkeypatch):
-    def boom(*args):
+    def boom(request, real):
         raise RuntimeError("boom")
-    monkeypatch.setattr(dispatch.agents, "run", boom)
+    fake_agent_run(monkeypatch, boom)
     runner.run()
     assert "end t adapter rc=1, no result tier=standard" in runner.runner_log()
 

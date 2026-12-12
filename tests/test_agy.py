@@ -5,7 +5,7 @@ events keyed by `event` (init, step_update, result), a denied tool still exits 0
 response, and the model appears in `cli.log` as a display label when `init` has none. The
 `cli.log` line shape and the usage keys are modelled on those notes, not copied from a real file.
 """
-from conftest import runner_log_files, runs_counter
+from conftest import fake_agent_run, runner_log_files, runs_counter
 import json
 import math
 import os
@@ -502,19 +502,18 @@ def test_a_denied_run_retries_once_and_the_second_prompt_quotes_the_denial(agy_r
 def test_a_denied_run_still_retries_when_maintenance_turns_on_mid_call(agy_runner, monkeypatch):
     """#337: the same-run denial retry is inside one dispatch call and does not recheck the flag."""
     import time
-    from baton import agents
     denied = [{"tool": "read_file", "path": "/outside/x"}]
-    real, armed = agents.run, []
+    armed = []
 
-    def run_then_arm(request, *args, **kwargs):
-        result = real(request, *args, **kwargs)
+    def run_then_arm(request, real):
+        result = real()
         if not armed:
             armed.append(1)
             (agy_runner.state_dir / "maintenance").write_text(
                 json.dumps({"expires": time.time() + 600, "reason": "reboot", "id": "t"}))
         return result
 
-    monkeypatch.setattr(agents, "run", run_then_arm)
+    fake_agent_run(monkeypatch, run_then_arm)
     run_denied_then_passing_review(agy_runner, denied)
     assert (agy_runner.state_dir / "maintenance").exists()
 
@@ -579,6 +578,27 @@ def test_two_denied_runs_return_todays_outcome_with_no_third_run(agy_runner):
     assert runs_counter(agy_runner.state_dir, "agy-runs") == "2\n"
 
 
+def review_denied_then_passing(agy_runner):
+    """A review whose first call is denied and whose retry would pass; returns the dispatch result."""
+    agy_runner.plans(
+        dict(stream=stream("", model=REVIEW_MODEL, denied=[{"tool": "x"}])),
+        dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
+    return agy_runner.run("review")
+
+
+def each_run_takes(monkeypatch, minutes):
+    """Every agent run advances the wall clock by MINUTES."""
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(time, "time", lambda: clock["now"])
+
+    def run_and_spend(req, real):
+        out = real()
+        clock["now"] += minutes * 60
+        return out
+
+    fake_agent_run(monkeypatch, run_and_spend)
+
+
 def test_no_retry_when_the_vendor_is_blocked_after_the_first_run(agy_runner, monkeypatch):
     checks = {"n": 0}
     real = vendors.vendor_blocked
@@ -590,49 +610,22 @@ def test_no_retry_when_the_vendor_is_blocked_after_the_first_run(agy_runner, mon
         return real(state, vendor, now)
 
     monkeypatch.setattr(vendors, "vendor_blocked", blocked)
-    agy_runner.plans(
-        dict(stream=stream("", model=REVIEW_MODEL, denied=[{"tool": "x"}])),
-        dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
-    out = agy_runner.run("review")
+    out = review_denied_then_passing(agy_runner)
     assert out["status"] == "failure" and out["rc"] == 1
     assert agy_runner.calls() == ["agy"]
     assert "denied" in out["outcome"].lower()
 
 
 def test_no_retry_with_fewer_than_five_minutes_left(agy_runner, monkeypatch):
-    clock = {"now": 1_000_000.0}
-    monkeypatch.setattr(time, "time", lambda: clock["now"])
-    real_run = agents.run
-
-    def run_and_spend(req, *args, **kwargs):
-        out = real_run(req, *args, **kwargs)
-        clock["now"] += 26 * 60
-        return out
-
-    monkeypatch.setattr(agents, "run", run_and_spend)
+    each_run_takes(monkeypatch, minutes=26)
     # max_minutes is 30 in the fixture: 26 minutes spent leaves 4 whole minutes.
-    agy_runner.plans(
-        dict(stream=stream("", model=REVIEW_MODEL, denied=[{"tool": "x"}])),
-        dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
-    out = agy_runner.run("review")
+    out = review_denied_then_passing(agy_runner)
     assert out["status"] == "failure" and agy_runner.calls() == ["agy"]
 
 
 def test_the_retry_time_limit_is_the_remaining_minutes(agy_runner, monkeypatch):
-    clock = {"now": 1_000_000.0}
-    monkeypatch.setattr(time, "time", lambda: clock["now"])
-    real_run = agents.run
-
-    def run_and_spend(req, *args, **kwargs):
-        out = real_run(req, *args, **kwargs)
-        clock["now"] += 10 * 60
-        return out
-
-    monkeypatch.setattr(agents, "run", run_and_spend)
-    agy_runner.plans(
-        dict(stream=stream("", model=REVIEW_MODEL, denied=[{"tool": "x"}])),
-        dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
-    out = agy_runner.run("review")
+    each_run_takes(monkeypatch, minutes=10)
+    out = review_denied_then_passing(agy_runner)
     assert out["status"] == "success"
     second = agy_runner.all_args()[1]
     # 30 - 10 = 20 whole minutes left → print-timeout max(20*60-60, 60) = 1140s
@@ -826,14 +819,14 @@ def test_controls_not_restored_runs_no_further_git_and_keeps_the_rebase(agy_runn
 
 
 def test_controls_not_restored_after_an_adapter_exception(agy_runner, monkeypatch):
-    from baton import agents as agent_module, gitcontrol
+    from baton import gitcontrol
     conflict_history(agy_runner, monkeypatch)
     hook = hooks_dir(agy_runner) / "pre-push"
 
-    def boom(request, hours):
+    def boom(request, real):
         hook.write_text("x")
         raise RuntimeError("adapter died")
-    monkeypatch.setattr(agent_module, "run", boom)
+    fake_agent_run(monkeypatch, boom)
     monkeypatch.setattr(gitcontrol, "_put_back", lambda path, state: (_ for _ in ()).throw(OSError("ro")))
     marks = after_controls(monkeypatch)
     seen = record_git(monkeypatch, marks)

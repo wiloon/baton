@@ -16,7 +16,7 @@ from baton import capacity, config, retrospectives as retro
 from baton import retrospective_analyst
 from baton.credentials import CredentialError
 from baton.retrospective_evidence import Ledger, digest, markdown, subject
-from conftest import after_midnight, in_flight, runner_log
+from conftest import after_midnight, fake_agent_run, in_flight, runner_log
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -517,15 +517,15 @@ def test_a_dispatch_blocks_the_analyst_but_an_analysis_does_not_block_a_dispatch
                     'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
     started, during_dispatch, during_analysis = [], [], []
 
-    def workload(request, cooldown_hours, *between):
+    def workload(request, real):
         started.append(request.vendor)
         raise RuntimeError('stop here')   # dispatch reports an adapter failure
 
-    def mid_run(request, cooldown_hours, *between):
+    def mid_run(request, real):
         during_dispatch.append((host.run()[0]['reason'], len(host.calls())))   # the retrospectives entry point
-        workload(request, cooldown_hours)
+        workload(request, real)
 
-    monkeypatch.setattr(dispatch.agents, 'run', mid_run)
+    fake_agent_run(monkeypatch, mid_run)
     monkeypatch.setattr(dispatch.agents, 'preflight', lambda *_: '')
     # notify.log calls naked session.resolve(); the autouse fixture builds that from LOGS.
     logs = tmp_path / 'logs'
@@ -544,7 +544,7 @@ def test_a_dispatch_blocks_the_analyst_but_an_analysis_does_not_block_a_dispatch
     real = retrospective_analyst.bounded_process
 
     def analysis(*args, **kwargs):
-        monkeypatch.setattr(dispatch.agents, 'run', workload)
+        fake_agent_run(monkeypatch, workload)
         during_analysis.append((run_claude()['defer'], len(started)))
         return real(*args, **kwargs)
 

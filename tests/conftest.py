@@ -786,6 +786,23 @@ def fake_billing(tmp_path, monkeypatch):
     return mode
 
 
+def fake_agent_run(monkeypatch, answer):
+    """Replace `baton.agents.run` (#897); returns the function it replaced.
+
+    ANSWER(request, real) gives the run's result, or raises. REAL() runs the replaced function with the
+    arguments this call got. The replacement accepts whatever arguments the real function takes, so a new
+    parameter on `agents.run` breaks no test that only meant to stand in for an agent run."""
+    from baton import agents
+
+    replaced = agents.run
+
+    def run(request, *args, **kwargs):
+        return answer(request, lambda: replaced(request, *args, **kwargs))
+
+    monkeypatch.setattr(agents, "run", run)
+    return replaced
+
+
 def flaky_gh(monkeypatch, pr_helpers, clock, hits, match, until=1_060):
     """Fail each `gh` call `match(args)` accepts with a 503 until `clock["now"]` reaches UNTIL.
 

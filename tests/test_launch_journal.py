@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import subprocess
 
+from conftest import fake_agent_run
 import pytest
 
 from baton import agents, dev, handoff, recovery_step, spec, tick as tick_module
@@ -25,12 +26,11 @@ class Killed(BaseException):
 
 def instrument(monkeypatch, *, kill=(), denial=(), resume=()):
     """Wrap agents.run: after the CLI of call N ran, mark a denial, hand back a session to resume, or stop."""
-    inner = agents.run
     calls = []
 
-    def run(req, cooldown_hours=None):
+    def run(req, real):
         calls.append((req.vendor, Path(req.log).name))
-        done = inner(req, cooldown_hours)
+        done = real()
         n = len(calls)
         if n in denial:
             done.denial = ["denied: rm -rf /"]
@@ -40,7 +40,7 @@ def instrument(monkeypatch, *, kill=(), denial=(), resume=()):
             raise Killed
         return done
 
-    monkeypatch.setattr(agents, "run", run)
+    inner = fake_agent_run(monkeypatch, run)
     return inner, calls
 
 
