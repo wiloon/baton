@@ -320,27 +320,26 @@ def test_alloy_model_filters_match_shipped_codex_config():
         assert set(pattern.replace('[.]', '.').split('|')) == identifiers
 
 
+def load_repo_setting(tmp_path, key, value=None):
+    """The first repository's KEY after the example config's `KEY = []` line is replaced by VALUE (dropped for None)."""
+    head, repo = TEXT.split('\n[[repos]]\n', 1)
+    line = '\n' if value is None else f'\n{key} = {value}\n'
+    text = head + '\n[[repos]]\n' + repo.replace(f'\n{key} = []\n', line, 1)
+    return getattr(config.load(write(tmp_path, text), home=tmp_path).repos[0], key)
+
+
 @pytest.mark.parametrize('key', ['owner_review_paths', 'one_way_door_paths'])
 def test_glob_settings_default_empty_and_reject_absolute_paths(tmp_path, key):
-    head, repo = TEXT.split('\n[[repos]]\n', 1)
-    def load(value=None):
-        line = '\n' if value is None else f'\n{key} = {value}\n'
-        text = head + '\n[[repos]]\n' + repo.replace(f'\n{key} = []\n', line, 1)
-        return getattr(config.load(write(tmp_path, text), home=tmp_path).repos[0], key)
-    assert load() == ()
-    assert load('["bin/guard.sh", "baton/advisor*.py"]') == ("bin/guard.sh", "baton/advisor*.py")
+    assert load_repo_setting(tmp_path, key) == ()
+    assert load_repo_setting(tmp_path, key, '["bin/guard.sh", "baton/advisor*.py"]') == ("bin/guard.sh", "baton/advisor*.py")
     for bad in ('"/etc/passwd"', '"../x"', '"a/../x"'):
         with pytest.raises(config.ConfigError, match=key):
-            load(f'[{bad}]')
+            load_repo_setting(tmp_path, key, f'[{bad}]')
 
 
 def test_one_way_door_labels_default_empty_and_list_names(tmp_path):
-    head, repo = TEXT.split('\n[[repos]]\n', 1)
-    def load(line):
-        text = head + '\n[[repos]]\n' + repo.replace('\none_way_door_labels = []\n', line, 1)
-        return config.load(write(tmp_path, text), home=tmp_path).repos[0].one_way_door_labels
-    assert load('\n') == ()
-    assert load('\none_way_door_labels = ["security", "billing"]\n') == ("security", "billing")
+    assert load_repo_setting(tmp_path, 'one_way_door_labels') == ()
+    assert load_repo_setting(tmp_path, 'one_way_door_labels', '["security", "billing"]') == ("security", "billing")
 
 
 def test_repository_advisor_excerpt_flags_default_off_and_opt_in(tmp_path):

@@ -827,6 +827,7 @@ def retry_ready_labels(env):
 
 
 COMMENT_CAP = 1500   # for the why text and for the advisor note, each
+QUESTION_CAP, DOOR_CAP = 700, 500   # a one-way door's question and match details, which leave room for its options
 PATH_PLACEHOLDER = "[runner path]"   # not in angle brackets: markdown would hide it
 OWNER_ACTION = {
     "issue": "Check the reason above; remove `ready-for-human` when baton should pick this up again.",
@@ -854,8 +855,8 @@ def _owner_action(env, reason, kind, number):
     return OWNER_ACTION[kind]
 
 
-def _sanitize(env, text):
-    """TEXT fit for a public comment: no secrets, no runner-host paths, bounded length."""
+def _sanitize(env, text, cap=COMMENT_CAP):
+    """TEXT fit for a public comment: no secrets, no runner-host paths, bounded to CAP characters."""
     text = advisor.redact(text, advisor.redaction_values(env)).strip()
     roots = {str(root) for group in (env.dirs, env.config.paths) for root in vars(group).values() if root}
     roots.add(str(env.home))
@@ -863,8 +864,8 @@ def _sanitize(env, text):
     # Longest first, so the most specific directory is replaced whole.
     found = "|".join(re.escape(root) for root in sorted(roots, key=len, reverse=True) if len(root) > 1)
     text = re.sub(rf"(?:{found})(?![\w-])", PATH_PLACEHOLDER, text)
-    if len(text) > COMMENT_CAP:
-        text = text[:COMMENT_CAP] + " … [truncated]"
+    if len(text) > cap:
+        text = text[:cap] + " … [truncated]"
     return text
 
 
@@ -1188,7 +1189,10 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
         asked = text
         if door:
             options = [*(action for action in door[1] if action != HANDOFF), HANDOFF]
-            asked = lambda: (f"{text() if callable(text) else text}\n\nOne-way door: {door[0]}.\n"
+            # The question and the match details each get their own bound, so the options always fit
+            # inside the comment's cap.
+            asked = lambda: (f"{_sanitize(env, text() if callable(text) else text, QUESTION_CAP)}\n\n"
+                             f"One-way door: {_sanitize(env, door[0], DOOR_CAP)}.\n"
                              f"Options: {', '.join(options)}.")
         return _finish(env, reason, entry, kind=kind, number=number, title=title, text=asked, hooks=hooks,
                        remove=remove, item=item, episode=episode, after_labels=after_labels,
@@ -1206,6 +1210,11 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     # once wired. The #17 round limits still offer extra_round without that opt-in.
     if entry.category in (1, 4) or not entry.actions:
         return finish()
+    # A one-way door already decided and recorded (by a fallback call, or before an interruption) is
+    # repeated before any recovery is evaluated again: its refusal is never asked or resumed twice.
+    replay = advisor.pending_door(env, reason, number, kind) if _live(env, entry) else None
+    if replay:
+        return finish(replay[0], (replay[2], replay[1]))
     if observed_actions is not None:
         offered = tuple(a for a in entry.actions if a in observed_actions)
         if not offered and entry.mode != "observe":
@@ -1213,11 +1222,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     elif entry.mode == "live" and "extra_round" in entry.actions:
         offered = ("extra_round",)
     else:
-        prior = advisor.saved_attempt(env, reason, number, kind)
-        replay = advisor.pending_door(env, reason, number, kind) if _live(env, entry) else None
-        if replay:   # the one-way door decided by the first call (fallback) is repeated, not asked again
-            return finish(replay[0], (replay[2], replay[1]))
-        return finish(prior)
+        return finish(advisor.saved_attempt(env, reason, number, kind))
     mode = _mode(env, entry)
     if mode == "off":
         return finish(advisor.saved_attempt(env, reason, number, kind))

@@ -113,7 +113,7 @@ def assert_one_way_door(adv, world, result, why, advised="extra_round", commente
     [record] = decisions(adv)
     assert record["executed"] == "handoff" and record["advised"] == advised
     assert record["failure"].startswith("one-way door: ") and why in record["failure"]
-    assert record["one_way_door"].count(why) == 1
+    assert record["one_way_door"].count(why) == 1 and record["question"] == "Round limit reached."
     assert not world.grant_file.exists() and world.grant_at_edit == [False]
     assert world.edits and "ready-for-human" in world.edits[0]
     if commented:
@@ -156,11 +156,9 @@ def test_an_unreadable_rule_input_makes_the_stop_a_one_way_door(adv, world, fail
     world.malformed |= {"malformed labels": {("pr", "47")}, "malformed comments": {("comments", "47")}}.get(failure, set())
     result = stop(adv, world)
     if "comments" in failure:   # the question cannot be posted: the hand-off still reaches the owner
-        assert result.action == "handoff" and result.handed_off
-        assert world.posted == [] and world.edits and "ready-for-human" in world.edits[0]
-        record = decisions(adv)[0]
-        assert "could not" in record["one_way_door"] and record["advised"] == "extra_round"
-        assert record["actions"] == ["handoff", "extra_round"]
+        assert_one_way_door(adv, world, result, "could not", commented=False)
+        assert world.posted == []
+        assert decisions(adv)[0]["actions"] == ["handoff", "extra_round"]
         assert "could not read the comments, so no hand-off comment was posted" in runner_log(adv.env.dirs.logs)
         return
     assert_one_way_door(adv, world, result, "could not")
@@ -268,6 +266,44 @@ def test_a_replayed_stop_with_its_reservation_and_decision_records_the_refusal(a
     assert not world.grant_file.exists()
 
 
+def test_an_interrupted_refusal_is_replayed_once_the_input_reads_again(adv, world, monkeypatch):
+    settings(adv)
+    adv.replies = [EXTRA]
+    world.comments["47"] = [review_comment(1, ("security", "open"))]
+    world.grant_file.parent.mkdir(parents=True, exist_ok=True)
+    world.grant_file.write_text("earlier 2\n")
+    real_finish = handoff._finish
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(handoff, "_finish", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        handoff.perform(adv.env, "review_limit", kind="pr", number=47, title="t", text="Round limit reached.",
+                        hooks=world.hooks, snapshot="snapshot", revalidate=lambda: True, grant_round="2")
+    monkeypatch.setattr(handoff, "_finish", real_finish)
+    assert world.grant_file.exists() and len(decisions(adv)) == 1
+    world.comments["47"] = []   # the input reads again, and nothing matches any more
+    result = handoff.perform(adv.env, "review_limit", kind="pr", number=47, title="t", text="Round limit reached.",
+                             hooks=world.hooks, snapshot="snapshot", revalidate=lambda: True, grant_round="2")
+    assert result.action == "handoff" and result.handed_off and len(adv.calls) == 1
+    assert not world.grant_file.exists() and advisor.pending_decisions(adv.env, "pr", 47) == []
+    [comment] = world.posted
+    assert "One-way door: PR #47 has an open security review point" in comment and "Options: extra_round, handoff." in comment
+
+
+def test_a_long_question_and_many_matches_keep_the_options_in_the_comment(adv, world):
+    adv.replies = [EXTRA]
+    settings(adv, one_way_door_paths=("migrations/*",))
+    world.files["47"] = [f"migrations/{n:04d}_{'x' * 30}.sql" for n in range(200)]
+    result = handoff.perform(adv.env, "review_limit", kind="pr", number=47, title="t", text="Q" * 5000,
+                             hooks=world.hooks, snapshot="snapshot", observed_actions=("extra_round",),
+                             revalidate=lambda: True, grant_round="2")
+    assert result.handed_off
+    [comment] = world.posted
+    assert "Options: extra_round, handoff." in comment and "[truncated]" in comment
+
+
 def test_a_capped_live_stop_records_the_door(adv, world):
     settings(adv)
     adv.replies = [EXTRA]
@@ -279,6 +315,7 @@ def test_a_capped_live_stop_records_the_door(adv, world):
     assert result.action == "handoff" and result.handed_off
     [refusal] = [r for r in decisions(adv) if "data review point" in r.get("one_way_door", "")]
     assert refusal["advised"] == "extra_round" and refusal["reason"] == "only tests are missing"
+    assert refusal["question"] == "Round limit reached."
     [comment] = world.posted
     assert "Earlier grant, Advisor (DeepSeek): extra_round: only tests are missing." in comment
 
