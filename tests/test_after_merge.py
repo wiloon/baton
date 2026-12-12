@@ -697,14 +697,25 @@ def test_a_title_crossing_the_cap_is_filed_deduped_and_posted_as_one_capped_titl
     assert len(issue["title"]) == 120 and issue["title"] != long_title
     assert f"- #900 {issue['title']}" in gh.pr["comments"][-1]["body"]
     # another PR lists the same bug while the first issue is open: read back from the open list
-    gh.set(body=f"## Follow-ups\n- [bug] {long_title} — a.py:1", comments=[], title="t")
     after_merge.file_pr_bugs("6", "7")
     assert len(gh.created()) == 1
 
 
-def test_a_citation_on_a_dropped_marker_line_cannot_suppress_a_nit(gh):
+def test_distinct_long_titles_sharing_a_capped_prefix_both_file_and_repeats_do_not(gh):
+    first, second = "y" * 130 + " alpha", "y" * 130 + " beta"
+    body = "## Follow-ups\n" + "".join(f"- [bug] {t} — a.py:1\n" for t in (first, second))
+    gh.set(body=body, comments=[], title="t")
+    after_merge.file_pr_bugs("5", "7")
+    assert len(gh.created()) == 2
+    gh.set(body="## Follow-ups\n" + f"- [bug] {first} — a.py:1\n", comments=[], title="t")
+    after_merge.file_pr_bugs("6", "7")
+    assert len(gh.created()) == 2
+
+
+@pytest.mark.parametrize("section", ["Nits", "Follow-ups"])
+def test_a_citation_on_a_dropped_marker_line_cannot_suppress_an_item(gh, section):
     gh.set(title="t", body="", diff=DIFF, comments=comments(
-        f"{role_marker('review', 'gpt-6.2-sol')}\n## Nits\n"
+        f"{role_marker('review', 'gpt-6.2-sol')}\n## {section}\n"
         f"- Stale helper wording\n  {STANDALONE} api/billing_startup_test.go:100"))
     after_merge.follow_ups(1, "2")
     [issue] = gh.created()

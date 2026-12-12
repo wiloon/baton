@@ -8,6 +8,7 @@ The Linear key is read here into a local variable; no agent inherits it.
 
 from . import session
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,13 @@ def adopted_nits(fixes):
         if ref and ADOPTED.match(text.lstrip("`")[ref.end():]):
             found.add(ref.group())
     return found
+
+
+def nit_to_file(pr, ranges, adopted, text):
+    """The defanged TEXT of a nit when it is worth filing, else None: the text checked is the
+    text filed."""
+    clean = defang_markers(text)
+    return clean if worth_filing(pr, ranges, adopted, clean) else None
 
 
 def worth_filing(pr, ranges, adopted, text):
@@ -170,7 +178,10 @@ def _new_bug(pr, text, seen):
     is already filed or the PR names it by number. The title is the defanged, capped one file_bug
     files, and CLEAN is the defanged body text."""
     clean = defang_markers(text).rstrip("\n")
-    bug = clean.split("\n", 1)[0].split(" — ", 1)[0][:120]
+    bug = clean.split("\n", 1)[0].split(" — ", 1)[0]
+    if len(bug) > 120:   # a cap must not merge distinct bugs sharing a prefix: keep a hash of the whole title
+        tag = f" [{hashlib.sha1(md.bug_key(bug).encode()).hexdigest()[:8]}]"
+        bug = bug[:120 - len(tag)].rstrip() + tag
     key = md.bug_key(bug)
     if key in seen or NAMED_ISSUE.match(text):
         log(f"PR #{pr}: side bug already filed: {bug}")
@@ -262,8 +273,8 @@ def follow_ups(pr, issue):
                 bug, key, clean = _new_bug(pr, text, seen)
                 if key is not None:
                     file_bug(pr, src, bug, clean, author=source_author)
-            elif not drop_nits and worth_filing(pr, ranges, adopted, defang_markers(text)):
-                other += f"- {defang_markers(text)}\n"
+            elif not drop_nits and (clean := nit_to_file(pr, ranges, adopted, text)) is not None:
+                other += f"- {clean}\n"
                 followup_authors.append(source_author)
 
     # Each review comment's Nits; a later round lists only what is new.
@@ -276,8 +287,8 @@ def follow_ups(pr, issue):
         while lines and not lines[0]:
             lines.pop(0)
         for _, text in md.items("\n".join(lines).rstrip("\n")):
-            if worth_filing(pr, ranges, adopted, defang_markers(text)):
-                nits += f"- {defang_markers(text)}\n"
+            if (clean := nit_to_file(pr, ranges, adopted, text)) is not None:
+                nits += f"- {clean}\n"
                 followup_authors.append(source_author)
 
     if drop_nits:
