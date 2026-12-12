@@ -11,6 +11,7 @@ import pytest
 
 from baton import baseline, fix, handoff
 from baton.common import Deferred, PushResult, git
+from test_fix_retries import _retry_then_block_in_verify
 from test_fix import (  # noqa: F401  (fixtures)
     PR, advised_fix, advance_main, fix_worktree, grok_plan, move_main, run, _flaky_edits,
 )
@@ -193,19 +194,9 @@ def test_a_flaky_comparison_on_the_pr_fix_path_hands_off_once_as_main_broken(bas
 def progressed_resume(based, monkeypatch, *results, repair=False):
     """A granted retry commits, the verify after it is cut short; the next tick resumes in finish_progressed."""
     based.verifies(*results)
-    based.advice = [{"action": "retry_step", "reason": "transient worker failure",
-                     "evidence": ["Decision point: fix_run_failed"]}]
-    based.agent({"outcome": "RESULT: failed boom", "commit": False},
-                {"outcome": "RESULT: fixed", "commit": True, "reply": "RESULT: fixed"}, *([{"commit": True}] if repair else []))
-    verify, calls = fix.Runner.verify, []
-
-    def blocked_once(self, *args, **kwargs):
-        calls.append(args)
-        if len(calls) == 1:
-            raise Deferred("claude", "short block")
-        return verify(self, *args, **kwargs)
-
-    monkeypatch.setattr(fix.Runner, "verify", blocked_once)
+    _retry_then_block_in_verify(based, monkeypatch)
+    if repair:
+        based.agent({"commit": True})   # the repair of our own failure
     assert based.fix()["rc"] == 75
 
 
