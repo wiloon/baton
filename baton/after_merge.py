@@ -165,6 +165,18 @@ def _combined_author(authors):
     return vendor, (next(iter(models)) if len(models) == 1 and all(m == next(iter(models)) for _, m in authors) else "unknown")
 
 
+def _new_bug(pr, text, seen):
+    """(title, dedup key) of the side bug in TEXT, recording the key in SEEN; (title, None) when it
+    is already filed or the PR names it by number. The title is the defanged text file_bug files."""
+    bug = defang_markers(text).split("\n", 1)[0].split(" — ", 1)[0]
+    key = md.bug_key(bug)
+    if key in seen or NAMED_ISSUE.match(text):
+        log(f"PR #{pr}: side bug already filed: {bug}")
+        return bug, None
+    seen.add(key)
+    return bug, key
+
+
 def file_bug(pr, src, text, *, author=("", "")):
     """The new issue's number, or None when gh failed."""
     clean = defang_markers(text).rstrip("\n")
@@ -202,12 +214,9 @@ def file_pr_bugs(pr, issue):
     for kind, text in md.items(md.section("Follow-ups", pr_body(pr) or "")):
         if kind != "bug":
             continue
-        bug = defang_markers(text).split("\n", 1)[0].split(" — ", 1)[0]
-        key = md.bug_key(bug)
-        if key in seen or NAMED_ISSUE.match(text):
-            log(f"PR #{pr}: side bug already filed: {bug}")
+        bug, key = _new_bug(pr, text, seen)
+        if key is None:
             continue
-        seen.add(key)
         if number := file_bug(pr, src, text, author=author):
             with open(done, "a") as file:
                 file.write(key + "\n")
@@ -250,13 +259,8 @@ def follow_ups(pr, issue):
     for source_author, section_text in noted_sources:
         for kind, text in md.items(section_text):
             if kind == "bug":
-                bug = defang_markers(text).split("\n", 1)[0].split(" — ", 1)[0]
-                key = md.bug_key(bug)
-                if key in seen or NAMED_ISSUE.match(text):
-                    log(f"PR #{pr}: side bug already filed: {bug}")
-                    continue
-                seen.add(key)
-                file_bug(pr, src, text, author=source_author)
+                if _new_bug(pr, text, seen)[1] is not None:
+                    file_bug(pr, src, text, author=source_author)
             elif not drop_nits and worth_filing(pr, ranges, adopted, text):
                 other += f"- {defang_markers(text)}\n"
                 followup_authors.append(source_author)
