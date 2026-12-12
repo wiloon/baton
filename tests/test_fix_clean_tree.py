@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from baton import base_note, fix
+from conftest import push_outage
 from test_fix import (  # noqa: F401  (fixtures)
     BODY, COMPLETE, EXEC, PR, _TASK_REPLY, _flaky_edits, advance_main, assert_writer_base, body_edits,
     commit_script, fix_worktree, forget_writer_record, grok_plan, move_main, refused, run, section, sh,
@@ -403,20 +404,7 @@ def test_a_grok_run_with_no_commit_posts_one_discard_comment(run, monkeypatch):
 @pytest.fixture
 def deferred_push(monkeypatch):
     """A clock and a fix push that is transiently refused until the clock reaches 1_060."""
-    from baton import common, handoff
-
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    pushes, real = [], common.push
-
-    def flaky(wt, ref, *, upstream=False, signoff=False):
-        pushes.append(clock["now"])
-        if clock["now"] < 1_060:
-            return common.PushResult(False, transient=True, detail="connection refused")
-        return real(wt, ref, upstream=upstream, signoff=signoff)
-
-    monkeypatch.setattr(fix, "push", flaky)
-    return clock, pushes
+    return push_outage(monkeypatch, fix)
 
 
 def test_a_transient_fix_push_defers_then_recovers_without_a_second_worker(run, deferred_push):
@@ -513,19 +501,7 @@ def test_an_exhausted_fix_push_hands_off_exactly_once(run, monkeypatch):
 
 def test_a_recovered_partial_push_keeps_the_original_handoff(run, monkeypatch):
     """After a partial push recovers, finish with fix_run_failed — not a second worker (#151)."""
-    from baton import common, handoff
-
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    pushes, real = [], common.push
-
-    def flaky(wt, ref, *, upstream=False, signoff=False):
-        pushes.append(clock["now"])
-        if clock["now"] < 1_060:
-            return common.PushResult(False, transient=True, detail="connection refused")
-        return real(wt, ref, upstream=upstream, signoff=signoff)
-
-    monkeypatch.setattr(fix, "push", flaky)
+    clock, pushes = push_outage(monkeypatch, fix)
     run.agent({"outcome": "RESULT: failed ran out of time"})
     assert run.fix()["rc"] == 75 and not run.labelled()
     clock["now"] = 1_060
