@@ -320,33 +320,27 @@ def test_alloy_model_filters_match_shipped_codex_config():
         assert set(pattern.replace('[.]', '.').split('|')) == identifiers
 
 
-def test_owner_review_paths_default_empty_and_reject_absolute_paths(tmp_path):
+@pytest.mark.parametrize('key', ['owner_review_paths', 'one_way_door_paths'])
+def test_glob_settings_default_empty_and_reject_absolute_paths(tmp_path, key):
     head, repo = TEXT.split('\n[[repos]]\n', 1)
-    plain = write(tmp_path, head + '\n[[repos]]\n' + repo)
-    assert config.load(plain, home=tmp_path).repos[0].owner_review_paths == ()
-    def with_paths(value):
-        return write(tmp_path, head + '\n[[repos]]\n' + repo.replace('\nowner_review_paths = []\n', f'\nowner_review_paths = {value}\n', 1))
-    listed = with_paths('["bin/guard.sh", "baton/advisor*.py"]')
-    assert config.load(listed, home=tmp_path).repos[0].owner_review_paths == ("bin/guard.sh", "baton/advisor*.py")
-    for bad in ('"/etc/passwd"', '"../x"'):
-        broken = with_paths(f'[{bad}]')
-        with pytest.raises(config.ConfigError):
-            config.load(broken, home=tmp_path)
-
-
-def test_one_way_door_settings_default_empty_and_reject_unrooted_globs(tmp_path):
-    head, repo = TEXT.split('\n[[repos]]\n', 1)
-    repo = repo.replace('\none_way_door_paths = []\none_way_door_labels = []\n', '\n', 1)
-    def load(extra):
-        text = head + '\n[[repos]]\n' + repo.replace('\nowner_review_paths = []\n', f'\nowner_review_paths = []\n{extra}', 1)
-        return config.load(write(tmp_path, text), home=tmp_path).repos[0]
-    plain = load('')
-    assert (plain.one_way_door_paths, plain.one_way_door_labels) == ((), ())
-    listed = load('\none_way_door_paths = ["migrations/*"]\none_way_door_labels = ["security"]\n')
-    assert (listed.one_way_door_paths, listed.one_way_door_labels) == (("migrations/*",), ("security",))
+    def load(value=None):
+        line = '\n' if value is None else f'\n{key} = {value}\n'
+        text = head + '\n[[repos]]\n' + repo.replace(f'\n{key} = []\n', line, 1)
+        return getattr(config.load(write(tmp_path, text), home=tmp_path).repos[0], key)
+    assert load() == ()
+    assert load('["bin/guard.sh", "baton/advisor*.py"]') == ("bin/guard.sh", "baton/advisor*.py")
     for bad in ('"/etc/passwd"', '"../x"', '"a/../x"'):
-        with pytest.raises(config.ConfigError, match='one_way_door_paths'):
-            load(f'\none_way_door_paths = [{bad}]\n')
+        with pytest.raises(config.ConfigError, match=key):
+            load(f'[{bad}]')
+
+
+def test_one_way_door_labels_default_empty_and_list_names(tmp_path):
+    head, repo = TEXT.split('\n[[repos]]\n', 1)
+    def load(line):
+        text = head + '\n[[repos]]\n' + repo.replace('\none_way_door_labels = []\n', line, 1)
+        return config.load(write(tmp_path, text), home=tmp_path).repos[0].one_way_door_labels
+    assert load('\n') == ()
+    assert load('\none_way_door_labels = ["security", "billing"]\n') == ("security", "billing")
 
 
 def test_repository_advisor_excerpt_flags_default_off_and_opt_in(tmp_path):

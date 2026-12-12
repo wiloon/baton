@@ -102,7 +102,7 @@ class Repo:
     # one, under its old or new name, never auto-merges: it goes to the owner after review and
     # CI pass, and no advisor may release it (#131).
     owner_review_paths: tuple[str, ...] = ()
-    # At an advisor stop (ADR 0032) a PR touching one of these globs, an issue or PR carrying one of
+    # At an advisor stop (ADR 0032) a PR touching one of these globs or one of owner_review_paths, an issue or PR carrying one of
     # these labels, or an open security, payments, data or decision review point makes the stop a
     # one-way door: it goes to the owner instead of the advisor's recovery.
     one_way_door_paths: tuple[str, ...] = ()

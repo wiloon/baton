@@ -177,11 +177,13 @@ needs_verify_limit = 10
 owner_review_paths = []
 # One-way doors (ADR 0032). At an advisor stop (a round limit, a failed step), a stop is handed to the
 # owner instead of the advisor's recovery when the PR, or any open PR of the issue, changes a path
-# matching one_way_door_paths (globs relative to the repository root, * also matches /, old and new
-# names of a rename), or the issue, the PR or its linked issue carries one of one_way_door_labels
+# matching owner_review_paths or one_way_door_paths (globs relative to the repository root, * also
+# matches /, old and new names of a rename), or the issue, the PR or its linked issue carries one of one_way_door_labels
 # (exact names), or the latest review has an open security, payments, data or decision point. A
 # path, label or comment that cannot be read counts as a match. These settings do not change
-# merging: merge_or_handoff keeps its gates, including owner_review_paths. Both default to empty.
+# merging: merge_or_handoff keeps its gates, including owner_review_paths. Live, the stop goes to the
+# owner with a comment asking the question with its options; observe only records the hit and keeps the
+# existing outcome; off or advisor = false reads nothing. Both default to empty.
 # Examples: database migrations, billing and payment code, sign-in and permission code,
 # deployment and release files, and ADR files:
 # one_way_door_paths = ["db/migrations/*", "app/billing/*", "app/payments/*", "app/auth/*",

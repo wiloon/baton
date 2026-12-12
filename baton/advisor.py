@@ -513,7 +513,7 @@ def pending_door(env, point, item, task_kind):
     except OSError:
         return None
     for record in reversed(pending):
-        if record["point"] == point and record.get("one_way_door"):
+        if record["point"] == point and record.get("one_way_door") and record.get("mode") == "live":
             decision = Decision(HANDOFF, record.get("reason", ""), tuple(record.get("evidence") or ()),
                                 record.get("advised", ""), record.get("failure") or "", previous=True,
                                 backend=record.get("backend") or "deepseek", facts=record.get("facts", ""))
@@ -820,6 +820,31 @@ class Unrevalidated(str):
     """Why a revalidate() could not confirm the state, when that is not a found change."""
 
 
+def door_hit(env, point, item, task_kind, mode, rule, actions, one_way, pending, prior, digest=""):
+    """PRIOR, a decision returned without a new advisor call, after the one-way door it stops at is
+    recorded (ADR 0032): live it refuses with the prior recommendation kept and grants nothing."""
+    if not one_way:
+        return prior
+    refusal = f"one-way door: {one_way}"
+    live = mode == "live"
+    failure = f"{prior.failure}; {refusal}" if live and prior.failure else refusal if live else prior.failure
+    if not any(r["point"] == point and r.get("one_way_door") == one_way and r.get("mode") == mode for r in pending):
+        decision_id = uuid4().hex
+        try:
+            append(env, {"kind": "decision", "ts": int(time.time()), "point": point, "repo": env.repo.gh_repo,
+                         "item": str(item), "task_kind": task_kind, "episode": pending[0]["episode"] if pending else decision_id,
+                         "decision_id": decision_id, "snapshot_sha": digest, "actions": list(actions), "mode": mode,
+                         "rule": rule, "prompt_version": PROMPT_VERSION, "backend": prior.backend, "advised": prior.advised,
+                         "reason": prior.reason, "evidence": list(prior.evidence), "executed": rule, "failure": failure,
+                         "one_way_door": one_way})
+        except OSError as error:
+            notify.log(f"advisor {point} #{item}: could not record the one-way door: {type(error).__name__}")
+    if not live:
+        return prior
+    return Decision(rule, prior.reason, prior.evidence, prior.advised, failure, previous=True, backend=prior.backend,
+                    cap=prior.cap, grants=prior.grants)
+
+
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
            category=None, task=None, grant_round="", fields=None, loop_facts=False, facts="", one_way=""):
     """The action to execute at POINT for ITEM (a PR or issue number). ACTIONS always contains
@@ -849,12 +874,13 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
             held, cap = grants(env, point, item, pending), max_extra_rounds(env)
             if len(held) >= cap and not (door and reserved):   # a reserved round is no new grant: its refusal is recorded
                 reason, backend = next(reversed(held.values()), ("", ""))
-                return Decision(rule, reason, previous=True, backend=backend, cap=cap, grants=len(held))
+                return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending,
+                                Decision(rule, reason, previous=True, backend=backend, cap=cap, grants=len(held)))
         attempt = None if limit else previous_attempt(env, item, point, pending)
     except OSError as error:
         return Decision(rule, failure=f"could not read advisor state: {type(error).__name__}", previous=True)
     if attempt:
-        return attempt
+        return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending, attempt)
     started = time.monotonic()
     try:
         key = credentials.load(cfg.env_file, (KEY,)).get(KEY, "")
@@ -873,9 +899,10 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     digest = hashlib.sha256(text.encode()).hexdigest()
     for record in reversed(pending):
         if record["point"] == point and record["snapshot_sha"] == digest and record["actions"] == list(actions):
-            return Decision(rule, record.get("reason", ""), tuple(record.get("evidence") or ()),
-                            record.get("advised", ""), "duplicate snapshot", previous=True,
-                            backend=record.get("backend") or "deepseek")
+            return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending,
+                            Decision(rule, record.get("reason", ""), tuple(record.get("evidence") or ()),
+                                     record.get("advised", ""), "duplicate snapshot", previous=True,
+                                     backend=record.get("backend") or "deepseek"), digest)
     decision_id = uuid4().hex
     answering = "answer_spec_questions" in actions
     version = (task.version if task else QUESTIONS_PROMPT_VERSION if answering

@@ -880,7 +880,8 @@ def _comment_author_body(comment):
 
 
 def _post_reason(env, reason, entry, *, kind, number, why, decision):
-    """Comment why NUMBER is handed to the owner (#391). Never blocks the handoff."""
+    """Comment why NUMBER is handed to the owner (#391). Never blocks the handoff. True when the comment
+    is up (or was already the last one), False when it could not be read or posted."""
     parts = [f"Handed to the owner: `{reason}` (category {entry.category}).", _sanitize(env, why)]
     if decision:
         parts.append(_sanitize(env, advisor.handoff_note(decision)))
@@ -889,10 +890,10 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision):
     history, result = _comment_history(env, number)
     if history is None:
         notify.log(f"#{number}: could not read the comments, so no hand-off comment was posted{pr_helpers.why(result)}")
-        return
+        return False
     expected = (env.repo.owner, body)
     if history and _comment_author_body(history[-1]) == expected:
-        return
+        return True
 
     def reconcile():
         comments, read = _comment_history(env, number)
@@ -921,11 +922,17 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision):
                            reconcile=reconcile)
     if result.returncode != 0:
         notify.log(f"#{number}: could not post the hand-off comment{pr_helpers.why(result)}")
+    return result.returncode == 0
 
 
 def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, item, episode,
-            after_labels, decision=None, before_labels=None):
-    """The one terminal handoff: outcomes, labels, telemetry, notify, log."""
+            after_labels, decision=None, before_labels=None, required=False):
+    """The one terminal handoff: outcomes, labels, telemetry, notify, log. REQUIRED makes the comment
+    (a one-way door's question) a condition: unposted, nothing is labelled or cleared and the caller
+    gets handed_off False, so the stop is met again."""
+    if required and not _post_reason(env, reason, entry, kind=kind, number=number,
+                                     why=text() if callable(text) else text, decision=decision):
+        return Result(HANDOFF, decision, False)
     def clear_handoff_episode():
         clear_episode(env, episode, item or number)
         recovery.clear_episode(env, episode)
@@ -947,7 +954,7 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
     # The comment that explains the handoff goes up before the label; a caller's own replaces ours.
     if before_labels:
         before_labels()
-    else:
+    elif not required:
         _post_reason(env, reason, entry, kind=kind, number=number, why=text() if callable(text) else text,
                      decision=decision)
     result = label_ready(env, kind, number, remove=remove)
@@ -1023,13 +1030,8 @@ DOOR_CLASSES =("security", "payments", "data", "decision")
 
 def _json_list(args):
     """The parsed JSON of a gh call, or None when it fails or is not JSON."""
-    result = pr_helpers.gh(*args)
-    if result.returncode != 0:
-        return None
-    try:
-        return json.loads(result.stdout)
-    except ValueError:
-        return None
+    from . import eligibility   # eligibility imports this module
+    return eligibility.default_gh_json(*args)
 
 
 def _door_scope(env, kind, number):
@@ -1041,8 +1043,9 @@ def _door_scope(env, kind, number):
     for branch in (*names.branches(number), names.spec_branch(number)):
         listed = _json_list(("pr", "list", "-R", env.repo.gh_repo, "--state", "open", "--head", branch,
                              "--limit", "100", "--json", "number"))
-        if not isinstance(listed, list) or any(not isinstance(row, dict) or type(row.get("number")) is not int
-                                               for row in listed):
+        # A full page may hide more PRs: completeness cannot be established, so the rule fails closed.
+        if not isinstance(listed, list) or len(listed) >= 100 or any(
+                not isinstance(row, dict) or type(row.get("number")) is not int for row in listed):
             return None
         found += [str(row["number"]) for row in listed]
     return found
@@ -1061,11 +1064,19 @@ def _door_labels(env, route, number, wanted):
 def _door_issue(env, pr):
     """The issue a PR implements, "" when none; None when the PR cannot be read."""
     data = _json_list(("pr", "view", str(pr), "-R", env.repo.gh_repo, "--json", "headRefName,body,closingIssuesReferences"))
-    if not isinstance(data, dict):
+    refs = data.get("closingIssuesReferences") if isinstance(data, dict) else None
+    if (not isinstance(refs, list) or not isinstance(data.get("headRefName"), str)
+            or not isinstance(data.get("body"), str)):
         return None
+    for ref in refs:   # linked_task reads these fields
+        repository = ref.get("repository") if isinstance(ref, dict) else None
+        owner = repository.get("owner") if isinstance(repository, dict) else None
+        if (not isinstance(owner, dict) or not isinstance(owner.get("login"), str)
+                or not isinstance(repository.get("name"), str) or type(ref.get("number")) is not int):
+            return None
     try:
         return pr_helpers.linked_task(data, env.repo.gh_repo)[0] or ""
-    except ValueError:   # conflicting task markers
+    except (ValueError, AttributeError, TypeError):   # conflicting task markers, or an unexpected shape
         return None
 
 
@@ -1074,9 +1085,9 @@ def _door_points(env, pr):
     make a one-way door; None when the comments cannot be read."""
     from . import review   # review imports this module
     comments, _ = _comment_history(env, pr)
-    if comments is None:
-        return None
-    rows = [{"author": c.get("user"), "body": c.get("body") or ""} for c in comments]
+    if comments is None or any(_comment_author_body(c) is None for c in comments):
+        return None   # one malformed row could hide a review point
+    rows = [{"author": c["user"], "body": c["body"]} for c in comments]
     findings = review.must_fix_items(review.review_findings(rows, env.owner))
     return sorted({kind for _, kind, _ in findings if kind in DOOR_CLASSES})
 
@@ -1087,7 +1098,7 @@ def one_way_door(env, kind, number):
     scope = _door_scope(env, kind, number)
     if scope is None:
         return "the open PRs of the issue could not be listed"
-    globs = getattr(env.repo, "one_way_door_paths", ())
+    globs = (*getattr(env.repo, "owner_review_paths", ()), *getattr(env.repo, "one_way_door_paths", ()))
     for pr in scope if globs else ():
         touched = pr_helpers.owner_paths(env.repo.gh_repo, pr, globs)
         if touched is None:
@@ -1162,7 +1173,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
                              f"Options: {', '.join(options)}.")
         return _finish(env, reason, entry, kind=kind, number=number, title=title, text=asked, hooks=hooks,
                        remove=remove, item=item, episode=episode, after_labels=after_labels,
-                       decision=decision, before_labels=before_labels)
+                       decision=decision, before_labels=before_labels, required=bool(door))
 
     if reason in RETRY_REASONS:
         # The ADR merge replays a transport failure, then hands off with its usual observation (#151).

@@ -99,10 +99,11 @@ def settings(adv, **values):
     adv.env = replace(adv.env, repo=replace(adv.env.repo, **values))
 
 
-def stop(adv, world, *, point="review_limit", kind="pr", number=47, actions=("extra_round",), **options):
+def stop(adv, world, *, point="review_limit", kind="pr", number=47, actions=("extra_round",), grant_round="2",
+         **options):
     return handoff.perform(adv.env, point, kind=kind, number=number, title="t", text="Round limit reached.",
                            hooks=world.hooks, snapshot="snapshot", observed_actions=actions,
-                           revalidate=lambda: True, grant_round="2", **options)
+                           revalidate=lambda: True, grant_round=grant_round, **options)
 
 
 def assert_one_way_door(adv, world, result, why, advised="extra_round", commented=True):
@@ -151,15 +152,25 @@ def test_an_unreadable_rule_input_makes_the_stop_a_one_way_door(adv, world, fail
     world.fails |= {"files": {("files", "47")}, "pr labels": {("pr", "47")}, "view": {("view", "47")},
                     "issue labels": {("issue", "5")}, "comments": {("comments", "47")}}.get(failure, set())
     world.malformed |= {"malformed labels": {("pr", "47")}, "malformed comments": {("comments", "47")}}.get(failure, set())
-    # The comment history is the one endpoint the rule and the hand-off comment share: with it down only the label lands.
-    assert_one_way_door(adv, world, stop(adv, world), "could not", commented="comments" not in failure)
+    result = stop(adv, world)
+    if "comments" in failure:   # the question cannot be posted: nothing is labelled and the stop is met again
+        assert result.action == "handoff" and not result.handed_off
+        assert world.posted == [] and world.edits == []
+        assert "could not" in decisions(adv)[0]["one_way_door"]
+        world.fails.clear()
+        world.malformed.clear()
+        adv.replies = [EXTRA]
+        again = stop(adv, world)
+        assert again.handed_off and world.posted and world.edits   # the retry hands off once the comment can land
+        return
+    assert_one_way_door(adv, world, result, "could not")
 
 
 def test_readable_inputs_that_do_not_match_keep_the_advisors_action(adv, world):
     adv.replies = [EXTRA]
     settings(adv, owner_review_paths=("guard/*",), one_way_door_paths=("migrations/*",),
              one_way_door_labels=("security",))
-    world.files["47"] = ["guard/rules.py", "docs/migrations/x.sql"]   # a different glob; fnmatch is anchored
+    world.files["47"] = ["docs/migrations/x.sql"]   # matches neither glob list; fnmatch is anchored
     world.labels[("pr", "47")] = world.labels[("issue", "5")] = ["security-review", "Security"]
     world.comments["47"] = [review_comment(1, ("security", "fixed since")),
                             review_comment(2, ("behaviour", "a"), ("other", "b"), ("test", "c"))]
@@ -168,6 +179,116 @@ def test_readable_inputs_that_do_not_match_keep_the_advisors_action(adv, world):
     [record] = decisions(adv)
     assert record["executed"] == "extra_round" and "one_way_door" not in record and not record["failure"]
     assert world.grant_file.exists() and world.posted == [] and world.edits == []
+
+
+def test_a_path_in_owner_review_paths_alone_is_a_one_way_door(adv, world):
+    adv.replies = [EXTRA]
+    settings(adv, owner_review_paths=("guard/*",), one_way_door_paths=("migrations/*",))
+    world.files["47"] = ["guard/rules.py"]
+    assert_one_way_door(adv, world, stop(adv, world), "PR #47 changes guard/rules.py")
+
+
+def test_an_empty_path_setting_reads_no_files(adv, world):
+    adv.replies = [EXTRA]
+    settings(adv)
+    assert stop(adv, world).action == "extra_round"
+    assert not [call for call in world.gh_args() if "/files" in call]
+
+
+@pytest.mark.parametrize("comments", [
+    [{"user": None, "body": "x"}, review_comment(1)],
+    [{"user": {"login": "owner"}, "body": None}, review_comment(1)],
+    [{"body": "no user"}, review_comment(1)],
+])
+def test_a_malformed_earlier_comment_is_a_one_way_door(adv, world, comments):
+    adv.replies = [EXTRA]
+    settings(adv)
+    world.comments["47"] = comments
+    result = stop(adv, world)
+    assert result.action == "handoff" and "could not be read" in decisions(adv)[0]["one_way_door"]
+
+
+@pytest.mark.parametrize("view", [
+    {"headRefName": "agent/issue-5", "closingIssuesReferences": []},
+    {"headRefName": "agent/issue-5", "body": "", "closingIssuesReferences": [{"number": 5}]},
+    {"headRefName": "agent/issue-5", "body": "", "closingIssuesReferences": [{"number": "5", "repository": {
+        "name": "app", "owner": {"login": "owner"}}}]},
+    {"headRefName": 3, "body": "", "closingIssuesReferences": []},
+])
+def test_a_malformed_pr_link_payload_is_a_one_way_door(adv, world, view):
+    adv.replies = [EXTRA]
+    settings(adv, one_way_door_labels=("billing",))
+    world.prs["47"] = view
+    result = stop(adv, world)
+    assert result.action == "handoff" and "to find its issue" in decisions(adv)[0]["one_way_door"]
+
+
+def test_a_full_pr_listing_cannot_prove_completeness_and_is_a_one_way_door(adv, world):
+    adv.replies = [EXTRA]
+    settings(adv, one_way_door_paths=("migrations/*",))
+    world.branches = {"agent/issue-5": list(range(100, 200))}
+    assert issue_stop(adv, world).action == "handoff"
+    assert "could not be listed" in decisions(adv)[0]["one_way_door"]
+
+
+def test_a_door_comment_survives_a_caller_that_posts_its_own(adv, world):
+    adv.replies = [EXTRA]
+    settings(adv)
+    world.comments["47"] = [review_comment(1, ("security", "open"))]
+    own = []
+    result = stop(adv, world, before_labels=lambda: own.append("own comment"))
+    assert result.handed_off and own == ["own comment"]
+    [comment] = world.posted
+    assert "One-way door: PR #47 has an open security review point" in comment
+    assert "Options: extra_round, handoff." in comment
+    assert "chose extra_round: only tests are missing" in comment
+
+
+def test_a_second_task_proceeds_after_a_live_hand_off(adv, world):
+    settings(adv)
+    adv.replies = [EXTRA, EXTRA]
+    world.comments["47"] = [review_comment(1, ("security", "open"))]
+    assert stop(adv, world).handed_off
+    other = stop(adv, world, number=48)
+    assert other.action == "extra_round" and not other.handed_off and len(adv.calls) == 2
+
+
+def test_a_replayed_stop_with_its_reservation_and_decision_records_the_refusal(adv, world):
+    settings(adv)
+    adv.replies = [EXTRA]
+    assert stop(adv, world).action == "extra_round"   # round 2 granted and reserved, no door yet
+    assert world.grant_file.exists()
+    world.comments["47"] = [review_comment(1, ("security", "open"))]
+    result = stop(adv, world)   # replayed as the same snapshot: the cap and the duplicate return no longer hide the door
+    assert result.action == "handoff" and result.handed_off and len(adv.calls) == 1
+    assert "one-way door: PR #47 has an open security review point" in result.decision.failure
+    assert result.decision.advised == "extra_round"
+    refusal = [r for r in decisions(adv) if r.get("one_way_door")]
+    assert len(refusal) == 1 and refusal[0]["executed"] == "handoff" and refusal[0]["advised"] == "extra_round"
+    assert not world.grant_file.exists()
+
+
+def test_a_capped_live_stop_records_the_door(adv, world):
+    settings(adv)
+    adv.replies = [EXTRA]
+    world.grant_file.parent.mkdir(parents=True, exist_ok=True)
+    stop(adv, world, grant_round="1")
+    world.grant_file.unlink(missing_ok=True)
+    world.comments["47"] = [review_comment(1, ("data", "open"))]
+    result = stop(adv, world, grant_round="3")
+    assert result.action == "handoff"
+    assert [r for r in decisions(adv) if "data review point" in r.get("one_way_door", "")]
+
+
+def test_a_capped_observe_stop_still_records_the_hit(adv, world):
+    settings(adv)
+    adv.replies = [EXTRA]
+    stop(adv, world, grant_round="1")   # live: spends the one extra round
+    adv.mode = "observe"
+    world.comments["47"] = [review_comment(1, ("data", "open"))]
+    result = stop(adv, world, grant_round="3")
+    assert result.action == "handoff" and "One-way door" not in "".join(world.posted[1:])
+    assert [r for r in decisions(adv) if r.get("mode") == "observe" and "data review point" in r.get("one_way_door", "")]
 
 
 def test_a_screenshot_review_of_the_latest_round_counts_and_an_older_round_does_not(adv, world):
@@ -278,7 +399,8 @@ def test_a_fallback_stop_hands_off_once_and_the_second_call_repeats_the_decision
                              text="RESULT: failed recording PR authors", hooks=world.hooks)
     assert second.action == "handoff" and second.handed_off and len(adv.calls) == 1
     [comment] = world.posted
-    assert "Options: retry_step, handoff." in comment and "recommended retry_step" in comment or "chose retry_step" in comment
+    assert "Options: retry_step, handoff." in comment
+    assert "chose retry_step: the seed may work again" in comment
     assert "One-way door: PR #47 has an open data review point" in comment
     assert world.edits and "ready-for-human" in world.edits[0]
     assert advisor.pending_decisions(adv.env, "pr", 47) == []
@@ -296,10 +418,15 @@ def test_a_live_advisor_action_still_comes_back_to_a_caller_without_a_match(adv,
 
 # --- the author-state fallback through review.run ----------------------------------------------------
 
-def seed_fails(monkeypatch, door="PR #297 has an open security review point"):
+def seed_fails(monkeypatch, loop, label="billing"):
+    """The author-state step fails; the one-way-door rule reads the fake GitHub: the PR carries LABEL and the
+    repository lists "billing" ("" leaves the PR unlabelled)."""
     from baton import review
-    monkeypatch.setattr(review.Review, "seed", lambda self: False)
-    monkeypatch.setattr(handoff, "one_way_door", lambda env, kind, number: door)
+    real_seed, calls = review.Review.seed, []
+    monkeypatch.setattr(review.Review, "seed", lambda self: real_seed(self) if calls else calls.append(1) and False)
+    loop.gh.set(labels=[{"name": label}] if label else [], closingIssuesReferences=[])
+    monkeypatch.setattr(handoff, "one_way_door", lambda env, kind, number: REAL_DOOR(
+        replace(env, repo=replace(env.repo, one_way_door_labels=("billing",))), kind, number))
 
 
 def advisor_mode(monkeypatch, mode):
@@ -312,44 +439,47 @@ def handoff_comments(loop):
 
 
 def test_a_live_one_way_door_at_author_state_ends_the_review_in_one_handoff(advised, monkeypatch):
-    seed_fails(monkeypatch)
+    seed_fails(monkeypatch, advised)
     advised.advice = [{"action": "retry_step", "reason": "transient seed failure", "evidence": []}]
     advised.reviews[:] = ["pass"]
     assert advised.run(fixer="grok", reviewer="claude") == 0
     assert len(advised.advice_calls) == 1
     [comment] = handoff_comments(advised)
     assert "reason=review_author_state_failed" in comment and "Options: retry_step, handoff." in comment
-    assert "retry_step" in comment and "One-way door: PR #297 has an open security review point" in comment
+    assert "retry_step" in comment and "One-way door: pr #987654 is labelled billing" in comment
     assert advised.labelled("ready-for-human") and advised.merged == []
     assert not [a for a in advised.agents if a["role"] == "review"]
 
 
 def test_an_observed_one_way_door_keeps_the_existing_continuation(advised, monkeypatch):
-    seed_fails(monkeypatch)
+    seed_fails(monkeypatch, advised)
     advisor_mode(monkeypatch, "observe")
     advised.advice = [{"action": "retry_step", "reason": "transient seed failure", "evidence": []}]
     advised.reviews[:] = ["pass"]
     advised.run(fixer="grok", reviewer="claude")
+    assert [a for a in advised.agents if a["role"] == "review"]   # the review went on to its worker
     records = [r for r in advisor.read_records(session.resolve(advised.env)) if r["kind"] == "decision"]
-    assert records and all("security review point" in r["one_way_door"] and r["mode"] == "observe" for r in records)
+    assert records and all("is labelled billing" in r["one_way_door"] and r["mode"] == "observe" for r in records)
     assert not [c for c in handoff_comments(advised) if "One-way door" in c]
 
 
 def test_an_off_advisor_reads_no_rule_input_and_asks_nothing_at_author_state(advised, monkeypatch):
     reads = []
-    seed_fails(monkeypatch)
+    seed_fails(monkeypatch, advised)
     monkeypatch.setattr(handoff, "one_way_door", lambda *args: reads.append(args) or "never")
     advisor_mode(monkeypatch, "off")
     advised.reviews[:] = ["pass"]
     advised.run(fixer="grok", reviewer="claude")
+    assert [a for a in advised.agents if a["role"] == "review"]
     assert reads == [] and advised.advice_calls == []
     assert not [c for c in handoff_comments(advised) if "One-way door" in c]
 
 
 def test_an_unmatched_stop_at_author_state_still_returns_the_advisors_action(advised, monkeypatch):
-    seed_fails(monkeypatch, door="")
+    seed_fails(monkeypatch, advised, label="")
     advised.advice = [{"action": "retry_step", "reason": "transient seed failure", "evidence": []}]
     advised.reviews[:] = ["pass"]
     advised.run(fixer="grok", reviewer="claude")
     assert len(advised.advice_calls) == 1
+    assert [a for a in advised.agents if a["role"] == "review"]
     assert not [c for c in handoff_comments(advised) if "One-way door" in c]
