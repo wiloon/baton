@@ -1191,13 +1191,14 @@ def test_claude_answers_name_claude_in_the_marker_heading_and_reader(advised, mo
     advised.gh.body = f"Goal\n{EXCERPT}\n"
     advised.script = [CHANGES, reviser(QUESTIONS, outcome="SPEC: human"), reviser("adopted"), ACCEPT]
     [reply] = advice(grounded())
-    row = {"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(reply)}
+    row = {"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(reply),
+           "modelUsage": {"claude-opus-5-5": {}}}
     monkeypatch.setattr(retrospective_analyst, "bounded_process",
                         lambda *a, **k: ("success", json.dumps(row).encode(), 0, {}))
     monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
     assert advised.run() is True
     [answer] = advised.gh.posted("<!-- baton-advisor-answer")
-    assert " by=claude model=unknown -->\n## Advisor answers (Claude), round " in answer
+    assert " by=claude model=claude-opus-5-5 -->\n## Advisor answers (Claude), round " in answer
     assert advised.advice_calls == []
     contexts = [p.read_text() for p in Path(advised.env["CTX"]).glob(f"issue-{N}-spec-*-revise-*.md")]
     assert any('<advisor-answer author="Claude">' in text for text in contexts)
