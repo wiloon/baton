@@ -683,7 +683,9 @@ def test_a_waiting_fix_push_resumes_with_its_fixer_before_any_read_or_vendor_cho
     loop.reviews[:] = []
     loop.run(fixer="agent", reviewer="pool")
     assert [f["fixer"] for f in loop.fixes][1:] == ["codex"] and len(loop.agents) == 1
-    assert not any(c[:2] == ["pr", "view"] for c in loop.gh.calls()[calls_before:])
+    # The handoff's Next: line reads the PR's route (#697); nothing else reads the PR.
+    handoff_read = "state,isDraft,isCrossRepository,headRefName,author"
+    assert not any(c[:2] == ["pr", "view"] and handoff_read not in c for c in loop.gh.calls()[calls_before:])
 
 
 def test_a_waiting_fix_push_whose_record_is_gone_hands_off_without_a_second_fix(loop):
