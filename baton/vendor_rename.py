@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import stat
 
-from . import agents, notify, quota
+from . import agents, notify, quota, vendor_state
 from .config import repo_dirs
 
 CONTINUATION_KEYS = ('vendor', 'author', 'reviewer', 'reviser', 'fixer')
@@ -79,10 +79,8 @@ def drop(config):
     """Remove the old id's runner-wide files, logging once per pair when any was removed."""
     state = Path(config.paths.state)
     for old, new in pairs():
-        guarded = [state / f'quota-{old}.json', state / f'credential-{old}.json',
-                   state / 'quota-probes' / f'{old}.json', state / f'{old}-cooldown-until',
-                   state / 'vendor-leases' / old, state / 'quota-probes' / f'{old}.lock']
-        lock = state / 'quota-locks' / old
+        guarded = vendor_state.files(state, old)
+        lock = vendor_state.lock(state, old)
         if not any(path.exists() or path.is_symlink() for path in (*guarded, lock)):
             continue   # quota.locked would create the lock file
         removed = []
