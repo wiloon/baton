@@ -9,6 +9,7 @@ from subprocess import CompletedProcess
 import pytest
 
 from baton import advisor, handoff, session
+from conftest import runner_log
 from test_advisor import adv  # noqa: F401  (fixture)
 from test_review import advised, loop  # noqa: F401  (fixtures)
 
@@ -153,15 +154,13 @@ def test_an_unreadable_rule_input_makes_the_stop_a_one_way_door(adv, world, fail
                     "issue labels": {("issue", "5")}, "comments": {("comments", "47")}}.get(failure, set())
     world.malformed |= {"malformed labels": {("pr", "47")}, "malformed comments": {("comments", "47")}}.get(failure, set())
     result = stop(adv, world)
-    if "comments" in failure:   # the question cannot be posted: nothing is labelled and the stop is met again
-        assert result.action == "handoff" and not result.handed_off
-        assert world.posted == [] and world.edits == []
-        assert "could not" in decisions(adv)[0]["one_way_door"]
-        world.fails.clear()
-        world.malformed.clear()
-        adv.replies = [EXTRA]
-        again = stop(adv, world)
-        assert again.handed_off and world.posted and world.edits   # the retry hands off once the comment can land
+    if "comments" in failure:   # the question cannot be posted: the hand-off still reaches the owner
+        assert result.action == "handoff" and result.handed_off
+        assert world.posted == [] and world.edits and "ready-for-human" in world.edits[0]
+        record = decisions(adv)[0]
+        assert "could not" in record["one_way_door"] and record["advised"] == "extra_round"
+        assert record["actions"] == ["handoff", "extra_round"]
+        assert "could not read the comments, so no hand-off comment was posted" in runner_log(adv.env.dirs.logs)
         return
     assert_one_way_door(adv, world, result, "could not")
 

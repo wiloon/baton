@@ -927,12 +927,12 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision):
 
 def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, item, episode,
             after_labels, decision=None, before_labels=None, required=False):
-    """The one terminal handoff: outcomes, labels, telemetry, notify, log. REQUIRED makes the comment
-    (a one-way door's question) a condition: unposted, nothing is labelled or cleared and the caller
-    gets handed_off False, so the stop is met again."""
-    if required and not _post_reason(env, reason, entry, kind=kind, number=number,
-                                     why=text() if callable(text) else text, decision=decision):
-        return Result(HANDOFF, decision, False)
+    """The one terminal handoff: outcomes, labels, telemetry, notify, log. REQUIRED posts the
+    one-way-door comment before a caller's before_labels callback. A failed post is logged and
+    the hand-off still completes: a one-way door reaches the owner either way."""
+    if required:
+        _post_reason(env, reason, entry, kind=kind, number=number,
+                     why=text() if callable(text) else text, decision=decision)
     def clear_handoff_episode():
         clear_episode(env, episode, item or number)
         recovery.clear_episode(env, episode)
