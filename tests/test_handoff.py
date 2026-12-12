@@ -510,7 +510,7 @@ def test_description_binding_is_grok_only():
 def test_every_category_1_reason_is_rule_mode_with_retry_budget():
     assert handoff.RETRY_REASONS == {
         "review_comment_missing", "spec_comments_read_failed", "spec_decisions_read_failed", "spec_pending_adr_read_failed",
-        "review_comment_post_failed", "screenshot_comment_post_failed",
+        "spec_adr_tracking_read_failed", "review_comment_post_failed", "screenshot_comment_post_failed",
         "spec_review_comment_post_failed", "spec_reply_post_failed",
         "spec_pending_accept_post_failed", "spec_accept_post_failed",
         "spec_body_edit_failed", "spec_adr_open_failed",
@@ -529,6 +529,7 @@ def test_every_category_1_reason_is_rule_mode_with_retry_budget():
     ("review_comment_missing", review_binding("1")),
     ("spec_comments_read_failed", {}),
     ("spec_decisions_read_failed", {}),
+    ("spec_adr_tracking_read_failed", {}),
     ("spec_pending_adr_read_failed", {"step": "discovery"}),
     ("review_comment_post_failed", post_binding("1")),
     ("screenshot_comment_post_failed",

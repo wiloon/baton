@@ -1,0 +1,1 @@
+- **Tracked ADR gap:** when the code differs from an accepted ADR and an issue listed in `<adr-tracking-issues>` in the context file implements that decision, it is not a `[bug]`. Write `tracked by #N` in the point, or leave it out if it does not affect the issue or PR under review. A gap that no listed issue covers stays a `[bug]`.

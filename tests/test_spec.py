@@ -71,6 +71,7 @@ class FakeGH:
         self.closer_pages = False    # serve the closing PRs one per page
         self.pr_view_repos = []
         self.unmerged_prs = set()
+        self.open_issues = []        # the open issues `gh issue list` shows: {number, title, body}
 
     @property
     def head_oid(self):
@@ -157,7 +158,7 @@ class FakeGH:
         key = "issue view" if head == "api graphql" else head
         if key in self.fails:
             err = self.update_stderr if head == "pr update-branch" else (
-                "HTTP 503 boom" if key in ("pr view", "issue view") else "boom")
+                "HTTP 503 boom" if key in ("pr view", "issue view", "issue list") else "boom")
             return subprocess.CompletedProcess(args, 1, "", err)
         key += (" --body-file" if "--body-file" in args else "")
         stderr, landed = self.flaky[key].pop(0) if self.flaky.get(key) else ("", True)
@@ -184,6 +185,8 @@ class FakeGH:
                               "blockedBy": {"nodes": [], "totalCount": 0}})
         elif head == "issue view":
             out = self.body + "\n"
+        elif head == "issue list":
+            out = json.dumps(self.open_issues)
         elif head == "issue edit":
             if "--body-file" in args:
                 self.body = Path(args[args.index("--body-file") + 1]).read_text()
