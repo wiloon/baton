@@ -101,7 +101,8 @@ def test_the_review_context_lists_issues_for_an_adr_cited_on_the_pr_or_the_linke
 def test_the_review_context_has_no_block_when_nothing_cites_an_adr(review_loop):
     review_context(review_loop, "Refs #297", "plain", [issue(11, "ADR-129")])
     [text] = written_context(review_loop)
-    assert BLOCK not in text and not review_loop.gh.calls().count(["issue", "list"])
+    listed = [call for call in review_loop.gh.calls() if call[:2] == ["issue", "list"]]
+    assert BLOCK not in text and not listed
 
 
 @pytest.mark.parametrize("failing", ["issue-list", "issue-body"])
