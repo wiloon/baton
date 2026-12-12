@@ -13,7 +13,7 @@ Each adapter parses its own run output (parse_quota_log) or, when its QUOTA_SOUR
                                print the vendor to use and a one-line summary; exit 1 if none
 """
 
-from . import agents, session, statefile
+from . import agents, session, statefile, vendor_state
 import json
 from contextlib import contextmanager
 import fcntl
@@ -37,7 +37,7 @@ def json_lines(lines):
 
 
 def _path(state, vendor):
-    return Path(state, f"quota-{vendor}.json")
+    return vendor_state.quota_snapshot(state, vendor)
 
 
 def load(state, vendor):
@@ -59,7 +59,7 @@ def atomic_json(path, value):
 @contextmanager
 def locked(state, vendor):
     """Short storage lock: runs of one vendor may be in flight together."""
-    path = Path(state) / 'quota-locks' / vendor
+    path = vendor_state.lock(state, vendor)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a') as file:
         fcntl.flock(file, fcntl.LOCK_EX)
@@ -182,7 +182,7 @@ def credential(state, vendor, result, now):
     if vendor not in agents.ADAPTERS or result not in (
             "authenticated", "auth_expired", "probe_failed"):
         raise ValueError("invalid credential result")
-    path = Path(state, f"credential-{vendor}.json")
+    path = vendor_state.credential(state, vendor)
     with locked(state, vendor):
         try:
             previous = json.loads(path.read_text()) if path.exists() else {}
@@ -198,7 +198,7 @@ def credential(state, vendor, result, now):
 
 def credential_current(state, vendor, now):
     try:
-        row = json.loads((Path(state) / f'credential-{vendor}.json').read_text())
+        row = json.loads(vendor_state.credential(state, vendor).read_text())
         return row.get('result') == 'authenticated' and 0 <= now - row.get('observed_at', 0) <= 86400
     except (OSError, ValueError, TypeError, AttributeError):
         return False
@@ -207,7 +207,7 @@ def credential_current(state, vendor, now):
 def credential_verified_since(state, vendor, since):
     """The latest credential check found VENDOR logged in, at or after SINCE."""
     try:
-        row = json.loads((Path(state) / f'credential-{vendor}.json').read_text())
+        row = json.loads(vendor_state.credential(state, vendor).read_text())
         return row.get('result') == 'authenticated' and row.get('observed_at', 0) >= since
     except (OSError, ValueError, TypeError, AttributeError):
         return False
@@ -216,7 +216,7 @@ def credential_verified_since(state, vendor, since):
 def credential_expired(state, vendor):
     """The latest credential check found VENDOR logged out (a failed auth, not a failed probe)."""
     try:
-        return json.loads((Path(state) / f'credential-{vendor}.json').read_text()).get('result') == 'auth_expired'
+        return json.loads(vendor_state.credential(state, vendor).read_text()).get('result') == 'auth_expired'
     except (OSError, ValueError, TypeError, AttributeError):
         return False
 
