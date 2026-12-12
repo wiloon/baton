@@ -400,9 +400,10 @@ def test_a_grok_run_with_no_commit_posts_one_discard_comment(run, monkeypatch):
     assert sum("baton-description-discarded" in c for c in run.comments()) == 1
 
 
-def test_a_transient_fix_push_defers_then_recovers_without_a_second_worker(run, monkeypatch):
-    """fix_push_failed: no early replay, one worker, landed after 60s (#151)."""
-    from baton import common, handoff, session
+@pytest.fixture
+def deferred_push(monkeypatch):
+    """A clock and a fix push that is transiently refused until the clock reaches 1_060."""
+    from baton import common, handoff
 
     clock = {"now": 1_000}
     monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
@@ -415,6 +416,14 @@ def test_a_transient_fix_push_defers_then_recovers_without_a_second_worker(run, 
         return real(wt, ref, upstream=upstream, signoff=signoff)
 
     monkeypatch.setattr(fix, "push", flaky)
+    return clock, pushes
+
+
+def test_a_transient_fix_push_defers_then_recovers_without_a_second_worker(run, deferred_push):
+    """fix_push_failed: no early replay, one worker, landed after 60s (#151)."""
+    from baton import handoff, session
+
+    clock, pushes = deferred_push
     run.agent({})
     assert run.fix()["rc"] == 75
     assert len(run.agent_calls) == 1 and not run.labelled() and not run.pushed()
@@ -434,19 +443,10 @@ def test_a_transient_fix_push_defers_then_recovers_without_a_second_worker(run, 
 
 @pytest.mark.parametrize("switched", [False, True], ids=["same-vendor", "verification-switched-vendor"])
 @pytest.mark.parametrize("legacy", [False, True], ids=["attributed", "legacy-record"])
-def test_a_discard_posted_after_a_deferred_push_names_the_original_run(run, monkeypatch, switched, legacy):
-    from baton import common, handoff, session
+def test_a_discard_posted_after_a_deferred_push_names_the_original_run(run, monkeypatch, deferred_push, switched, legacy):
+    from baton import handoff, session
 
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    real = common.push
-
-    def flaky(wt, ref, *, upstream=False, signoff=False):
-        if clock["now"] < 1_060:
-            return common.PushResult(False, transient=True, detail="connection refused")
-        return real(wt, ref, upstream=upstream, signoff=signoff)
-
-    monkeypatch.setattr(fix, "push", flaky)
+    clock, _ = deferred_push
     if switched:   # verification recovery hands the fix to another vendor before the push is saved
         monkeypatch.setattr(fix.Runner, "verify", lambda self, *a, **k: setattr(self, "verified_base", "origin/main") or (1, "lint broke", 0))
         monkeypatch.setattr(fix.Runner, "recover", lambda self, *a, **k: ("retry", "grok", 1))

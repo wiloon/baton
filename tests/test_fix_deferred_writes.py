@@ -148,6 +148,19 @@ def test_a_deferred_grok_task_write_still_pushes_its_commit(run, monkeypatch):
     assert_writer_base(run, main)
 
 
+def _strip_attribution(run):
+    """Drop the attribution keys from every saved fix record, as records saved before it existed."""
+    for path in (run.root / "state").glob("handoff-*-fix_*_failed.json"):
+        record = json.loads(path.read_text())
+        continuation = record["continuation"]
+        continuation.pop("description_by", None), continuation.pop("description_model", None)
+        resume = continuation.get("resume")
+        if resume is not None:
+            resume.pop("run_by", None), resume.pop("run_model", None)
+            resume["model"] = ""
+        path.write_text(json.dumps(record))
+
+
 @pytest.mark.parametrize("legacy", [False, True], ids=["attributed", "legacy-record"])
 @pytest.mark.parametrize("fixer", ["claude", "grok"])
 def test_a_discard_survives_deferred_task_and_checks_writes(run, monkeypatch, fixer, legacy):
@@ -172,20 +185,15 @@ def test_a_discard_survives_deferred_task_and_checks_writes(run, monkeypatch, fi
         run.agent({**_TASK_REPLY, "file": checks, "description": bad, "commit": False, "model": "m-orig"})
     assert run.fix(fixer)["rc"] == 75
     assert run.body() == BODY
-    if legacy:   # records saved before the attribution existed carry neither field
-        for path in (run.root / "state").glob("handoff-*-fix_*_failed.json"):
-            record = json.loads(path.read_text())
-            continuation = record["continuation"]
-            continuation.pop("description_by", None), continuation.pop("description_model", None)
-            resume = continuation["resume"]
-            resume.pop("run_by", None), resume.pop("run_model", None)
-            resume["model"] = ""
-            path.write_text(json.dumps(record))
+    if legacy:
+        _strip_attribution(run)
     clock["now"] = 1_060
     assert run.fix(fixer)["rc"] == 75
     assert "completion=complete" in run.body()
     assert section(run.body(), "Checks to verify") == "none"
     assert not any("baton-description-discarded" in c for c in run.comments())
+    if legacy:   # the checks continuation saved by the second tick is a legacy record too
+        _strip_attribution(run)
 
     clock["now"] = 1_120
     assert run.fix(fixer)["rc"] == 0
