@@ -336,6 +336,7 @@ def test_owner_review_paths_default_empty_and_reject_absolute_paths(tmp_path):
 
 def test_one_way_door_settings_default_empty_and_reject_unrooted_globs(tmp_path):
     head, repo = TEXT.split('\n[[repos]]\n', 1)
+    repo = repo.replace('\none_way_door_paths = []\none_way_door_labels = []\n', '\n', 1)
     def load(extra):
         text = head + '\n[[repos]]\n' + repo.replace('\nowner_review_paths = []\n', f'\nowner_review_paths = []\n{extra}', 1)
         return config.load(write(tmp_path, text), home=tmp_path).repos[0]
