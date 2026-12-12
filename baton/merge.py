@@ -80,10 +80,21 @@ class Merger:
             title=title, text=text, hooks=self.hooks,
             item=self.pr, episode=self.issue or self.pr, **observation)
 
-    def partial_task_handoff(self, gate):
-        """A partial task PR never merges and is not queued for review: the owner splits the issue (ADR 0043)."""
-        notify.log(f"PR #{self.pr}: {gate['reason']}")
-        self.handoff("dev_too_large", f"PR #{self.pr} is a partial task PR", f"{gate['reason']}. {self.url}")
+    def gate_blocked(self, gate):
+        """Act on a gate answer that stops the merge for its metadata: a partial task PR goes to the owner
+        (a task PR delivers its whole issue in one PR, ADR 0043), a preflight error queues a metadata review.
+        True when handled."""
+        pr, url = self.pr, self.url
+        if gate.get("action") == "partial_task":
+            notify.log(f"PR #{pr}: {gate['reason']}")
+            self.handoff("dev_too_large", f"PR #{pr} is a partial task PR", f"{gate['reason']}. {url}")
+        elif gate.get("action") == "queue_review":
+            notify.log(f"PR #{pr}: merge preflight blocked: {gate['reason']}")
+            self.label("--add-label", "agent-review")
+            notify.notify(f"PR #{pr}: metadata review queued", f"{gate['reason']} {url}")
+        else:
+            return False
+        return True
 
     def observation(self, reason, *, ci_failed=False, acceptance="", failure=""):
         """Read the current PR for an observation point. An offer never authorizes a write."""
@@ -817,12 +828,7 @@ class Merger:
                 gate = gate_for(plan)
         except Exception:
             gate = {"action": "manual_checks"}
-        if gate.get("action") == "partial_task":
-            return self.partial_task_handoff(gate)
-        if gate.get("action") == "queue_review":
-            notify.log(f"PR #{pr}: merge preflight blocked: {gate['reason']}")
-            self.label("--add-label", "agent-review")
-            notify.notify(f"PR #{pr}: metadata review queued", f"{gate['reason']} {url}")
+        if self.gate_blocked(gate):
             return
         if gate.get("action") != "merge":   # the checks, or no answer: the owner decides
             live_body = gate.get("body")
@@ -859,12 +865,7 @@ class Merger:
                 return
             if reason == "gate":
                 gate = result.get("gate") or {"action": "manual_checks"}
-                if gate.get("action") == "partial_task":
-                    return self.partial_task_handoff(gate)
-                if gate.get("action") == "queue_review":
-                    notify.log(f"PR #{pr}: merge preflight blocked: {gate['reason']}")
-                    self.label("--add-label", "agent-review")
-                    notify.notify(f"PR #{pr}: metadata review queued", f"{gate['reason']} {url}")
+                if self.gate_blocked(gate):
                     return
                 live_body = gate.get("body")
                 left = self.left_for_owner(screenshot, live_body)
