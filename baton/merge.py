@@ -80,6 +80,11 @@ class Merger:
             title=title, text=text, hooks=self.hooks,
             item=self.pr, episode=self.issue or self.pr, **observation)
 
+    def partial_task_handoff(self, gate):
+        """A partial task PR never merges and is not queued for review: the owner splits the issue (ADR 0043)."""
+        notify.log(f"PR #{self.pr}: {gate['reason']}")
+        self.handoff("dev_too_large", f"PR #{self.pr} is a partial task PR", f"{gate['reason']}. {self.url}")
+
     def observation(self, reason, *, ci_failed=False, acceptance="", failure=""):
         """Read the current PR for an observation point. An offer never authorizes a write."""
         if not advisor.enabled(self.env):
@@ -798,17 +803,22 @@ class Merger:
                                    queueable=plan["usable"] if plan else None, backoff=pr_helpers.MERGE_BACKOFF)
         try:
             body = pr_helpers.body(pr, backoff=pr_helpers.MERGE_BACKOFF)
-            plan = self.queue_plan(screenshot, body)
-            orphans = [] if plan is not None else self.orphaned_design(screenshot, body)
-            if orphans:
-                self.handoff("manual_checks", f"PR #{pr} needs a manual check",
-                             "Review and CI passed, but open design findings no longer match the PR's checks:"
-                             + "".join(f"\n- {item['id']}: {item['text']}" for item in orphans) + f"\n{url}")
-                return
-            left = self.left_for_owner(screenshot, body)
-            gate = gate_for(plan)
+            # First: a partial task PR never goes out under another reason, such as the orphaned-finding one below.
+            gate = pr_helpers.partial_task_gate(pr, body, backoff=pr_helpers.MERGE_BACKOFF)
+            if gate is None:
+                plan = self.queue_plan(screenshot, body)
+                orphans = [] if plan is not None else self.orphaned_design(screenshot, body)
+                if orphans:
+                    self.handoff("manual_checks", f"PR #{pr} needs a manual check",
+                                 "Review and CI passed, but open design findings no longer match the PR's checks:"
+                                 + "".join(f"\n- {item['id']}: {item['text']}" for item in orphans) + f"\n{url}")
+                    return
+                left = self.left_for_owner(screenshot, body)
+                gate = gate_for(plan)
         except Exception:
             gate = {"action": "manual_checks"}
+        if gate.get("action") == "partial_task":
+            return self.partial_task_handoff(gate)
         if gate.get("action") == "queue_review":
             notify.log(f"PR #{pr}: merge preflight blocked: {gate['reason']}")
             self.label("--add-label", "agent-review")
@@ -849,6 +859,8 @@ class Merger:
                 return
             if reason == "gate":
                 gate = result.get("gate") or {"action": "manual_checks"}
+                if gate.get("action") == "partial_task":
+                    return self.partial_task_handoff(gate)
                 if gate.get("action") == "queue_review":
                     notify.log(f"PR #{pr}: merge preflight blocked: {gate['reason']}")
                     self.label("--add-label", "agent-review")
