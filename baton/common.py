@@ -137,16 +137,16 @@ AUTHOR_MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
 AUTHOR_MARKER = re.compile(
     r"^<!-- baton-author: vendor=(?P<vendor>[A-Za-z0-9_-]+) model=(?P<model>[A-Za-z0-9._:/-]{1,80}) -->$"
 )
-AUTHOR_MARKER_LINE = re.compile(r"^\s*<!-- baton-author\b.*-->\s*$")
+AUTHOR_MARKER_LINE = re.compile(r"^\s*<!-- baton-(?:author|spec-body)\b.*-->\s*$")   # also the reviser's body marker (#750)
 
 
 def is_author_marker_line(line):
-    """True for a standalone HTML comment line carrying a baton-author marker."""
+    """True for a standalone HTML comment line carrying a baton-author or baton-spec-body marker."""
     return bool(AUTHOR_MARKER_LINE.match(line.rstrip("\r")))
 
 
 def strip_author_markers(text):
-    """Drop standalone baton-author lines so section parsers ignore them anywhere in a body."""
+    """Drop standalone baton-author and baton-spec-body lines so section parsers ignore them anywhere in a body."""
     return "\n".join(line for line in (text or "").split("\n") if not is_author_marker_line(line))
 
 
@@ -189,6 +189,19 @@ def marker_vendor(value):
     """The registered vendor id a marker's `by=` VALUE names (an old name resolves to its current id)."""
     from .agents import resolve_vendor   # agents imports common
     return resolve_vendor(value)
+
+
+def format_spec_body_marker(vendor, model=""):
+    """The runner's `baton-spec-body` line naming the run that revised an issue body (#750)."""
+    return f"<!-- baton-spec-body by={vendor}{model_suffix(model)} -->"
+
+
+def rebuild_body_metadata(revised, original, author_marker, body_marker):
+    """REVISED (a defanged reviser draft) under the metadata of ORIGINAL, in order: its leading
+    baton-scan line, AUTHOR_MARKER when set, then the one BODY_MARKER."""
+    first = (original or "").split("\n", 1)[0].rstrip("\r")
+    scan = first if first.startswith("<!-- baton-scan ") else ""
+    return "\n".join([line for line in (scan, author_marker, body_marker) if line] + [revised])
 
 
 # Header line of a review or screenshot review comment; the model field is absent on historical ones.
