@@ -1,9 +1,8 @@
 """`python -m baton serve` as a real process: SIGTERM exits at once, children outlive it (#517)."""
-from conftest import runner_log
+from conftest import alive, runner_log
 import fcntl
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -60,13 +59,6 @@ def held(path):
         except BlockingIOError:
             return True
     return False
-
-
-def alive(pid):
-    try:
-        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
-    except OSError:
-        return False
 
 
 def test_sigterm_exits_within_two_seconds_and_the_child_runs_on_holding_its_lock(tmp_path):

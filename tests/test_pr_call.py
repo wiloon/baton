@@ -1,6 +1,6 @@
 """pr.call with a limit: an interrupted wait kills the whole `timeout` -> `gh` tree (#517)."""
+from conftest import alive
 import os
-from pathlib import Path
 import signal
 import time
 
@@ -13,13 +13,6 @@ GH = '#!/bin/sh\necho $$ > "$GH_PID"\nsleep 20\n'
 
 class Interrupt(BaseException):
     pass
-
-
-def alive(pid):
-    try:
-        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
-    except OSError:
-        return False
 
 
 def test_an_interrupted_limited_call_kills_gh_and_reaps_timeout(tmp_path, monkeypatch):

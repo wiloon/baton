@@ -328,13 +328,20 @@ calls an agent CLI. Each tick is a child process for one repository, which honou
 with `baton.timer` (`systemctl --user disable --now baton.timer` first); the locks keep it safe if
 both are. `baton.service` and `baton.timer` stay for one release as the rollback path.
 
-**Shutdown:** `systemctl --user stop baton-serve` (or `restart`) drains and never interrupts: the
-supervisor starts nothing new, does not signal its running ticks, waits for them and exits. After
-2 hours (`TimeoutStopSec`) systemd kills what is left.
+**Shutdown:** `systemctl --user stop baton-serve` (or `restart`) exits at once, within a second, and
+never interrupts a tick (ADR 0011 as amended by ADR 0026 and ADR 0042). The unit sets
+`BATON_CHILD_SCOPES=1`, so the supervisor starts every tick with `systemd-run --user --scope` in its
+own scope in `baton-children.slice`; a stop signals none of them and they finish on the release they
+started with. Each child holds a `serve-child.*.lock` in its repository's state directory, so the
+next supervisor sees it as running, counts it against `max_parallel` and starts nothing more for
+that repository until it ends. Queued Telegram messages that are not sent within that second are
+dropped (`serve: stopping, N notifications not sent`). Without `BATON_CHILD_SCOPES` (a standalone
+`python -m baton serve`) the ticks are ordinary processes of your session.
 
-**Immediate abort:** `systemctl --user kill baton-serve` signals every process in the unit, ticks
-and agent CLIs included. It is not a stop: unless a stop is already pending, `Restart=always` starts
-the service again.
+**Immediate abort:** `systemctl --user kill baton-children.slice` signals every running tick and
+everything it started. `systemctl --user stop baton-children.slice` ends them for good. To stop
+the supervisor as well, run the same command on `baton-serve`; a stop of `baton-serve` alone leaves
+the ticks running.
 
 **Deploy:** the supervisor keeps running the code it started with, so every deploy runs, in order:
 

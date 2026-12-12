@@ -18,6 +18,14 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def alive(pid):
+    """Whether PID is a live process: gone or a zombie does not count."""
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+    except OSError:
+        return False
+
+
 def runner_log(logs):
     """The runner log's text as the code wrote it (#599), whatever day it named the file: every
     daily file merged by timestamp. "" when nothing was logged."""
