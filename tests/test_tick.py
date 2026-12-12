@@ -1175,3 +1175,17 @@ def stuck_records(ctx, issue="5"):
 
 def ready_for_human(ctx, n):
     return [c for c in ctx.gh.ran("issue", "edit", str(n)) if "ready-for-human" in c]
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_item_finalization_clears_every_vendors_reply_files(ctx, recorded):
+    tick_run = ctx.make()
+    tick_run.begin_item()
+    tick_run.active["reply_fix"] = "21"
+    names = ("stub-fix-base-21", "stub-fix-task-21", "grok-fix-base-21", "pr-body-base-21")
+    if recorded:
+        names += ("pr-21-fix-owner",)
+    for name in names:
+        ctx.path(name).write_text('{"fixer": "stub", "base": "abc"}' if name.endswith("owner") else "x\n")
+    tick_run.finish_item(1)
+    for name in names:
+        assert not ctx.path(name).exists(), name

@@ -720,17 +720,3 @@ def test_a_saved_landed_dev_push_resumes_without_a_second_push(devrun, monkeypat
     assert len(devrun.gh.ran("pr", "create")) == 1
     assert handoff.load_retry(env, "300", handoff.DEV_PUSH) is None
 
-
-@pytest.mark.parametrize("recorded", [True, False])
-def test_item_finalization_clears_every_vendors_reply_files(ctx, recorded):
-    tick_run = ctx.make()
-    tick_run.begin_item()
-    tick_run.active["reply_fix"] = "21"
-    names = ("stub-fix-base-21", "stub-fix-task-21", "grok-fix-base-21", "pr-body-base-21")
-    if recorded:
-        names += ("pr-21-fix-owner",)
-    for name in names:
-        ctx.path(name).write_text('{"fixer": "stub", "base": "abc"}' if name.endswith("owner") else "x\n")
-    tick_run.finish_item(1)
-    for name in names:
-        assert not ctx.path(name).exists(), name
