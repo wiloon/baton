@@ -171,6 +171,7 @@ def test_failed_verification_posts_the_failure(devrun):
     assert rc == 80 and not devrun.gh.ran("pr", "create")
     note, = devrun.gh.ran("issue", "comment")
     assert "Local CI verification failed before push after 2 of 2 fix rounds. Nothing was pushed.\n\ntests failed: x" in body_of(note)
+    assert body_of(note).split("\n")[0].endswith("by=codex -->")   # a runner notice names no model
     assert "#300: local CI verification failed" in devrun.log()
 
 

@@ -166,9 +166,9 @@ def test_a_discard_survives_deferred_task_and_checks_writes(run, monkeypatch, fi
     bad = "Task completion: partial\nTask completion: complete\n\n## What changed\nNope.\n"
     checks = "## Checks to verify\n- /billing: brand colour\n"
     if fixer == "grok":
-        run.agent(grok_plan(f"TASK: complete\n{checks}\nRESULT: fixed", request=bad, commit=False))
+        run.agent(grok_plan(f"TASK: complete\n{checks}\nRESULT: fixed", request=bad, commit=False, model="m-orig"))
     else:
-        run.agent({**_TASK_REPLY, "file": checks, "description": bad, "commit": False})
+        run.agent({**_TASK_REPLY, "file": checks, "description": bad, "commit": False, "model": "m-orig"})
     assert run.fix(fixer)["rc"] == 75
     assert run.body() == BODY
     clock["now"] = 1_060
@@ -180,10 +180,30 @@ def test_a_discard_survives_deferred_task_and_checks_writes(run, monkeypatch, fi
     clock["now"] = 1_120
     assert run.fix(fixer)["rc"] == 0
     assert section(run.body(), "Checks to verify") == "- /billing: brand colour"
-    assert sum("baton-description-discarded" in c for c in run.comments()) == 1
+    [discard] = [c for c in run.comments() if "baton-description-discarded" in c]
+    assert discard.startswith(f"<!-- baton-description-discarded by={fixer} model=m-orig -->\n")
     assert len(run.agent_calls) == 1
     assert not list((run.root / "state").glob("handoff-*-fix_*_failed.json"))
     assert not (run.root / "state" / f"grok-fix-task-{PR}").exists()
+
+
+def test_a_saved_task_request_keeps_the_original_runs_model_for_a_discard_on_re_entry(run, monkeypatch):
+    run.fake_gh.set(body=BODY, headRefName="cursor/issue-419")
+    bad = "Task completion: partial\nTask completion: complete\n\n## What changed\nNope.\n"
+    run.agent(grok_plan("TASK: complete\nRESULT: fixed", request=bad, commit=False, model="m-orig"))
+    real = fix.Runner.write_description
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("crashed before the description was applied")
+
+    monkeypatch.setattr(fix.Runner, "write_description", crash)
+    with pytest.raises(RuntimeError):
+        run.fix("grok")
+    monkeypatch.setattr(fix.Runner, "write_description", real)
+    run.agent()   # a second agent call would fail the run
+    assert run.fix("grok")["rc"] == 0 and len(run.agent_calls) == 1
+    [discard] = [c for c in run.comments() if "baton-description-discarded" in c]
+    assert discard.startswith("<!-- baton-description-discarded by=grok model=m-orig -->\n")
 
 
 @pytest.mark.parametrize("operation", ["task", "checks"])
