@@ -21,11 +21,10 @@ from uuid import uuid4
 
 from . import advisor, agents, notify, pr_contract, recovery, statefile
 from . import pr as pr_helpers
-from .common import AUTHOR_MODEL, parse_role_header
+from .common import MODEL_FIELD, parse_role_header
 from .quota import atomic_json
 
 HANDOFF = advisor.HANDOFF
-MODEL_FIELD = rf"(?: model={AUTHOR_MODEL.pattern})?"   # the optional last field of a spec marker (#750)
 DEFER = "defer"
 RETRY = "retry"
 READY = "ready-for-human"

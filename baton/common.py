@@ -134,6 +134,7 @@ class Run:
 
 
 AUTHOR_MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
+MODEL_FIELD = rf"(?: model={AUTHOR_MODEL.pattern})?"   # the optional last field of a spec marker (#750)
 AUTHOR_MARKER = re.compile(
     r"^<!-- baton-author: vendor=(?P<vendor>[A-Za-z0-9_-]+) model=(?P<model>[A-Za-z0-9._:/-]{1,80}) -->$"
 )
@@ -196,11 +197,16 @@ def format_spec_body_marker(vendor, model=""):
     return f"<!-- baton-spec-body by={vendor}{model_suffix(model)} -->"
 
 
+def leading_scan_line(body):
+    """The baton-scan line that opens BODY, else an empty string."""
+    first = (body or "").split("\n", 1)[0].rstrip("\r")
+    return first if first.startswith("<!-- baton-scan ") else ""
+
+
 def rebuild_body_metadata(revised, original, author_marker, body_marker):
     """REVISED (a defanged reviser draft) under the metadata of ORIGINAL, in order: its leading
     baton-scan line, AUTHOR_MARKER when set, then the one BODY_MARKER."""
-    first = (original or "").split("\n", 1)[0].rstrip("\r")
-    scan = first if first.startswith("<!-- baton-scan ") else ""
+    scan = leading_scan_line(original)
     return "\n".join([line for line in (scan, author_marker, body_marker) if line] + [revised])
 
 
@@ -219,9 +225,9 @@ def prepend_author_marker(body, marker):
     """Put MARKER at the top of BODY, after a leading baton-scan line when present."""
     if not marker:
         return body
-    lines = (body or "").split("\n")
-    if lines and lines[0].startswith("<!-- baton-scan "):
-        return "\n".join([lines[0], marker, *lines[1:]])
+    scan = leading_scan_line(body)
+    if scan:
+        return "\n".join([scan, marker, *body.split("\n")[1:]])
     return f"{marker}\n{body}" if body else f"{marker}\n"
 
 

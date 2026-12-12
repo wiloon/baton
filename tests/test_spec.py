@@ -424,7 +424,7 @@ def record_bodies(monkeypatch, command, sink):
             if "--body" in args:
                 sink.append(args[args.index("--body") + 1])
             elif "--body-file" in args:
-                sink.append(Path(args[args.index("--body-file") + 1]).read_text())
+                sink.append(Path(args[args.index("--body-file") + 1]).read_bytes().decode())
         return inner(*args, input=input, limit=limit)
 
     monkeypatch.setattr(spec.pr_helpers, "call", call)

@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from baton import dev, spec
+from baton import dev, handoff, spec
 from baton.common import Deferred
 from baton.common import parse_author_marker
 from test_spec import (  # noqa: F401  (fixtures)
@@ -35,11 +35,28 @@ def test_a_revised_body_keeps_the_leading_metadata_and_names_the_reviser(loop, o
     assert parse_author_marker(loop.gh.body, {"claude"}) == parse_author_marker(original, {"claude"})
 
 
-def test_a_second_rewrite_replaces_the_spec_body_marker(loop):
+def test_a_second_rewrite_replaces_the_spec_body_marker(loop, monkeypatch):
     loop.gh.body, loop.gh.comments = f"{AUTHOR}\n{OWNER_BODY}", []
     loop.script = [CHANGES, reviser(body=OWNER_BODY, model="model-1"), CHANGES,
                    reviser(body=OWNER_BODY, model="model-2"), ACCEPT]
+    written, problems = [], []
+    inner = spec.pr_helpers.call
+
+    def call(*args, input=None, limit=None):
+        done = inner(*args, input=input, limit=limit)
+        if args[:2] == ("issue", "edit") and "--body-file" in args:
+            written.append(loop.gh.body)
+            problems.append(spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N).accept_problems())
+        return done
+
+    monkeypatch.setattr(spec.pr_helpers, "call", call)
     assert loop.run() is True
+    assert len(written) == 2
+    for body, model in zip(written, ("model-1", "model-2")):
+        markers = [line for line in body.split("\n") if line.startswith("<!-- baton-spec-body ")]
+        assert len(markers) == 1 and f"model={model} -->" in markers[0]
+        assert body.startswith(AUTHOR + "\n<!-- baton-spec-body ")
+    assert problems == [[], []]
     markers = [line for line in loop.gh.body.split("\n") if line.startswith("<!-- baton-spec-body ")]
     assert len(markers) == 1 and "model=model-2" in markers[0]
     assert loop.gh.body.startswith(AUTHOR + "\n<!-- baton-spec-body ")
@@ -106,3 +123,52 @@ def test_legacy_and_extended_markers_read_alike(loop, verdict):
     assert spec.spec_state(loop.env, N) == ("reply-human", 1)
     assert spec.last_by(loop.gh.comments, "owner", "review") == "codex"
     assert spec.last_by(loop.gh.comments, "owner", "reply") == "codex"
+
+
+PENDING = "<!-- baton-spec-accept-pending pr=7 head=" + "a" * 40 + " -->\n"
+
+
+@pytest.mark.parametrize("verdict", [LEGACY, EXTENDED])
+def test_a_pending_accept_reads_alike_with_either_verdict_marker(verdict):
+    listed = [{"author": {"login": "owner"}, "body": PENDING + verdict}]
+    assert spec.pending_accept_in(listed, "owner") == {"pr": "7", "verdict": verdict, "head": "a" * 40, "index": 0}
+    listed.append({"author": {"login": "owner"}, "body": verdict})
+    assert spec.pending_accept_in(listed, "owner") is None
+
+
+def _saved_binding(reason, model):
+    """A saved publication binding for REASON whose markers carry MODEL (a ` model=M` field or '')."""
+    def head(kind):
+        return f"<!-- baton-{kind} by=codex{model} -->"
+    base = {"issue": N, "comment_ids": [1], "author": "claude", "issue_body": "a" * 64, "feedback": "b" * 64,
+            "adr_head": "", "reply": "", "limit_why": "why", "pr": "", "max_rounds": 3,
+            "reviewer": "codex", "round": 1}
+    if reason in (handoff.SPEC_ACCEPT_POST, handoff.SPEC_PENDING_ACCEPT_POST):
+        verdict = f"{head('verdict: accept')}\n## Spec review (codex), round 1: accept\n\nok"
+        body, extra = verdict, {"verdict": verdict, "next": "transition"}
+        if reason == handoff.SPEC_PENDING_ACCEPT_POST:
+            body = PENDING + verdict
+            extra = {**extra, "next": "merge", "pr": "7", "adr_head": "a" * 40}
+    elif reason == handoff.SPEC_REVIEW_POST:
+        body, extra = f"{head('spec-review round=1')}\n## Spec review\n\npoints", {"next": "revise"}
+    else:
+        body, extra = f"{head('spec-reply round=1')}\n## Spec reply\n\ndone", {"next": "review"}
+    return {**base, **extra, "body": body, "digest": handoff.body_digest(body)}
+
+
+SAVED_REASONS = [handoff.SPEC_REVIEW_POST, handoff.SPEC_REPLY_POST, handoff.SPEC_ACCEPT_POST,
+                 handoff.SPEC_PENDING_ACCEPT_POST]
+
+
+@pytest.mark.parametrize("reason", SAVED_REASONS)
+@pytest.mark.parametrize("model, valid", [("", True), (" model=model-r", True), (" model=bad model!", False)])
+def test_saved_publications_validate_with_or_without_the_model_field(reason, model, valid):
+    assert handoff._binding_valid(reason, N, _saved_binding(reason, model)) is valid
+
+
+def test_the_last_reviewer_and_reviser_are_read_from_either_header():
+    for model in ("", " model=model-r"):
+        listed = [{"author": {"login": "owner"}, "body": f"<!-- baton-spec-{kind} round=1 by={vendor}{model} -->\nx"}
+                  for kind, vendor in (("review", "codex"), ("reply", "claude"))]
+        assert spec.last_by(listed, "owner", "review") == "codex"
+        assert spec.last_by(listed, "owner", "reply") == "claude"
