@@ -433,8 +433,9 @@ def test_a_transient_fix_push_defers_then_recovers_without_a_second_worker(run, 
 
 
 @pytest.mark.parametrize("switched", [False, True], ids=["same-vendor", "verification-switched-vendor"])
-def test_a_discard_posted_after_a_deferred_push_names_the_original_run(run, monkeypatch, switched):
-    from baton import common, handoff
+@pytest.mark.parametrize("legacy", [False, True], ids=["attributed", "legacy-record"])
+def test_a_discard_posted_after_a_deferred_push_names_the_original_run(run, monkeypatch, switched, legacy):
+    from baton import common, handoff, session
 
     clock = {"now": 1_000}
     monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
@@ -455,37 +456,21 @@ def test_a_discard_posted_after_a_deferred_push_names_the_original_run(run, monk
     run.agent({"description": bad, "model": "m-orig"})
     assert run.fix()["rc"] == 75
     assert not [c for c in run.comments() if "baton-description-discarded" in c]
+    if legacy:   # a record saved before the attribution existed
+        env = session.resolve()
+        saved = handoff.load_retry(env, "419", "fix_push_failed", str(PR))
+        for key in ("description_by", "description_model"):
+            saved["continuation"].pop(key)
+        handoff.restore_retry(env, "419", "fix_push_failed", str(PR), saved)
+        handoff.atomic_json(handoff.waiting_path(env, "419", "fix_push_failed", str(PR)),
+                            {"episode": "419", "item": str(PR), "reason": "fix_push_failed",
+                             "continuation": saved["continuation"]})
     clock["now"] = 1_060
     assert run.fix()["rc"] == 0 and len(run.agent_calls) == 1
     [discard] = [c for c in run.comments() if "baton-description-discarded" in c]
-    assert discard.startswith("<!-- baton-description-discarded by=claude model=m-orig -->\n")
-
-
-def test_a_saved_push_without_the_attribution_names_the_fixer_and_an_unknown_model(run, monkeypatch):
-    from baton import common, handoff, session
-
-    clock = {"now": 1_000}
-    monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
-    real = common.push
-    monkeypatch.setattr(fix, "push", lambda wt, ref, *, upstream=False, signoff=False: (
-        common.PushResult(False, transient=True, detail="refused") if clock["now"] < 1_060
-        else real(wt, ref, upstream=upstream, signoff=signoff)))
-    run.fake_gh.set(body=BODY, headRefName="cursor/issue-419")
-    bad = "Task completion: partial\nTask completion: complete\n\n## What changed\nNope.\n"
-    run.agent({"description": bad, "model": "m-orig"})
-    assert run.fix()["rc"] == 75
-    env = session.resolve()
-    saved = handoff.load_retry(env, "419", "fix_push_failed", str(PR))
-    for key in ("description_by", "description_model"):
-        saved["continuation"].pop(key)   # a record saved before the attribution existed
-    handoff.restore_retry(env, "419", "fix_push_failed", str(PR), saved)
-    handoff.atomic_json(handoff.waiting_path(env, "419", "fix_push_failed", str(PR)),
-                        {"episode": "419", "item": str(PR), "reason": "fix_push_failed",
-                         "continuation": saved["continuation"]})
-    clock["now"] = 1_060
-    assert run.fix()["rc"] == 0
-    [discard] = [c for c in run.comments() if "baton-description-discarded" in c]
-    assert discard.startswith("<!-- baton-description-discarded by=claude model=unknown -->\n")
+    # A legacy record has no run attribution: the notice names the saved fixer (the switched vendor).
+    by, model = ("grok" if switched else "claude", "unknown") if legacy else ("claude", "m-orig")
+    assert discard.startswith(f"<!-- baton-description-discarded by={by} model={model} -->\n")
 
 
 def test_a_lost_fix_push_response_is_recognized_without_a_second_write(run, monkeypatch):

@@ -28,7 +28,7 @@ import time
 import uuid
 
 from . import agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, md, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
-from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, git_result, model_suffix, outcome_line, push
+from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, git_result, model_suffix, outcome_line, push, valid_model
 
 REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
@@ -1938,7 +1938,7 @@ class Runner:
                 env=self.env.with_runtime(shots_dir=str(shots), pr_body_file=str(request)), recover=pr,
                 verify_base="origin/main")
             outcome, reply_raw = out["outcome"], out["reply"] or ""
-            model = out["model"] or "unknown"
+            model = valid_model(out["model"])   # the saved task request is line-delimited: keep it one clean token
             self.reply = reply_raw
             want = pr_helpers.task_wanted(reply_raw)
             reply = "\n".join(line for line in notify.defang_logged(reply_raw, f"PR #{pr}: {fixer} fix reply").split("\n") if not line.startswith("RESULT: ")).rstrip("\n")
