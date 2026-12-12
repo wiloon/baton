@@ -31,6 +31,14 @@ def last_round(loop):
     return [CHANGES, reviser(), CHANGES, reviser()]
 
 
+def test_an_explanation_line_quoting_a_raw_marker_inline_is_a_valid_too_large_reply(loop, spec_handoffs):
+    seed(loop)
+    raw = "<!-- " + "baton-x -->"
+    loop.script = [too_large(f"### Too large\nIt quotes {raw} inline.\n\nSPEC: too-large")]
+    assert loop.run() is False
+    assert len([c for c in reviews(loop) if MARKER in c]) == 1 and "ready-for-human" in loop.gh.labels
+
+
 def test_the_review_prompt_offers_too_large_and_no_split(loop):
     loop.script = [ACCEPT]
     assert loop.run() is True
