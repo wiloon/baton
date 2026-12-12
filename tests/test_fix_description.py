@@ -674,6 +674,15 @@ def test_task_partial_without_a_description_request_on_a_complete_pr_changes_not
     assert run.body() == COMPLETE and body_edits(run) == 0 and saved_writes(run) == []
 
 
+def test_a_saved_task_partial_on_a_complete_pr_with_no_request_resumes_to_fix_no_commit(run, gh):
+    gh.set(body=COMPLETE, headRefName="cursor/issue-419")
+    state = run.root / "state"
+    (state / f"grok-fix-task-{PR}").write_text("partial\n\n\n")   # saved want=partial, no description request
+    (state / f"grok-fix-base-{PR}").write_text(run.remote_head() + "\n")
+    assert run.fix("grok")["rc"] == 1 and run.labelled() and not run.agent_calls   # fix_no_commit, no fresh reply
+    assert run.body() == COMPLETE and body_edits(run) == 0 and saved_writes(run) == []
+
+
 def test_a_checks_refresh_that_would_make_a_markerless_complete_pr_partial_is_refused(run, gh):
     gh.set(body="Closes #419\n\n## What changed\nOld.\n\n## Checks to verify\nnone\n", headRefName="cursor/issue-419")
     run.agent({"file": "## Must fix\n1. adopted\n\n## Checks to verify\nRefs #419\n\nRESULT: fixed\n"})

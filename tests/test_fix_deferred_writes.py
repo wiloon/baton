@@ -80,7 +80,7 @@ def test_a_damaged_task_continuation_hands_off_before_reconciling(run, monkeypat
     assert run.fix()["rc"] == 1 and run.labelled()
     assert len(edits) == edit_count and len(run.agent_calls) == 1
     assert run.body() == BODY
-    assert not any("state,labels,headRefOid,body" in call for call in run.fake_gh.calls()[calls_before:])
+    assert not any("state,labels,headRefOid,body,headRefName" in call for call in run.fake_gh.calls()[calls_before:])
 
 
 def test_a_grok_continuation_without_resume_hands_off_before_reconciling(run, monkeypatch):

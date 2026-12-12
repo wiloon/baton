@@ -359,8 +359,9 @@ def test_a_github_description_update_failure_does_not_lend_a_slot(ctx, monkeypat
             return body
         if fields == "headRefName,body":
             return {"headRefName": "agent/issue-5", "body": body}
-        if fields == "state,labels,headRefOid,body":
-            return {"state": "OPEN", "labels": [{"name": "agent-fix"}], "headRefOid": head, "body": body}
+        if fields == "state,labels,headRefOid,body,headRefName":
+            return {"state": "OPEN", "labels": [{"name": "agent-fix"}], "headRefOid": head, "body": body,
+                    "headRefName": "agent/issue-5"}
         if fields == "headRefOid":
             return {"headRefOid": head}
         if "comments" in fields:
