@@ -114,6 +114,7 @@ REASONS = {
     "spec_adr_ci_before_merge_not_green": Reason(2, "observe", ("retry_step",)),
     "spec_adr_ci_after_update_not_green": Reason(2, "observe", ("retry_step",)),
     "review_comment_missing": Reason(1, "rule"),
+    "review_pr_read_failed": Reason(1, "rule"),
     "review_comment_post_failed": Reason(1, "rule"),
     "screenshot_comment_post_failed": Reason(1, "rule"),
     "spec_review_comment_post_failed": Reason(1, "rule"),
