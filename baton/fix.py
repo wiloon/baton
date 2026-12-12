@@ -27,12 +27,13 @@ import tempfile
 import time
 import uuid
 
-from . import agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, md, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
+from . import names, agents, base_note, baseline, design_findings, dispatch, e2e_gate, hooks as telemetry, md, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
 from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, git_result, outcome_line, push
 
 REPLY_CAP = 60000
 PARTIAL_NOTE_CAP = 1000   # of a cut-off reply, in the handoff note
 PUSH_SUPERSEDED = 80
+PARTIAL_REFUSED = "A fix cannot publish a body that would make this a partial task PR (ADR 0043)"
 UNCONFIRMED_DESCRIPTION = "The runner could not confirm whether the description edit landed"
 # The verify output a repair run gets in its prompt: the status lines and failure report whole,
 # then the end of the tail, where the errors are (failure_excerpt). The whole
@@ -1020,6 +1021,10 @@ class Runner:
 
         status = reconcile()
         edited = None
+        if status == "absent" and reason == owner_handoff.FIX_TASK and self.creates_partial_task(pr, binding):
+            notify.log(f"PR #{pr}: task completion change to partial not applied; {PARTIAL_REFUSED}")
+            self.clear_task_write(pr)
+            return "refused"
         if status == "absent":
             edited = pr_helpers.gh(
                 "pr", "edit", str(pr), "-R", self.repo, "--body-file", "-",
@@ -1239,6 +1244,12 @@ class Runner:
             f"Discarded the PR description request from {fixer}.\n\n{detail}",
         )
 
+    def creates_partial_task(self, pr, binding):
+        """Whether the saved write's intended body would make the live PR a partial task PR (ADR 0043)."""
+        live = pr_helpers.view(pr, "headRefName,body")
+        return bool(live) and pr_contract.creates_partial_task(
+            (live.get("body") or "").rstrip("\n"), binding["intended"], live.get("headRefName", ""))
+
     def clear_description_write(self, pr):
         from . import handoff as owner_handoff
         owner_handoff.clear_retry(self.env, self.push_episode(pr), owner_handoff.FIX_DESCRIPTION, str(pr))
@@ -1314,10 +1325,17 @@ class Runner:
                 pr_helpers.remove_body_request(path)
                 return 0, False, detail, False, True
             prepared = pr_helpers._prepare_request(path.read_text(), issue, original_completion, want or None)
+            branch = current.get("headRefName", "")
+            if not want and not (pr_contract.MARKER.search(before) or names.BRANCH_RE.fullmatch(branch)):
+                # An owner `Refs #N` branch stays a non-task PR: no baton-task marker is published.
+                prepared = pr_contract.drop_marker(prepared)
         except ValueError as error:
             pr_helpers.remove_body_request(path)
             return 0, False, str(error), False, True
         intended = prepared.rstrip("\n")
+        if pr_contract.creates_partial_task(before, intended, branch):
+            pr_helpers.remove_body_request(path)
+            return 0, False, PARTIAL_REFUSED, False, True
         task_changed = bool(want and want != original_completion)
         # Match apply_body: a relation-only edit is not a description text change.
         measured_from = original
@@ -1384,6 +1402,8 @@ class Runner:
 
         # Initial attempt just read the body while building the binding; resume revalidates first.
         status = "absent" if initial else reconcile()
+        if status == "absent" and not initial and self.creates_partial_task(pr, binding):
+            return {"status": "discard", "detail": PARTIAL_REFUSED}
         edited = None
         unconfirmed = status == "retry"
         if status == "absent":
@@ -1542,6 +1562,9 @@ class Runner:
                 return 2, False, ""
             if intended == before:
                 return 0, False, ""
+            if pr_contract.creates_partial_task(before, intended, current.get("headRefName", "")):
+                notify.log(f"PR #{pr}: task completion change to partial not applied; {PARTIAL_REFUSED}")
+                return 0, False, ""
             if self.push_feedback is None:
                 self.push_feedback = self.capture_push_feedback(pr)
             head = self.capture_head(pr)
@@ -1569,6 +1592,8 @@ class Runner:
             binding = result.continuation
 
         outcome = self.run_meta_write(pr, reason, title, text, binding, pending, initial)
+        if outcome == "refused":
+            return 0, False, ""
         if outcome != "landed":
             return outcome, False, ""
         landed = {**owner_handoff.load_retry(self.env, episode, reason, str(pr)), "phase": "landed"}
