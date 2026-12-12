@@ -578,6 +578,27 @@ def test_two_denied_runs_return_todays_outcome_with_no_third_run(agy_runner):
     assert runs_counter(agy_runner.state_dir, "agy-runs") == "2\n"
 
 
+def review_denied_then_passing(agy_runner):
+    """A review whose first call is denied and whose retry would pass; returns the dispatch result."""
+    agy_runner.plans(
+        dict(stream=stream("", model=REVIEW_MODEL, denied=[{"tool": "x"}])),
+        dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
+    return agy_runner.run("review")
+
+
+def each_run_takes(monkeypatch, minutes):
+    """Every agent run advances the wall clock by MINUTES."""
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(time, "time", lambda: clock["now"])
+
+    def run_and_spend(req, real):
+        out = real()
+        clock["now"] += minutes * 60
+        return out
+
+    fake_agent_run(monkeypatch, run_and_spend)
+
+
 def test_no_retry_when_the_vendor_is_blocked_after_the_first_run(agy_runner, monkeypatch):
     checks = {"n": 0}
     real = vendors.vendor_blocked
@@ -589,45 +610,22 @@ def test_no_retry_when_the_vendor_is_blocked_after_the_first_run(agy_runner, mon
         return real(state, vendor, now)
 
     monkeypatch.setattr(vendors, "vendor_blocked", blocked)
-    agy_runner.plans(
-        dict(stream=stream("", model=REVIEW_MODEL, denied=[{"tool": "x"}])),
-        dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
-    out = agy_runner.run("review")
+    out = review_denied_then_passing(agy_runner)
     assert out["status"] == "failure" and out["rc"] == 1
     assert agy_runner.calls() == ["agy"]
     assert "denied" in out["outcome"].lower()
 
 
 def test_no_retry_with_fewer_than_five_minutes_left(agy_runner, monkeypatch):
-    clock = {"now": 1_000_000.0}
-    monkeypatch.setattr(time, "time", lambda: clock["now"])
-    def run_and_spend(req, real):
-        out = real()
-        clock["now"] += 26 * 60
-        return out
-
-    fake_agent_run(monkeypatch, run_and_spend)
+    each_run_takes(monkeypatch, minutes=26)
     # max_minutes is 30 in the fixture: 26 minutes spent leaves 4 whole minutes.
-    agy_runner.plans(
-        dict(stream=stream("", model=REVIEW_MODEL, denied=[{"tool": "x"}])),
-        dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
-    out = agy_runner.run("review")
+    out = review_denied_then_passing(agy_runner)
     assert out["status"] == "failure" and agy_runner.calls() == ["agy"]
 
 
 def test_the_retry_time_limit_is_the_remaining_minutes(agy_runner, monkeypatch):
-    clock = {"now": 1_000_000.0}
-    monkeypatch.setattr(time, "time", lambda: clock["now"])
-    def run_and_spend(req, real):
-        out = real()
-        clock["now"] += 10 * 60
-        return out
-
-    fake_agent_run(monkeypatch, run_and_spend)
-    agy_runner.plans(
-        dict(stream=stream("", model=REVIEW_MODEL, denied=[{"tool": "x"}])),
-        dict(stream=stream("ok\nREVIEW: pass", model=REVIEW_MODEL)))
-    out = agy_runner.run("review")
+    each_run_takes(monkeypatch, minutes=10)
+    out = review_denied_then_passing(agy_runner)
     assert out["status"] == "success"
     second = agy_runner.all_args()[1]
     # 30 - 10 = 20 whole minutes left → print-timeout max(20*60-60, 60) = 1140s
