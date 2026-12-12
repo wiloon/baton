@@ -762,6 +762,40 @@ def test_review_templates_include_the_existing_code_partial_without_its_text(nam
     assert EXISTING_CODE_SENTENCE not in (BIN / name).read_text()
 
 
+# --- #915: reviews flag a changed rule whose docs/modules/ doc is stale or wrong ----------------
+
+STALE_DOC_SENTENCE = "names a file the PR changes, that file's behaviour no longer matches the rule the doc states"
+WRONG_DOC_SENTENCE = "the PR edits a module doc so that it does not match the code at the PR head"
+DOC_EXEMPT_SENTENCE = "a refactor that keeps behaviour, a test-only change, or a change to a file no module doc names"
+MODULE_DOC_SENTENCES = (STALE_DOC_SENTENCE, WRONG_DOC_SENTENCE, DOC_EXEMPT_SENTENCE)
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_every_review_template_renders_the_module_docs_check_once(tmp_path, name):
+    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    for sentence in MODULE_DOC_SENTENCES:
+        assert prompt.count(sentence) == 1
+    assert "`docs/modules/`" in prompt and "only when the repository under review has a `docs/modules/` directory" in prompt
+    assert "Must fix of class `other`" in prompt and "{{>" not in prompt
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_review_templates_include_the_module_docs_partial_without_its_text(name):
+    assert includes(name, "module-docs-review")
+    assert STALE_DOC_SENTENCE not in (BIN / name).read_text()
+
+
+def test_the_module_docs_check_lives_in_one_partial():
+    holders = [p.relative_to(BIN).as_posix() for p in BIN.rglob("*.md") if STALE_DOC_SENTENCE in p.read_text()]
+    assert holders == ["partials/module-docs-review.md"]
+
+
+def test_the_screenshot_review_renders_without_the_module_docs_check(tmp_path):
+    prompt = prompts.render(BIN / "screenshot-review-prompt.md", [], env=other_repo(tmp_path),
+                            adapter=agents.ADAPTERS["claude"])
+    assert "docs/modules/" not in prompt
+
+
 # --- #641: writers are told that the reuse rules cover blocks the change writes twice ----------
 
 REUSE_SENTENCE = "including blocks the change itself writes twice"
