@@ -1703,6 +1703,7 @@ class Review:
             runner = fix.Runner(self.env.with_runtime(fix_followup=round > 1), self.hooks, pr, str(round))
             runner.loop_id = self.loop_id
             runner.review_round_fix = True
+            runner.compare_base = self.binding_fields.get("base_branch") == "main"   # ADR 0041
             # REVIEWER is who may review next; the findings' author stays whatever its roles become.
             findings_by = self.binding_fields.get("findings_by") or reviewer
             if findings_by in self.env.config.declared():
