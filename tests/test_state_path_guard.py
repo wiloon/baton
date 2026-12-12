@@ -15,20 +15,24 @@ PACKAGE = Path(baton.__file__).parent
 STATE_NAME = re.compile(r"quota-|credential-|cooldown-until|vendor-leases")
 OWNER = "vendor_state.py"
 
-# (file, enclosing function or assigned name, text the literal must contain, the exact statement or None):
-# each tied to its existing use. The two that build a real path name the whole statement, so another path built
-# in the same function is still reported.
+# (file, enclosing function or assigned name, text the literal must contain, the construct): each tied to its
+# existing use. The construct is the whole statement (a fullmatch on its unparsed source), so another state path
+# built in the same function or module is still reported.
+def _regex_constant(name):
+    return rf"{name} = re\.compile\('[^']*'\)"
+
+
 ALLOWED = [
-    ("migrate.py", "GLOBAL_STATE", "vendor-leases", None),
-    ("migrate.py", "GLOBAL_STATE", "cooldown-until", None),
-    ("migrate.py", "SHARED_LOG", "quota-probe-", None),
-    ("log_retention.py", "PROBE_TAG", "quota-probe-", None),
-    ("settle.py", "_probe", "-quota-probe-", None),
-    ("settle.py", "main", "--cooldown-until", None),
-    ("statefile.py", "locked", "quota-locks",
-     "path = Path(state) / 'quota-locks' / 'shared-state'"),
+    ("migrate.py", "GLOBAL_STATE", "vendor-leases", _regex_constant("GLOBAL_STATE")),
+    ("migrate.py", "GLOBAL_STATE", "cooldown-until", _regex_constant("GLOBAL_STATE")),
+    ("migrate.py", "SHARED_LOG", "quota-probe-", _regex_constant("SHARED_LOG")),
+    ("log_retention.py", "PROBE_TAG", "quota-probe-", _regex_constant("PROBE_TAG")),
+    ("settle.py", "_probe", "-quota-probe-",
+     re.escape("""kept = Path(logs, f"{time.strftime('%F-%H%M%S')}-quota-probe-{vendor}.jsonl")""")),
+    ("settle.py", "main", "--cooldown-until", re.escape("s.add_argument('--cooldown-until', default='')")),
+    ("statefile.py", "locked", "quota-locks", re.escape("path = Path(state) / 'quota-locks' / 'shared-state'")),
     ("tick.py", "housekeeping", "cooldown-until",
-     "old, new = (runner_state / 'cooldown-until', vendors.state_path_cooldown(runner_state, 'claude'))"),
+     re.escape("old, new = (runner_state / 'cooldown-until', vendors.state_path_cooldown(runner_state, 'claude'))")),
 ]
 
 
@@ -51,7 +55,7 @@ def literals(tree):
 
 
 def allowed(name, context, text, statement):
-    return any((name, context) == (file, where) and needle in text and exact in (None, statement)
+    return any((name, context) == (file, where) and needle in text and re.fullmatch(exact, statement)
                for file, where, needle, exact in ALLOWED)
 
 
@@ -90,7 +94,9 @@ def test_the_scan_ignores_docstrings_and_the_owner_module():
 
 def test_an_exception_matches_the_construct_not_the_whole_file():
     assert hits("settle.py", 'def other(state):\n    return state / "quota-x.json"\n') != []
-    assert hits("settle.py", 'def main(a):\n    a.add_argument("--cooldown-until")\n') == []
+    assert hits("settle.py", 'def main(s):\n    s.add_argument("--cooldown-until", default="")\n') == []
+    assert hits("settle.py", 'def main(state):\n    return Path(state) / "--cooldown-until"\n') != []
+    assert hits("migrate.py", 'def f(state):\n    return state / "vendor-leases"\n') != []
 
 
 def test_an_exempt_function_may_not_build_another_state_path():
