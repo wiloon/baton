@@ -1,0 +1,216 @@
+"""GitHub App installation tokens (#882, ADR 0047).
+
+`check_key` is the offline `--validate` check of the App's private key file. `AppTokens.token`
+mints, and caches, an installation access token limited to one repository. The JWT is signed with the
+host's `openssl` and HTTP goes through the standard library, so baton gains no dependency. Every
+failure is a GitHubAppError whose message names the reason, the repository and the key file, never
+key, JWT, token or response contents.
+"""
+import base64
+import http.client
+import json
+import os
+import socket
+import stat
+import subprocess
+import threading
+import time
+from datetime import datetime, timezone
+from urllib.parse import quote, urlsplit
+
+API_URL = "https://api.github.com"
+REFRESH_MARGIN = 60          # seconds before expires_at at which a cached token is minted again
+OPENSSL_CHECK_SECONDS = 10   # the --validate probe of the key
+READ_CHUNK = 4096
+
+
+class GitHubAppError(Exception):
+    """A key, signing, lookup or mint failure; `status` is the HTTP status when there was one."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def _openssl(args, *, stdin=b"", timeout):
+    """Run openssl non-interactively; returns stdout. Raises OSError, SubprocessError on failure."""
+    result = subprocess.run(["openssl", *args, "-passin", "pass:"], input=stdin, capture_output=True,
+                            timeout=timeout, check=True)
+    return result.stdout
+
+
+def _file_problem(key_file):
+    """Why KEY_FILE cannot be used as the key, or ''. Checks existence, kind and mode only."""
+    try:
+        info = os.stat(key_file)
+    except FileNotFoundError:
+        return "does not exist"
+    except OSError:
+        return "cannot be read"
+    if not stat.S_ISREG(info.st_mode):
+        return "is not a regular file"
+    if stat.S_IMODE(info.st_mode) != 0o600:
+        return f"must be mode 600 (is {stat.S_IMODE(info.st_mode):o})"
+    return ""
+
+
+def check_key(key_file, forbidden_roots=()):
+    """Offline checks of the App key; raises GitHubAppError naming the file, never its contents."""
+    def fail(reason):
+        return GitHubAppError(f"github_app.key_file {key_file}: {reason}")
+    if problem := _file_problem(key_file):
+        raise fail(problem)
+    real = os.path.realpath(key_file)
+    for root in forbidden_roots:
+        real_root = os.path.realpath(root)
+        if real == real_root or real.startswith(real_root + os.sep):
+            raise fail(f"must not be inside {root}; keep the key outside every worktree")
+    try:
+        _openssl(["rsa", "-in", str(key_file), "-noout"], timeout=OPENSSL_CHECK_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise fail("openssl timed out checking the key") from None
+    except (OSError, subprocess.SubprocessError):
+        raise fail("is not an unencrypted RSA private key") from None
+
+
+def _b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=")
+
+
+class AppTokens:
+    """Installation tokens for one App, one cache entry per OWNER/NAME repository.
+
+    A deadline is an absolute `time.monotonic()` value: each blocking step gets the time left."""
+
+    def __init__(self, app_id, key_file, installation_id=None, api_url=API_URL):
+        self.app_id, self.key_file, self.installation_id = app_id, key_file, installation_id
+        self.api_url = api_url
+        self._rsa_key = None       # True once openssl accepted the key as RSA
+        self._tokens = {}          # repository -> (token, expires_at epoch seconds)
+        self._installations = {}   # repository -> installation id, once it matched the config
+
+    def drop(self, repo):
+        """Forget REPO's cached token (the caller's retry after GitHub rejected it)."""
+        self._tokens.pop(repo, None)
+
+    def token(self, repo, deadline):
+        """A token limited to REPO, from the cache while it lasts, else minted before DEADLINE."""
+        cached = self._tokens.get(repo)
+        if cached and cached[1] - REFRESH_MARGIN > time.time():
+            return cached[0]
+        try:
+            return self._mint(repo, deadline)
+        except GitHubAppError:
+            raise
+        except Exception as error:   # the contract: no raw exception escapes the public interface
+            raise self._error(repo, f"unexpected {type(error).__name__}") from None
+
+    def _error(self, repo, reason, status=None):
+        suffix = f" (HTTP {status})" if status else ""
+        return GitHubAppError(f"GitHub App token for {repo}: {reason}{suffix}; key file {self.key_file}", status)
+
+    def _left(self, repo, deadline):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise self._error(repo, "deadline passed")
+        return left
+
+    def _mint(self, repo, deadline):
+        owner, _, name = repo.partition("/")
+        if not owner or not name or "/" in name:
+            raise self._error(repo, "expected OWNER/NAME")
+        if problem := _file_problem(self.key_file):
+            raise self._error(repo, f"key file {problem}")
+        jwt = self._jwt(repo, deadline)
+        headers = {"Authorization": f"Bearer {jwt}"}
+        installation = self._installations.get(repo)
+        if installation is None:
+            found = self._call(repo, "GET", f"/repos/{quote(owner)}/{quote(name)}/installation", headers, None, deadline)
+            installation = found.get("id")
+            if type(installation) is not int:
+                raise self._error(repo, "installation lookup returned no id")
+            if self.installation_id is not None and installation != self.installation_id:
+                raise self._error(repo, "the repository's installation is not the configured installation_id")
+        minted = self._call(repo, "POST", f"/app/installations/{installation}/access_tokens", headers,
+                            {"repositories": [name]}, deadline)
+        token, expires = minted.get("token"), minted.get("expires_at")
+        try:
+            moment = datetime.fromisoformat(expires)
+            expires_at = (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
+        except (TypeError, ValueError):
+            expires_at = None
+        if not isinstance(token, str) or not token or expires_at is None:
+            raise self._error(repo, "the token response lacks a token or a valid expires_at")
+        self._left(repo, deadline)
+        self._installations[repo] = installation
+        self._tokens[repo] = (token, expires_at)
+        return token
+
+    def _jwt(self, repo, deadline):
+        if self._rsa_key is None:   # `dgst -sign` would also sign with an EC key, which GitHub rejects
+            self._openssl_key(repo, ["rsa", "-in", str(self.key_file), "-noout"], b"", deadline)
+            self._rsa_key = True
+        now = int(time.time())
+        head = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+        body = _b64(json.dumps({"iat": now - 60, "exp": now + 540, "iss": self.app_id}).encode())
+        signing_input = head + b"." + body
+        signature = self._openssl_key(repo, ["dgst", "-sha256", "-sign", str(self.key_file)], signing_input, deadline)
+        return (signing_input + b"." + _b64(signature)).decode()
+
+    def _openssl_key(self, repo, args, stdin, deadline):
+        try:
+            return _openssl(args, stdin=stdin, timeout=self._left(repo, deadline))
+        except subprocess.TimeoutExpired:
+            raise self._error(repo, "deadline passed while running openssl") from None
+        except (OSError, subprocess.SubprocessError):
+            raise self._error(repo, "the key is not an unencrypted RSA private key openssl can sign with") from None
+
+    def _call(self, repo, method, path, headers, payload, deadline):
+        """One API call, wall-clock bounded by DEADLINE; returns the decoded JSON object."""
+        url = urlsplit(self.api_url)
+        connection_class = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        connection = connection_class(url.hostname, url.port, timeout=self._left(repo, deadline))
+        # Cut the socket at the deadline whatever the peer is doing (a socket timeout limits only one wait).
+        watchdog = threading.Timer(self._left(repo, deadline), self._cut, (connection,))
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            body = json.dumps(payload).encode() if payload is not None else None
+            connection.request(method, url.path.rstrip("/") + path, body, {
+                **headers, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "baton", **({"Content-Type": "application/json"} if body else {})})
+            sock = connection.sock   # getresponse() detaches it from the connection for a closing response
+            response = connection.getresponse()
+            chunks = []
+            while not response.isclosed():
+                sock.settimeout(self._left(repo, deadline))
+                chunk = response.read1(READ_CHUNK)
+                chunks.append(chunk)
+            status, data = response.status, b"".join(chunks)
+        except GitHubAppError:
+            raise
+        except (OSError, http.client.HTTPException, AttributeError, ValueError) as error:
+            if time.monotonic() >= deadline:
+                raise self._error(repo, "deadline passed") from None
+            raise self._error(repo, f"transport failure ({type(error).__name__})") from None
+        finally:
+            watchdog.cancel()
+            connection.close()
+        self._left(repo, deadline)
+        if status not in (200, 201):
+            raise self._error(repo, "GitHub rejected the request", status)
+        try:
+            result = json.loads(data)
+        except ValueError:
+            result = None
+        if not isinstance(result, dict):
+            raise self._error(repo, "malformed response", status)
+        return result
+
+    @staticmethod
+    def _cut(connection):
+        try:
+            if connection.sock is not None:
+                connection.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
