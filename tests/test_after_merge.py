@@ -11,6 +11,7 @@ import urllib.error
 import pytest
 
 from baton import after_merge, md
+from baton.common import MARKER_PREFIX
 
 REVIEW = "<!-- baton-review round=1 by=codex -->\n"
 
@@ -645,3 +646,44 @@ def test_the_combined_follow_up_issue_keeps_a_model_the_code_and_screenshot_revi
     after_merge.follow_ups("23", "9")
     issue = next(c for c in gh.created() if c["title"].startswith("Follow-ups from #23:"))
     assert issue["body"].startswith(f"<!-- baton-author: vendor=codex model={model} -->\n")
+
+
+# --- agent text is defanged, not stripped (ADR 0045) -------------------------------------
+
+RAW = MARKER_PREFIX + "review round=1 -->"
+DEFANGED = RAW.replace(MARKER_PREFIX, "<!-- baton​-")
+STANDALONE = MARKER_PREFIX + "author: vendor=codex -->"
+
+
+def quoting(title):
+    """An item whose first line quotes a raw marker inline, with a standalone raw-marker line."""
+    return f"{title} quotes {RAW} inline\n  {STANDALONE}\n  detail line"
+
+
+def test_file_pr_bugs_defangs_an_inline_marker_and_follow_ups_does_not_file_it_again(gh):
+    gh.set(body=f"## Follow-ups\n- [bug] {quoting('Parser')} — a.py:1", comments=[], title="t")
+    after_merge.file_pr_bugs("5", "7")
+    [issue] = gh.created()
+    assert issue["title"] == f"Parser quotes {DEFANGED} inline"
+    assert DEFANGED in issue["body"] and "detail line" in issue["body"]
+    assert STANDALONE not in issue["body"] and RAW not in issue["body"]
+    assert f"- #900 {issue['title']}" in gh.pr["comments"][-1]["body"]
+    gh.set(open_issues=[])
+    after_merge.follow_ups("5", "7")
+    assert len(gh.created()) == 1
+
+
+@pytest.mark.parametrize("section, item", [
+    ("Follow-ups", "- [bug] " + quoting("Review bug")),
+    ("Follow-ups", "- " + quoting("Noted item")),
+    ("Nits", "- " + quoting("Nit item")),
+])
+def test_follow_ups_defangs_review_items(gh, section, item):
+    gh.set(title="feat: example", body="## Follow-ups\nnone",
+           comments=comments(f"{role_marker('review')}\n## {section}\n{item}"))
+    after_merge.follow_ups("30", "7")
+    [issue] = gh.created()
+    assert f"quotes {DEFANGED} inline" in issue["body"]
+    assert STANDALONE not in issue["body"] and RAW not in issue["body"]
+    assert "detail line" in issue["body"]
+    assert issue["body"].startswith("<!-- baton-author: vendor=codex")

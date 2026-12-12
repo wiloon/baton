@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 from . import credentials, md, notify as notifier, vendors
-from .common import format_author_marker, parse_role_header, prepend_author_marker, strip_markers
+from .common import format_author_marker, parse_role_header, prepend_author_marker, defang_markers
 from .notify import log, notify
 from .pr import body as pr_body, create_issue, gh, missing_requested_labels, view, why
 
@@ -167,7 +167,7 @@ def _combined_author(authors):
 
 def file_bug(pr, src, text, *, author=("", "")):
     """The new issue's number, or None when gh failed."""
-    clean = strip_markers(text).rstrip("\n")
+    clean = defang_markers(text).rstrip("\n")
     bug = clean.split("\n", 1)[0].split(" — ", 1)[0]
     labels = ("needs-triage",)
     body = f"{clean}\n\nFound while working on {src}, outside its scope."
@@ -202,7 +202,7 @@ def file_pr_bugs(pr, issue):
     for kind, text in md.items(md.section("Follow-ups", pr_body(pr) or "")):
         if kind != "bug":
             continue
-        bug = strip_markers(text).split("\n", 1)[0].split(" — ", 1)[0]
+        bug = defang_markers(text).split("\n", 1)[0].split(" — ", 1)[0]
         key = md.bug_key(bug)
         if key in seen or NAMED_ISSUE.match(text):
             log(f"PR #{pr}: side bug already filed: {bug}")
@@ -250,7 +250,7 @@ def follow_ups(pr, issue):
     for source_author, section_text in noted_sources:
         for kind, text in md.items(section_text):
             if kind == "bug":
-                bug = strip_markers(text).split("\n", 1)[0].split(" — ", 1)[0]
+                bug = defang_markers(text).split("\n", 1)[0].split(" — ", 1)[0]
                 key = md.bug_key(bug)
                 if key in seen or NAMED_ISSUE.match(text):
                     log(f"PR #{pr}: side bug already filed: {bug}")
@@ -258,7 +258,7 @@ def follow_ups(pr, issue):
                 seen.add(key)
                 file_bug(pr, src, text, author=source_author)
             elif not drop_nits and worth_filing(pr, ranges, adopted, text):
-                other += f"- {strip_markers(text)}\n"
+                other += f"- {defang_markers(text)}\n"
                 followup_authors.append(source_author)
 
     # Each review comment's Nits; a later round lists only what is new.
@@ -272,7 +272,7 @@ def follow_ups(pr, issue):
             lines.pop(0)
         for _, text in md.items("\n".join(lines).rstrip("\n")):
             if worth_filing(pr, ranges, adopted, text):
-                nits += f"- {strip_markers(text)}\n"
+                nits += f"- {defang_markers(text)}\n"
                 followup_authors.append(source_author)
 
     if drop_nits:
