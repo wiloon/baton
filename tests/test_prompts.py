@@ -796,6 +796,31 @@ def test_the_screenshot_review_renders_without_the_module_docs_check(tmp_path):
     assert "docs/modules/" not in prompt
 
 
+# --- #938: a reviewer runs a quoted command from its exact bytes before calling it broken -------
+
+QUOTED_RUN_SENTENCE = "run it from its exact bytes in the context file, without typing it into another quoting layer"
+QUOTED_REPORT_SENTENCE = "quote the context-file line number you ran it from, the exit code and the output"
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_every_review_template_renders_the_quoted_command_check_once(tmp_path, name):
+    prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
+    assert prompt.count(QUOTED_RUN_SENTENCE) == 1
+    assert prompt.count(QUOTED_REPORT_SENTENCE) == 1
+    assert "{{>" not in prompt
+
+
+@pytest.mark.parametrize("name", REVIEW_TEMPLATES)
+def test_review_templates_include_the_quoted_command_partial_without_its_text(name):
+    assert includes(name, "quoted-command-review")
+    assert QUOTED_RUN_SENTENCE not in (BIN / name).read_text()
+
+
+def test_the_quoted_command_check_lives_in_one_partial():
+    holders = [p.relative_to(BIN).as_posix() for p in BIN.rglob("*.md") if QUOTED_RUN_SENTENCE in p.read_text()]
+    assert holders == ["partials/quoted-command-review.md"]
+
+
 # --- #641: writers are told that the reuse rules cover blocks the change writes twice ----------
 
 REUSE_SENTENCE = "including blocks the change itself writes twice"
