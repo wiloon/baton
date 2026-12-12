@@ -196,7 +196,7 @@ def progressed_resume(based, monkeypatch, *results, repair=False):
     based.verifies(*results)
     _retry_then_block_in_verify(based, monkeypatch)
     if repair:
-        based.agent({"commit": True})   # the repair of our own failure
+        based.plans.append({"commit": True})   # the repair of our own failure
     assert based.fix()["rc"] == 75
 
 
