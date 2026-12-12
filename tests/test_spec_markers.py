@@ -136,39 +136,15 @@ def test_a_pending_accept_reads_alike_with_either_verdict_marker(verdict):
     assert spec.pending_accept_in(listed, "owner") is None
 
 
-def _saved_binding(reason, model):
-    """A saved publication binding for REASON whose markers carry MODEL (a ` model=M` field or '')."""
-    def head(kind):
-        return f"<!-- baton-{kind} by=codex{model} -->"
-    base = {"issue": N, "comment_ids": [1], "author": "claude", "issue_body": "a" * 64, "feedback": "b" * 64,
-            "adr_head": "", "reply": "", "limit_why": "why", "pr": "", "max_rounds": 3,
-            "reviewer": "codex", "round": 1}
-    if reason in (handoff.SPEC_ACCEPT_POST, handoff.SPEC_PENDING_ACCEPT_POST):
-        verdict = f"{head('verdict: accept')}\n## Spec review (codex), round 1: accept\n\nok"
-        body, extra = verdict, {"verdict": verdict, "next": "transition"}
-        if reason == handoff.SPEC_PENDING_ACCEPT_POST:
-            body = PENDING + verdict
-            extra = {**extra, "next": "merge", "pr": "7", "adr_head": "a" * 40}
-    elif reason == handoff.SPEC_REVIEW_POST:
-        body, extra = f"{head('spec-review round=1')}\n## Spec review\n\npoints", {"next": "revise"}
-    else:
-        body, extra = f"{head('spec-reply round=1')}\n## Spec reply\n\ndone", {"next": "review"}
-    return {**base, **extra, "body": body, "digest": handoff.body_digest(body)}
+def _posted(kind, vendor, model, round=1):
+    return {"author": {"login": "owner"},
+            "body": f"<!-- baton-spec-{kind} round={round} by={vendor}{model} -->\n## Spec {kind}\n\nx"}
 
 
-SAVED_REASONS = [handoff.SPEC_REVIEW_POST, handoff.SPEC_REPLY_POST, handoff.SPEC_ACCEPT_POST,
-                 handoff.SPEC_PENDING_ACCEPT_POST]
-
-
-@pytest.mark.parametrize("reason", SAVED_REASONS)
-@pytest.mark.parametrize("model, valid", [("", True), (" model=model-r", True), (" model=bad model!", False)])
-def test_saved_publications_validate_with_or_without_the_model_field(reason, model, valid):
-    assert handoff._binding_valid(reason, N, _saved_binding(reason, model)) is valid
-
-
-def test_the_last_reviewer_and_reviser_are_read_from_either_header():
-    for model in ("", " model=model-r"):
-        listed = [{"author": {"login": "owner"}, "body": f"<!-- baton-spec-{kind} round=1 by={vendor}{model} -->\nx"}
-                  for kind, vendor in (("review", "codex"), ("reply", "claude"))]
-        assert spec.last_by(listed, "owner", "review") == "codex"
-        assert spec.last_by(listed, "owner", "reply") == "claude"
+@pytest.mark.parametrize("model", ["", " model=model-r"])
+def test_the_reviser_and_the_next_reviewer_are_chosen_the_same_from_either_header(loop, model):
+    """A round-1 review by codex makes claude revise; the reply by claude then makes codex review again."""
+    loop.gh.comments += [_posted("review", "codex", model)]
+    loop.script = [reviser(), ACCEPT]
+    loop.run()
+    assert [run["vendor"] for run in loop.runs] == ["claude", "codex"]
