@@ -131,6 +131,26 @@ def with_codex_probe_line(text, line):
     return text.replace("[vendors.codex]\n", f"[vendors.codex]\n{line}", 1)
 
 
+# The fields of a second project's `[[repos]]` entry, shared by the tests that add one.
+SHOP_REPO = '''[[repos]]
+gh_repo = "acme/shop"
+owner = "alice"
+ci_fixable_checks = []
+env_files = "~/shop-env"
+secret_env_file = "~/shop-env/.secrets"
+secret_env_keys = ["SHOP_API_KEY"]
+tmp_prefixes = []
+ci_command = "make check"
+prompt_dir = ""
+verify_hook = ""
+e2e_hook = ""
+gate_hook = ""
+nightly_hook = ""
+gate_target = ""
+gate_option = ""
+'''
+
+
 def full_text(baseline=None, equal_caps=True):
     """The baseline config.example.toml with tests/fixtures/repo.toml as its one repository, so a test sees
     every [[repos]] feature; the baseline's own entry is only an example.

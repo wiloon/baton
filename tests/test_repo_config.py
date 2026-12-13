@@ -10,24 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / 'config.example.toml').read_text()
 
 # Another project: two directories, its own owner, its own secret and tool variables.
-OTHER = re.sub(r'(?ms)^\[\[repos\]\]\n.*?(?=^\[)', '''[[repos]]
-gh_repo = "acme/shop"
-owner = "alice"
-ci_fixable_checks = []
-env_files = "~/shop-env"
-secret_env_file = "~/shop-env/.secrets"
-secret_env_keys = ["SHOP_API_KEY"]
-tmp_prefixes = []
-ci_command = "make check"
-prompt_dir = ""
-verify_hook = ""
-e2e_hook = ""
-gate_hook = ""
-nightly_hook = ""
-gate_target = ""
-gate_option = ""
-
-''', TEXT)
+OTHER = re.sub(r'(?ms)^\[\[repos\]\]\n.*?(?=^\[)', SHOP_REPO + '\n', TEXT)
 OTHER = re.sub(r'(?ms)^\[repos\.areas\]\n.*?(?=^\[)', '[repos.areas]\nweb = "frontend"\nserver = "backend"\n\n', OTHER)
 OTHER = re.sub(r'(?ms)^\[repos\.env\]\n.*?(?=^\[)', '[repos.env]\nSHOP_DATA = "~/data/shop.db"\nSHOP_MODE = "test"\n\n', OTHER)
 
