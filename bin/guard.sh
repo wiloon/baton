@@ -79,6 +79,26 @@ resolve_into() {
   return "$_rc"
 }
 
+# The GitHub App key (#885, ADR 0047), when BATON_AGENT_APP_KEY names it: three entries of its own,
+# wherever it sits. The configured path with . and .. removed (a config-relative path keeps ..), the
+# link's physical location (its resolved directory plus the configured basename) and the resolved
+# target. APP_KEY_NAMES holds the configured path, the entries and both basenames for the Bash rule.
+# An unresolvable path denies. Adds to SECRETS; unset or empty: nothing.
+APP_KEY_NAMES=()
+load_app_key() {
+  local key=${BATON_AGENT_APP_KEY:-} lex dir base target
+  APP_KEY_NAMES=()
+  [[ -n "$key" ]] || return 0
+  key=${key%/}
+  base=${key##*/}
+  dir=${key%/*}; [[ "$key" == */* ]] || dir=.
+  WALK_LEX=1 resolve_into lex "$key" || deny "cannot resolve the App key path"
+  resolve_into dir "${dir:-/}" || deny "cannot resolve the App key path"
+  resolve_into target "$key" || deny "cannot resolve the App key path"
+  SECRETS+=("$lex" "${dir%/}/$base" "$target")
+  APP_KEY_NAMES+=("$BATON_AGENT_APP_KEY" "$lex" "${dir%/}/$base" "$target" "$base" "${target##*/}")
+}
+
 # The secret directories, literal and resolved. An unresolvable one denies.
 SECRETS=()
 load_secrets() {
@@ -88,6 +108,7 @@ load_secrets() {
     resolve_into dir "$secret" || deny "cannot resolve $secret"
     SECRETS+=("$secret" "$dir")
   done
+  load_app_key
 }
 # 0 when $1 is a secret directory or inside one.
 in_secret() {
@@ -124,6 +145,13 @@ guard_secret_path() {
 case "$tool" in
   Edit|Write|NotebookEdit|MultiEdit)
     p=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // ""' <<<"$input")
+    # The App key is a secret wherever it sits, even in the scratch directory the allowlist below
+    # permits: checked first, the path as given and as resolved.
+    if [[ -n "${BATON_AGENT_APP_KEY:-}" && -n "$p" ]]; then
+      SECRETS=()
+      load_app_key
+      guard_secret_path "$p"
+    fi
     # `deny` runs here, not inside $(…). An empty path stays empty: no rule below allows it.
     if [[ -n "$p" ]]; then p=$(resolve_path "$p") || deny "cannot resolve the file path"; fi
     # Vendor markers belong to the runner; an agent writing one could
@@ -202,6 +230,14 @@ case "$tool" in
         || deny "agent-verify.sh runs only as the exact path in BATON_AGENT_VERIFY, with no arguments"
     fi
     has '\.config/baton|telegram\.env|\.config/gh|\.ssh/|TELEGRAM_' && deny "secrets are off limits"
+    # The App key (#885): fixed-string name filtering only, never a pattern built from the path.
+    if [[ -n "${BATON_AGENT_APP_KEY:-}" ]]; then
+      SECRETS=()
+      load_app_key
+      for name in "${APP_KEY_NAMES[@]}" BATON_AGENT_APP_KEY; do
+        [[ -z "$name" || "$c" != *"$name"* ]] || deny "secrets are off limits"
+      done
+    fi
     has 'by=(cursor|codex|agy|grok)' && deny "vendor markers are reserved for the runner"
     has "${S}(env|printenv)([[:space:];&|)\`]|$)" && ! has "${S}env[[:space:]]+[A-Z_]+=" && deny "no dumping the environment"
     # export prints the environment with no name operand or with -p; `export NAME[=v]` does not.
