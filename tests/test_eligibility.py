@@ -366,6 +366,91 @@ def test_a_listing_call_and_its_retries_end_within_the_call_and_pass_bounds(tmp_
     assert now[0] - 1000 == bound
 
 
+# --- the reason of a failed listing in runner.log (#1027) -------------------------------------------
+def listing_lines(tmp_path, monkeypatch, call, repos=REPOS, *, advance=0, budget=60, gh_json=None):
+    """list_due over the real gh path with pr.call stubbed (each call takes ADVANCE s of list_due's clock);
+    returns (found, the lines logged)."""
+    now, lines, mono = [1000.0], [], [0.0]
+
+    def stub(*args, input=None, limit=None, kill=False):
+        mono[0] += advance
+        return call(args)
+
+    monkeypatch.setattr(pr_helpers, "call", stub)
+    monkeypatch.setattr(pr_helpers, "sleep", lambda seconds: None)
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    monkeypatch.setattr(notify, "log", lambda *args, **kwargs: None)
+    found = eligibility.list_due(two_repos(tmp_path), repos, clock=lambda: mono[0], budget=budget,
+                                 log=lines.append, gh_json=gh_json)
+    return found, lines
+
+
+def failures(lines):
+    return [line for line in lines if ": listing failed" in line]
+
+
+def done(args, code=0, out="[]", err=""):
+    return subprocess.CompletedProcess(["gh", *args], code, out, err)
+
+
+def test_a_failed_gh_call_is_named_in_the_listing_failed_line(tmp_path, monkeypatch):
+    found, lines = listing_lines(tmp_path, monkeypatch, lambda args: done(
+        args, 1, "", "HTTP 403: API rate limit exceeded"), REPOS[:1])
+    assert found["acme/app"].failed
+    assert failures(lines) == ["acme/app: listing failed (gh: HTTP 403: API rate limit exceeded)"]
+
+
+def test_a_token_in_the_gh_stderr_is_redacted_from_the_listing_failed_line(tmp_path, monkeypatch):
+    token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    _, lines = listing_lines(tmp_path, monkeypatch, lambda args: done(
+        args, 1, "", f"HTTP 401: bad credentials {token}"), REPOS[:1])
+    assert len(failures(lines)) == 1 and failures(lines)[0].startswith("acme/app: listing failed (gh: HTTP 401")
+    assert token not in failures(lines)[0]
+
+
+def test_a_pass_budget_cut_before_list_repository_is_logged(tmp_path):
+    gh, lines = PassGH(seconds=12), []
+    found = eligibility.list_due(two_repos(tmp_path), REPOS, gh_json=gh, clock=lambda: gh.t, log=lines.append)
+    assert found["acme/shop"].failed
+    assert failures(lines) == ["acme/shop: listing failed (pass budget reached)"]
+
+
+def test_a_pass_budget_cut_inside_bounded_is_logged(tmp_path):
+    class Late(PassGH):
+        def __call__(self, *args):
+            self.t = 10_000.0   # the first call reaches the deadline; the next one is cut off
+            return super().__call__(*args)
+
+    gh, lines = Late(), []
+    found = eligibility.list_due(two_repos(tmp_path), REPOS[:1], gh_json=gh, clock=lambda: gh.t, log=lines.append)
+    assert found["acme/app"].failed
+    assert failures(lines) == ["acme/app: listing failed (pass budget reached)"]
+
+
+def test_an_exception_is_logged_by_type_without_its_message(tmp_path):
+    def gh(*args):
+        raise KeyError("secret-message")
+
+    lines = []
+    found = eligibility.list_due(two_repos(tmp_path), REPOS[:1], gh_json=gh, log=lines.append)
+    assert found["acme/app"].failed
+    assert failures(lines) == ["acme/app: listing failed (exception KeyError)"]
+
+
+def test_a_zero_exit_gh_call_with_an_unreadable_body_is_logged(tmp_path, monkeypatch):
+    found, lines = listing_lines(tmp_path, monkeypatch, lambda args: done(args, 0, "<html>not json"), REPOS[:1])
+    assert found["acme/app"].failed
+    assert failures(lines) == ["acme/app: listing failed (unreadable response)"]
+
+
+def test_a_repository_cut_off_by_the_budget_does_not_log_the_previous_repositorys_stderr(tmp_path, monkeypatch):
+    found, lines = listing_lines(tmp_path, monkeypatch, lambda args: done(
+        args, 1, "", "HTTP 403: API rate limit exceeded"), advance=100)
+    assert all(found[name].failed for name in REPOS)
+    assert failures(lines) == ["acme/app: listing failed (gh: HTTP 403: API rate limit exceeded)",
+                               "acme/shop: listing failed (pass budget reached)"]
+
+
 def test_rank_orders_in_flight_hour_idle_candidates_then_plain():
     due = ["a", "b", "c", "d"]
     order = ["a", "b", "c", "d"]
