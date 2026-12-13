@@ -144,7 +144,7 @@ guard_secret_path() {
 
 case "$tool" in
   Edit|Write|NotebookEdit|MultiEdit)
-    p=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // ""' <<<"$input")
+    p=$(jq -j '.tool_input.file_path // .tool_input.notebook_path // ""' <<<"$input"; echo x); p=${p%x}
     # The App key is a secret wherever it sits, even in the scratch directory the allowlist below
     # permits: checked first, the path as given and as resolved.
     if [[ -n "${BATON_AGENT_APP_KEY:-}" && -n "$p" ]]; then
@@ -153,7 +153,7 @@ case "$tool" in
       guard_secret_path "$p"
     fi
     # `deny` runs here, not inside $(…). An empty path stays empty: no rule below allows it.
-    if [[ -n "$p" ]]; then p=$(resolve_path "$p") || deny "cannot resolve the file path"; fi
+    if [[ -n "$p" ]]; then resolve_into p "$p" || deny "cannot resolve the file path"; fi
     # Vendor markers belong to the runner; an agent writing one could
     # impersonate another vendor and approve its own work. The runner reads markers
     # only from what it posts to GitHub, never from committed files, so test files in
@@ -217,7 +217,7 @@ case "$tool" in
     guard_secret_path "$root" root
     ;;
   Bash)
-    c=$(jq -r '.tool_input.command // ""' <<<"$input")
+    c=$(jq -j '.tool_input.command // ""' <<<"$input"; echo x); c=${c%x}
     # Start of a command: line start, after ; & | ( or $( and an optional sudo/env.
     S='(^|[;&|(`]|\$\()[[:space:]]*(sudo[[:space:]]+|env[[:space:]]+)?'
     has() { printf '%s\n' "$c" | grep -qE -- "$1"; }

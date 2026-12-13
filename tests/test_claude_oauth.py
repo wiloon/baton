@@ -14,7 +14,7 @@ import pytest
 from baton import (advisor, agents, claude_cli, config, credentials, dispatch, pick, quota, quota_worker,
                    retrospective_analyst, session, settle)
 from baton.config import ROUTE_ROLES
-from conftest import full_text
+from conftest import full_text, with_github_app
 from test_adapter_capabilities import STUB_STREAM, with_stub
 from test_agents import CODEX_STREAM, FAKE_CLI, claude_stream, install_fake_clis
 
@@ -59,7 +59,7 @@ def host(tmp_path, monkeypatch):
         def configure(self, path, app_key=None):
             text = with_stub(full_text())
             if app_key:
-                text += f'\n[github_app]\napp_id = 424242\nkey_file = "{app_key}"\nbot_login = "baton-runner[bot]"\n'
+                text = with_github_app(text, app_key)
             source = tmp_path / "config.toml"
             source.write_text(with_env_file(text, path) if path else text)
             cfg = config.load(source, home=home)

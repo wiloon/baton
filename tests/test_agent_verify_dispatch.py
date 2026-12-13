@@ -72,22 +72,17 @@ def test_a_dev_run_sees_a_new_clone_from_its_own_launcher_call(agent, host):  # 
     assert TOKEN not in json.dumps(request)
 
 
-def test_the_checks_do_not_see_the_agents_token(agent, host):  # noqa: F811
-    out, seen, _ = agent.run('echo "token=[${CLAUDE_CODE_OAUTH_TOKEN-unset}]"')
-    assert seen["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == TOKEN and seen["rc"] == 0
-    (log,) = host.session.dirs.logs.glob("*-issue-7-agent-verify-*.log")
-    assert "token=[unset]" in log.read_text() and TOKEN not in log.read_text()
-
-
-def test_the_checks_do_not_see_the_app_key_path(agent, host, tmp_path):  # noqa: F811
-    key = str(tmp_path / "keys" / "app.pem")
-    host.configure(host.env_file, app_key=key)
-    out, seen, _ = agent.run('echo "key=[${BATON_AGENT_APP_KEY-unset}]"')
-    assert seen["env"]["BATON_AGENT_APP_KEY"] == key and seen["rc"] == 0
+@pytest.mark.parametrize("var, with_app", [("CLAUDE_CODE_OAUTH_TOKEN", False), ("BATON_AGENT_APP_KEY", True)])
+def test_the_checks_do_not_see_the_agents_secret_variables(agent, host, tmp_path, var, with_app):  # noqa: F811
+    value = str(tmp_path / "keys" / "app.pem") if with_app else TOKEN
+    if with_app:
+        host.configure(host.env_file, app_key=value)
+    out, seen, _ = agent.run(f'echo "v=[${{{var}-unset}}]"')
+    assert seen["env"][var] == value and seen["rc"] == 0
     request = json.loads(Path(seen["env"]["BATON_AGENT_VERIFY_REQUEST"]).read_text())
-    assert "BATON_AGENT_APP_KEY" in request["unset"]
+    assert var in request["unset"]
     (log,) = host.session.dirs.logs.glob("*-issue-7-agent-verify-*.log")
-    assert "key=[unset]" in log.read_text()
+    assert "v=[unset]" in log.read_text() and value not in log.read_text()
 
 
 @pytest.mark.parametrize("pr,hooks_pr,recorded", [("12", "", "12"), ("", "33", "33"), ("", "", "")])

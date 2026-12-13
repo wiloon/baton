@@ -34,14 +34,16 @@ decision=$(printf '{"tool_name":"Write","tool_input":{"content":"by=grok"}}' \
 [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$decision")" == deny ]] || fail "guard deny with a closed stderr pipe"
 [[ -s "$STATE/guard.log" ]] || fail "guard.log missing with BATON_AGENT_LOGS set"
 # Implementers commit but never push or write to GitHub; a spec reviewer is read-only.
-guard_decision() {   # ROLE TOOL_JSON -> deny, or none when the guard stays silent
+guard_field() {   # FIELD ROLE TOOL_JSON -> the hook output's field, none when the guard stays silent
   local out d
   # A hook that exits nonzero is a hook failure, never silence.
-  out=$(printf '%s' "$2" | BATON_AGENT=1 BATON_AGENT_ROLE=$1 BATON_AGENT_WORKTREE="$WT" BATON_AGENT_LOGS="$STATE" \
+  out=$(printf '%s' "$3" | BATON_AGENT=1 BATON_AGENT_ROLE=$2 BATON_AGENT_WORKTREE="$WT" BATON_AGENT_LOGS="$STATE" \
     BATON_AGENT_SCRATCH="${GUARD_SCRATCH-$SCRATCH}" bash "$BIN/guard.sh") || { echo "hook-failed"; return; }
-  d=$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out") || { echo "parse-failed"; return; }
+  d=$(jq -r ".hookSpecificOutput.$1 // empty" <<<"$out") || { echo "parse-failed"; return; }
   echo "${d:-none}"
 }
+guard_decision() { guard_field permissionDecision "$1" "$2"; }   # ROLE TOOL_JSON -> deny, or none
+guard_reason() { guard_field permissionDecisionReason "$1" "$2"; }
 bash_json() {   # COMMAND -> Bash tool JSON
   jq -nc --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}'
 }
@@ -388,12 +390,19 @@ app_denied parent-grep "$A/d/cfg/current.pem" "$(grep_of "$A/d/real-cfg")"
 app_denied parent-glob "$A/d/cfg/current.pem" "$(glob_of '*' "$A/d/real-cfg")"
 # Edit and Write are denied before the scratch allowlist: the key sits in the scratch directory.
 : > "$SCRATCH/app.pem"
-for tool in Write Edit; do
-  app_denied "scratch-$tool" "$SCRATCH/app.pem" "$(write_to "$tool" "$SCRATCH/app.pem")"
+notebook_to() { jq -nc --arg p "$1" '{tool_name:"NotebookEdit",tool_input:{notebook_path:$p,new_source:"a"}}'; }
+NL=$'\n'
+: > "$SCRATCH/app.pem$NL"
+for tool in Write Edit MultiEdit NotebookEdit; do
+  for f in "$SCRATCH/app.pem" "$SCRATCH/app.pem$NL"; do
+    if [[ $tool == NotebookEdit ]]; then j=$(notebook_to "$f"); else j=$(write_to "$tool" "$f"); fi
+    app_denied "scratch-$tool" "$f" "$j"
+    reason=$(BATON_AGENT_APP_KEY="$f" guard_reason dev "$j")
+    [[ $reason == *"secrets are off limits"* ]] || fail "app-key $tool write reason: $reason"
+  done
 done
-reason=$(write_to Write "$SCRATCH/app.pem" | BATON_AGENT_APP_KEY="$SCRATCH/app.pem" BATON_AGENT=1 BATON_AGENT_ROLE=dev \
-  BATON_AGENT_WORKTREE="$WT" BATON_AGENT_SCRATCH="$SCRATCH" bash "$BIN/guard.sh" | jq -r '.hookSpecificOutput.permissionDecisionReason')
-[[ $reason == *"secrets are off limits"* ]] || fail "app-key write reason: $reason"
+# A key path ending in a newline: the trailing newline of the tool's path is kept, in the Bash command too.
+app_denied bash-newline-end "$SCRATCH/app.pem$NL" "$(bash_json "cat $SCRATCH/app.pem$NL")"
 # Bash: the path, an entry, a basename or the variable name, as fixed strings.
 app_denied bash-path "$A/keys/app.pem" "$(bash_json "cat $A/keys/app.pem")"
 app_denied bash-basename "$A/keys/app.pem" "$(bash_json 'cat app.pem')"

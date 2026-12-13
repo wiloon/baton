@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import with_github_app
 from baton.github_app import AppTokens, GitHubAppError, check_key
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -390,7 +391,7 @@ def run_validate(tmp_path, key_file, extra='', bot='baton-runner[bot]'):
     home = tmp_path / 'home'
     home.mkdir(exist_ok=True)
     (tmp_path / 'config.toml').write_text(
-        TEXT + f'\n[github_app]\napp_id = 424242\nkey_file = "{key_file}"\nbot_login = "{bot}"\n{extra}')
+        with_github_app(TEXT, key_file, bot, extra))
     return subprocess.run([sys.executable, '-m', 'baton', '--validate', '--config', str(tmp_path / 'config.toml')],
                           cwd=ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
                           env={**os.environ, 'HOME': str(home)})
