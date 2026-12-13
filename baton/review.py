@@ -57,10 +57,11 @@ class UpkeepReviewFailed(Exception):
         self.reason, self.transient, self.vendor, self.model = reason, transient, vendor, model
 
 
+@session.scoped
 def upkeep_review(env, hooks, pr, wt, pre_head, merge_head):
     """One reviewer round on MERGE_HEAD, the merge commit a conflict fix pushed to a handed-off PR
     (PRE_HEAD is the PR head before it). Deferred when the reviewer cannot run now."""
-    return Review(env, hooks, pr, wt).upkeep(pre_head, merge_head)
+    return Review(session.resolve(env), hooks, pr, wt).upkeep(pre_head, merge_head)
 
 
 def reviewer_body(out, review_file):
@@ -1250,13 +1251,16 @@ class Review:
         text = self.review_context_text(data)
         if text is None:
             raise failed("could not list open issues for ADR tracking")
-        out, review_file = self.dispatch_reviewer(1, self.conflict_note(1, pre_head, merge_head), reviewer, merge_head,
-                                                  data, text, followup, expected, same_vendor)
+        try:
+            out, review_file = self.dispatch_reviewer(1, self.conflict_note(1, pre_head, merge_head), reviewer,
+                                                      merge_head, data, text, followup, expected, same_vendor)
+        except RestoreFailed as failure:
+            raise failed(f"restore failed: {failure}", vendor=reviewer, model=expected) from failure
         model = out["model"] or expected
         if not out["outcome"].startswith(REVIEWED):
             raise failed(out["outcome"] or "the reviewer run failed", vendor=reviewer, model=model)
         body = reviewer_body(out, review_file)
-        if body is None:
+        if body is None or not body.strip():
             raise failed("the reviewer left no review artifact", vendor=reviewer, model=model)
         return UpkeepReview("pass" if out["outcome"].startswith("REVIEW: pass") else "changes", body, reviewer, model)
 
