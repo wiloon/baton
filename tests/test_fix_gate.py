@@ -2,6 +2,7 @@
 the point with a reason. Driven through fix.fix_pr the way Review.loop calls it, with the agent double of
 tests/test_fix.py, for the artifact (claude) and the reply (grok) protocol."""
 import os
+from pathlib import Path
 
 import pytest
 
@@ -244,3 +245,32 @@ def test_a_code_and_a_screenshot_item_numbered_alike_are_told_apart(run):
     assert round_fix(run, "claude", reply, commit=False, shots=False) == 0
     only_shot = "## Must fix\n2. rejected — the test\n"
     assert round_fix(run, "claude", only_shot, commit=False) == 1 and "Must fix 1" in handoff_text(run)
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+def test_a_screenshot_answer_under_its_own_heading_neither_answers_nor_duplicates_a_code_number(run, fixer):
+    shot = "## Screenshot Must fix\n1. adopted — checks — reshot\n2. rejected — fine\n"
+    assert round_fix(run, fixer, f"## Must fix\n2. rejected — the test\n\n{shot}", shots=True) == 1
+    assert "Must fix 1" in handoff_text(run)
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+def test_a_screenshot_answer_under_its_own_heading_does_not_duplicate_a_code_number(run, fixer):
+    shot = "## Screenshot Must fix\n1. rejected — fine\n"
+    assert round_fix(run, fixer, f"{ANSWERED}\n{shot}", shots=True) == 0 and run.pushed()
+
+
+def test_the_reply_prompt_keeps_screenshot_answers_out_of_the_must_fix_section():
+    text = (Path(fix.__file__).parent.parent / "bin" / "partials" / "fix-reply.md").read_text()
+    assert "`## Screenshot Must fix`" in text
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+def test_a_resumed_checks_write_the_pr_refuses_does_not_count_an_adopted_checks_answer(run, fixer, monkeypatch):
+    clock, _ = _flaky_edits(monkeypatch)
+    reply = f"## Must fix\n1. adopted — checks — listed\n2. rejected — ADR 0008\n\n{CHECKS}"
+    assert round_fix(run, fixer, reply, commit=False) == 75
+    monkeypatch.setattr(fix.Runner, "run_meta_write", lambda *args, **kwargs: "refused")
+    clock["now"] = 1_060
+    assert fix_round(run, fixer, must_fix=None) == 1
+    assert no_commit_handoff(run) and "Must fix 1" in handoff_text(run) and len(run.agent_calls) == 1

@@ -1851,7 +1851,7 @@ class Runner:
         if not self.gate_on():
             return 0
         return self.gate_conclude(pr, wt, binding["fixer"], source, feedback, snap["head"], url, snapshot=snap,
-                                  checks=True) or 0
+                                  checks=self.gate_checks_done) or 0
 
     def partial_reply_note(self, reply):
         """REPLY redacted, on one line and capped, for a handoff; "" when there is none."""
@@ -2435,7 +2435,7 @@ def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered
         rc = runner.refresh_checks(
             pr, binding.get("who") or "", url, consume=binding.get("consume", True),
             pending=waiting_checks, fixer=binding.get("fixer") or "")
-        if rc == 0 and isinstance(binding.get("gate"), dict):   # the write landed: the round's answers count it now
+        if rc == 0 and isinstance(binding.get("gate"), dict):   # the round's answers count the checks only if the write landed
             return runner.gate_resume(pr, wt, binding, source, feedback, url)
         return rc
     waiting_task = runner.waiting_meta(pr, owner_handoff.FIX_TASK)
