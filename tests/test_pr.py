@@ -108,6 +108,8 @@ def test_gate(gh):
     gh.set(body=owner + "\n\n## Acceptance advanced\n- one item\n\nThis does not close #419.")
     result = pr.gate(7)
     assert result["action"] == "queue_review" and "closing keywords" in result["reason"]
+    gh.fail("view")
+    assert pr.gate(7)["action"] == "manual_checks"
 
 
 @pytest.mark.parametrize("branch, body", [
@@ -131,8 +133,21 @@ def test_preflight_raises_partial_task_before_the_slice_rules(gh):
     assert not isinstance(error.value, pr.PartialTask)
 
 
-    gh.fail("view")
-    assert pr.gate(7)["action"] == "manual_checks"
+def test_gate_hands_off_a_partial_task_found_by_its_own_preflight(gh, monkeypatch):
+    gh.set(headRefName="cursor/issue-242", body=BODY, commits=[], closingIssuesReferences=[])
+
+    def partial(number, **kwargs):
+        raise pr.partial_task_error(number)
+    monkeypatch.setattr(pr, "preflight", partial)
+    result = pr.gate(7)
+    assert result["action"] == "partial_task" and "ADR 0043" in result["reason"]
+
+
+def test_gate_keeps_the_body_when_the_branch_cannot_be_read(gh, monkeypatch):
+    gh.set(headRefName="cursor/issue-242", body=BODY, commits=[], closingIssuesReferences=[])
+    real = pr.view
+    monkeypatch.setattr(pr, "view", lambda number, fields, **kw: None if fields == "headRefName" else real(number, fields, **kw))
+    assert pr.gate(7) == {"action": "manual_checks", "body": pr.body(7)}
 
 
 # --- the checks section under either name (#94) ----------------------------------------

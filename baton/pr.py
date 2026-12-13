@@ -617,7 +617,7 @@ def partial_task_gate(pr, current, *, backoff=BACKOFF):
         return None
     branch = view(pr, "headRefName", **retry(backoff))
     if branch is None:
-        return {"action": "manual_checks"}
+        return {"action": "manual_checks", "body": current}
     if pr_contract.partial_task(current, branch.get("headRefName")):
         return {"action": "partial_task", "reason": str(partial_task_error(pr))}
     return None
@@ -650,6 +650,8 @@ def gate(pr, cleared=None, carried=None, queueable=None, *, backoff=BACKOFF):
         return {"action": "manual_checks", "body": current}
     try:
         preflight(pr, **retry(backoff))
+    except PartialTask as error:
+        return {"action": "partial_task", "reason": str(error)}
     except ValueError as error:
         return {"action": "queue_review", "reason": str(error)}
     return {"action": "merge"}
