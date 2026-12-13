@@ -1218,10 +1218,11 @@ FAILURES = {
     "artifact": (("grok", "claude"), "codex", "gpt-test"),   # codex delivers a file, which is empty
     "verdict_only_reply": (("claude", "codex"), "grok", ""),   # grok delivers by reply: only its verdict
 }
-# What the reviewer run reported. A refusal is the reviewer's own failed verdict, with no model.
+# What the reviewer run reported, as dispatch wraps it (settle.settle): vendor, status, rc, the
+# reviewer's own failed verdict ("refusal", no model) and the log.
 RUN_OUTCOME = {
-    "agent": "RESULT: failed agent",
-    "unreported_model": "RESULT: failed refusal",
+    "agent": "RESULT: failed claude failure rc=1: agent (log run.log)",
+    "unreported_model": "RESULT: failed claude failure rc=1: refusal (log run.log)",
 }
 
 
