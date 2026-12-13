@@ -5,6 +5,7 @@ and a fake AppTokens the mints. Ambient credentials are present in every test an
 from conftest import runner_log
 from dataclasses import replace
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -117,11 +118,14 @@ def fake(tmp_path, monkeypatch):
     world = Fake(tmp_path)
     monkeypatch.setattr(github_app, "AppTokens", world.mint.tokens())
     monkeypatch.setattr(pr, "_tokens", {})
+    monkeypatch.setattr(pr, "_reported", set())
     monkeypatch.setattr(pr, "sleep", lambda _: None)
     base = session.resolve()
     world.session = replace(base, config=replace(base.config, github_app=APP))
     world.ambient = ambient
     monkeypatch.setattr(session, "bound", lambda: world.session)
+    resolve = session.resolve
+    monkeypatch.setattr(session, "resolve", lambda value=None: world.session if value is None else resolve(value))
     return world
 
 
@@ -175,7 +179,12 @@ def test_a_graphql_call_for_another_repository_than_the_session_s_gets_its_own_t
 
 
 def test_the_host_is_github_com_even_when_a_repository_s_env_names_another(fake, monkeypatch):
-    fake.session = replace(fake.session, tools={**fake.session.tools, "GH_HOST": "repo.ghe.test"})
+    monkeypatch.delenv("GH_HOST")
+    config = fake.session.config
+    repo = replace(config.repos[0], env={"GH_HOST": "repo.ghe.test"})
+    created = session.create(replace(config, repos=(repo,)), dict(os.environ))
+    assert created.tools["GH_HOST"] == "repo.ghe.test"
+    fake.session = replace(created, tools={**created.tools, **{k: v for k, v in os.environ.items() if k == "PATH" or k.startswith("FAKE_")}})
     pr.gh("api", "repos/o/a/issues")
     pr.gh("api", "graphql", "-f", "owner=o", "-f", "name=a")
     assert [run["GH_HOST"] for run in fake.runs()] == ["github.com", "github.com"]
@@ -241,11 +250,26 @@ REJECTED = {"match": "issue comment", "code": 1, "err": "gh: HTTP 401: Bad crede
 def test_a_comment_that_landed_before_its_401_is_found_with_the_refreshed_token_and_not_replayed(fake):
     fake.reply(REJECTED, {"match": "issue view", "out": json.dumps({"comments": [{"body": "hello"}]})})
     until = time.time() + 50
-    assert pr.gh(*COMMENT, until=until).returncode == 0
+    fake.session = replace(fake.session, config=replace(fake.session.config, github_app=None))
+    assert pr.gh(*COMMENT, until=until, app=APP).returncode == 0
     assert len(fake.runs("issue comment")) == 1
     (view,) = fake.runs("issue view")
     assert view["GH_TOKEN"] == "app-o-a-2"
-    assert [float(r["limit"]) for r in fake.records("timeout")][-1] <= until - time.time() + 0.5
+    limits = [float(r["limit"]) for r in fake.records("timeout")]
+    assert len(limits) == 2 and limits[-1] <= until - time.time() + 0.5
+
+
+def test_a_write_naming_its_repository_with_long_repo_is_reconciled_after_a_401(fake):
+    args = ("issue", "comment", "3", "--repo", "o/a", "--body", "hello")
+    fake.reply(REJECTED, {"match": "issue view", "out": json.dumps({"comments": [{"body": "hello"}]})})
+    assert pr.gh(*args).returncode == 0
+    assert len(fake.runs("issue comment")) == 1 and fake.mint.drops == ["o/a"]
+
+
+def test_a_failure_that_only_mentions_401_is_not_a_credential_rejection(fake):
+    fake.reply({"match": "pr checks", "code": 1, "err": "no checks reported on agent-401, see #401"})
+    assert pr.gh("pr", "checks", "401", "-R", "o/a").returncode == 1
+    assert len(fake.runs()) == 1 and fake.mint.drops == []
 
 
 def test_an_inconclusive_lookup_after_a_401_returns_the_failure_without_a_replay(fake):
@@ -311,6 +335,14 @@ def test_a_slow_mint_leaves_gh_only_the_rest_of_an_until(fake):
 def test_a_mint_that_uses_the_whole_budget_starts_no_gh(fake, ignores_deadline):
     fake.mint.delay, fake.mint.ignores_deadline = 0.3, ignores_deadline
     result = pr.gh("api", "repos/o/a/issues", limit=0.2)
+    assert result.returncode != 0 and fake.runs() == []
+    assert pr.mint_failed(result) is (not ignores_deadline) and (ignores_deadline is False or result.returncode == 124)
+
+
+@pytest.mark.parametrize("ignores_deadline", [False, True])
+def test_a_mint_that_uses_the_whole_until_starts_no_gh(fake, ignores_deadline):
+    fake.mint.delay, fake.mint.ignores_deadline = 0.3, ignores_deadline
+    result = pr.gh("api", "repos/o/a/issues", until=time.time() + 0.2)
     assert result.returncode != 0 and fake.runs() == []
     assert pr.mint_failed(result) is (not ignores_deadline) and (ignores_deadline is False or result.returncode == 124)
 

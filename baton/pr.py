@@ -49,7 +49,7 @@ def retry(backoff):
 UNSET = object()   # `app` not given: the bound session's config.github_app
 MINT_LIMIT = 30    # seconds: the longest a token mint may take, whatever the call's own bound
 TOKEN_VARIABLES = ("GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-CREDENTIAL_REJECTED = re.compile(r"\b401\b|Bad credentials")
+CREDENTIAL_REJECTED = re.compile(r"\bHTTP 401\b|bad credentials", re.IGNORECASE)
 GH_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 API_REPOSITORY = re.compile(r"/?repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:[/?#]|$)")
 DURATION = re.compile(r"(\d+(?:\.\d+)?)([smhd]?)")
@@ -305,7 +305,7 @@ def _landed(args, input):
     """For a write that may have reached GitHub before its answer was lost: the result it
     would have given, None when it confirmably did not land, or UNKNOWN when the lookup was
     unreadable (the write is then not repeated, #151 section 3). Idempotent calls return None."""
-    repo = _option(args, "-R")
+    repo = _option(args, "-R") or target_repository(args)
     scope = ["-R", repo] if repo else []
     if args[1:2] == ("comment",) and args[0] in ("issue", "pr") and len(args) > 2:
         text = _option(args, "--body")
@@ -407,7 +407,7 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, q
         budget = deadline_budget(until, limit)
         if budget:
             result = call(*args, input=input, limit=budget, kill=True, **extra)
-            if time.time() < until:
+            if mint_failed(result) or time.time() < until:
                 return result
         return subprocess.CompletedProcess(["gh", *args], 124, "", "deadline reached")
 
@@ -422,7 +422,17 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, q
 
     def rejected(result):
         return (app is not None and not refreshed and result.returncode != 0 and not mint_failed(result)
-                and CREDENTIAL_REJECTED.search(f"{result.stdout or ''}{result.stderr or ''}"))
+                and CREDENTIAL_REJECTED.search(result.stderr or ""))
+
+    def settled(result):
+        """The result to return instead of another try, or None when the call did not land."""
+        if reconcile is not None:
+            state = reconciling(reconcile)
+            if state == "landed":
+                return subprocess.CompletedProcess(result.args, 0, "", "")
+            return None if state == "absent" else result
+        done = reconciling(_landed, args, input)
+        return None if done is None else result if done == UNKNOWN else done
 
     def after_rejection(result):
         """The result to return instead of a replay, or None to replay once with a fresh token."""
@@ -431,13 +441,7 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, q
         _app_tokens(app).drop(target_repository(args))
         if repeat is not None:
             return None if repeat(result) else result
-        if reconcile is not None:
-            state = reconciling(reconcile)
-            if state == "landed":
-                return subprocess.CompletedProcess(result.args, 0, "", "")
-            return None if state == "absent" else result
-        done = reconciling(_landed, args, input)
-        return None if done is None else result if done == UNKNOWN else done
+        return settled(result)
 
     def step():
         """One attempt: (its result, whether that result is final)."""
@@ -456,14 +460,8 @@ def gh(*args, input=None, limit=None, reconcile=None, repeat=None, until=None, q
         if result.returncode == 0 or not retryable(result) or (until is not None and time.time() + pause >= until):
             break
         sleep(pause)
-        if reconcile is not None:
-            state = reconciling(reconcile)
-            if state == "landed":
-                return subprocess.CompletedProcess(result.args, 0, "", "")
-            if state != "absent":
-                return result
-        elif (done := reconciling(_landed, args, input)) is not None:
-            return result if done == UNKNOWN else done
+        if (stop := settled(result)) is not None:
+            return stop
         result, final = step()
         if final:
             return result
