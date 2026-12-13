@@ -729,10 +729,18 @@ def list_due(config, names, *, gh_json=None, clock=None, stop=None, cache=None, 
     cache = {} if cache is None else cache
     deadline = clock() + budget
     found = {}
-    failure = [UNREADABLE]   # why the repository being listed failed; reset for each one
+    gh_failed, fallback = [""], [UNREADABLE]   # for the repository being listed; reset for each one:
+    # the last non-zero gh result (it wins), else why the listing stopped or the body was unreadable
 
     def note(reason):
-        failure[0] = reason
+        if reason == UNREADABLE:
+            fallback[0] = reason
+        else:
+            gh_failed[0] = reason
+
+    def log_failed(name, reason):
+        if log:
+            log(f"{name}: listing failed{reason}")
 
     if gh_json is None:
         def gh_json(*args):   # one call and its retries get what is left of both bounds
@@ -742,7 +750,7 @@ def list_due(config, names, *, gh_json=None, clock=None, stop=None, cache=None, 
 
     def bounded(*args):
         if clock() >= deadline or stop and stop():
-            note(" (pass budget reached)" if clock() >= deadline else " (stopped)")
+            fallback[0] = " (pass budget reached)" if clock() >= deadline else " (stopped)"
             return None
         return gh_json(*args)
 
@@ -752,18 +760,17 @@ def list_due(config, names, *, gh_json=None, clock=None, stop=None, cache=None, 
             break
         if clock() >= deadline:
             found[name] = RepoListing(name=name, failed=True, reason=" (pass budget reached)")
-            if log:
-                log(f"{name}: listing failed{found[name].reason}")
+            log_failed(name, found[name].reason)
             continue
-        failure[0] = UNREADABLE
+        gh_failed[0], fallback[0] = "", UNREADABLE
         from .config import repo_dirs
         repo = config.repo(name)
         state = repo_dirs(config.paths, repo).state
         listing = list_repository(bounded, name, state, owner=repo.owner, cap=cap, cache=cache, log=log,
                                   verify_limit=repo.needs_verify_limit)
         found[name] = listing
-        if listing.failed and log:
-            log(f"{name}: listing failed{listing.reason or failure[0]}")
+        if listing.failed:
+            log_failed(name, listing.reason or gh_failed[0] or fallback[0])
     for name in names:
         found.setdefault(name, RepoListing(name=name, failed=True))
     return found
