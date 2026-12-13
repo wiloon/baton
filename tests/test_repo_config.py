@@ -5,6 +5,7 @@ import re
 import pytest
 
 from baton import config, dispatch, initialization, session, vendors
+from conftest import SHOP_REPO
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / 'config.example.toml').read_text()
