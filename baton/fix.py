@@ -1819,6 +1819,18 @@ class Runner:
             self.clear_reply_request(pr, fixer, keep_base=True)
         return self.dispatch_fixer(pr, wt, alt, source, feedback, head)
 
+    def recheck_gated(self, pr, wt, who, url, description_changed, task_changed, fixer, source, feedback, head,
+                      description_rc, description_reason):
+        """(stop, checks_changed) of a fix with no commit: the checks write, then the answer gate. STOP is None
+        to go on, else the return code the fix ends with."""
+        self.gate_begin(pr, wt, head, description=description_changed, task=task_changed, commit=False)
+        rc, checks_changed = self.recheck_without_commit(
+            pr, who, url, description_changed, fixer=fixer,
+            description_rc=description_rc, description_reason=description_reason)
+        if rc != 0:
+            return rc, False
+        return self.gate_conclude(pr, wt, fixer, source, feedback, head, url, checks=self.gate_checks_done), checks_changed
+
     def gate_feedback(self, feedback):
         """FEEDBACK with the round's whole Must fix section (a resume hands none), without the design findings an earlier
         attempt answered, and with the Must fix items still unanswered."""
@@ -1883,14 +1895,10 @@ class Runner:
             if (rc := self.reject_dirty_fix(pr, wt, fixer, source, feedback, head, agent_head=agent_head,
                                             model=model, cursor_base=cursor_base)) is not None:
                 return rc
-            self.gate_begin(pr, wt, head, description=description_changed, task=task_changed, commit=False)
-            rc, checks_changed = self.recheck_without_commit(
-                pr, "", url, description_changed, fixer=fixer,
-                description_rc=description_rc, description_reason=description_reason)
-            if rc != 0:
-                return rc
-            if (stopped := self.gate_conclude(pr, wt, fixer, source, feedback, head, url,
-                                              checks=self.gate_checks_done)) is not None:
+            stopped, checks_changed = self.recheck_gated(
+                pr, wt, "", url, description_changed, task_changed, fixer, source, feedback, head,
+                description_rc, description_reason)
+            if stopped is not None:
                 return stopped
             if (not task_changed and not checks_changed and not description_changed
                     and not self.rejection_only()):
@@ -2223,14 +2231,10 @@ class Runner:
         moved = self.head(wt) != head
         recorded_before_retry = False
         if not moved:
-            self.gate_begin(pr, wt, head, description=body_changed, task=task_changed, commit=False)
-            rc, checks_changed = self.recheck_without_commit(
-                pr, who, url, body_changed, fixer=fixer,
-                description_rc=2 if discarded else 0, description_reason=description_reason)
-            if rc != 0:
-                return rc
-            if (stopped := self.gate_conclude(pr, wt, fixer, source, feedback, head, url,
-                                              checks=self.gate_checks_done)) is not None:
+            stopped, checks_changed = self.recheck_gated(
+                pr, wt, who, url, body_changed, task_changed, fixer, source, feedback, head,
+                2 if discarded else 0, description_reason)
+            if stopped is not None:
                 return stopped
             if not (body_changed or task_changed or checks_changed or self.reply_rejection_only(pr, fixer)):
                 action, alt, _ = self.recover(pr, "fix_no_commit", f"{name} PR #{pr} needs you",
