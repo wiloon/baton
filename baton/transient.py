@@ -1,4 +1,4 @@
-"""Transient failure classifier for gh and git push output (ADR 0052)."""
+"""Shared transient failure classifier for gh, git push and git fetch (ADR 0052)."""
 
 import re
 
