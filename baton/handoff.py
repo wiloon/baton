@@ -816,6 +816,7 @@ def retry_ready_labels(env):
         result = label_ready(env, "pr", number)
         if result.returncode == 0:
             path.unlink(missing_ok=True)
+            advisor.clear_item_published(env, number)   # the stop is over: its kept record is not for a later one
             notify.log(f"PR #{number}: ready-for-human applied after an earlier failure")
             continue
         attempts += 1
@@ -825,6 +826,7 @@ def retry_ready_labels(env):
                           f"baton handed this PR off but could not add {READY} after {attempts} ticks. "
                           "Label it by hand.")
             path.unlink(missing_ok=True)
+            advisor.clear_item_published(env, number)
         else:
             _write_ready_pending(env, number, attempts)
 
@@ -989,11 +991,12 @@ def post_body(env, number, body, *, kind="pr", anywhere=False):
 
 
 def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, item, episode,
-            after_labels, decision=None, before_labels=None, required=False, head=""):
+            after_labels, decision=None, before_labels=None, required=False, head="", door=None):
     """The one terminal handoff: outcomes, labels, telemetry, notify, log. REQUIRED posts the
-    one-way-door comment before a caller's before_labels callback. A failed post is logged and
+    one-way-door comment, after a caller's before_labels callback has explained the stop. DOOR is the
+    door's (why, options), kept with the decision when the label write fails. A failed post is logged and
     the hand-off still completes: a one-way door reaches the owner either way."""
-    if required:
+    if required and not before_labels:
         _post_reason(env, reason, entry, kind=kind, number=number,
                      why=text() if callable(text) else text, decision=decision, head=head)
     def clear_handoff_episode():
@@ -1017,6 +1020,9 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
     # The comment that explains the handoff goes up before the label; a caller's own replaces ours.
     if before_labels:
         before_labels()
+        if required:   # the caller's comment came first: the question and its options follow as the record
+            _post_reason(env, reason, entry, kind=kind, number=number,
+                         why=text() if callable(text) else text, decision=decision, head=head)
         note = _sanitize(env, advisor.handoff_note(decision)) if decision and not required else ""
         if note:   # the caller's comment stays whole; the advisor's record is its own comment
             post_body(env, number, f"{marker_line(reason, head)}\nAdvisor record for `{reason}`: {note}", kind=kind)
@@ -1026,7 +1032,7 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
     result = label_ready(env, kind, number, remove=remove)
     if decision:   # a failed label write is repeated by a later tick, which publishes this record again
         if getattr(result, "returncode", 0) != 0:
-            advisor.save_published(env, reason, item or number, decision)
+            advisor.save_published(env, reason, item or number, decision, door)
         else:
             advisor.clear_published(env, reason, item or number)
     if finishing_spec_review and result.returncode == 0:
@@ -1264,7 +1270,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
                              f"Options: {', '.join(options)}.")
         return _finish(env, reason, entry, kind=kind, number=number, title=title, text=asked, hooks=hooks,
                        remove=remove, item=item, episode=episode, after_labels=after_labels,
-                       decision=decision, before_labels=before_labels, required=bool(door), head=head)
+                       decision=decision, before_labels=before_labels, required=bool(door), head=head, door=door)
 
     if reason in RETRY_REASONS:
         # The ADR merge replays a transport failure, then hands off with its usual observation (#151).
@@ -1279,10 +1285,12 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     key = str(item or number)
     if reason == "dev_run_failed" and _second_interruption(env, key):
         return finish()
-    published = None if fallback else advisor.published(env, reason, key)
-    if published:   # the label write of this hand-off failed: publish the same record, consult no more
-        return finish(published)
     mode = _mode(env, entry)
+    if fallback and reason in RETRY_REASONS:   # exhausted: the caller's own hand-off consults for the stop
+        return finish()
+    kept = None if fallback or mode == "off" else advisor.published(env, reason, key)
+    if kept:   # the label write of this hand-off failed: publish the same record, consult no more
+        return finish(*kept)
     standalone = entry.category in (1, 4) or not entry.actions
     if standalone:
         offered = ()
@@ -1304,19 +1312,17 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     same = advisor.same_stop(env, reason, number, kind) if mode == "live" else None
     if same:
         return finish(same)
-    if offered and advisor.recovery_spent(env, reason, number, kind, offered, grant_round):
-        offered = ()
     door = one_way_door(env, kind, number)
     typed = entry.mode == "observe" or any(action not in advisor.GRANTING for action in offered)
     decision = advisor.advise(env, reason, number, snapshot or _minimal_snapshot(env, reason, kind, number, title, text),
                              offered, task_kind=kind,
-                             revalidate=revalidate, rule=HANDOFF, mode=mode, terminal=not offered,
+                             revalidate=revalidate, rule=HANDOFF, mode=mode, terminal=not offered, spent_handoff=True,
                              category=entry.category if typed else None, grant_round=grant_round, fields=fields,
                              loop_facts=loop_facts, facts=facts, one_way=door,
                              question=_sanitize(env, text() if callable(text) else text) if (door or mode == "live") else "")
     effective_door = door or decision.one_way_door
     if effective_door and mode == "live":
-        return finish(decision, (effective_door, tuple(dict.fromkeys((*offered, HANDOFF)))))
+        return finish(decision, (effective_door, tuple(dict.fromkeys((*(() if decision.spent else offered), HANDOFF)))))
     if decision.action == HANDOFF:
         return finish(decision)
     return Result(decision.action, decision, False)

@@ -135,6 +135,7 @@ class Decision:
     grants: int = 0        # the extra rounds spent by then
     facts: str = ""        # the runner-facts line of a backend call (#725), "" on every earlier return
     one_way_door: str = "" # effective live one-way-door reason, "" when none (ADR 0032)
+    spent: bool = False    # consulted with handoff alone because the round cap or the one recovery was spent
 
     @property
     def extra_round(self):
@@ -510,6 +511,13 @@ def saved_attempt(env, point, item, task_kind):
         return None
 
 
+def saved_decision(record, rule=HANDOFF, **extra):
+    """The Decision a saved RECORD stands for, repeated without a new advisor call."""
+    return Decision(rule, record.get("reason", ""), tuple(record.get("evidence") or ()), record.get("advised", ""),
+                    record.get("failure") or "", previous=True, backend=record.get("backend") or "deepseek",
+                    model=record.get("actual_model", ""), facts=record.get("facts", ""), **extra)
+
+
 def pending_door(env, point, item, task_kind):
     """(decision, options, why) of the unfinished one-way-door decision at POINT for ITEM, read locally
     so a second hand-off call repeats it without asking again; None when there is none."""
@@ -520,10 +528,7 @@ def pending_door(env, point, item, task_kind):
         return None
     for record in reversed(pending):
         if record["point"] == point and record.get("one_way_door") and record.get("mode") == "live":
-            decision = Decision(HANDOFF, record.get("reason", ""), tuple(record.get("evidence") or ()),
-                                record.get("advised", ""), record.get("failure") or "", previous=True,
-                                backend=record.get("backend") or "deepseek", model=record.get("actual_model", ""),
-                                facts=record.get("facts", ""), one_way_door=record["one_way_door"])
+            decision = saved_decision(record, one_way_door=record["one_way_door"])
             return decision, tuple(record.get("actions") or ()), record["one_way_door"]
     return None
 
@@ -543,44 +548,28 @@ def same_stop(env, point, item, task_kind):
         rule = record.get("rule", HANDOFF)
         if record.get("mode") != "live" or record.get("one_way_door") or record.get("executed") != rule:
             return None
-        return Decision(rule, record.get("reason", ""), tuple(record.get("evidence") or ()), record.get("advised", ""),
-                        record.get("failure") or "", previous=True, backend=record.get("backend") or "deepseek",
-                        model=record.get("actual_model", ""), facts=record.get("facts", ""))
+        return saved_decision(record, rule)
     return None
-
-
-def recovery_spent(env, point, item, task_kind, actions, grant_round=""):
-    """True when none of ACTIONS can run again at POINT for ITEM: the round cap is reached, or the one
-    recovery of this episode was already attempted or granted. A reserved round being resumed is not spent."""
-    env = session.resolve(env)
-    try:
-        pending = pending_decisions(env, task_kind, item)
-        if point in LIMIT_POINTS and any(action in actions for action in GRANTING):
-            if grant_round and grant_round in reservations(env, point, item).values():
-                return False
-            return len(grants(env, point, item, pending)) >= max_extra_rounds(env)
-        return previous_attempt(env, item, point, pending) is not None
-    except OSError:
-        return False
 
 
 def published_path(env, point, item):
     return Path(str(env.dirs.state), "advisor", f"published-{point}-{item}")
 
 
-def save_published(env, point, item, decision):
-    """Keep the decision of a hand-off whose label write failed, so the next tick's repeat of it
-    publishes the same record and does not consult again."""
+def save_published(env, point, item, decision, door=None):
+    """Keep the decision of a hand-off whose label write failed, with DOOR (why, options) of a one-way
+    door, so the next tick's repeat of it publishes the same record and does not consult again."""
     path = published_path(env, point, item)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        statefile.replace(path, json.dumps({"ts": int(time.time()), "decision": asdict(decision)}))
+        statefile.replace(path, json.dumps({"ts": int(time.time()), "decision": asdict(decision),
+                                                "door": [door[0], list(door[1])] if door else None}))
     except OSError as error:
         notify.log(f"advisor {point} #{item}: could not keep the published decision: {type(error).__name__}")
 
 
 def published(env, point, item):
-    """The decision kept by save_published, None when there is none or it is over a day old."""
+    """(decision, door) kept by save_published, None when there is none or it is over a day old."""
     try:
         data = json.loads(published_path(env, point, item).read_text())
         saved = dict(data["decision"])
@@ -588,13 +577,20 @@ def published(env, point, item):
             return None
         saved.update(evidence=tuple(saved.get("evidence") or ()), answers=tuple(saved.get("answers") or ()),
                      previous=True)
-        return Decision(**saved)
-    except (OSError, ValueError, KeyError, TypeError):
+        door = data.get("door")
+        return Decision(**saved), ((door[0], tuple(door[1])) if door else None)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
         return None
 
 
 def clear_published(env, point, item):
     published_path(env, point, item).unlink(missing_ok=True)
+
+
+def clear_item_published(env, item):
+    """Drop every kept hand-off decision of ITEM: its label is on, the stop is over."""
+    for path in Path(str(env.dirs.state), "advisor").glob(f"published-*-{item}"):
+        path.unlink(missing_ok=True)
 
 
 def redaction_values(env):
@@ -946,14 +942,15 @@ def door_hit(env, point, item, task_kind, mode, rule, actions, one_way, pending,
 
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
            category=None, task=None, grant_round="", fields=None, loop_facts=False, facts="", one_way="", question="",
-           terminal=False):
+           terminal=False, spent_handoff=False):
     """The action to execute at POINT for ITEM (a PR or issue number). ACTIONS always contains
     HANDOFF. REVALIDATE() is called before a non-handoff action executes and must return True when
     the state still matches the snapshot, or else False or an Unrevalidated reason. MODE overrides the configured global mode when the
     caller already applied ADR 0008's ceiling (#125). ONE_WAY is why the stop is a one-way door
     (ADR 0032), "" when it is not: it is recorded, and live it refuses every recovery and resumes no
     reserved round. TERMINAL consults with HANDOFF alone as a fresh record: no recovery is left, so
-    no earlier attempt or round cap is repeated in its place. TASK is a ReplyTask. At a round limit
+    no earlier attempt or round cap is repeated in its place. SPENT_HANDOFF does the same when the round
+    cap or the episode's one recovery is already spent. TASK is a ReplyTask. At a round limit
     (ADR 0014) GRANT_ROUND names the completed round, which is granted at most once. Never raises."""
     env = session.resolve(env)
     task_kind = task_kind or ("issue" if point.startswith("spec_") else "pr")
@@ -967,6 +964,7 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
         limit = point in LIMIT_POINTS and any(action in actions for action in GRANTING)   # never when TERMINAL
         door = bool(one_way) and effective == "live"
         reserved = False
+        spent = False
         if limit:
             reserved = bool(effective == "live" and grant_round and grant_round in reservations(env, point, item).values())
             if reserved and not door:
@@ -977,12 +975,18 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
                 grant_id = next(reversed(held), "")
                 reason, backend, model = held[grant_id] if grant_id else ("", "", "")
                 saved = next((record for record in pending if record.get("decision_id") == grant_id), {})
+                spent = spent_handoff
                 # A door keeps the saved recommendation; an ordinary cap hand-off still quotes only the reason.
                 recommendation = saved.get("advised", "") if one_way else ""
-                return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending,
-                                Decision(rule, reason, advised=recommendation, previous=True, backend=backend,
-                                         model=model, cap=cap, grants=len(held)), question=question)
+                if not spent:
+                    return door_hit(env, point, item, task_kind, effective, rule, actions, one_way, pending,
+                                    Decision(rule, reason, advised=recommendation, previous=True, backend=backend,
+                                             model=model, cap=cap, grants=len(held)), question=question)
         attempt = None if limit or terminal else previous_attempt(env, item, point, pending)
+        if attempt and spent_handoff:
+            attempt, spent = None, True
+        if spent:
+            actions, limit = (HANDOFF,), False
     except OSError as error:
         return Decision(rule, failure=f"could not read advisor state: {type(error).__name__}", previous=True,
                         one_way_door=one_way if effective == "live" else "")
@@ -1108,7 +1112,7 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     return Decision("extra_round" if resumed else executed, reason, tuple(evidence), advised, failure, True,
                     answers=answers,
                     backend=chosen.backend, model=chosen.actual_model, profile=profile, decision_id=decision_id,
-                    facts=facts, one_way_door=effective_door if effective == "live" else "")
+                    facts=facts, one_way_door=effective_door if effective == "live" else "", spent=spent)
 
 
 def pending_items(env, task_kind):
@@ -1168,8 +1172,7 @@ def finish_episode(env, task_kind, item, result):
             close_legacy(env, reason, item, result)
             grant_path(env, reason, item).unlink(missing_ok=True)
         if result != HANDOFF:   # the stop is over: a kept hand-off decision is not repeated for a later one
-            for path in Path(str(env.dirs.state), "advisor").glob(f"published-*-{item}"):
-                path.unlink(missing_ok=True)
+            clear_item_published(env, item)
     except OSError as error:
         notify.log(f"advisor {task_kind} #{item}: could not finish episode ({type(error).__name__})")
     if result in ("merged", "closed"):
