@@ -869,6 +869,22 @@ def test_a_live_spec_reject_makes_one_provider_call_and_one_handoff(loop, spec_h
     assert loop.run() is False
     assert calls == [1]                                       # one consultation for the stop (ADR 0032)
     spec_handoffs("spec_rejected")                            # exactly one handoff, with its reason
+    note, record = loop.gh.posted("<!-- baton-note"), loop.gh.posted("<!-- baton-handoff reason=spec_rejected")
+    assert len(note) == 1 and len(record) == 1 and "Advisor" in record[0]   # the record follows the rejection
+    assert "ready-for-human" in loop.gh.labels
+
+
+def test_a_failed_advisor_record_post_still_labels_the_rejected_spec(loop, spec_handoffs, monkeypatch):
+    from baton import advisor, handoff
+    from baton.config import Advisor
+    monkeypatch.setenv(advisor.KEY, "sk-" + "s" * 24)
+    monkeypatch.setattr(advisor, "settings", lambda env: Advisor(env_file=None, backend_order=("deepseek",), mode="live"))
+    monkeypatch.setattr(advisor, "call_deepseek", lambda *a, **k: ({}, {}))
+    monkeypatch.setattr(handoff, "post_body", lambda *a, **k: False)
+    loop.script = [{"rc": 0, "status": "success", "outcome": "SPEC: reject", "reply": "no\nSPEC: reject", "model": "", "defer": ""}]
+    assert loop.run() is False
+    spec_handoffs("spec_rejected")
+    assert "ready-for-human" in loop.gh.labels and "agent-wip" not in loop.gh.labels
 
 
 def test_a_failed_review_run_is_a_handoff(loop):

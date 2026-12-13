@@ -1099,6 +1099,12 @@ def test_author_state_retry_reseeds_then_picks_reviewer(advised, monkeypatch):
     assert recovery_load(advised) is None                 # the executed grant is cleared
 
 
+def handoff_comments(loop):
+    """The hand-off comments posted on the PR, with the advisor's record in them."""
+    return [c[c.index("--body") + 1] for c in loop.gh.calls() if c[:2] == ["pr", "comment"]
+            and c[c.index("--body") + 1].startswith("<!-- baton-handoff ")]
+
+
 def recovery_load(loop):
     from baton import recovery, session
     return recovery.load(session.resolve(loop.env), "297", PR)
@@ -1120,6 +1126,21 @@ def test_author_state_handoff_advice_ends_in_one_handoff(advised, monkeypatch):
     assert handoffs == ["review_author_state_failed"]
     assert len(seeds) == 1 and not [a for a in advised.agents if a["role"] == "review"]
     assert advised.merged == []
+    assert len(advised.advice_calls) == 1            # one consultation, for the stop
+    assert any("recording authors keeps failing" in c for c in handoff_comments(advised))   # its recommendation is published
+
+
+def test_a_failed_reseed_after_the_retry_advice_consults_again_with_handoff_alone(advised, monkeypatch):
+    seeds = []
+    monkeypatch.setattr(review.Review, "seed", lambda self: seeds.append(1) and False)
+    advised.advice = [{"action": "retry_step", "reason": "transient seed failure",
+                       "evidence": ["Decision point: review_author_state_failed"]},
+                      {"action": "handoff", "reason": "the reseed failed too",
+                       "evidence": ["Stop reason: review_author_state_failed"]}]
+    advised.reviews[:] = ["pass"]
+    assert advised.run(fixer="grok", reviewer="claude") == 0
+    assert len(advised.advice_calls) == 2 and "Hand-off text:" in advised.advice_calls[1]
+    assert any("the reseed failed too" in c for c in handoff_comments(advised)) and advised.merged == []
 
 
 def test_fingerprint_mismatch_on_pending_review_recovery_hands_off(loop, monkeypatch):

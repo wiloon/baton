@@ -1,9 +1,6 @@
 """Every fresh stop gets one advisor consultation before the hand-off, dev_blocked included (#923, ADR 0032)."""
 
-import json
-from pathlib import Path
-
-from baton import advisor, tick
+from baton import advisor, discard, tick
 from baton.config import Advisor
 from test_tick import (  # noqa: F401  (fixtures)
     DONE, _reasons, _watch_handoffs, advised_dev, body_of, ctx, devrun, env, interrupted_run, redo,
@@ -26,11 +23,6 @@ def labelled(run):
 
 def record_line(devrun):
     return [body_of(c) for c in devrun.gh.ran("issue", "comment", "300") if "Advisor" in body_of(c)]
-
-
-def save_interruption(redo, final=True):
-    Path(redo.env["STATE"], "dev-interrupted-300.json").write_text(json.dumps([
-        {"kind": "interrupted", "vendor": "codex", "model": "m", "log": "a.jsonl", "patch": "", "final": final}]))
 
 
 def test_dev_blocked_is_consulted_once_and_the_record_rides_the_handoff(advised_dev, monkeypatch):
@@ -72,12 +64,17 @@ def test_the_handoff_after_a_second_interruption_is_not_consulted(redo, advised_
     assert _reasons(seen) == ["dev_run_failed"] and not redo.advice_calls and not record_line(redo)
 
 
-def test_a_failed_discard_after_the_first_interruption_is_consulted_once(redo, advised_dev, monkeypatch):
+def fail_discard(monkeypatch):
+    monkeypatch.setattr(discard, "discard", lambda *a, **k: discard.Discarded(False, error="disk full", edits=True))
+
+
+def test_a_failed_discard_of_the_first_interruption_is_consulted_once(redo, advised_dev, monkeypatch):
     redo.action = "handoff"
     seen = _watch_handoffs(monkeypatch)
-    save_interruption(redo)
+    fail_discard(monkeypatch)
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl")]
     assert go(redo)[1] == 80
-    assert _reasons(seen) == ["dev_run_failed"] and len(redo.advice_calls) == 1 and not redo.runs
+    assert _reasons(seen) == ["dev_run_failed"] and len(redo.advice_calls) == 1 and len(redo.runs) == 1
 
 
 def test_no_alternate_vendor_is_an_ordinary_stop_consulted_once(redo, advised_dev, monkeypatch):
@@ -93,11 +90,12 @@ def test_a_label_write_retry_reuses_the_published_record(redo, advised_dev, monk
     redo.action = "handoff"
     _watch_handoffs(monkeypatch)
     redo.gh.fails.add("issue edit")
-    save_interruption(redo)
+    fail_discard(monkeypatch)
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl")]
     go(redo)
     assert len(redo.advice_calls) == 1
     redo.gh.fails.discard("issue edit")
-    save_interruption(redo)
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl")]
     go(redo)
     assert len(redo.advice_calls) == 1
     assert labelled(redo)
