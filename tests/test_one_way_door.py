@@ -2,9 +2,7 @@
 
 The rule runs in handoff.perform with a scripted advisor and a fake `gh` keyed on the call.
 """
-import io
 import json
-from contextlib import contextmanager
 from dataclasses import replace
 from subprocess import CompletedProcess
 
@@ -12,7 +10,7 @@ import pytest
 
 from baton import advisor, handoff, pr_commands, retrospective_analyst, session
 from baton.config import Advisor
-from conftest import runner_log
+from conftest import deepseek_requests, runner_log
 from test_advisor import KEY as ADVISOR_KEY, REAL_CALL, adv  # noqa: F401  (fixture)
 from test_advisor_backends import claude_rows, ran
 from test_review import advised, loop  # noqa: F401  (fixtures)
@@ -542,25 +540,18 @@ def test_an_unmatched_stop_at_author_state_still_returns_the_advisors_action(adv
 # --- advisor-marked one-way doors (ADR 0032 Decision 4, #922) ----------------------------------------
 
 def stub_backend(adv, monkeypatch, backend, replies):
-    """Stub BACKEND below call_deepseek / call_claude so replies go through real parsing and the
-    outgoing system text is captured."""
-    sent = []
-    queue = list(replies)
+    """Stub BACKEND below call_deepseek / call_claude so replies go through real parsing."""
     monkeypatch.setattr(advisor, "call_deepseek", REAL_CALL)
     monkeypatch.setattr(advisor, "settings", lambda env: Advisor(
         env_file=adv.env_file, backend_order=(backend,), mode=adv.mode))
     if backend == "deepseek":
-        def urlopen(request, timeout=0):
-            sent.append(json.loads(request.data)["messages"][0]["content"])
-            reply = queue.pop(0)
-            payload = {"choices": [{"message": {"content": json.dumps(reply)}}]}
-            return contextmanager(lambda: (yield io.BytesIO(json.dumps(payload).encode())))()
-        monkeypatch.setattr(advisor.urllib.request, "urlopen", urlopen)
-    else:
-        def process(command, prompt, workspace, env, seconds, max_bytes):
-            sent.append(command[command.index("--system-prompt") + 1])
-            return ran(claude_rows(queue.pop(0)))
-        monkeypatch.setattr(retrospective_analyst, "bounded_process", process)
+        return deepseek_requests(monkeypatch, replies)
+    sent, queue = [], list(replies)
+
+    def process(command, prompt, workspace, env, seconds, max_bytes):
+        sent.append(command[command.index("--system-prompt") + 1])
+        return ran(claude_rows(queue.pop(0)))
+    monkeypatch.setattr(retrospective_analyst, "bounded_process", process)
     return sent
 
 
@@ -705,7 +696,7 @@ def test_both_adapters_send_expanded_one_way_door_partial_and_bumped_versions(
     handoff.perform(adv.env, point, kind=kind, number=47, title="t", text="Stopped.",
                     hooks=world.hooks, snapshot="snapshot", observed_actions=actions)
     assert len(sent) == 1
-    system = sent[0]
+    system = sent[0]["messages"][0]["content"] if backend == "deepseek" else sent[0]
     assert "{{>" not in system
     for phrase in (
         "one_way_door",
