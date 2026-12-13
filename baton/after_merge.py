@@ -271,15 +271,18 @@ def _should_not_create(text, bug, *, recorded, bare, open_keys=()):
 
 
 def _posted_bug_numbers(pr):
-    """Issue numbers already named in an owner `FILED_BUGS_MARKER` comment on PR, or None
+    """Issue numbers already named in an owner or App-bot `FILED_BUGS_MARKER` comment on PR, or None
     when comments cannot be read."""
     data = view(pr, "comments")
     if data is None:
         return None
-    owner = session.resolve().owner
+    current = session.resolve()
+    authors = {current.owner}
+    if current.config.github_app:   # the runner's own comments carry the App's login (ADR 0047); only this scan trusts it
+        authors.add(current.config.github_app.bot_login)
     found = set()
     for comment in data.get("comments", []):
-        if comment.get("author", {}).get("login") != owner:
+        if comment.get("author", {}).get("login") not in authors:
             continue
         body = comment.get("body", "")
         if body.startswith(FILED_BUGS_MARKER):
