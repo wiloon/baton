@@ -79,6 +79,17 @@ def test_the_checks_do_not_see_the_agents_token(agent, host):  # noqa: F811
     assert "token=[unset]" in log.read_text() and TOKEN not in log.read_text()
 
 
+def test_the_checks_do_not_see_the_app_key_path(agent, host, tmp_path):  # noqa: F811
+    key = str(tmp_path / "keys" / "app.pem")
+    host.configure(host.env_file, app_key=key)
+    out, seen, _ = agent.run('echo "key=[${BATON_AGENT_APP_KEY-unset}]"')
+    assert seen["env"]["BATON_AGENT_APP_KEY"] == key and seen["rc"] == 0
+    request = json.loads(Path(seen["env"]["BATON_AGENT_VERIFY_REQUEST"]).read_text())
+    assert "BATON_AGENT_APP_KEY" in request["unset"]
+    (log,) = host.session.dirs.logs.glob("*-issue-7-agent-verify-*.log")
+    assert "key=[unset]" in log.read_text()
+
+
 @pytest.mark.parametrize("pr,hooks_pr,recorded", [("12", "", "12"), ("", "33", "33"), ("", "", "")])
 def test_the_request_names_the_issue_and_the_pr_the_hooks_know(agent, host, monkeypatch, pr, hooks_pr, recorded):  # noqa: F811
     marker = host.fake / "ran"
