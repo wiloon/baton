@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from baton.github_app import AppTokens, GitHubAppError, check_key
+from test_serve import wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / 'config.example.toml').read_text()
@@ -107,10 +108,9 @@ class FakeGitHub:
                 self.end_headers()
                 return json.dumps(payload).encode()
 
-            def drip(self, prefix):
-                self.wfile.write(prefix)
+            def drip(self, piece):
                 while time.monotonic() < fake.drip_until:
-                    self.wfile.write(b'0' if not prefix else b'a')
+                    self.wfile.write(piece)
                     self.wfile.flush()
                     time.sleep(0.02)
 
@@ -141,10 +141,7 @@ class FakeGitHub:
                     self.send_header('Content-Length', '100000')
                     self.end_headers()
                     try:
-                        while time.monotonic() < fake.drip_until:
-                            self.wfile.write(b' ' * 10)
-                            self.wfile.flush()
-                            time.sleep(0.02)
+                        self.drip(b' ' * 10)
                     except OSError:
                         pass
                     return
@@ -156,17 +153,15 @@ class FakeGitHub:
                     data = self.start_chunked()
                     try:
                         if fake.mode == 'chunked':
-                            while time.monotonic() < fake.drip_until:
-                                self.wfile.write(b'1\r\n \r\n')
-                                self.wfile.flush()
-                                time.sleep(0.02)
+                            self.drip(b'1\r\n \r\n')
                             self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n0\r\n\r\n')
                         elif fake.mode == 'chunk-line':   # one chunk-size line dripped digit by digit
-                            self.drip(b'')
+                            self.drip(b'0')
                             self.wfile.write(b'1\r\n \r\n0\r\n\r\n')
                         else:   # the last chunk, then one trailer line dripped byte by byte
                             self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n0\r\n')
-                            self.drip(b'X-Trailer: ')
+                            self.wfile.write(b'X-Trailer: ')
+                            self.drip(b'a')
                             self.wfile.write(b'\r\n\r\n')
                     except OSError:
                         fake.cut.set()   # the client closed the connection before the drip ended
@@ -406,19 +401,22 @@ class Stall:
         self.reached, self.release = threading.Event(), threading.Event()
         self.local = []   # the client address of each connection that was opened
         self.calls, self.lock = 0, threading.Lock()
-        real = getattr(socket, target)
+        real, real_create = getattr(socket, target), socket.create_connection
 
         def gated(*args, **kwargs):
             with self.lock:
                 self.calls += 1
                 second = self.calls == 2
             if second:
+                self.worker = threading.current_thread()
                 self.reached.set()
                 assert self.release.wait(10)
             return real(*args, **kwargs)
 
         monkeypatch.setattr(socket, target, gated)
         create = socket.create_connection
+        self.restore = lambda: (monkeypatch.setattr(socket, target, real),
+                                monkeypatch.setattr(socket, 'create_connection', real_create))
 
         def recording(*args, **kwargs):
             opened = create(*args, **kwargs)
@@ -426,13 +424,6 @@ class Stall:
             return opened
 
         monkeypatch.setattr(socket, 'create_connection', recording)
-
-
-def wait_until(condition, seconds=5):
-    end = time.monotonic() + seconds
-    while not condition() and time.monotonic() < end:
-        time.sleep(0.01)
-    return condition()
 
 
 @pytest.mark.parametrize('target', ['getaddrinfo', 'create_connection'])
@@ -445,11 +436,12 @@ def test_a_mint_post_delayed_past_the_deadline_in_resolution_or_connecting_is_ne
         app.token(REPO, started + 2)
     assert time.monotonic() - started < 3.5
     assert stall.reached.wait(5)   # the POST's attempt, not the lookup's, is the one held
+    stall.restore()   # the socket patches are gone before the retry
     stall.release.set()
-    for thread in [t for t in threading.enumerate() if t.name == 'github-app-call']:
-        thread.join(5)
+    stall.worker.join(5)
+    assert not stall.worker.is_alive()   # the very worker held in the stall has exited
     if len(stall.local) > 1:   # the delayed attempt opened a socket: wait until the endpoint has handled it
-        assert wait_until(lambda: stall.local[1] in github.finished)
+        wait_for(lambda: stall.local[1] in github.finished, 5)
     assert github.requests == [('GET', '/repos/acme/app/installation', None)]
     assert app._tokens == {}
     assert app.token(REPO, soon()) == 'ghs_secret1'
