@@ -1077,8 +1077,9 @@ def run(tick, issue):
                 tick.log(f"#{issue}: could not post the verification failure note{pr_helpers.why(posted)}")
 
         def stop_for_broken_main():
-            return stop(tick, issue, "main_broken", f"#{issue}: main fails the same checks", failure,
-                        snapshot=f"Decision point: main_broken. Repository {repo}, issue #{issue}.\n{failure}",
+            noted = f"{failure}\n\n{after_merge.base_issue_note()}"   # no PR yet, so nothing is filed
+            return stop(tick, issue, "main_broken", f"#{issue}: main fails the same checks", noted,
+                        snapshot=f"Decision point: main_broken. Repository {repo}, issue #{issue}.\n{noted}",
                         observed_actions=(advisor.HANDOFF,), before_labels=lambda: explain(rounds))
 
         if verifier.verify_outcome["disposition"] == "main_broken":   # no retry or repair grant can fix main
