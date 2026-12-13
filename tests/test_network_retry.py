@@ -74,14 +74,18 @@ def test_the_final_failure_line_counts_the_tries_of_the_backoff_used(scripted, m
 
 # --- git fetch ---
 
-def fetch(monkeypatch, outcomes, **kw):
+def fetch(monkeypatch, outcomes, *, capture=True, **kw):
     pauses, results = [], list(outcomes)
     monkeypatch.setattr(git_retry, "sleep", pauses.append)
 
     def runner(argv, **options):
         code, err = results.pop(0)
-        return subprocess.CompletedProcess(argv, code, "", err)
-    return git_retry.run(["git", "fetch", "-q", "origin"], runner=runner, capture_output=True, **kw), pauses
+        stdout = b"" if isinstance(err, bytes) else ""
+        return subprocess.CompletedProcess(argv, code, stdout, err)
+
+    if capture:
+        kw["capture_output"] = True
+    return git_retry.run(["git", "fetch", "-q", "origin"], runner=runner, **kw), pauses
 
 
 def test_a_network_fetch_retries_with_the_merge_backoff(monkeypatch):
@@ -105,13 +109,7 @@ def test_a_permanent_fetch_failure_is_not_retried(monkeypatch):
     (b"fatal: unable to access 'x': The requested URL returned error: 404\n", False)])
 def test_a_fetch_without_capture_forwards_byte_stderr_and_retries_only_transport_errors(monkeypatch, capfdbinary,
                                                                                          stderr, retried):
-    pauses, results = [], [(128, stderr), (0, b"")]
-    monkeypatch.setattr(git_retry, "sleep", pauses.append)
-
-    def runner(argv, **options):
-        code, err = results.pop(0)
-        return subprocess.CompletedProcess(argv, code, b"", err)
-    done = git_retry.run(["git", "fetch", "-q", "origin"], runner=runner, network=True)
+    done, pauses = fetch(monkeypatch, [(128, stderr), (0, b"")], capture=False, network=True)
     assert (done.returncode, pauses) == ((0, [pr.MERGE_BACKOFF[0]]) if retried else (128, []))
     assert capfdbinary.readouterr().err == stderr and done.stderr is None
 
