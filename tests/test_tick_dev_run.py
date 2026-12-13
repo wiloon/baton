@@ -444,6 +444,8 @@ def test_main_broken_observes_the_comparison_before_handoff_without_a_retry_gran
     note = "No base-failure issue was filed: no confirmed issue number."
     posted = advised_dev.gh.ran("issue", "comment", "300")
     assert posted and all(comparison.sha in " ".join(c) and note in " ".join(c) for c in posted)
+    notice = seen["notices"][-1][1]
+    assert baseline.evidence(comparison) in notice and note in notice
     decision, = [record for record in advisor.read_records(t.env)
                  if record["kind"] == "decision" and record["point"] == "main_broken"]
     assert (decision["mode"], decision["executed"]) == ("observe", "handoff")
