@@ -879,6 +879,10 @@ def test_a_pool_wait_in_handoff_mode_defers_and_a_later_run_fixes(handed, monkey
         with pytest.raises(Deferred):
             handed.go()
     assert not handed.asked() and not handed.marker(base).exists() and not handed.note.exists()
+    assert_worktree_untouched(handed)
+
+
+def assert_worktree_untouched(handed):
     assert sh(handed.wt, "git", "rev-parse", "HEAD") == handed.head
     assert sh(handed.wt, "git", "status", "--porcelain") == ""
     assert isinstance(handed.go(), conflict_fix.ReviewAgain)
@@ -901,9 +905,7 @@ def test_an_unreadable_prompt_input_in_handoff_mode_defers_and_a_later_run_fixes
         with pytest.raises(Deferred):
             handed.go()
     assert not handed.asked() and not handed.marker(base).exists() and not handed.agents
-    assert sh(handed.wt, "git", "rev-parse", "HEAD") == handed.head
-    assert sh(handed.wt, "git", "status", "--porcelain") == ""
-    assert isinstance(handed.go(), conflict_fix.ReviewAgain)
+    assert_worktree_untouched(handed)
 
 
 @pytest.mark.parametrize("read", ["branches", "fetch", "base-head"])
