@@ -811,7 +811,8 @@ def attempt_backend(env, cfg, backend, key, key_failure, text, actions, *, categ
         # The snapshot's own span, never the provider's variant of it.
         spans = [find_quote(quote, recordable) for quote in raw_evidence[:5] if quote not in misses]
         result.evidence = [redact(span.group(), values)[:300] for span in spans if span]
-        result.advisor_door = parse_advisor_door(reply, values)
+        if not task:
+            result.advisor_door = parse_advisor_door(reply, values)
         if not result.failure and raw_action == "answer_spec_questions":
             answers = normalize_answers(reply.get("answers"), text, sources, cut_rows)
             for row in answers:

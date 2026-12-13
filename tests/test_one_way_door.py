@@ -717,3 +717,17 @@ def test_both_adapters_send_expanded_one_way_door_partial_and_bumped_versions(
         assert phrase in system
     [record] = decisions(adv)
     assert record["prompt_version"] == expected_version
+
+
+def test_reply_task_ignores_advisor_one_way_door_mark(adv, monkeypatch):
+    stub_backend(adv, monkeypatch, "deepseek", [
+        {"action": "record_profile", "reason": "profiled", "evidence": [], "profile": {"tier": "small"},
+         "one_way_door": True, "one_way_door_reason": "should be ignored"},
+    ])
+    task = advisor.ReplyTask("record_profile", "PROFILE THIS", "intake-1", lambda raw, values: raw)
+    decision = advisor.advise(adv.env, "intake", 12, "a snapshot", ("record_profile",), task_kind="issue",
+                              rule="standard_tier", mode="live", task=task)
+    assert decision.action == "record_profile" and decision.one_way_door == "" and not decision.failure
+    assert decision.profile == {"tier": "small"}
+    [record] = decisions(adv)
+    assert "advisor_door" not in record and "one_way_door" not in record
