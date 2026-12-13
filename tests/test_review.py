@@ -1214,9 +1214,14 @@ def failed_run(outcome, model):
 # failure -> (vendors resting so the reviewer is the one named, attempted reviewer, model it reports)
 FAILURES = {
     "agent": (("grok", "codex"), "claude", "m-run"),
-    "unreported_model": (("grok", "codex"), "claude", ""),
+    "unreported_model": (("grok", "codex"), "claude", ""),   # a refusal that reports no model
     "artifact": (("grok", "claude"), "codex", "gpt-test"),   # codex delivers a file, which is empty
     "verdict_only_reply": (("claude", "codex"), "grok", ""),   # grok delivers by reply: only its verdict
+}
+# What the reviewer run reported. A refusal is the reviewer's own failed verdict, with no model.
+RUN_OUTCOME = {
+    "agent": "RESULT: failed agent",
+    "unreported_model": "RESULT: failed refusal",
 }
 
 
@@ -1225,10 +1230,12 @@ def test_upkeep_names_the_attempted_reviewer_when_the_run_fails(upkeep, monkeypa
     resting, reviewer, reported = FAILURES[failure]
     for vendor in resting:
         rest(upkeep, vendor, 10 * 24 * 3600)
-    if failure in ("agent", "unreported_model"):
+    if failure in RUN_OUTCOME:
+        outcome = RUN_OUTCOME[failure]
+
         def dispatch(vendor, *args, **kwargs):
             upkeep.agents.append({"vendor": vendor, "role": "review"})
-            return failed_run("RESULT: failed agent", reported)
+            return failed_run(outcome, reported)
         monkeypatch.setattr(review.dispatch, "dispatch", dispatch)
     else:
         upkeep.review_text = ""
@@ -1238,6 +1245,8 @@ def test_upkeep_names_the_attempted_reviewer_when_the_run_fails(upkeep, monkeypa
     assert failed.value.transient is False
     assert (failed.value.vendor, failed.value.model) == (reviewer, expected) and expected
     assert [a["vendor"] for a in upkeep.agents] == [reviewer]
+    if failure in RUN_OUTCOME:
+        assert failed.value.reason == RUN_OUTCOME[failure]
     assert_untouched(upkeep)
 
 
