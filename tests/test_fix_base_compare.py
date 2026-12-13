@@ -306,20 +306,37 @@ def test_an_entry_already_recorded_is_not_filed_again(based, shape):
     assert len(filed(based)) == 1
 
 
-def test_a_number_the_bot_already_posted_is_not_posted_again(based, monkeypatch):
-    app = GitHubApp(app_id=1, key_file=Path("/k.pem"), bot_login=BOT)
+def with_github_app(monkeypatch, app):
     real = after_merge.session
 
-    def with_app(value=None):
+    def resolve(value=None):
         current = real.resolve(value)
         return replace(current, config=replace(current.config, github_app=app))
 
-    monkeypatch.setattr(after_merge, "session", SimpleNamespace(resolve=with_app))
-    based.fake_gh.set(comments=[{"author": {"login": BOT}, "body": f"{after_merge.FILED_BUGS_MARKER}\n- #900 earlier"}])
+    monkeypatch.setattr(after_merge, "session", SimpleNamespace(resolve=resolve))
+
+
+def test_a_number_the_bot_already_posted_is_not_posted_again(based, monkeypatch):
+    with_github_app(monkeypatch, GitHubApp(app_id=1, key_file=Path("/k.pem"), bot_login=BOT))
+    based.fake_gh.set(comments=[{"user": {"login": BOT}, "body": f"{after_merge.FILED_BUGS_MARKER}\n- #900 earlier"}])
     based.verifies(RED)
     based.agent({"commit": True})
     assert based.fix()["rc"] == 0
     assert len(filed(based)) == 1 and filing_comments(based) == []
+
+
+@pytest.mark.parametrize("app", [True, False])
+def test_an_untrusted_or_authorless_marker_comment_does_not_suppress_posting(based, monkeypatch, app):
+    with_github_app(monkeypatch, GitHubApp(app_id=1, key_file=Path("/k.pem"), bot_login=BOT) if app else None)
+    marked = f"{after_merge.FILED_BUGS_MARKER}\n- #900 earlier"
+    rows = [{"user": {"login": "stranger"}, "body": marked}, {"user": None, "body": marked}]
+    if not app:
+        rows.append({"user": {"login": BOT}, "body": marked})
+    based.fake_gh.set(comments=rows)
+    based.verifies(RED)
+    based.agent({"commit": True})
+    assert based.fix()["rc"] == 0
+    assert len(filed(based)) == 1 and len(filing_comments(based)) == 1
 
 
 def test_a_refused_body_write_makes_no_filing_call(based, monkeypatch):
