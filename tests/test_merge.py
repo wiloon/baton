@@ -1596,7 +1596,7 @@ def pr_review_checkout(run):
 
 
 def test_a_partial_slice_keeps_agent_wip_until_its_settlement_succeeds(run):
-    squashed(run, closingIssuesReferences=[], body=PARTIAL, open_prs=[])
+    squashed(run, closingIssuesReferences=[])
     (run.wt / "dirty.txt").write_text("x")
     assert not run.merger().finish_merged_task()
     assert not [c for c in run.gh.calls() if c[:2] == ["issue", "edit"] and "agent-wip" in c]
