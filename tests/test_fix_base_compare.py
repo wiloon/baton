@@ -404,17 +404,26 @@ def test_two_confirmed_keys_are_both_named(based, monkeypatch):
     assert len(filed(based)) == 2 and "#900" in texts and "#901" in texts and "no confirmed issue number" not in texts
 
 
-def test_a_failed_second_filing_names_the_first_and_states_the_second_without_a_number(based, monkeypatch):
-    real, calls = after_merge.file_bug, []
+@pytest.mark.parametrize("second", ["none", "raises"])
+def test_a_failed_second_filing_names_the_first_and_states_the_second_without_a_number(based, monkeypatch, second):
+    real, calls, logged = after_merge.file_bug, [], []
 
     def second_fails(*args, **kwargs):
         calls.append(1)
-        return real(*args, **kwargs) if len(calls) == 1 else None
+        if len(calls) == 1:
+            return real(*args, **kwargs)
+        if second == "raises":
+            raise RuntimeError("gh down")
+        return None
 
     monkeypatch.setattr(after_merge, "file_bug", second_fails)
+    if second == "raises":
+        monkeypatch.setattr(after_merge, "log", logged.append)
     text = broken_stop(based, monkeypatch, [BOTH])["main_broken"]
     assert f"{A_TITLE} [chromium] (e2e) fails on main: #900" in text
     assert f"{B_TITLE} [chromium] (e2e) fails on main: no confirmed issue number" in text
+    if second == "raises":
+        assert any("filing the base failures failed: gh down" in line for line in logged)
 
 
 def test_every_failed_filing_keeps_the_evidence_and_states_no_confirmed_number(based, monkeypatch):
@@ -427,22 +436,3 @@ def test_every_failed_filing_keeps_the_evidence_and_states_no_confirmed_number(b
 def test_a_flaky_only_stop_files_nothing_and_says_there_is_no_confirmed_number(based, monkeypatch):
     text = broken_stop(based, monkeypatch, [FLAKY], complete=True)["main_broken"]
     assert "No base-failure issue was filed: no confirmed issue number." in text and filed(based) == []
-
-
-def test_a_filing_that_raises_midway_names_the_recorded_key_and_still_hands_off(based, monkeypatch):
-    real = after_merge.file_bug
-    calls = []
-
-    def record_first_then_raise(*args, **kwargs):
-        calls.append(1)
-        if len(calls) > 1:
-            raise RuntimeError("gh down")
-        return real(*args, **kwargs)
-
-    logged = []
-    monkeypatch.setattr(after_merge, "file_bug", record_first_then_raise)
-    monkeypatch.setattr(after_merge, "log", logged.append)
-    text = broken_stop(based, monkeypatch, [BOTH])["main_broken"]
-    assert f"{A_TITLE} [chromium] (e2e) fails on main: #900" in text
-    assert f"{B_TITLE} [chromium] (e2e) fails on main: no confirmed issue number" in text
-    assert any("filing the base failures failed: gh down" in line for line in logged)
