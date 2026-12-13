@@ -64,15 +64,18 @@ def test_the_handoff_after_a_second_interruption_is_not_consulted(redo, advised_
     assert _reasons(seen) == ["dev_run_failed"] and not redo.advice_calls and not record_line(redo)
 
 
-def fail_discard(monkeypatch):
-    monkeypatch.setattr(discard, "discard", lambda *a, **k: discard.Discarded(False, error="disk full", edits=True))
+def interrupted_first(redo, monkeypatch, discards=True):
+    """The first dev run is interrupted and the advisor advises handoff; the discard fails when DISCARDS is False."""
+    redo.action = "handoff"
+    seen = _watch_handoffs(monkeypatch)
+    if not discards:
+        monkeypatch.setattr(discard, "discard", lambda *a, **k: discard.Discarded(False, error="disk full", edits=True))
+    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl")]
+    return seen
 
 
 def test_a_failed_discard_of_the_first_interruption_is_consulted_once(redo, advised_dev, monkeypatch):
-    redo.action = "handoff"
-    seen = _watch_handoffs(monkeypatch)
-    fail_discard(monkeypatch)
-    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl")]
+    seen = interrupted_first(redo, monkeypatch, discards=False)
     assert go(redo)[1] == 80
     assert _reasons(seen) == ["dev_run_failed"] and len(redo.advice_calls) == 1 and len(redo.runs) == 1
 
@@ -87,11 +90,8 @@ def test_no_alternate_vendor_is_an_ordinary_stop_consulted_once(redo, advised_de
 
 
 def test_a_label_write_retry_reuses_the_published_record(redo, advised_dev, monkeypatch):
-    redo.action = "handoff"
-    _watch_handoffs(monkeypatch)
+    interrupted_first(redo, monkeypatch, discards=False)
     redo.gh.fails.add("issue edit")
-    fail_discard(monkeypatch)
-    redo.script = [interrupted_run(redo.logs / "first-dev.jsonl")]
     go(redo)
     assert len(redo.advice_calls) == 1
     redo.gh.fails.discard("issue edit")
