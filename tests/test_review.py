@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import time
 
 import pytest
@@ -1075,3 +1076,119 @@ def wrote(loop, vendor, *models):
     vendors.record_author(loop.env["STATE"], PR, vendor)
     for model in models:
         vendors.record_author_model(loop.env["STATE"], PR, vendor, model)
+
+
+# --- upkeep_review: one reviewer round on a conflict merge commit (#876) -----------------------
+
+@pytest.fixture
+def upkeep(loop, monkeypatch):
+    """A handed-off PR (ready-for-human) whose worktree HEAD is the pushed merge commit."""
+    pre = sh(loop.wt, "git", "rev-parse", "HEAD")
+    (Path(loop.wt) / "merge.txt").write_text("m\n")
+    sh(loop.wt, "git", "add", "-A")
+    sh(loop.wt, "git", "commit", "-q", "-m", "merge")
+    merge_head = sh(loop.wt, "git", "rev-parse", "HEAD")
+    loop.gh.set(headRefOid=merge_head, labels=[{"name": "ready-for-human"}])
+    wrote(loop, "grok")
+    wrote(loop, "codex")   # the conflict fixer
+    loop.pre, loop.merge_head, loop.models, loop.reviews = pre, merge_head, [], ["pass"]
+    loop.mutations = lambda: [c for c in loop.gh.calls() if c[:2] in (["pr", "comment"], ["pr", "edit"])]
+    stub = review.dispatch.dispatch
+
+    def seen(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None):
+        loop.models.append(session.resolve(env).runtime.review_model)
+        return stub(vendor, role, prompt, tag, cwd, settings, output, env, hooks)
+    monkeypatch.setattr(review.dispatch, "dispatch", seen)
+
+    def run(merge=None):
+        hooks = review.telemetry.from_env(loop.env, issue="297", pr=PR)
+        return review.upkeep_review(loop.env, hooks, PR, str(loop.wt), pre, merge or merge_head)
+    loop.upkeep = run
+    return loop
+
+
+def assert_untouched(loop):
+    assert not loop.mutations() and not loop.comments() and not loop.merged and not loop.fixes
+    assert not Path(loop.env["STATE"], f"review-pending-{PR}").exists()
+
+
+def test_upkeep_reviews_the_merge_commit_of_a_handed_off_pr_and_returns_the_verdict(upkeep):
+    upkeep.review_text = "must fix: x"
+    result = upkeep.upkeep()
+    assert (result.verdict, result.findings) == ("pass", "must fix: x")
+    assert len(upkeep.agents) == 1 and upkeep.agents[0]["role"] == "review"
+    prompt = upkeep.agents[0]["prompt"]
+    assert f"merge commit {upkeep.merge_head}; the PR head before it was {upkeep.pre}" in prompt
+    assert result.vendor == upkeep.agents[0]["vendor"]
+    assert_untouched(upkeep)
+
+
+@pytest.mark.parametrize("where", ["worktree", "pr"])
+def test_upkeep_dispatches_nothing_when_a_head_is_not_the_merge_commit(upkeep, where):
+    if where == "pr":
+        upkeep.gh.set(headRefOid=upkeep.pre)
+    else:
+        sh(upkeep.wt, "git", "reset", "-q", "--hard", upkeep.pre)
+    with pytest.raises(review.UpkeepReviewFailed) as failed:
+        upkeep.upkeep(merge=upkeep.merge_head)
+    assert failed.value.transient is False and failed.value.vendor is None
+    assert not upkeep.agents
+    assert_untouched(upkeep)
+
+
+def test_upkeep_picks_the_independent_vendor_with_no_model_override(upkeep):
+    result = upkeep.upkeep()
+    assert result.vendor == "claude" and upkeep.models == [""]
+    assert_untouched(upkeep)
+
+
+def test_upkeep_without_an_independent_vendor_runs_a_distinct_model_in_a_fresh_session(upkeep):
+    wrote(upkeep, "claude")
+    result = upkeep.upkeep()
+    expected, mode = vendors.review_model(upkeep.env["STATE"], PR, result.vendor, config=session.resolve(upkeep.env).config)
+    assert mode and upkeep.models == [expected] and upkeep.agents[0]["followup"] is False
+    assert_untouched(upkeep)
+
+
+def test_upkeep_with_no_distinct_model_still_reviews_in_a_fresh_session(upkeep, monkeypatch):
+    route = session.resolve(upkeep.env).config.models.route("review", "codex").model
+    monkeypatch.setattr(vendors, "same_vendor_review_mode", lambda *args: "same-model-fresh-context")   # no distinct model
+    for vendor in ("claude", "grok"):
+        Path(upkeep.env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
+    result = upkeep.upkeep()
+    assert (result.vendor, result.verdict) == ("codex", "pass")
+    assert upkeep.models == [route] and upkeep.agents[0]["followup"] is False
+    assert_untouched(upkeep)
+
+
+def test_upkeep_propagates_a_deferred_reviewer_run(upkeep):
+    upkeep.reviews = ["defer"]
+    with pytest.raises(Deferred):
+        upkeep.upkeep()
+    assert_untouched(upkeep)
+
+
+@pytest.mark.parametrize("stderr, transient", [("gh: HTTP 503 unavailable", True), ("gh: Not Found (HTTP 404)", False)])
+def test_upkeep_classifies_a_failed_pr_read(upkeep, monkeypatch, stderr, transient):
+    real = review.pr_helpers.gh
+
+    def gh(*args, **kwargs):
+        if args[:2] == ("pr", "view"):
+            return subprocess.CompletedProcess(args, 1, "", stderr)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(review.pr_helpers, "gh", gh)
+    with pytest.raises(review.UpkeepReviewFailed) as failed:
+        upkeep.upkeep()
+    assert failed.value.transient is transient and not upkeep.agents
+    assert_untouched(upkeep)
+
+
+@pytest.mark.parametrize("failure", ["agent", "refusal", "artifact"])
+def test_upkeep_names_the_attempted_reviewer_when_the_run_fails(upkeep, failure):
+    upkeep.reviews = ["RESULT: failed agent" if failure == "agent" else "RESULT: failed refusal"] if failure != "artifact" else ["pass"]
+    if failure == "artifact":
+        upkeep.review_text = ""
+    with pytest.raises(review.UpkeepReviewFailed) as failed:
+        upkeep.upkeep()
+    assert failed.value.transient is False and failed.value.vendor == upkeep.agents[0]["vendor"]
+    assert_untouched(upkeep)
