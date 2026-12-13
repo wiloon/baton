@@ -36,7 +36,7 @@ def test_loading_is_typed_immutable_and_does_not_initialize(tmp_path, monkeypatc
     assert not home.exists() and dict(os.environ) == before
     assert c.repos[0].secret_env_file == home / '.config/baton/env-files/acme/app/.secrets'
     with pytest.raises(FrozenInstanceError):
-        c.scheduling.scan = True
+        c.scheduling.cross_review = False
     assert isinstance(c.vendor("codex").fallback_models, tuple)
 
 
@@ -107,7 +107,7 @@ def test_the_readme_records_the_limit_the_command_and_its_exit_codes():
     ('cap = 0.90', 'cap = 1.1'),
     ('cap = 0.90', 'cap = nan'),
     ('quota = "pool"', 'quota = true'),
-    ('roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective", "scan"]',
+    ('roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective"]',
      'roles = ["bogus"]'),
     ('quota = "pool"', 'quota = "both"'),
     ('effort = "medium" }', 'effort = "secret-value" }'),
@@ -256,7 +256,7 @@ def test_tier_route_tables_load_and_resolve_per_vendor(tmp_path):
 
 @pytest.mark.parametrize('table, entry, field', [
     (name, 'claude = { model = "claude_fast" }', 'models.routes')
-    for name in ('scan_light', 'screenshot_review_heavy', 'dev_standard', 'review_light_followup')
+    for name in ('screenshot_review_heavy', 'dev_standard', 'review_light_followup')
 ] + [
     ('dev_light', 'claude = { model = "missing" }', 'models.routes.dev_light.claude.model'),
     ('dev_light', 'claude = {}', 'models.routes.dev_light.claude.model'),
@@ -523,3 +523,24 @@ def test_advisor_capability_settings_reject_non_booleans(tmp_path, key, bad):
 def test_unknown_advisor_key_is_rejected_naming_the_key(tmp_path):
     with pytest.raises(config.ConfigError, match=r"advisor: unknown fields: allow_unknown_capability"):
         config.load(advisor_with(tmp_path, 'allow_unknown_capability = true'), home=tmp_path)
+
+
+ROLES_LINE = 'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective"]'
+SCAN_ROUTE = '\n[models.routes.{}]\nclaude = {{ model = "claude_fast", effort = "low" }}\n'
+
+
+@pytest.mark.parametrize('old,new,message', [
+    ('[scheduling]\n', '[scheduling]\nscan = false\n', 'scheduling: unknown fields: scan'),
+    ('[scheduling]\n', '[scheduling]\nscan_interval_hours = 6\n', 'scheduling: unknown fields: scan_interval_hours'),
+    ('[scheduling]\n', '[scheduling]\nscan_max_waiting = 2\n', 'scheduling: unknown fields: scan_max_waiting'),
+    ('[[repos]]\n', '[[repos]]\nscan_areas = ["api"]\n', 'repos: unknown fields: scan_areas'),
+    ('[models]\n', '[models]\nbudget_scan = 3\n', 'unknown fields: budget_scan'),
+    (None, SCAN_ROUTE.format('scan'), 'models.routes: expected tables for known roles'),
+    (None, SCAN_ROUTE.format('scan_followup'), 'models.routes: expected tables for known roles'),
+    (ROLES_LINE, ROLES_LINE.replace('"retrospective"]', '"retrospective", "scan"]'), 'unknown roles: scan'),
+])
+def test_retired_scan_settings_fail_to_load(tmp_path, old, new, message):
+    text = TEXT + new if old is None else TEXT.replace(old, new, 1)
+    assert text != TEXT
+    with pytest.raises(config.ConfigError, match=message):
+        config.load(write(tmp_path, text), home=tmp_path / 'missing')

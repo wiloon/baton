@@ -17,7 +17,6 @@ SHOP = '''[[repos]]
 gh_repo = "acme/shop"
 owner = "alice"
 ci_fixable_checks = []
-scan_areas = []
 env_files = "~/shop-env"
 secret_env_file = "~/shop-env/.secrets"
 secret_env_keys = ["SHOP_API_KEY"]

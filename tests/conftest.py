@@ -635,7 +635,7 @@ def typed_legacy_test_inputs(request, monkeypatch, tmp_path):
                     changes[field.name] = raw
             sections[name] = replace(section, **changes)
         pref = tuple((k[7:].lower(), tuple(v.split())) for k,v in env.items() if k.startswith('PREFER_'))
-        repo = replace(sections.pop('repo'), scan_areas=tuple(env.get('SCAN_AREAS_TEXT','').splitlines()))
+        repo = sections.pop('repo')
         # AUTO_MERGE names both switches; REPO_AUTO_MERGE sets only the repository's.
         if 'REPO_AUTO_MERGE' in env:
             repo = replace(repo, auto_merge=env['REPO_AUTO_MERGE'] == '1')
