@@ -516,14 +516,18 @@ def test_a_live_verify_retry_rechecks_within_the_same_budget(advised_fix):
     assert advised_fix.advice_calls[0][1] == ("handoff", "retry_step")
 
 
-def test_a_live_verify_retry_still_red_hands_off_without_a_fresh_budget(advised_fix):
+def red_verify_fix(advised_fix, action, reason):
+    """A fix whose verification stays red for three agent runs, with the advisor choosing ACTION once."""
     advised_fix.verify_script("lint broke")
-    advised_fix.advice = [{"action": "retry_step", "reason": "flaky local check",
-                           "evidence": ["Decision point: fix_verify_failed"]}]
+    advised_fix.advice = [{"action": action, "reason": reason, "evidence": ["Decision point: fix_verify_failed"]}]
     advised_fix.agent({"commit": True, "reply": "RESULT: fixed"},
                       {"outcome": "RESULT: fixed", "commit": True},
                       {"outcome": "RESULT: fixed", "commit": True})
-    assert advised_fix.fix()["rc"] == 1 and advised_fix.labelled()
+    return advised_fix.fix()
+
+
+def test_a_live_verify_retry_still_red_hands_off_without_a_fresh_budget(advised_fix):
+    assert red_verify_fix(advised_fix, "retry_step", "flaky local check")["rc"] == 1 and advised_fix.labelled()
     assert len(advised_fix.agent_calls) == 3 and len(advised_fix.advice_calls) == 2
     assert advised_fix.advice_calls[1][1] == ("handoff",)
 
@@ -588,13 +592,7 @@ def test_a_resumed_verification_still_red_comments_only_the_failure(verify_hando
 
 
 def test_a_live_handoff_advice_at_fix_verify_hands_off(advised_fix):
-    advised_fix.verify_script("lint broke")
-    advised_fix.advice = [{"action": "handoff", "reason": "needs a human",
-                           "evidence": ["Decision point: fix_verify_failed"]}]
-    advised_fix.agent({"commit": True, "reply": "RESULT: fixed"},
-                      {"outcome": "RESULT: fixed", "commit": True},
-                      {"outcome": "RESULT: fixed", "commit": True})
-    assert advised_fix.fix()["rc"] == 1 and advised_fix.labelled()
+    assert red_verify_fix(advised_fix, "handoff", "needs a human")["rc"] == 1 and advised_fix.labelled()
     assert len(advised_fix.agent_calls) == 3 and len(advised_fix.advice_calls) == 1
 
 
