@@ -123,7 +123,8 @@ def assert_one_way_door(adv, world, result, why, advised="extra_round", commente
     if commented:
         [comment] = world.posted
         assert comment.startswith("<!-- baton-handoff reason=review_limit")
-        assert "Round limit reached.\n\nOne-way door: " in comment and "Options: extra_round, handoff." in comment
+        assert f"Round limit reached.\n\nOne-way door: {record['one_way_door']}." in comment
+        assert why in comment and "Options: extra_round, handoff." in comment
         assert advised in comment
     assert not [call for call in world.gh_args() if "needs-verify" in call]
 
