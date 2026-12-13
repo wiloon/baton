@@ -432,10 +432,8 @@ def test_a_disabled_advisor_skips_the_rule(adv, world):
     assert rule_reads(world) == []
 
 
-def test_a_fallback_stop_hands_off_once_and_the_second_call_repeats_the_decision(adv, world):
-    adv.replies = [RETRY]
-    settings(adv)
-    world.comments["47"] = [review_comment(1, ("data", "open"))]
+def fallback_then_replay(adv, world):
+    """Run the fallback call, check it posts nothing, and return the later replay call's result."""
     first = handoff.perform(adv.env, "review_author_state_failed", kind="pr", number=47, title="t",
                             text="RESULT: failed recording PR authors", hooks=world.hooks, snapshot="s",
                             observed_actions=("retry_step",), fallback=True)
@@ -443,7 +441,16 @@ def test_a_fallback_stop_hands_off_once_and_the_second_call_repeats_the_decision
     assert world.posted == [] and world.edits == []
     second = handoff.perform(adv.env, "review_author_state_failed", kind="pr", number=47, title="t",
                              text="RESULT: failed recording PR authors", hooks=world.hooks)
-    assert second.action == "handoff" and second.handed_off and len(adv.calls) == 1
+    assert second.action == "handoff"
+    return second
+
+
+def test_a_fallback_stop_hands_off_once_and_the_second_call_repeats_the_decision(adv, world):
+    adv.replies = [RETRY]
+    settings(adv)
+    world.comments["47"] = [review_comment(1, ("data", "open"))]
+    second = fallback_then_replay(adv, world)
+    assert second.handed_off and len(adv.calls) == 1
     [comment] = world.posted
     assert "Options: retry_step, handoff." in comment
     assert "chose retry_step: the seed may work again" in comment
@@ -671,14 +678,8 @@ def test_advisor_only_mark_from_fallback_replays_without_calling_backend_again(a
     settings(adv)
     mark = "touches a production release"
     sent = stub_backend(adv, monkeypatch, "deepseek", [{**RETRY, "one_way_door": True, "one_way_door_reason": mark}])
-    first = handoff.perform(adv.env, "review_author_state_failed", kind="pr", number=47, title="t",
-                            text="RESULT: failed recording PR authors", hooks=world.hooks, snapshot="s",
-                            observed_actions=("retry_step",), fallback=True)
-    assert first.action == "handoff" and not first.handed_off
-    assert world.posted == [] and world.edits == []
-    second = handoff.perform(adv.env, "review_author_state_failed", kind="pr", number=47, title="t",
-                             text="RESULT: failed recording PR authors", hooks=world.hooks)
-    assert second.action == "handoff" and second.handed_off and len(sent) == 1
+    second = fallback_then_replay(adv, world)
+    assert second.handed_off and len(sent) == 1
     [comment] = world.posted
     assert "Options: retry_step, handoff." in comment
     assert "chose retry_step: the seed may work again" in comment
