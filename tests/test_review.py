@@ -1158,10 +1158,13 @@ def test_upkeep_picks_the_independent_vendor_with_no_model_override(upkeep):
 def test_upkeep_without_an_independent_vendor_runs_a_distinct_model_in_a_fresh_session(upkeep):
     for vendor in ("grok", "codex"):
         rest(upkeep, vendor, 10 * 24 * 3600)   # a long block: same-vendor review runs
-    wrote(upkeep, "claude", "claude-writer-model-1")
+    config = session.resolve(upkeep.env).config
+    route = config.models.route("review", "claude").model
+    alternates = [m for m in config.vendor("claude").fallback_models if m != route]
+    wrote(upkeep, "claude", route)   # the writer used the normal review route
     result = upkeep.upkeep()
     assert result.vendor == "claude" and result.model == upkeep.models[0]
-    assert upkeep.models[0] and upkeep.models[0] != "claude-writer-model-1"
+    assert upkeep.models[0] != route and upkeep.models[0] in alternates
     assert upkeep.agents[0]["followup"] is False
     assert_untouched(upkeep)
 
@@ -1203,31 +1206,38 @@ def test_upkeep_classifies_a_failed_pr_read(upkeep, monkeypatch, stderr, transie
     assert_untouched(upkeep)
 
 
-FAILED_RUNS = {
-    "agent": {"rc": 1, "status": "agent_failed", "outcome": "RESULT: failed agent", "reply": None, "model": "m-run", "defer": ""},
-    "refusal": {"rc": 1, "status": "refusal", "outcome": "RESULT: failed refusal", "reply": None, "model": "m-run", "defer": ""},
+def failed_run(outcome, model):
+    """What dispatch returns for a run that ended without a review (status `failure`)."""
+    return {"rc": 1, "status": "failure", "outcome": outcome, "reply": "", "model": model, "defer": ""}
+
+
+# failure -> (vendors resting so the reviewer is the one named, attempted reviewer, model it reports)
+FAILURES = {
+    "agent": (("grok", "codex"), "claude", "m-run"),
+    "unreported_model": (("grok", "codex"), "claude", ""),
+    "artifact": (("grok", "claude"), "codex", "gpt-test"),   # codex delivers a file, which is empty
+    "verdict_only_reply": (("claude", "codex"), "grok", ""),   # grok delivers by reply: only its verdict
 }
 
 
-@pytest.mark.parametrize("failure", ["agent", "refusal", "artifact", "verdict_only_reply"])
+@pytest.mark.parametrize("failure", FAILURES)
 def test_upkeep_names_the_attempted_reviewer_when_the_run_fails(upkeep, monkeypatch, failure):
-    if failure == "verdict_only_reply":   # grok delivers by reply, which is only its verdict
-        for vendor in ("claude", "codex"):
-            rest(upkeep, vendor, 10 * 24 * 3600)
-        upkeep.review_text = ""
-    elif failure == "artifact":   # codex delivers a file, which is empty
-        for vendor in ("grok", "claude"):
-            rest(upkeep, vendor, 10 * 24 * 3600)
-        upkeep.review_text = ""
-    else:
+    resting, reviewer, reported = FAILURES[failure]
+    for vendor in resting:
+        rest(upkeep, vendor, 10 * 24 * 3600)
+    if failure in ("agent", "unreported_model"):
         def dispatch(vendor, *args, **kwargs):
             upkeep.agents.append({"vendor": vendor, "role": "review"})
-            return FAILED_RUNS[failure]
+            return failed_run("RESULT: failed agent", reported)
         monkeypatch.setattr(review.dispatch, "dispatch", dispatch)
+    else:
+        upkeep.review_text = ""
+    expected = reported or session.resolve(upkeep.env).config.models.route("review", reviewer).model
     with pytest.raises(review.UpkeepReviewFailed) as failed:
         upkeep.upkeep()
-    assert failed.value.transient is False and failed.value.vendor == upkeep.agents[0]["vendor"]
-    assert failed.value.model == ("m-run" if failure in FAILED_RUNS else failed.value.model) and failed.value.model
+    assert failed.value.transient is False
+    assert (failed.value.vendor, failed.value.model) == (reviewer, expected) and expected
+    assert [a["vendor"] for a in upkeep.agents] == [reviewer]
     assert_untouched(upkeep)
 
 
