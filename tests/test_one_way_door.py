@@ -591,6 +591,8 @@ def test_advisor_only_mark_with_handoff_action_uses_one_way_door_comment(adv, wo
     assert result.action == "handoff" and result.handed_off
     [record] = decisions(adv)
     assert record["advised"] == "handoff" and record["executed"] == "handoff"
+    assert record["failure"] == f"one-way door: {mark}"
+    assert result.decision.failure == f"one-way door: {mark}"
     assert record["one_way_door"] == mark and record["advisor_door"] == mark
     assert record["question"] == "Round limit reached."
     assert result.decision.one_way_door == mark

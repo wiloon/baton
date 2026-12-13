@@ -980,7 +980,7 @@ def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=No
     live_door = bool(effective_door) and effective == "live"
     executed = rule
     refusal = f"one-way door: {effective_door}"
-    if not failure and advised != rule and live_door:
+    if not failure and live_door:
         failure = refusal
     elif not failure and advised != rule and effective == "live":
         try:
