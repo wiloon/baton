@@ -996,7 +996,7 @@ def test_a_spent_review_retry_hands_off_on_the_same_reason(advised):
     assert advised.run(fixer="grok", reviewer="claude") == 0
     assert [a["vendor"] for a in advised.agents if a["role"] == "review"] == ["claude", "claude"]
     assert advised.labelled("ready-for-human") and advised.merged == []
-    assert len(advised.advice_calls) == 1
+    assert len(advised.advice_calls) == 2   # the retry, then the spent stop with handoff alone
 
 
 def _defer_review_alternate(advised, monkeypatch, fixer):

@@ -858,7 +858,7 @@ def test_a_failed_reject_note_still_labels_and_notifies(loop, spec_handoffs):
     assert f"#{N}: could not post the reject note" in loop.log()
 
 
-def test_a_live_spec_reject_makes_no_provider_call_and_one_handoff(loop, spec_handoffs, monkeypatch):
+def test_a_live_spec_reject_makes_one_provider_call_and_one_handoff(loop, spec_handoffs, monkeypatch):
     from baton import advisor
     from baton.config import Advisor
     calls = []
@@ -867,7 +867,7 @@ def test_a_live_spec_reject_makes_no_provider_call_and_one_handoff(loop, spec_ha
     monkeypatch.setattr(advisor, "call_deepseek", lambda *a, **k: calls.append(1) or ({}, {}))
     loop.script = [{"rc": 0, "status": "success", "outcome": "SPEC: reject", "reply": "no\nSPEC: reject", "model": "", "defer": ""}]
     assert loop.run() is False
-    assert calls == []
+    assert calls == [1]                                       # one consultation for the stop (ADR 0032)
     spec_handoffs("spec_rejected")                            # exactly one handoff, with its reason
 
 
