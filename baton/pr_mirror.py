@@ -39,22 +39,6 @@ def ready_issues(gh_json, repo):
     return found
 
 
-def open_issue_labels(gh_json, repo):
-    """{issue number: label names} of every open issue, or None when the read is not complete."""
-    items = gh_json("issue", "list", "-R", repo, "--state", "open", "--limit", str(PAGE), "--json", "number,labels")
-    if isinstance(items, list) and len(items) == PAGE:
-        items = eligibility.every_page(gh_json, repo, "issues?state=open")
-        items = None if items is None else [i for i in items if isinstance(i, dict) and "pull_request" not in i]
-    if not isinstance(items, list):
-        return None
-    found = {}
-    for item in items:
-        if not isinstance(item, dict) or type(item.get("number")) is not int or not isinstance(item.get("labels"), list):
-            return None
-        found[item["number"]] = label_names(item["labels"])
-    return found
-
-
 def add_label(repo, issue):
     """Add LABEL to ISSUE, creating the label once when it is missing; whether it succeeded."""
     args = ("issue", "edit", str(issue), "-R", repo, "--add-label", LABEL)
@@ -70,13 +54,14 @@ def reconcile(gh_json, repo, log):
     that fails, is logged and changes nothing more: the next pass recomputes from GitHub."""
     try:
         wanted = ready_issues(gh_json, repo)
-        issues = open_issue_labels(gh_json, repo)
+        issues = eligibility.list_open_issue_labels(gh_json, repo)
     except Exception as error:
         log(f"{LABEL} mirror skipped: read raised {type(error).__name__}")
         return
     if wanted is None or issues is None:
         log(f"{LABEL} mirror skipped: open PRs or issues not fully read ({repo})")
         return
+    issues = {int(number): labels for number, labels in issues.items()}
     changes = [(number, "add") for number, labels in sorted(issues.items()) if number in wanted and LABEL not in labels]
     changes += [(number, "remove") for number, labels in sorted(issues.items()) if number not in wanted and LABEL in labels]
     for number, action in changes:
