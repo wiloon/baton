@@ -427,3 +427,22 @@ def test_every_failed_filing_keeps_the_evidence_and_states_no_confirmed_number(b
 def test_a_flaky_only_stop_files_nothing_and_says_there_is_no_confirmed_number(based, monkeypatch):
     text = broken_stop(based, monkeypatch, [FLAKY], complete=True)["main_broken"]
     assert "No base-failure issue was filed: no confirmed issue number." in text and filed(based) == []
+
+
+def test_a_filing_that_raises_midway_names_the_recorded_key_and_still_hands_off(based, monkeypatch):
+    real = after_merge.file_bug
+    calls = []
+
+    def record_first_then_raise(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("gh down")
+        return real(*args, **kwargs)
+
+    logged = []
+    monkeypatch.setattr(after_merge, "file_bug", record_first_then_raise)
+    monkeypatch.setattr(after_merge, "log", logged.append)
+    text = broken_stop(based, monkeypatch, [BOTH])["main_broken"]
+    assert f"{A_TITLE} [chromium] (e2e) fails on main: #900" in text
+    assert f"{B_TITLE} [chromium] (e2e) fails on main: no confirmed issue number" in text
+    assert any("filing the base failures failed: gh down" in line for line in logged)

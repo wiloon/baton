@@ -440,7 +440,10 @@ def test_main_broken_observes_the_comparison_before_handoff_without_a_retry_gran
     assert tuple(actions) == ("handoff",)
     assert comparison.sha in snapshot and "passed once and failed once on the base" in snapshot
     assert rc == 80 and _reasons(seen) == ["main_broken"]
-    assert len(calls) == 1 and not advised_dev.gh.ran("pr", "create")
+    assert len(calls) == 1 and not advised_dev.gh.ran("pr", "create") and not advised_dev.gh.ran("issue", "create")
+    note = "No base-failure issue was filed: no confirmed issue number."
+    posted = advised_dev.gh.ran("issue", "comment", "300")
+    assert posted and all(comparison.sha in " ".join(c) and note in " ".join(c) for c in posted)
     decision, = [record for record in advisor.read_records(t.env)
                  if record["kind"] == "decision" and record["point"] == "main_broken"]
     assert (decision["mode"], decision["executed"]) == ("observe", "handoff")
