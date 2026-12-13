@@ -591,6 +591,7 @@ def test_a_codex_spec_review_flags_a_terminal_line_that_is_no_verdict(runner, mo
 @pytest.mark.parametrize("reply, no_verdict", [
     ("Because.\nSPEC: close completed", False),
     ("Because, with no verdict line.", True),
+    ("Because.\nSCAN: nothing to file", True),   # scan is no longer a verdict kind
 ])
 def test_a_claude_spec_review_flags_a_reply_without_an_outcome_as_no_verdict(runner, reply, no_verdict):
     runner.plan(stream=claude_stream(reply))

@@ -99,6 +99,9 @@ def test_the_readme_records_the_limit_the_command_and_its_exit_codes():
     assert 'Exit 0' in readme and 'Exit 1' in readme and 'Exit 2' in readme
 
 
+ROLES_LINE = 'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective"]'
+
+
 @pytest.mark.parametrize('old,new', [
     ('auto_merge = true', 'auto_merge = 1'),
     ('chain_max = 5', 'chain_max = true'),
@@ -107,7 +110,7 @@ def test_the_readme_records_the_limit_the_command_and_its_exit_codes():
     ('cap = 0.90', 'cap = 1.1'),
     ('cap = 0.90', 'cap = nan'),
     ('quota = "pool"', 'quota = true'),
-    ('roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective"]',
+    (ROLES_LINE,
      'roles = ["bogus"]'),
     ('quota = "pool"', 'quota = "both"'),
     ('effort = "medium" }', 'effort = "secret-value" }'),
@@ -525,7 +528,6 @@ def test_unknown_advisor_key_is_rejected_naming_the_key(tmp_path):
         config.load(advisor_with(tmp_path, 'allow_unknown_capability = true'), home=tmp_path)
 
 
-ROLES_LINE = 'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective"]'
 SCAN_ROUTE = '\n[models.routes.{}]\nclaude = {{ model = "claude_fast", effort = "low" }}\n'
 
 

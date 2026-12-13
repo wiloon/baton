@@ -71,7 +71,7 @@ def test_unsupported_role_grant_raises(tmp_path):
         'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective", "reviser"]\nquota = "extra"',
         1,
     )
-    with pytest.raises(config.ConfigError, match="reviser"):
+    with pytest.raises(config.ConfigError, match=r"vendors\.grok\.roles: adapter grok does not support reviser"):
         config.load(write(tmp_path, text), home=tmp_path)
 
 
@@ -102,7 +102,7 @@ def test_route_for_role_vendor_cannot_run_raises(tmp_path):
         "[models.routes.spec]\nclaude = { model = \"claude_strong\", effort = \"medium\" }\n"
         "grok = { model = \"grok_default\", effort = \"high\" }\n",
     )
-    with pytest.raises(config.ConfigError, match="spec"):
+    with pytest.raises(config.ConfigError, match=r"models\.routes\.spec\.grok: vendor cannot run reviser"):
         config.load(write(tmp_path, text), home=tmp_path)
 
 

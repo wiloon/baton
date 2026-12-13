@@ -94,6 +94,17 @@ def test_admission_rejects_before_vendor_calls_or_state_changes(pool_env, monkey
     assert sorted(cfg.paths.state.glob("**/*")) == before
 
 
+def test_admission_rejects_a_declared_vendor_that_cannot_run_the_route(pool_env, monkeypatch, capsys):
+    sess = pool_env["sess"]
+    assert "grok" in sess.config.declared()
+    monkeypatch.setattr(session, "resolve", lambda value=None: sess if value is None else value)
+    monkeypatch.setattr(agents, "run", lambda *a, **k: pytest.fail("reached a vendor"))
+    result = dispatch.dispatch("grok", "spec", "prompt", "test", ".", env=sess)
+    assert result["rc"] == 1 and "cannot run reviser" in result["outcome"]
+    assert agents.main(["preflight", "--vendor", "grok", "--role", "spec"]) == 1
+    assert "cannot run reviser" in capsys.readouterr().err
+
+
 def test_pick_clears_current_when_not_role_allowed(pool_env):
     env, state = pool_env["env"], pool_env["state"]
     cfg = config.load(write_config(state.parent / "cfg2", grok_without_fixer(full_text())),
