@@ -1,4 +1,5 @@
 """Role allowlist eligibility (#103): production seams for pick, review exhaustion, analyst, verify."""
+import json
 import os
 import re
 import time
@@ -101,8 +102,9 @@ def test_admission_rejects_a_declared_vendor_that_cannot_run_the_route(pool_env,
     monkeypatch.setattr(agents, "run", lambda *a, **k: pytest.fail("reached a vendor"))
     result = dispatch.dispatch("grok", "spec", "prompt", "test", ".", env=sess)
     assert result["rc"] == 1 and "cannot run reviser" in result["outcome"]
+    capsys.readouterr()
     assert agents.main(["preflight", "--vendor", "grok", "--role", "spec"]) == 1
-    assert "cannot run reviser" in capsys.readouterr().err
+    assert "cannot run reviser" in json.loads(capsys.readouterr().out)["outcome"]
 
 
 def test_pick_clears_current_when_not_role_allowed(pool_env):
