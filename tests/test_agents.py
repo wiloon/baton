@@ -372,6 +372,7 @@ TRANSPORT_DIAGNOSTICS = {
     "tls (raw)": "Error: TLS handshake timeout",
     "timeout (raw)": "Error: connect timeout while reaching api.x.ai",
     "503 (raw)": "Error: HTTP 503 service_unavailable",
+    "503 (versioned status line)": "HTTP/1.1 503 service_unavailable",
     "legacy empty model list": "Cannot use this model: grok-9\nAvailable models:",
     "legacy empty model list, trailing event": "Cannot use this model: grok-9\nAvailable models:\n"
                                                + json.dumps({"type": "error", "message": "exiting"}),
@@ -406,6 +407,7 @@ NOT_EVIDENCE = {
     "failed result text": lines(GROK_INIT, {"type": "result", "subtype": "error", "is_error": True,
                                             "result": "connect ECONNREFUSED api.x.ai:443; TLS handshake failed"}),
     "populated model list": "Cannot use this model: grok-9\nAvailable models:\n- grok-4.7\n- grok-4.6\n",
+    "populated model list, unbulleted": "Cannot use this model: grok-9\nAvailable models:\n  claude-sonnet-4.5\n",
     "populated model list on the line": "Cannot use this model: grok-9. Available models: grok-4.7, grok-4.6\n",
 }
 
