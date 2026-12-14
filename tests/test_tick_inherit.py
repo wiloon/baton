@@ -126,3 +126,49 @@ def test_a_marked_child_with_a_saved_run_is_not_resumed_through_pick_issue(ctx, 
     assert not t.resumable_child("11") and t.saved_child_runs() == []
     t.pick_issue()
     assert interrupted == []
+
+
+def prioritized_world(ctx, monkeypatch, parent_labels):
+    """Parent 7 with the labels PARENT_LABELS and its unlabelled sub-issue 11."""
+    inherited_world(ctx, monkeypatch)
+    parent = issue(7, labels=parent_labels)
+
+    def listing(args):
+        if "--label" in args and args[args.index("--label") + 1] == "P0":
+            return [parent] if "P0" in parent_labels else []
+        return [parent] if "ready-for-agent" in args else [{"number": 7, "labels": parent["labels"]}]
+    ctx.gh.answers["issue list"] = listing
+    child_view = ctx.gh.answers["issue view"]
+    ctx.gh.answers["issue view"] = lambda args: (
+        {**child_view(args), "number": 7, "labels": [{"name": x} for x in parent_labels]}
+        if args[2] == "7" else child_view(args))
+
+
+def test_a_forced_run_of_an_unlabelled_sub_issue_logs_the_ancestors_priority(ctx, monkeypatch):
+    prioritized_world(ctx, monkeypatch, ("ready-for-agent", "P1"))
+    ctx.gh.answers["pr list"] = ""
+    monkeypatch.setattr(dev, "run", lambda t, n: 80)
+    t = ctx.make("11")
+    assert t.forced_issue() == "11"
+    t.start("11")
+    assert "#11: starting (P1)" in ctx.log()
+
+
+def test_an_inherited_p0_sub_issue_is_a_p0_issue_for_the_preemption(ctx, monkeypatch):
+    prioritized_world(ctx, monkeypatch, ("ready-for-agent", "P0"))
+    assert ctx.make().p0_issues() == {"7", "11"}
+
+
+def test_without_a_p0_label_anywhere_the_p0_probe_reads_nothing_more(ctx, monkeypatch):
+    prioritized_world(ctx, monkeypatch, ("ready-for-agent", "P1"))
+    assert ctx.make().p0_issues() == set()
+    assert not ctx.gh.ran("api")
+
+
+def test_p0_pass_hands_the_inherited_p0_sub_issue_to_its_steps(ctx, monkeypatch):
+    prioritized_world(ctx, monkeypatch, ("ready-for-agent", "P0"))
+    seen = []
+    for step in ("pending_reviews", "pick_fix", "resume_specs", "start_p0"):
+        monkeypatch.setattr(tick.Tick, step, lambda self, only, step=step: seen.append((step, set(only))))
+    ctx.make().p0_pass()
+    assert seen[0] == ("pending_reviews", {"7", "11"})
