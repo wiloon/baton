@@ -11,7 +11,7 @@ import urllib.parse
 
 import pytest
 
-from conftest import runner_log
+from conftest import INTAKE, runner_log, write_decision
 
 from baton import advisor, digest, initialization, needs_verify, notify, pr as pr_helpers, session, tick
 from test_notify import PNG, Telegram
@@ -423,10 +423,7 @@ def test_the_spool_is_untouched_when_the_digest_is_not_configured(host):
 # --- advisor decisions and their overturn count (ADR 0032 decision 5, #925) --------------------------
 
 def decision(host, number, ts, repo=APP, executed="retry_step", item="7", **fields):
-    advisor.append(host.sessions[0], {
-        "kind": "decision", "ts": ts, "point": "dev_verify_failed", "repo": repo, "task_kind": "pr", "item": item,
-        "episode": item, "decision_id": f"d{number}", "actions": ["retry_step", "handoff"], "advised": executed,
-        "executed": executed, "rule": "handoff", "reason": f"why {number}", **fields})
+    write_decision(host.sessions[0], f"d{number}", executed, ts=ts, repo=repo, item=item, **fields)
 
 
 def filed(host, pr, issue, decisions, at_=None, repo=0, events=None):
@@ -454,9 +451,10 @@ def test_the_digest_lists_the_days_choice_decisions_per_decision(host):
     decision(host, 2, at(4, "03:00"), executed="handoff")
     decision(host, 3, at(2, "03:00"))                          # before the window
     decision(host, 4, at(4, "03:00"), repo=SHOP, item="9")
+    decision(host, 5, at(4, "03:00"), executed="standard_tier", **INTAKE)   # observe-only intake: no stop
     host.housekeeping()
     text = "\n".join(t for t in host.texts() if "== acme/app" in t)   # not the advisor's own digest message
-    assert "advisor decisions (1):" in text
+    assert "advisor decisions (1):" in text and "why d5" not in text
     assert "dev_verify_failed https://github.com/acme/app/pull/7 retry_step: " + "r" * 160 in text
     assert "r" * 161 not in text and "why 2" not in text and "why 3" not in text
     assert "https://github.com/acme/shop/pull/9" in text

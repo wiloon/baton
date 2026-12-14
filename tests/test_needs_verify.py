@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from baton import advisor, merge, needs_verify
+from conftest import INTAKE, write_decision
+from baton import merge, needs_verify
 from test_merge import CLEAN, FINDING, NEW, ONE, OLD, PR, SIGNUP, TWO, run, verdicts  # noqa: F401
 
 REAL_AFTER_MERGE = merge.Merger.after_merge   # the fixture replaces it on the class
@@ -199,10 +200,7 @@ def test_the_issue_is_still_created_after_the_ctx_shots_are_gone(replay):
 
 def decide(run, decision_id, executed="retry_step", task_kind="pr", item=str(PR), **fields):
     """One advisor decision in the runner-wide log, as advisor.advise writes it."""
-    advisor.append(run.merger().env, {
-        "kind": "decision", "ts": 1000, "point": "dev_verify_failed", "repo": "owner/app", "task_kind": task_kind,
-        "item": item, "episode": item, "decision_id": decision_id, "actions": ["retry_step", "handoff"],
-        "advised": executed, "executed": executed, "rule": "handoff", "reason": f"why {decision_id}", **fields})
+    write_decision(run.merger().env, decision_id, executed, task_kind=task_kind, item=item, **fields)
 
 
 def edits(run):
@@ -236,6 +234,14 @@ def test_an_advisor_choice_is_listed_next_to_the_checks_left_for_the_owner(repla
     [issue] = replay.gh.created()
     assert f"- {SIGNUP}" in issue["body"] and "## Advisor decisions" in issue["body"]
     assert "retry_step (advised: skip_check)" in issue["body"]
+
+
+def test_an_observe_only_intake_profile_is_no_choice(replay):
+    decide(replay, "d1", executed="standard_tier", **{**INTAKE, "item": "297"})
+    replay.go()
+    replay.replay()
+    assert replay.merged() and replay.gh.created() == []
+    assert not Path(replay.env["STATE"], f"needs-verify-pr-{PR}.json").exists()
 
 
 def test_a_task_the_advisor_handed_off_writes_no_decision_record(replay):

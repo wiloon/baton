@@ -145,20 +145,8 @@ def _owner_overturned(repo, issue):
     eligibility.owner_ready, on the owner's events only); None when the timeline cannot be read."""
     pages = eligibility.default_gh_json("api", f"repos/{repo.gh_repo}/issues/{issue}/events?per_page=100",
                                         "--paginate", "--slurp", quiet=True)
-    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
-        return None
-    latest = None
-    for event in (event for page in pages for event in page):
-        if not isinstance(event, dict):
-            return None
-        if event.get("event") not in ("labeled", "unlabeled") or (event.get("label") or {}).get("name") != needs_verify.OVERTURNED_LABEL:
-            continue
-        if type(event.get("id")) is not int:
-            return None
-        if ((event.get("actor") or {}).get("login") or "").casefold() == repo.owner.casefold() and (
-                latest is None or event["id"] > latest["id"]):
-            latest = event
-    return bool(latest and latest["event"] == "labeled")
+    readable, latest = eligibility.latest_label_event(pages, needs_verify.OVERTURNED_LABEL, repo.owner)
+    return bool(latest and latest["event"] == "labeled") if readable else None
 
 
 def _overturn_line(scope, repo, now):

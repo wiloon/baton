@@ -42,9 +42,10 @@ def finding_record(item):
 
 
 def is_choice(record):
-    """An advisor decision whose executed action is not the hand-off: the task continued on it. A
+    """An advisor decision at a stop (the hand-off rule, not an observe-only profile such as intake) whose executed action is not the hand-off: the task continued on it. A
     decision with a failure and no executed action, or one that handed off, is no choice."""
     return (record.get("kind") == "decision" and bool(record.get("decision_id"))
+            and record.get("rule", advisor_log.HANDOFF) == advisor_log.HANDOFF
             and record.get("executed") not in (None, "", advisor_log.HANDOFF))
 
 
