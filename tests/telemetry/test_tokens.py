@@ -3,25 +3,17 @@
 The fixtures are redacted step sequences in the shape of a captured Antigravity stream: usage sits at
 `step_update.usage` as per-step increments, tool steps carry none, and the final `result.usage` is the
 conversation's cumulative total. Tool outputs and paths are replaced; ids and sums are synthetic."""
-import contextlib
-import importlib.util
-import io
 import json
 import re
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import test_registry as registry
 from baton import agy_cli
-from conftest import full_text
 
-BIN = Path(__file__).resolve().parents[2] / 'bin'
-spec = importlib.util.spec_from_file_location('tokens_telemetry', BIN / 'telemetry.py')
-t = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(t)
-OWNER = {'pid': 123, 'start': '999', 'boot': 'boot-a'}
+t, OWNER = registry.t, registry.OWNER
 TYPES = ('input', 'cache_read', 'cache_write', 'output', 'reasoning')
 LINE = re.compile(r'baton_tokens_total\{agent="(\w+)",type="(\w+)"\} (\d+)')
 
@@ -57,31 +49,26 @@ def result_line(total):
 
 class TokenCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.addCleanup(setattr, t, 'CONFIG_PATH', t.CONFIG_PATH)
-        self.root = Path(self.tmp.name)
-        self.state = self.root / 'state'
+        registry.RegistryTests.setUp(self)       # temporary state, config and ledger
         self.logs = self.root / 'logs'
         self.logs.mkdir()
-        self.config = self.root / 'config.toml'
-        self.config.write_text(full_text().replace('logs = "~/.local/state/baton/logs"', f'logs = "{self.logs}"'))
-        self.ledger = t.Ledger(self.state)
+        self.config.write_text(self.config.read_text().replace('logs = "~/.local/state/baton/logs"',
+                                                               f'logs = "{self.logs}"'))
         self.tokens = self.state / 'telemetry' / 'tokens.json'
         self.runs = 0
 
-    def begin(self, vendor='agy', log=None, role='review'):
-        args = ['telemetry.py', '--state', str(self.state), '--runner-config', str(self.config), 'begin', vendor, role,
-                '123', '60', '7', '8', '1', '--repo', 'test/repo']
-        if log is not None:
-            args += ['--log', str(log)]
-        printed = io.StringIO()
-        with patch.object(sys, 'argv', args), patch.object(t, 'identity', return_value=OWNER), \
-                patch.object(t, '_declared_from_runner_config', return_value=t.VENDORS), \
-                patch.object(t.subprocess, 'run', side_effect=OSError), patch.object(t.subprocess, 'Popen'), \
-                contextlib.redirect_stdout(printed):
-            t.main()
-        return printed.getvalue().split()[0]
+    def begin(self, vendor='agy', log=None):
+        extra = ('--log', str(log)) if log is not None else ()
+        with patch.object(t, '_declared_from_runner_config', return_value=t.VENDORS):
+            return registry.RegistryTests.begin_cli(self, vendor, True, *extra)
+
+    def settle(self, run_id, log, expected, mismatches=0):
+        """End the run, then collect twice: it is reconciled once and a second collect adds nothing."""
+        self.ledger.end(run_id, 'success', log)
+        for _ in range(2):
+            text = self.collect()
+            self.assertEqual(self.totals(text), expected)
+            self.assertEqual(self.mismatch(text), mismatches)
 
     def record(self, run_id):
         return t.read(self.ledger.root / 'runs' / f'{run_id}.json')
@@ -137,11 +124,7 @@ class Counting(TokenCase):
         self.assertEqual(self.totals(self.collect()), summed(STEPS))
         self.assertEqual(summed(STEPS)['reasoning'], 320)
         self.write(log, [result_line(summed(STEPS))], 'a')
-        self.ledger.end(run_id, 'success', log)
-        text = self.collect()
-        self.assertEqual(self.totals(text), summed(STEPS))
-        self.assertEqual(self.mismatch(text), 0)
-        self.assertEqual(self.totals(self.collect()), summed(STEPS))
+        self.settle(run_id, log, summed(STEPS))
 
     def test_a_partly_written_last_line_is_ignored_until_complete(self):
         self.start()
@@ -241,21 +224,12 @@ class Reconciling(TokenCase):
     def test_final_usage_beyond_the_count_is_added_once(self):
         run_id, log = self.counted_run(STEPS[:3])
         self.write(log, STEPS[3:], 'a')           # lines landed after the last collect
-        self.ledger.end(run_id, 'success', log)
-        text = self.collect()
-        self.assertEqual(self.totals(text), summed(STEPS))
-        self.assertEqual(self.mismatch(text), 0)
-        self.assertEqual(self.totals(self.collect()), summed(STEPS))
+        self.settle(run_id, log, summed(STEPS))
 
     def test_a_lower_final_value_subtracts_nothing_and_counts_one_mismatch_per_run(self):
         run_id, log = self.counted_run(STEPS)
         self.write(log, STEPS[:1])                 # every field now lower than counted
-        self.ledger.end(run_id, 'success', log)
-        text = self.collect()
-        self.assertEqual(self.totals(text), summed(STEPS))
-        self.assertEqual(self.mismatch(text), 1)
-        text = self.collect()
-        self.assertEqual((self.totals(text), self.mismatch(text)), (summed(STEPS), 1))
+        self.settle(run_id, log, summed(STEPS), mismatches=1)
 
     def test_a_short_run_between_two_collects_adds_its_final_usage_once(self):
         self.start()
@@ -269,7 +243,7 @@ class Reconciling(TokenCase):
     def test_a_vendor_without_the_hook_counts_its_record_once(self):
         self.start()
         log = self.log_path()
-        run_id = self.begin('claude', log=log, role='dev')
+        run_id = self.begin('claude', log=log)
         log.write_text(json.dumps({'type': 'result', 'usage': {'input_tokens': 10, 'output_tokens': 5,
                                                                'cache_read_input_tokens': 3}}) + '\n')
         self.assertEqual(self.totals(self.collect(), 'claude').get('input', 0), 0)   # nothing live
@@ -291,7 +265,7 @@ class Reconciling(TokenCase):
 
     def test_the_probe_path_reconciles_from_the_record(self):
         self.start()
-        run_id = self.begin('agy', role='probe')
+        run_id = self.begin('agy')
         self.assertNotIn('log', self.record(run_id))
         capture = self.root / 'probe-capture.jsonl'            # outside the logs directory
         self.write(capture, [result_line({'input': 7, 'cache_read': 0, 'output': 2, 'reasoning': 1})])
