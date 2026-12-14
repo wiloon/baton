@@ -1,14 +1,13 @@
 """The spec rounds see the issue's ancestors: the owner's plan for the whole feature (#986)."""
 
 from pathlib import Path
-import subprocess
 
 import pytest
 
 from baton import spec
 from baton.common import Deferred
-from test_spec import ACCEPT, CHANGES, N, _spec_clock, loop, reviser, advised  # noqa: F401  (fixtures)
-from test_spec_limit import ADOPT, GRANT, POINTS, adoptable_loop, adoptions  # noqa: F401  (fixtures)
+from test_spec import ACCEPT, CHANGES, N, loop, reviser, advised  # noqa: F401  (fixtures)
+from test_spec_limit import ADOPT, GRANT, POINTS, adoptable_loop, adoptions, defer_the_round_three_post  # noqa: F401  (fixtures)
 
 
 def link(number, login="owner", repo="owner/app"):
@@ -153,22 +152,9 @@ def test_adoption_is_still_offered_for_a_root_issue(advised):
 
 def resumed(advised, monkeypatch, advice):
     """A round-3 review whose post fails once, so the limit is decided on the resume path without context."""
-    clock = _spec_clock(monkeypatch)
-    call = spec.pr_helpers.call
     advised.script = [POINTS, reviser(), POINTS, reviser(), POINTS, reviser(), ACCEPT]
     advised.advice = [advice]
-
-    def unavailable(*args, input=None, limit=None, **kw):
-        body = args[args.index("--body") + 1] if "--body" in args else ""
-        if args[:2] == ("issue", "comment") and "baton-spec-review round=3" in body and clock["now"] < 1_060:
-            return subprocess.CompletedProcess(args, 1, "", "HTTP 503 unavailable")
-        return call(*args, input=input, limit=limit, **kw)
-
-    monkeypatch.setattr(spec.pr_helpers, "call", unavailable)
-    with pytest.raises(Deferred):
-        advised.run()
-    clock["now"] = 1_060
-    advised.gh.calls.clear()
+    defer_the_round_three_post(advised, monkeypatch)
     return advised.run()
 
 
