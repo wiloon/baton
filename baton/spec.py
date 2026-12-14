@@ -1209,7 +1209,7 @@ class Spec:
         for row in reversed(data["comments"]):
             if row["id"] == intent["question_id"]:
                 break
-            if self.runner_row(row):
+            if runner_authored((row["author"] or {}).get("login"), self.env.owner, bot_login_of(self.env)):
                 marker = ADVISOR_ANSWER.match(row["body"])
                 if marker and marker["q"] == intent["questions"]:
                     yield row["body"]

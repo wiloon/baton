@@ -1210,7 +1210,7 @@ def test_a_saved_answer_intent_reads_back_either_marker(backend):
     body = f"<!-- baton-advisor-answer round=1 questions=abc123 by={backend} -->\nanswer"
     data = {"comments": [{"id": "q", "author": {"login": "owner"}, "body": "questions"},
                          {"id": "a", "author": {"login": "owner"}, "body": body}]}
-    owner = SimpleNamespace(env=SimpleNamespace(owner="owner"))
+    owner = SimpleNamespace(env=SimpleNamespace(owner="owner", config=SimpleNamespace(github_app=None)))
     assert list(spec.Spec.posted_answer_bodies(owner, data, {"question_id": "q", "questions": "abc123"})) == [body]
 
 
