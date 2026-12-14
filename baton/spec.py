@@ -34,7 +34,7 @@ import sys
 import time
 
 from . import advisor, agents, checks as check_section, closing_check, design_findings, dispatch, e2e_gate, eligibility, fix, inherit, handoff as owner_handoff, hooks as telemetry, merge, names, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, tiers, vendors
-from .common import (ADR_CITATION, MODEL_FIELD, Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, child_env, format_author_marker, git,
+from .common import (ADR_CITATION, MODEL_FIELD, bot_login_of, runner_authored, trusted_comment, Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, child_env, format_author_marker, git,
                      last_line, marker_vendor as resolve_marker_vendor, MARKER_VENDOR, parse_author_marker, permission_denials, push, push_transient,
                      defang_markers, defang_value, format_spec_body_marker, model_suffix, rebuild_body_metadata)
 from .quota import atomic_json
@@ -272,6 +272,11 @@ def comments(env, issue):
     return read_comments(session.resolve(env), issue)[0]
 
 
+def runner_bodies_from(listed, owner, bot=""):
+    return [c.get("body") or "" for c in listed or ()
+            if runner_authored((c.get("author") or {}).get("login"), owner, bot)]
+
+
 def owner_bodies_from(listed, owner):
     return [c.get("body") or "" for c in listed or ()
             if (c.get("author") or {}).get("login") == owner]
@@ -283,13 +288,13 @@ def owner_bodies(env, issue):
     return owner_bodies_from(comments(env, issue), env.owner)
 
 
-def pending_accept_in(listed, owner):
+def pending_accept_in(listed, owner, bot=""):
     """The latest valid pending-acceptance comment by OWNER that is not yet superseded by a
     later owner verdict with the same saved body, or by a later round's spec review or
     verdict (#376): {pr, verdict, head, index}, or None."""
     found = None
     for i, c in enumerate(listed or ()):
-        if (c.get("author") or {}).get("login") != owner:
+        if not runner_authored((c.get("author") or {}).get("login"), owner, bot):
             continue
         match = PENDING_ACCEPT.match(c.get("body") or "")
         if match and verdict_match(match["verdict"]):
@@ -302,10 +307,10 @@ def pending_accept_in(listed, owner):
             continue
         login = (c.get("author") or {}).get("login") or ""
         body = c.get("body") or ""
-        trusted = login == owner
+        trusted = runner_authored(login, owner, bot)
         if trusted and body == found["verdict"]:
             return None
-        later = REVIEW_ROUND.match(body) if login == owner else None
+        later = REVIEW_ROUND.match(body) if trusted else None
         if later is None and trusted and verdict_match(body):
             later = VERDICT_ROUND.match(body)
         if pending_round and later and int(later[1]) > int(pending_round[1]):
@@ -313,31 +318,31 @@ def pending_accept_in(listed, owner):
     return found
 
 
-def plan_from(listed, owner):
+def plan_from(listed, owner, bot=""):
     """The body of the latest accept/revise verdict in LISTED, or empty while acceptance is pending."""
-    if pending_accept_in(listed, owner):
+    if pending_accept_in(listed, owner, bot):
         return ""
     found = []
     for c in listed or ():
         login = (c.get("author") or {}).get("login") or ""
         body = c.get("body") or ""
-        if login == owner and verdict_match(body):
+        if runner_authored(login, owner, bot) and verdict_match(body):
             found.append(body)
     return found[-1] if found else ""
 
 
-def state_from(listed, owner):
+def state_from(listed, owner, bot=""):
     """(kind, round) of the latest spec comment in LISTED: review, reply, reply-human or none."""
-    found = [m for body in owner_bodies_from(listed, owner) if (m := STATE_RE.match(body))]
+    found = [m for body in runner_bodies_from(listed, owner, bot) if (m := STATE_RE.match(body))]
     if not found:
         return "none", 0
     last = found[-1]
     return last["k"] + ("-human" if last["h"] else ""), int(last["r"])
 
 
-def too_large_in(listed, owner):
+def too_large_in(listed, owner, bot=""):
     """True when the latest spec comment of OWNER in LISTED is a review that handed the issue over as too large."""
-    kind, body, _ = _latest_spec_comment(listed, owner)
+    kind, body, _ = _latest_spec_comment(listed, owner, bot=bot)
     return kind == "review" and body.split("\n")[1:2] == [TOO_LARGE_MARKER]
 
 
@@ -358,11 +363,12 @@ def too_large_reply_valid(raw):
 def role_from(listed, env):
     """Vendor-pool role for ISSUE given an already-fetched comment list."""
     env = session.resolve(env)
-    if pending_accept_in(listed, env.owner) or plan_from(listed, env.owner):
+    bot = bot_login_of(env)
+    if pending_accept_in(listed, env.owner, bot) or plan_from(listed, env.owner, bot):
         return "dev"
-    if too_large_in(listed, env.owner):
+    if too_large_in(listed, env.owner, bot):
         return "spec_reviewer"   # the owner cut the scope: the next step is a fresh review, not a revision
-    return pending_role(state_from(listed, env.owner)[0])
+    return pending_role(state_from(listed, env.owner, bot)[0])
 
 
 @session.scoped
@@ -374,7 +380,7 @@ def accept_pending(env, issue, listed=None):
         listed = comments(env, issue)
     if listed is None:
         return None
-    return pending_accept_in(listed, env.owner)
+    return pending_accept_in(listed, env.owner, bot_login_of(env))
 
 
 @session.scoped
@@ -383,7 +389,7 @@ def verdict_plan(env, issue, listed=None):
     env = session.resolve(env)
     if listed is None:
         listed = comments(env, issue) or ()
-    return plan_from(listed, env.owner)
+    return plan_from(listed, env.owner, bot_login_of(env))
 
 
 @session.scoped
@@ -391,8 +397,8 @@ def spec_state(env, issue, listed=None):
     """(kind, round) of the latest spec comment: review, reply, reply-human or none."""
     env = session.resolve(env)
     if listed is None:
-        return state_from(comments(env, issue), env.owner)
-    return state_from(listed, env.owner)
+        listed = comments(env, issue)
+    return state_from(listed, env.owner, bot_login_of(env))
 
 
 def unmarked_reviewer():
@@ -404,9 +410,9 @@ def pending_role(kind):
     return "reviser" if kind in ("review", "reply-human") else "spec_reviewer"
 
 
-def last_by(listed, owner, kind):
+def last_by(listed, owner, kind, bot=""):
     """The vendor of the latest spec review (KIND review) or reply, or ''."""
-    found = [m for body in owner_bodies_from(listed, owner) if (m := re.match(KIND_RE % kind, body))]
+    found = [m for body in runner_bodies_from(listed, owner, bot) if (m := re.match(KIND_RE % kind, body))]
     return resolve_marker_vendor(found[-1]["v"]) if found else ""
 
 
@@ -420,11 +426,11 @@ def _iso_after(later, earlier):
         return False
 
 
-def _latest_spec_comment(listed, owner, kinds=("review", "reply")):
+def _latest_spec_comment(listed, owner, kinds=("review", "reply"), bot=""):
     """(kind, body, created_at) of the latest owner-account spec comment in KINDS, or ('', '', '')."""
     found = ("", "", "")
     for comment in listed or ():
-        if (comment.get("author") or {}).get("login") != owner:
+        if not runner_authored((comment.get("author") or {}).get("login"), owner, bot):
             continue
         body = comment.get("body") or ""
         match = STATE_RE.match(body)
@@ -488,13 +494,13 @@ def has_points(text):
     return any(advisor.POINT_ITEM.match(line) for line in block.splitlines())
 
 
-def trusted_comment_digest(listed, owner):
+def trusted_comment_digest(listed, owner, bot=""):
     """Bind the owner comments used to choose the spec step."""
     bodies = []
     for comment in listed or []:
         login = (comment.get("author") or {}).get("login") or ""
         body = comment.get("body") or ""
-        if login == owner and not body.startswith(PROFILE_MARKER):
+        if trusted_comment(login, body, owner, bot):
             bodies.append(body)
     return recovery.feedback_digest(json.dumps(bodies))
 
@@ -720,7 +726,7 @@ class Spec:
     def spec_binding(self, round_s, issue_body, listed):
         fingerprint = recovery.spec_fingerprint(
             str(self.wt), self.issue, base=self.base,
-            issue_body=issue_body, comment_digest=trusted_comment_digest(listed, self.env.owner),
+            issue_body=issue_body, comment_digest=trusted_comment_digest(listed, self.env.owner, bot_login_of(self.env)),
             round_s=round_s, adr_head=getattr(self, "adr_head", "") or "")
         # The workers do not rebase on resume: main's tip is not an input of a spec retry.
         if (fingerprint["branch"] != self.branch or not fingerprint["local_head"]
@@ -789,6 +795,11 @@ class Spec:
         return self.retry_read(lambda: read_issue(self.env, self.issue),
                                "Could not read the issue and its comments.", "spec_comments_read_failed")
 
+    def runner_row(self, row, author=None):
+        """Whether ROW was written by the runner (bot login in either form, or the owner before the cutover).
+        AUTHOR is a saved binding's author, which stays the owner's login."""
+        return runner_authored((row["author"] or {}).get("login"), author or self.env.owner, bot_login_of(self.env))
+
     def owner_feedback_digest(self, comments):
         rows = [
             (row["id"], row["body"])
@@ -825,7 +836,7 @@ class Spec:
         boundary = set(binding["comment_ids"])
         new_comments = [row for row in data["comments"] if row["id"] not in boundary]
         if self.ready_marked(labels) and "needs-triage" not in labels and any(
-            (row["author"] or {}).get("login") == binding["author"]
+            self.runner_row(row, binding["author"])
             and (verdict := verdict_match(row["body"])) and verdict[1] == "accept" for row in new_comments
         ):
             return "accepted"
@@ -840,7 +851,7 @@ class Spec:
             return "changed"
         matches = []
         for row in new_comments:
-            trusted = (row["author"] or {}).get("login") == binding["author"]
+            trusted = self.runner_row(row, binding["author"])
             if row["body"] == binding["body"]:
                 matches.append(trusted)
             elif trusted and row["body"].startswith(("<!-- baton-spec-review round=", "<!-- baton-spec-reply round=")):
@@ -874,7 +885,7 @@ class Spec:
     def accepted_since_binding(self, labels, data, binding):
         """Whether the issue is ready-marked, past triage, and the owner accepted after BINDING's comments."""
         return self.ready_marked(labels) and "needs-triage" not in labels and any(
-            (row["author"] or {}).get("login") == binding["author"]
+            self.runner_row(row, binding["author"])
             and (verdict := verdict_match(row["body"])) and verdict[1] == "accept"
             for row in data["comments"] if row["id"] not in set(binding["comment_ids"])
         )
@@ -898,8 +909,7 @@ class Spec:
             if row["id"] in boundary:
                 continue
             body = row["body"]
-            login = (row["author"] or {}).get("login") or ""
-            owner = login == binding["author"]
+            owner = self.runner_row(row, binding["author"])
             if body == binding["body"]:
                 matches.append(owner)
             if body == binding["verdict"]:
@@ -1153,8 +1163,7 @@ class Spec:
 
     def latest_spec_comment(self, data):
         return next((row for row in reversed(data["comments"])
-                     if (row["author"] or {}).get("login") == self.env.owner
-                     and STATE_RE.match(row["body"])), None)
+                     if self.runner_row(row) and STATE_RE.match(row["body"])), None)
 
     def answer_inputs_current(self, data, saved):
         """True while the open issue, owner replies, latest trusted question and ADR match."""
@@ -1250,7 +1259,7 @@ class Spec:
         for row in reversed(data["comments"]):
             if row["id"] == intent["question_id"]:
                 break
-            if (row["author"] or {}).get("login") == self.env.owner:
+            if runner_authored((row["author"] or {}).get("login"), self.env.owner, bot_login_of(self.env)):
                 marker = ADVISOR_ANSWER.match(row["body"])
                 if marker and marker["q"] == intent["questions"]:
                     yield row["body"]
@@ -1600,7 +1609,7 @@ class Spec:
         """True when someone other than the reviser edited the body since the loop's earlier turn:
         an edit after the latest spec comment, or one that reply already carries. A reviser's own
         body edit lands before its reply is posted."""
-        last_kind, last_body, last_created_at = _latest_spec_comment(inputs["comments"], self.env.owner)
+        last_kind, last_body, last_created_at = _latest_spec_comment(inputs["comments"], self.env.owner, bot=bot_login_of(self.env))
         return (_iso_after(inputs.get("lastEditedAt"), last_created_at)
                 or (last_kind == "reply" and _has_author_edit_marker(last_body)))
 
@@ -1664,7 +1673,7 @@ class Spec:
         diff = git(self.wt, "diff", "--stat", "origin/main...HEAD") or "no ADR changes"
         payload = read_issue(env, n, once=True)[0] or {}
         comments = payload.get("comments") or ()
-        found = {r: review.marked_comment(comments, env.owner, "baton-spec-review", r) for r in range(1, round)}
+        found = {r: review.marked_comment(comments, env.owner, "baton-spec-review", r, bot_login_of(env)) for r in range(1, round)}
         found = {**{r: text for r, text in found.items() if text}, round: reply}
         diff_excerpt = ""
         if env.repo.advisor_diff_excerpts:
@@ -1813,7 +1822,7 @@ class Spec:
         self.env = tiers.carry(self.env, "spec_review", self.issue)
         n, wt, env = self.issue, self.wt, self.env
         listed, issue_body = inputs["comments"], inputs["body"]
-        requeued = too_large_in(listed, env.owner)
+        requeued = too_large_in(listed, env.owner, bot_login_of(env))
         fresh_review = round == 1 or requeued
         adr_note = "No ADR has been revised yet."
         if git(wt, "rev-list", "origin/main..HEAD"):
@@ -1822,7 +1831,7 @@ class Spec:
         elif self.moved:
             adr_note = self.moved["note"]
         head = git(wt, "rev-parse", "HEAD") or ""
-        last_vendor = last_by(listed, env.owner, "reply")
+        last_vendor = last_by(listed, env.owner, "reply", bot_login_of(env))
         other_model = last_model(env, n, "reply", round - 1, last_vendor)
         (avoid_author, prompt_vendor, prompt_model, telemetry_author,
          stale, marker_vendor, marker_model) = self.review_author_state(round, inputs)
@@ -2213,7 +2222,7 @@ class Spec:
                 return "SUPERSEDED", False
             current = accept_pending(self.env, self.issue, listed=data["comments"])
             if not current:
-                if plan_from(data["comments"], self.env.owner) == verdict:
+                if plan_from(data["comments"], self.env.owner, bot_login_of(self.env)) == verdict:
                     return "PUBLISHED", False
                 return "CHANGED", False
             body = self.body_key(data["body"]) if merge_replay else data["body"]
@@ -2385,7 +2394,7 @@ class Spec:
             return verdict
         if self.owner_feedback_digest(data["comments"]) != binding["feedback"]:
             return "changed"
-        kind, round = state_from(data["comments"], self.env.owner)
+        kind, round = state_from(data["comments"], self.env.owner, bot_login_of(self.env))
         if kind in ("review", "reply", "reply-human") and round > binding["round"]:
             return "changed"
         if self.body_key(data["body"]) == self.body_key(binding["intended"]):
@@ -2547,7 +2556,7 @@ class Spec:
         data, verdict = self.read_unchanged_state(binding)
         if verdict:
             return verdict
-        kind, round = state_from(data["comments"], self.env.owner)
+        kind, round = state_from(data["comments"], self.env.owner, bot_login_of(self.env))
         if kind in ("review", "reply", "reply-human") and round > binding["round"]:
             return "changed"
         found, read_transient = self.discover_adr(request=pr_helpers.call, extra=("-R", self.repo))
@@ -2879,7 +2888,7 @@ class Spec:
             max_rounds = max(int(env.config.scheduling.max_spec_rounds or 3), round + 1)
         out_base = str(scratch.path(env.dirs, "spec", n, round))
         self.remove_reply_files(round)
-        last_vendor = last_by(listed, env.owner, "review")
+        last_vendor = last_by(listed, env.owner, "review", bot_login_of(env))
         other_model = last_model(env, n, "review", round, last_vendor)
         author_edit = self.owner_edited(inputs)
         marker_vendor, marker_model = parse_author_marker(issue_body, set(env.config.declared()))
@@ -3226,8 +3235,8 @@ class Spec:
                     binding = {"step": "acceptance", "pr": pending["pr"], "verdict": pending["verdict"],
                                "issue_body": issue_payload["body"], "adr_head": pending["head"]}
                     return self.resume_pending_accept(binding, issue_payload)
-                kind, round = state_from(listed, env.owner)
-                if kind == "review" and too_large_in(listed, env.owner):
+                kind, round = state_from(listed, env.owner, bot_login_of(env))
+                if kind == "review" and too_large_in(listed, env.owner, bot_login_of(env)):
                     step, round = "review", round + 1   # the owner cut a too-large issue
                     self.keep_owner_body(issue_payload["body"], replace=True)
                 elif pending_role(kind) == "reviser":

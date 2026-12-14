@@ -818,7 +818,7 @@ def test_the_items_come_in_order(ctx, monkeypatch):
         monkeypatch.setattr(t, name, lambda name=name: order.append(name))
     assert t.run() == 0
     assert order == ["pending_openings", "pending_reviews", "pick_review", "pick_fix", "pick_issue"]
-    listings = ctx.gh.ran("issue", "list")
+    listings = [c for c in ctx.gh.ran("issue", "list") if "--label" in c]   # the P0 probes; the label mirror's read has no --label
     assert [("P0" in c) for c in listings] == [True]   # no P0 issue: one probe, nothing more
 
 
@@ -972,6 +972,7 @@ def make_devrun(ctx, monkeypatch):
     state.issue, state.runs, state.verify, state.script = issue, [], (0, "", 0), []
     state.gh.answers["issue view"] = {"title": "A title", "body": "A body", "comments": []}
     state.gh.answers["pr create"] = "https://github.com/owner/app/pull/301\n"
+    label_history(state, issue, [label_event(1, "owner")])   # the owner's label authorizes the run after a spec loop
     for branch in ("agent/issue-300", "cursor/issue-300"):   # no closed PR: the push and resume read it (#303)
         state.gh.answers[f"api repos/owner/app/pulls?state=all&head=owner:{branch}&per_page=100"] = [[]]
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "the plan")

@@ -9,12 +9,14 @@ import json
 import re
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 from baton import agents, codex_cli, dev, fix, handoff, spec, tick
 from baton import common
 from baton.common import Deferred
+import test_tick
 from conftest import fake_agent_run, sh
 from test_tick import (  # noqa: F401  (fixtures)
     DONE, REAL_VERIFY, STOP_QUOTE, _reasons, _watch_handoffs, advance_main, advised_dev, assert_dev_base,
@@ -413,13 +415,16 @@ def test_a_confirmed_base_failure_is_redacted_before_it_reaches_the_pr(devrun, m
     assert "bad token [redacted]" in body and secret not in body
 
 
-def test_main_broken_observes_the_comparison_before_handoff_without_a_retry_grant(advised_dev, monkeypatch):
+def main_broken_dev(advised_dev, monkeypatch, *, over_cap=False):
+    """A dev verify that stops main_broken. OVER_CAP appends more than REPLY_CAP of failure text."""
     from baton import advisor, baseline
 
     advised_dev.action = "retry_step"
     advised_dev.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
     identity = ("e2e", "chromium", "e2e/a.spec.ts", "adds a card")
     comparison = baseline.Comparison(sha="f" * 40, outcomes={identity: (baseline.FLAKY, None)})
+    evidence = baseline.evidence(comparison)
+    failure = evidence if not over_cap else f"{evidence}\n{'x' * (dev.REPLY_CAP + 1)}"
     calls, seen = [], _watch_handoffs(monkeypatch)
     advise = advisor.call_deepseek
 
@@ -430,21 +435,44 @@ def test_main_broken_observes_the_comparison_before_handoff_without_a_retry_gran
     def verify(self, *args, **kwargs):
         calls.append(kwargs)
         self.verify_outcome = {"disposition": "main_broken", "comparison": comparison}
-        return 1, baseline.evidence(comparison), 0
+        return 1, failure, 0
 
     monkeypatch.setattr(advisor, "call_deepseek", advise_before_handoff)
     monkeypatch.setattr(fix.Runner, "verify", verify)
     advised_dev.script = [implements()]
-    t, rc = advised_dev.go()
+    tick, rc = advised_dev.go()
+    return SimpleNamespace(tick=tick, rc=rc, seen=seen, comparison=comparison, calls=calls, evidence=evidence)
+
+
+def test_main_broken_observes_the_comparison_before_handoff_without_a_retry_grant(advised_dev, monkeypatch):
+    from baton import advisor
+
+    run = main_broken_dev(advised_dev, monkeypatch)
     (snapshot, actions), = advised_dev.advice_calls
     assert tuple(actions) == ("handoff",)
-    assert comparison.sha in snapshot and "passed once and failed once on the base" in snapshot
-    assert rc == 80 and _reasons(seen) == ["main_broken"]
-    assert len(calls) == 1 and not advised_dev.gh.ran("pr", "create")
-    decision, = [record for record in advisor.read_records(t.env)
+    assert run.comparison.sha in snapshot and "passed once and failed once on the base" in snapshot
+    assert run.rc == 80 and _reasons(run.seen) == ["main_broken"]
+    assert len(run.calls) == 1 and not advised_dev.gh.ran("pr", "create") and not advised_dev.gh.ran("issue", "create")
+    note = "No base-failure issue was filed: no confirmed issue number."
+    posted = advised_dev.gh.ran("issue", "comment", "300")
+    assert posted and all(run.comparison.sha in " ".join(c) and note in " ".join(c) for c in posted)
+    notice = run.seen["notices"][-1][1]
+    assert run.evidence in notice and note in notice
+    decision, = [record for record in advisor.read_records(run.tick.env)
                  if record["kind"] == "decision" and record["point"] == "main_broken"]
     assert (decision["mode"], decision["executed"]) == ("observe", "handoff")
-    assert not advisor.granted(t.env, "main_broken", 300)
+    assert not advisor.granted(run.tick.env, "main_broken", 300)
+
+
+def test_a_long_verification_failure_keeps_the_base_issue_sentence_in_the_issue_comment(advised_dev, monkeypatch):
+    run = main_broken_dev(advised_dev, monkeypatch, over_cap=True)
+    note = "No base-failure issue was filed: no confirmed issue number."
+    comment, = advised_dev.gh.ran("issue", "comment", "300")
+    detail = body_of(comment).split("Nothing was pushed.\n\n", 1)[1]
+    assert detail.endswith(note) and len(detail) <= dev.REPLY_CAP
+    assert run.evidence in detail and "x" * dev.REPLY_CAP not in detail
+    notice = run.seen["notices"][-1][1]
+    assert run.evidence in notice and note in notice and "x" * dev.REPLY_CAP in notice
 
 
 def remote_heads(devrun):
@@ -621,6 +649,22 @@ def test_the_spec_runs_first_when_there_is_no_plan(devrun, monkeypatch):
     monkeypatch.setattr(tick.Tick, "spec_loop", lambda self, n, session=None: called.append(n) or False)
     t, rc = devrun.go()
     assert rc == 80 and called == ["300"] and not devrun.runs   # the owner took over
+
+
+def test_a_spec_loop_that_leaves_the_label_with_a_non_owner_actor_does_not_start_dev(devrun, monkeypatch):
+    plans = [""]
+    monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: plans[0])
+
+    def spec_loop(self, issue, session=None):
+        plans[0] = "the agreed plan"   # the App re-applied the label the owner removed: it is the latest actor
+        return True
+
+    monkeypatch.setattr(tick.Tick, "spec_loop", spec_loop)
+    test_tick.label_history(devrun, 300, [test_tick.label_event(1, "owner"), test_tick.label_event(2, "owner", "unlabeled"),
+                                          test_tick.label_event(3, "app/baton")])
+    monkeypatch.setattr(tick.Tick, "child_authorized", lambda self, n: False)
+    t, rc = devrun.go()
+    assert rc == 80 and not devrun.runs
 
 
 def test_an_accepted_spec_without_a_plan_comment_is_an_error(devrun, monkeypatch):

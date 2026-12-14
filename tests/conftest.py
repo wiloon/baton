@@ -146,6 +146,11 @@ def full_text(baseline=None, equal_caps=True):
     return head + '[[repos]]\n' + entry + '\n' + tail
 
 
+def with_github_app(text, key_file, bot="baton-runner[bot]", extra=""):
+    """TEXT with a `[github_app]` table naming KEY_FILE; EXTRA is more lines of that table."""
+    return text + f'\n[github_app]\napp_id = 424242\nkey_file = "{key_file}"\nbot_login = "{bot}"\n{extra}'
+
+
 def without_tier_tables(text):
     """TEXT without the baseline's `[models.routes.<role>_light|heavy]` tables, for a test that adds its own."""
     return re.sub(r'\[models\.routes\.\w+_(?:light|heavy)\]\n(?:(?!\[|\n#).*\n)*\n?', '', text)
@@ -523,6 +528,17 @@ def make_worktree(tmp_path):
     return SimpleNamespace(origin=origin, repo=repo, wt=wt, branch="cursor/issue-297")
 
 
+@pytest.fixture(autouse=True, scope="session")
+def git_template_without_sample_hooks(tmp_path_factory):
+    """`git init` and `git clone` copy ~14 sample hooks into every repository; a test repo needs none.
+    The template holds an empty hooks/ directory, which tests that write a hook rely on."""
+    template = tmp_path_factory.mktemp("git-template")
+    (template / "hooks").mkdir()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("GIT_TEMPLATE_DIR", str(template))
+        yield template
+
+
 @pytest.fixture(autouse=True)
 def process_time_zone_follows_TZ():
     """Call tzset() before the yield: the previous test's monkeypatch has restored TZ by now,
@@ -576,7 +592,8 @@ _FULL_CONFIGS = {}
 
 def _full_config(load, home):
     """The parsed FULL file, once per home and installed-layout switch: Config is frozen, so sharing it is safe."""
-    key = (str(home), os.environ.get('BATON_RELEASE', ''))
+    # A removed tmp_path number is reused (retention policy "failed"), so `home` alone can repeat across tests.
+    key = (str(home), os.environ.get('BATON_RELEASE', ''), str(FULL))
     if key not in _FULL_CONFIGS:
         _FULL_CONFIGS[key] = load(FULL, home=home)
     return _FULL_CONFIGS[key]

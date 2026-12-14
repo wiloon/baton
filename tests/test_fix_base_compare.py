@@ -9,11 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from baton import baseline, fix, handoff
+from baton import after_merge, baseline, fix, handoff
+from baton.config import GitHubApp
+from types import SimpleNamespace
 from baton.common import Deferred, PushResult, git
 from test_fix_retries import _retry_then_block_in_verify
 from test_fix import (  # noqa: F401  (fixtures)
-    PR, advised_fix, advance_main, fix_worktree, grok_plan, move_main, run, _flaky_edits,
+    BODY, PR, advised_fix, advance_main, fix_worktree, grok_plan, move_main, run, _flaky_edits,
 )
 
 IDENTITY = ("e2e", "chromium", "e2e/a.spec.ts", "adds a card")
@@ -39,12 +41,12 @@ def hooked(advised_fix, monkeypatch):
 
     with_hook.compare_base = False
     monkeypatch.setattr(fix.Runner, "__init__", with_hook)
-    advised_fix.compared, advised_fix.script = [], [BASE_ONLY]
+    advised_fix.compared, advised_fix.script, advised_fix.complete = [], [BASE_ONLY], True
 
     def compare(wt, sha, results_text, **_):
         advised_fix.compared.append(sha)
         step = advised_fix.script[min(len(advised_fix.compared), len(advised_fix.script)) - 1]
-        return baseline.Comparison(sha=sha, outcomes=dict(step), complete=True)
+        return baseline.Comparison(sha=sha, outcomes=dict(step), complete=advised_fix.complete)
 
     monkeypatch.setattr(fix.baseline, "compare", compare)
 
@@ -237,3 +239,200 @@ def test_standalone_verify_and_an_unmarked_fix_make_no_baseline_calls(hooked):
     hooked.agent({"commit": True}, {"commit": True}, {"commit": True})
     hooked.fix()
     assert hooked.compared == [] and len(hooked.checked_bases()) > 1
+
+
+# --- a later round files the base failures it adds, once its body is on the PR (#982) ------------
+
+BOT = "baton[bot]"
+SAVED = ("419", "fix_checks_refresh_failed", str(PR))
+
+
+def filed(run):
+    """Titles of the issues the runner created, in order."""
+    return [c["title"] for c in run.fake_gh.created()]
+
+
+def filing_comments(run):
+    return [c for c in run.comments() if c.startswith(after_merge.FILED_BUGS_MARKER)]
+
+
+def saved_continuation():
+    return handoff.load_retry(fix.session.resolve(), *SAVED)
+
+
+class Crash(BaseException):
+    """Stands in for a runner killed between the landing and the filing."""
+
+
+def test_a_fresh_landing_files_the_new_entry_once_and_the_pr_names_its_number(based):
+    based.verifies(RED)
+    based.agent({"commit": True})
+    assert based.fix()["rc"] == 0
+    assert len(filed(based)) == 1
+    [comment] = filing_comments(based)
+    assert "- #900 " in comment and "e2e/a.spec.ts › adds a card" in comment
+
+
+def test_a_resumed_landing_with_filing_pending_files_the_entry_once(based, monkeypatch):
+    based.verifies(RED)
+    based.agent({"commit": True})
+    real = after_merge.file_pr_bugs
+
+    def crash(*args):
+        raise Crash
+
+    monkeypatch.setattr(fix.after_merge, "file_pr_bugs", crash)
+    with pytest.raises(Crash):
+        based.fix()
+    assert ENTRY in based.body() and filed(based) == []
+    assert saved_continuation()["phase"] == "landed"
+    monkeypatch.setattr(fix.after_merge, "file_pr_bugs", real)
+    assert based.fix()["rc"] == 0
+    assert len(filed(based)) == 1 and len(filing_comments(based)) == 1
+    assert saved_continuation() is None
+
+
+@pytest.mark.parametrize("shape", ["numbered", "legacy"])
+def test_an_entry_already_recorded_is_not_filed_again(based, shape):
+    based.verifies(RED)
+    based.agent({"commit": True}, {"commit": True})
+    assert based.fix()["rc"] == 0 and len(filed(based)) == 1
+    record = after_merge.filed_bugs_path(str(PR))
+    if shape == "legacy":
+        record.write_text("".join(line.split("\t")[0] + "\n" for line in record.read_text().splitlines()))
+    based.fake_gh.set(body=BODY)   # the entry leaves the body; the next round adds it back
+    assert ENTRY not in based.body()
+    assert based.fix()["rc"] == 0 and ENTRY in based.body()
+    assert len(filed(based)) == 1
+
+
+def with_github_app(monkeypatch, app):
+    real = after_merge.session
+
+    def resolve(value=None):
+        current = real.resolve(value)
+        return replace(current, config=replace(current.config, github_app=app))
+
+    monkeypatch.setattr(after_merge, "session", SimpleNamespace(resolve=resolve))
+
+
+def test_a_number_the_bot_already_posted_is_not_posted_again(based, monkeypatch):
+    with_github_app(monkeypatch, GitHubApp(app_id=1, key_file=Path("/k.pem"), bot_login=BOT))
+    based.fake_gh.set(comments=[{"user": {"login": BOT}, "body": f"{after_merge.FILED_BUGS_MARKER}\n- #900 earlier"}])
+    based.verifies(RED)
+    based.agent({"commit": True})
+    assert based.fix()["rc"] == 0
+    assert len(filed(based)) == 1 and filing_comments(based) == []
+
+
+@pytest.mark.parametrize("app", [True, False])
+def test_an_untrusted_or_authorless_marker_comment_does_not_suppress_posting(based, monkeypatch, app):
+    with_github_app(monkeypatch, GitHubApp(app_id=1, key_file=Path("/k.pem"), bot_login=BOT) if app else None)
+    marked = f"{after_merge.FILED_BUGS_MARKER}\n- #900 earlier"
+    rows = [{"user": {"login": "stranger"}, "body": marked}, {"user": None, "body": marked}]
+    if not app:
+        rows.append({"user": {"login": BOT}, "body": marked})
+    based.fake_gh.set(comments=rows)
+    based.verifies(RED)
+    based.agent({"commit": True})
+    assert based.fix()["rc"] == 0
+    assert len(filed(based)) == 1 and len(filing_comments(based)) == 1
+
+
+def test_a_refused_body_write_makes_no_filing_call(based, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fix.after_merge, "file_pr_bugs", lambda *a: calls.append(a))
+    based.fake_gh.set(body="Closes #419\n\n## What changed\nOld.\n\n## Checks to verify\nnone\n", headRefName="cursor/issue-419")
+    based.verifies(RED)
+    based.agent({"file": "## Must fix\n1. adopted\n\n## Checks to verify\nRefs #419\n\nRESULT: fixed\n"})
+    assert based.fix()["rc"] == 0
+    assert "Refs #419" not in based.body() and calls == []
+
+
+def test_a_failed_filing_is_logged_and_the_continuation_still_settles(based, monkeypatch):
+    def boom(*args):
+        raise RuntimeError("gh down")
+
+    monkeypatch.setattr(fix.after_merge, "file_pr_bugs", boom)
+    based.verifies(RED)
+    based.agent({"commit": True})
+    assert based.fix()["rc"] == 0
+    assert any(f"PR #{PR}: filing side bugs failed: gh down" in line for line in based.runner_log())
+    assert saved_continuation() is None
+
+
+# --- a main_broken stop names the base-failure issues it filed (#983) ---------------------------
+
+BOTH = {IDENTITY: (baseline.PREEXISTING, ERROR), OTHER: (baseline.PREEXISTING, ERROR)}
+A_TITLE, B_TITLE = "e2e/a.spec.ts › adds a card", "e2e/b.spec.ts › removes a card"
+
+
+def stopped_texts(based, monkeypatch):
+    """The text of each handoff the runner performs, by reason."""
+    texts = {}
+    perform = handoff.perform
+
+    def record(env, reason, *args, **kwargs):
+        texts[reason] = kwargs["text"]
+        return perform(env, reason, *args, **kwargs)
+
+    monkeypatch.setattr(handoff, "perform", record)
+    based.advice = [{"action": "handoff", "reason": "main is broken", "evidence": ["Decision point: main_broken"]}]
+    return texts
+
+
+def broken_stop(based, monkeypatch, steps, complete=False):
+    based.complete = complete
+    based.verifies(RED)
+    based.script[:] = steps
+    based.agent({"commit": True})
+    texts = stopped_texts(based, monkeypatch)
+    assert based.fix()["rc"] == 1 and based.labelled()
+    return texts
+
+
+def test_an_incomplete_check_stop_files_the_confirmed_key_and_names_its_number(based, monkeypatch):
+    texts = broken_stop(based, monkeypatch, [BASE_ONLY])
+    assert list(texts) == ["main_broken"]
+    assert "Base comparison at origin/main" in texts["main_broken"]
+    assert f"- {A_TITLE}" in texts["main_broken"] and "#900" in texts["main_broken"]
+    assert len(filed(based)) == 1 and ENTRY not in based.body()
+
+
+def test_two_confirmed_keys_are_both_named(based, monkeypatch):
+    texts = broken_stop(based, monkeypatch, [BOTH])["main_broken"]
+    assert len(filed(based)) == 2 and "#900" in texts and "#901" in texts and "no confirmed issue number" not in texts
+
+
+@pytest.mark.parametrize("second", ["none", "raises"])
+def test_a_failed_second_filing_names_the_first_and_states_the_second_without_a_number(based, monkeypatch, second):
+    real, calls, logged = after_merge.file_bug, [], []
+
+    def second_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return real(*args, **kwargs)
+        if second == "raises":
+            raise RuntimeError("gh down")
+        return None
+
+    monkeypatch.setattr(after_merge, "file_bug", second_fails)
+    if second == "raises":
+        monkeypatch.setattr(after_merge, "log", logged.append)
+    text = broken_stop(based, monkeypatch, [BOTH])["main_broken"]
+    assert f"{A_TITLE} [chromium] (e2e) fails on main: #900" in text
+    assert f"{B_TITLE} [chromium] (e2e) fails on main: no confirmed issue number" in text
+    if second == "raises":
+        assert any("filing the base failures failed: gh down" in line for line in logged)
+
+
+def test_every_failed_filing_keeps_the_evidence_and_states_no_confirmed_number(based, monkeypatch):
+    based.fake_gh.fail("issue-create")
+    text = broken_stop(based, monkeypatch, [BOTH])["main_broken"]
+    assert "Base comparison at origin/main" in text and "#900" not in text
+    assert text.count("no confirmed issue number") == 2 and filed(based) == []
+
+
+def test_a_flaky_only_stop_files_nothing_and_says_there_is_no_confirmed_number(based, monkeypatch):
+    text = broken_stop(based, monkeypatch, [FLAKY], complete=True)["main_broken"]
+    assert "No base-failure issue was filed: no confirmed issue number." in text and filed(based) == []

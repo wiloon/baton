@@ -67,7 +67,7 @@ left as it is and resumes when a slot frees. A PR with no agent branch (such as 
 not open never yield. Within one repository existing work still goes before new issues below `P0`
 ([ADR 0012](docs/adr/0012-supervisor-orders-work-by-priority-across-repositories.md)). The legacy
 timer path still turns per repository. A run by hand on one issue or PR has no `P0` step
-([ADR 0010](docs/adr/0010-priority-labels-order-the-queue-and-p0-preempts.md)).
+([ADR 0055](docs/adr/0055-priority-labels-order-the-queue-and-sub-issues-inherit-them.md)).
 
 When a step ends, the tick can go straight on to the next one, up to `chain_max`.
 
@@ -145,6 +145,7 @@ Create these labels in each watched repository (see the quick start).
 | `ready-for-agent` | configured owner | baton may take this issue, including an external contributor's report |
 | `agent-wip` | baton | baton is working on it; removed when the work ends |
 | `ready-for-human` | baton | the owner must decide or check something; baton leaves it alone |
+| `pr-ready-for-human` | baton | this issue's PR waits for the owner (the PR carries `ready-for-human`); display only, set and cleared by baton each pass, never by hand, and not a hold |
 | `needs-info` | owner | waiting for information; baton skips it |
 | `agent-review` | owner | review an eligible same-repository PR by the owner or configured Grok account |
 | `agent-fix` | owner | the owner left feedback on an agent PR; fix it |
@@ -235,7 +236,7 @@ cp config.example.toml config.toml
 git clone https://github.com/OWNER/NAME ~/baton/repos/OWNER/NAME
 
 # 3. Create the labels in that repository
-for l in ready-for-agent agent-wip ready-for-human needs-info agent-review agent-fix claude-found needs-triage follow-up; do
+for l in ready-for-agent agent-wip ready-for-human pr-ready-for-human needs-info agent-review agent-fix claude-found needs-triage follow-up; do
   gh label create "$l" -R OWNER/NAME 2>/dev/null || true
 done
 
