@@ -131,6 +131,15 @@ class AppTokens:
         suffix = f" (HTTP {status})" if status else ""
         return GitHubAppError(f"GitHub App token for {repo}: {reason}{suffix}; key file {self.key_file}", status)
 
+    def _target(self, repo):
+        """(owner, name) of REPO once it is OWNER/NAME and the key file is usable."""
+        owner, _, name = repo.partition("/")
+        if not owner or not name or "/" in name:
+            raise self._error(repo, "expected OWNER/NAME")
+        if problem := _file_problem(self.key_file):
+            raise self._error(repo, f"key file {problem}")
+        return owner, name
+
     def _left(self, repo, deadline):
         left = deadline - time.monotonic()
         if left <= 0:
@@ -138,11 +147,7 @@ class AppTokens:
         return left
 
     def _mint(self, repo, deadline):
-        owner, _, name = repo.partition("/")
-        if not owner or not name or "/" in name:
-            raise self._error(repo, "expected OWNER/NAME")
-        if problem := _file_problem(self.key_file):
-            raise self._error(repo, f"key file {problem}")
+        owner, name = self._target(repo)
         jwt = self._jwt(repo, deadline)
         headers = {"Authorization": f"Bearer {jwt}"}
         installation = self._installations.get(repo)
@@ -166,11 +171,7 @@ class AppTokens:
     def installation(self, repo, deadline):
         """The installation id of REPO (an OWNER/NAME), looked up under the App JWT before DEADLINE and
         remembered, so the following `token()` call skips its own lookup."""
-        owner, _, name = repo.partition("/")
-        if not owner or not name or "/" in name:
-            raise self._error(repo, "expected OWNER/NAME")
-        if problem := _file_problem(self.key_file):
-            raise self._error(repo, f"key file {problem}")
+        owner, name = self._target(repo)
         if (found := self._installations.get(repo)) is not None:
             return found
         headers = {"Authorization": f"Bearer {self._jwt(repo, deadline)}"}
