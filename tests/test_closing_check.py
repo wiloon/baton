@@ -41,6 +41,7 @@ class Router:
         self.events = [[{"id": 5, "event": "closed", "created_at": "2026-01-01T00:00:00Z"}]]
         self.post_ok, self.post_lands, self.close_ok, self.remove_ok, self.state = True, True, True, True, None
         self.post_stderr = "boom"
+        self.poster = "baton-bot"   # the login a posted summary lands under
         self.graphql = {(11, None): page([pr_node(101, "PR one first page")], True, "c1"),
                         (11, "c1"): page([pr_node(102, "PR one second page")]),
                         (12, None): page([])}
@@ -63,7 +64,7 @@ class Router:
             return self.done(args, self.events)
         if args[:2] == ("issue", "comment"):
             if self.post_lands:
-                self.comments.append({"user": {"login": "baton-bot"}, "created_at": "2026-01-02T00:00:00Z",
+                self.comments.append({"user": {"login": self.poster}, "created_at": "2026-01-02T00:00:00Z",
                                       "body": args[args.index("--body") + 1]})
             return self.done(args, "" if self.post_ok else subprocess.CompletedProcess(args, 1, "", self.post_stderr))
         if "PATCH" in args:
@@ -444,6 +445,7 @@ def test_with_an_app_a_prior_bot_or_owner_summary_counts_and_no_user_is_read(app
 def test_with_an_app_a_summary_by_another_login_does_not_count(app_check):
     verdict(app_check, "SPEC: close completed")
     app_check.gh.comments = [{**NEW_SUMMARY, "user": {"login": "stranger"}, "body": MARKER.format("not_planned")}]
+    app_check.gh.poster = BOT
     assert app_check.run() == 80
     assert len(calls(app_check, "issue", "comment")) == 1 and ("api", "user") not in [tuple(c) for c in app_check.gh.calls]
 
