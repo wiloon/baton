@@ -998,8 +998,8 @@ class Tick:
                 handoff_upkeep.drop(self.env, pr)
                 continue
             found[pr] = (pr, info.get("headRefName") or "", "", False)
-        listed = self.gh_json("pr", "list", "-R", self.gh_repo, "--state", "open", "--label", "ready-for-human",
-                              "--limit", "100", "--json", "number,headRefName,headRefOid,mergeStateStatus") or []
+        listed = self.gh_json("pr", "list", "-R", self.gh_repo, "--state", "open",
+                              "--search", "label:ready-for-human", "--limit", "100", "--json", "number,headRefName,headRefOid,mergeStateStatus") or []
         for item in listed:
             pr = str(item["number"])
             if pr in found or (self.force_pr and pr != self.force_pr) or ("upkeep", pr) in self.tried:
