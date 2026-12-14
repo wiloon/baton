@@ -743,7 +743,10 @@ def assert_read_failed_handoff(loop, seen, comments):
 
 
 @pytest.mark.parametrize("match, comments", [(only_view, 1), (only_history, 0)])
-def test_a_pre_review_read_that_fails_every_attempt_hands_off_once(loop, monkeypatch, match, comments):
+def test_a_pre_review_read_that_fails_every_attempt_hands_off_once(advised, monkeypatch, match, comments):
+    loop = advised
+    loop.advice = [{"action": "handoff", "reason": "the read keeps failing",
+                    "evidence": ["Decision point: review_pr_read_failed"]}]
     seen = _watch(monkeypatch)
     clock, _ = conftest.gh_outage(monkeypatch, review.pr_helpers, match, until=10**9)
     loop.reviews[:] = ["pass"]
@@ -754,6 +757,9 @@ def test_a_pre_review_read_that_fails_every_attempt_hands_off_once(loop, monkeyp
     clock["now"] = 1_360
     assert loop.run() == 0
     assert_read_failed_handoff(loop, seen, comments)
+    assert len(loop.advice_calls) == 1                    # one consultation, for the exhausted stop
+    record = advisor_record(loop, "review_pr_read_failed")
+    assert record["executed"] == "handoff" and record["item"] == str(PR)
 
 
 @pytest.mark.parametrize("failure", ["http-401", "malformed"])
@@ -1100,6 +1106,15 @@ def test_author_state_retry_reseeds_then_picks_reviewer(advised, monkeypatch):
     assert recovery_load(advised) is None                 # the executed grant is cleared
 
 
+def advisor_record(loop, point):
+    """The one decision record kept for POINT (its outcome record is another line), parsed from the runner-wide
+    decisions file."""
+    from baton import advisor
+    lines = advisor.records_path(session.resolve(loop.env)).read_text().splitlines()
+    [record] = [r for r in map(json.loads, lines) if r.get("kind") == "decision" and r["point"] == point]
+    return record
+
+
 def recovery_load(loop):
     from baton import recovery, session
     return recovery.load(session.resolve(loop.env), "297", PR)
@@ -1135,6 +1150,7 @@ def test_a_failed_reseed_after_the_retry_advice_consults_again_with_handoff_alon
     advised.reviews[:] = ["pass"]
     assert advised.run(fixer="grok", reviewer="claude") == 0
     assert len(advised.advice_calls) == 2 and "Hand-off text:" in advised.advice_calls[1]
+    assert advised.advice_actions[1] == ("handoff",)      # the second consultation offers no further retry
     assert any("the reseed failed too" in c for c in handoff_bodies(advised)) and advised.merged == []
 
 
