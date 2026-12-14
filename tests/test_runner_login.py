@@ -4,11 +4,14 @@ from pathlib import Path
 
 import pytest
 from test_eligibility import FakeGH as EligibilityGH, issue as eligible_issue, labelled_by_owner
-from test_spec import ACCEPT, CHANGES, N, PENDING, STUB_VERDICT, loop, reviser  # noqa: F401  (fixtures)
+from test_spec import (  # noqa: F401  (fixtures)
+    ACCEPT, CHANGES, EXCERPT, N, PENDING, RUNNER_FORMS, STUB_VERDICT, advice, advised, loop, post_as, reviser,
+)
+from test_spec_limit import adoptable_loop, adoptions
 from test_tick_inherit import inherited_world
 from test_tick import ctx, env, issue, issues, label_event, label_history  # noqa: F401  (fixtures)
 
-from baton import eligibility, review, session, spec
+from baton import dev, eligibility, review, session, spec
 from baton.common import PROFILE_MARKER, bot_login_of, runner_authored
 from baton.config import GitHubApp
 
@@ -153,3 +156,55 @@ def test_a_ready_label_applied_by_the_bot_admits_nothing(by, admitted):
 def test_a_child_written_or_attached_by_the_bot_does_not_inherit(ctx, monkeypatch, author, attached_by):
     inherited_world(ctx, monkeypatch, author=author, attached_by=attached_by)
     assert not ctx.make().assigned_ready("11")
+
+
+# --- the live loop, driven end to end on fake GitHub, for the runner posting as each login form ---
+
+QUESTIONS = "### Questions for the owner\n- Use the gate path or defer for manual checks?\n"
+
+
+def test_a_bot_review_reaches_the_reviser_context_and_the_reviser_follows_its_vendor(loop, monkeypatch):
+    post_as(loop, monkeypatch, "app/baton")
+    loop.gh._comment("plain bot words")
+    loop.script = [CHANGES, reviser(), ACCEPT]
+    assert loop.run() is True
+    reviewer, revision, _ = loop.runs
+    context, = Path(loop.env["CTX"]).glob(f"issue-{N}-spec-1-revise-*.md")
+    text = context.read_text()
+    assert "fix the step" in text and "plain bot words" not in text   # the review is read, plain bot text is not
+    assert revision["vendor"] != reviewer["vendor"]   # the reviser avoids the reviewer: last_by saw the bot review
+
+
+def test_a_bot_advisor_adoption_and_earlier_reviews_reach_the_advisor_and_the_reviser(advised, monkeypatch):
+    post_as(advised, monkeypatch, "app/baton")
+    assert adoptable_loop(advised).run() is True
+    [comment] = adoptions(advised)
+    assert comment.startswith("<!-- baton-advisor-adoption round=3")
+    assert '<round-review round="1">' in advised.advice_calls[0]   # earlier bot reviews found by marked_comment
+    ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-3-revise-*.md"))]
+    assert any('<advisor-adoption author="DeepSeek">' in c for c in ctxs)
+
+
+@pytest.mark.parametrize("form", RUNNER_FORMS)
+def test_a_question_of_the_runner_is_bound_to_its_comment_and_answered(advised, monkeypatch, form):
+    post_as(advised, monkeypatch, form)
+    advised.gh.body = f"Goal\n{EXCERPT}\n"
+    advised.script = [CHANGES, reviser(QUESTIONS, outcome="SPEC: human"), reviser("adopted the gate path"), ACCEPT]
+    advised.advice = advice({"id": "q1", "case": "grounded", "text": EXCERPT, "citations": ["c1"]})
+    monkeypatch.setattr(dev, "setup_worktree", lambda *a, **k: ("", False))
+    assert advised.run() is True
+    [answer] = advised.gh.posted("<!-- baton-advisor-answer")
+    assert EXCERPT in answer
+    assert [r["role"] for r in advised.runs] == ["spec_review", "spec", "spec", "spec_review"]
+    assert "ready-for-human" not in advised.gh.labels
+    ctxs = [p.read_text() for p in sorted(Path(advised.env["CTX"]).glob(f"issue-{N}-spec-*-revise-*.md"))]
+    assert any("<advisor-answer" in c and EXCERPT in c for c in ctxs)
+
+
+@pytest.mark.parametrize("login", ["owner", *BOT_FORMS])
+@pytest.mark.parametrize("kind, body", [("review", REVIEW), ("reply", REPLY)])
+def test_both_round_state_readers_see_a_review_and_a_reply_of_the_runner(loop, login, kind, body):
+    step = with_app(loop)
+    data = {"comments": [{"id": 1, "author": {"login": login}, "body": body}]}
+    assert step.latest_spec_comment(data)["body"] == body
+    assert spec._latest_spec_comment(data["comments"], "owner", bot=BOT)[0] == kind

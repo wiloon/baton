@@ -249,6 +249,14 @@ def runner_authored(login, owner, bot_login=""):
     return bool(bot_login) and login in (bot_login, "app/" + bot_login.removesuffix("[bot]"))
 
 
+def trusted_comment(login, body, owner, bot_login=""):
+    """Whether an issue comment may steer the work: not a profile comment, and either the owner's or a
+    marked runner comment. The one rule the spec context and the spec-step digest share."""
+    if body.startswith(PROFILE_MARKER):
+        return False
+    return login == owner or body.startswith("<!-- baton") and runner_authored(login, owner, bot_login)
+
+
 def bot_login_of(env):
     """The configured App's bot login, or '' with no App."""
     app = env.config.github_app

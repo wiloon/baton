@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, runner_facts, scratch, tiers, vendors
-from .common import MODEL_FIELD, bot_login_of, runner_authored, Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, cited_adr_keys, git, defang_markers, model_suffix
+from .common import MODEL_FIELD, bot_login_of, runner_authored, trusted_comment, Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, cited_adr_keys, git, defang_markers, model_suffix
 from .eligibility import list_open_issues
 from . import recovery as task_recovery
 
@@ -143,7 +143,7 @@ def issue_context_from(issue, data, owner, limit, bot=""):
     for comment in data.get("comments") or ():
         login = (comment.get("author") or {}).get("login") or ""
         body = comment.get("body") or ""
-        if body.startswith(PROFILE_MARKER):
+        if body.startswith(PROFILE_MARKER):   # the shared rule below drops it too; keep it from the advisor branches
             continue
         # Advisor answers are runner-wrapped owner posts: keep them out of owner context (#125).
         answer = ANSWER_MARKER.match(body)
@@ -158,7 +158,7 @@ def issue_context_from(issue, data, owner, limit, bot=""):
             author = {"claude": "Claude", "deepseek": "DeepSeek"}[adoption[1]]
             lines.append(f'<advisor-adoption author="{author}">\n{safe}\n</advisor-adoption>')
             continue
-        if login == owner or body.startswith("<!-- baton") and runner_authored(login, owner, bot):
+        if trusted_comment(login, body, owner, bot):
             lines.append(f'<issue-comment author="{login}"{created(comment.get("createdAt"))}>\n{cut(body, limit)}\n</issue-comment>')
     return "".join(f"{line}\n" for line in lines)
 

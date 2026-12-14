@@ -34,7 +34,7 @@ import sys
 import time
 
 from . import advisor, agents, checks as check_section, closing_check, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, names, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, tiers, vendors
-from .common import (ADR_CITATION, MODEL_FIELD, bot_login_of, runner_authored, Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, child_env, format_author_marker, git,
+from .common import (ADR_CITATION, MODEL_FIELD, bot_login_of, runner_authored, trusted_comment, Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, child_env, format_author_marker, git,
                      last_line, marker_vendor as resolve_marker_vendor, MARKER_VENDOR, parse_author_marker, permission_denials, push, push_transient,
                      defang_markers, defang_value, format_spec_body_marker, model_suffix, rebuild_body_metadata)
 from .quota import atomic_json
@@ -448,9 +448,7 @@ def trusted_comment_digest(listed, owner, bot=""):
     for comment in listed or []:
         login = (comment.get("author") or {}).get("login") or ""
         body = comment.get("body") or ""
-        if body.startswith(PROFILE_MARKER):
-            continue
-        if login == owner or body.startswith("<!-- baton") and runner_authored(login, owner, bot):
+        if trusted_comment(login, body, owner, bot):
             bodies.append(body)
     return recovery.feedback_digest(json.dumps(bodies))
 
