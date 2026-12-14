@@ -162,8 +162,17 @@ def test_codex_gets_the_run_context_in_its_child_only(runner):
     assert child["OTEL_METRIC_EXPORT_INTERVAL"] == "1000"
     assert not {"TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"} & set(os.environ)
     begin, end = runner.calls()[0], runner.calls()[-1]
-    assert begin[:2] == ["begin", "codex"] and begin[2] == "review" and begin[-2:] == ["--repo", "owner/app"]
+    assert begin[:2] == ["begin", "codex"] and begin[2] == "review" and begin[begin.index("--repo") + 1] == "owner/app"
     assert end[0] == "end" and end[2:3] == ["success"]
+
+
+def test_begin_carries_the_run_log_path(runner):
+    runner.enable_telemetry()
+    runner.plan(stream=claude_stream("REVIEW: pass"))
+    out = runner.run()
+    begin = next(call for call in runner.calls() if call[0] == "begin")
+    assert out["log"]
+    assert begin[begin.index("--log") + 1] == out["log"]
 
 
 def test_claude_exports_metrics_only_to_the_loopback_collector(runner):
