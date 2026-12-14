@@ -80,9 +80,8 @@ def make_env(worktree, tmp_path, monkeypatch):
     values = {"STATE": str(tmp_path / "state"), "CTX": str(tmp_path / "ctx"), "LOGS": str(tmp_path / "logs"),
               "GH_REPO": "owner/app", "OWNER": "owner", "SELF_DIR": str(BIN), "VENDOR_POOL": "claude codex",
               "CURSOR_BRANCH_RE": "^cursor/", "CURSOR_LOGIN_RE": LOGIN, "WT_ROOT": str(tmp_path / "worktrees"),
-              "REPO_DIR": str(worktree.repo), "HOME": str(tmp_path / "home"), "CROSS_REVIEW": "1", "SCAN": "1",
-              "SCAN_INTERVAL_HOURS": "6", "SCAN_MAX_WAITING": "2", "CHAIN_MAX": "2",
-              "SCAN_AREAS_TEXT": "api/billing\nweb/src/lib"}
+              "REPO_DIR": str(worktree.repo), "HOME": str(tmp_path / "home"), "CROSS_REVIEW": "1",
+              "CHAIN_MAX": "2"}
     monkeypatch.setenv("HOME", values["HOME"])   # no telegram.env: no network
     monkeypatch.setenv("LOGS", values["LOGS"])
     monkeypatch.setenv("GH_REPO", values["GH_REPO"])
@@ -972,6 +971,7 @@ def make_devrun(ctx, monkeypatch):
     state.issue, state.runs, state.verify, state.script = issue, [], (0, "", 0), []
     state.gh.answers["issue view"] = {"title": "A title", "body": "A body", "comments": []}
     state.gh.answers["pr create"] = "https://github.com/owner/app/pull/301\n"
+    label_history(state, issue, [label_event(1, "owner")])   # the owner's label authorizes the run after a spec loop
     for branch in ("agent/issue-300", "cursor/issue-300"):   # no closed PR: the push and resume read it (#303)
         state.gh.answers[f"api repos/owner/app/pulls?state=all&head=owner:{branch}&per_page=100"] = [[]]
     monkeypatch.setattr(spec, "verdict_plan", lambda env, n, listed=None: "the plan")
