@@ -235,12 +235,16 @@ class Reconciling(TokenCase):
         self.write(log, STEPS[:1])                 # every field now lower than counted
         self.settle(run_id, log, summed(STEPS), mismatches=1)
 
-    def test_a_short_run_between_two_collects_adds_its_final_usage_once(self):
+    def finish_unseen(self):
+        """A run that began and ended between two collects."""
         self.start()
         log = self.log_path()
         run_id = self.begin(log=log)
         self.write(log, STEPS)
         self.ledger.end(run_id, 'success', log)
+
+    def test_a_short_run_between_two_collects_adds_its_final_usage_once(self):
+        self.finish_unseen()
         self.assertEqual(self.totals(self.collect()), summed(STEPS))
         self.assertEqual(self.totals(self.collect()), summed(STEPS))
 
@@ -314,11 +318,7 @@ class Reconciling(TokenCase):
             self.assertEqual(self.reconciled(self.collect()), late)
 
     def test_a_run_first_seen_finished_is_wholly_reconciled(self):
-        self.start()
-        log = self.log_path()
-        run_id = self.begin(log=log)
-        self.write(log, STEPS)
-        self.ledger.end(run_id, 'success', log)
+        self.finish_unseen()
         self.assertEqual(self.reconciled(self.collect()), sum(summed(STEPS).values()))
 
     def test_a_lower_final_value_reconciles_nothing(self):
