@@ -101,6 +101,10 @@ class TokenCase(unittest.TestCase):
         found = re.search(r'baton_tokens_reconcile_mismatch_total\{agent="' + agent + r'"\} (\d+)', text)
         return int(found.group(1)) if found else None
 
+    def reconciled(self, text, agent='agy'):
+        found = re.search(r'baton_tokens_reconciled_total\{agent="' + agent + r'"\} (\d+)', text)
+        return int(found.group(1)) if found else None
+
     def start(self):
         """The first collect fixes the baseline; runs begun after it count."""
         self.collect()
@@ -299,6 +303,53 @@ class Reconciling(TokenCase):
                 text = self.collect()
                 self.assertEqual(self.totals(text)['input'], 104177)
                 self.assertEqual(self.mismatch(text), 0)
+
+    def test_tokens_added_at_reconciliation_are_counted_across_all_types(self):
+        run_id, log = self.counted_run(STEPS[:3])
+        self.assertEqual(self.reconciled(self.collect()), 0)      # live increases never count
+        self.write(log, STEPS[3:], 'a')
+        self.ledger.end(run_id, 'success', log)
+        late = sum(summed(STEPS).values()) - sum(summed(STEPS[:3]).values())
+        for _ in range(2):
+            self.assertEqual(self.reconciled(self.collect()), late)
+
+    def test_a_run_first_seen_finished_is_wholly_reconciled(self):
+        self.start()
+        log = self.log_path()
+        run_id = self.begin(log=log)
+        self.write(log, STEPS)
+        self.ledger.end(run_id, 'success', log)
+        self.assertEqual(self.reconciled(self.collect()), sum(summed(STEPS).values()))
+
+    def test_a_lower_final_value_reconciles_nothing(self):
+        run_id, log = self.counted_run(STEPS)
+        self.write(log, STEPS[:1])
+        self.ledger.end(run_id, 'success', log)
+        self.assertEqual(self.reconciled(self.collect()), 0)
+
+    def test_every_declared_agent_has_an_untyped_reconciled_counter(self):
+        self.start()
+        text = self.collect()
+        declared = re.findall(r'baton_tokens_reconcile_mismatch_total\{agent="(\w+)"\}', text)
+        self.assertTrue(declared)
+        for agent in declared:
+            self.assertIn(f'baton_tokens_reconciled_total{{agent="{agent}"}} 0\n', text)
+
+    def test_a_legacy_state_without_reconciled_keeps_its_totals(self):
+        self.counted_run(STEPS)
+        saved = t.read(self.tokens)
+        del saved['reconciled']
+        self.tokens.write_text(json.dumps(saved))
+        text = self.collect()
+        self.assertEqual(self.totals(text), summed(STEPS))
+        self.assertEqual(self.reconciled(text), 0)
+
+    def test_a_malformed_reconciled_resets_the_state(self):
+        self.counted_run(STEPS)
+        saved = t.read(self.tokens)
+        saved['reconciled'] = {'agy': -1}
+        self.tokens.write_text(json.dumps(saved))
+        self.assertEqual(self.totals(self.collect()).get('input', 0), 0)
 
     def test_a_failed_ledger_read_changes_nothing(self):
         run_id, log = self.counted_run(STEPS[:3])
