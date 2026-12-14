@@ -361,7 +361,7 @@ def test_grok_busy_error_with_an_explicit_failure_verdict_is_a_failure(env):
 
 GROK_INIT = {"type": "system", "subtype": "init", "model": "grok-4.7"}
 TRANSPORT_DIAGNOSTICS = {
-    "refused (event)": {"type": "error", "error": {"message": "connect ECONNREFUSED 10.0.0.1:443", "code": "ECONNREFUSED"}},
+    "refused (event)": {"type": "error", "error": {"message": "connect ECONNREFUSED api.x.ai:443", "code": "ECONNREFUSED"}},
     "dns (event)": {"type": "error", "error": {"message": "getaddrinfo ENOTFOUND api.x.ai"}},
     "tls (event)": {"error": {"type": "tls_error", "message": "TLS handshake failed: certificate verify failed"}},
     "timeout (event)": {"type": "error", "message": "request timed out after 30s"},
@@ -402,7 +402,7 @@ NOT_EVIDENCE = {
         {"type": "text", "text": "the request failed: connection refused (ECONNREFUSED)"}]}}),
     "tool output": lines(GROK_INIT, {"type": "tool_result", "content": "curl: (7) Failed: Connection refused"}),
     "failed result text": lines(GROK_INIT, {"type": "result", "subtype": "error", "is_error": True,
-                                            "result": "connect ECONNREFUSED 10.0.0.1:443; TLS handshake failed"}),
+                                            "result": "connect ECONNREFUSED api.x.ai:443; TLS handshake failed"}),
     "populated model list": "Cannot use this model: grok-9\nAvailable models:\n- grok-4.7\n- grok-4.6\n",
     "populated model list on the line": "Cannot use this model: grok-9. Available models: grok-4.7, grok-4.6\n",
 }
