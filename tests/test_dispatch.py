@@ -602,3 +602,37 @@ def test_a_claude_spec_review_flags_a_reply_without_an_outcome_as_no_verdict(run
     out = runner.run("claude", "spec_review")
     assert out["no_verdict"] is no_verdict
     assert out["rc"] == (1 if no_verdict else 0)
+
+
+# --- a CLI that could not reach its vendor (ADR 0052) -------------------------------------------
+
+GROK_INIT = {"type": "system", "subtype": "init", "model": "grok-4.7"}
+CONNECTION = "Error: connect ECONNREFUSED 127.0.0.1:443"
+SERVICE_EDGE = {"type": "error", "error": {"status": 503, "code": "service_unavailable"}}
+
+
+def grok_dispatch(runner, stream, rc=1):
+    runner.plan(stream=stream, rc=rc)
+    return runner.run("grok", "review"), runner.state_dir / "grok-cooldown-until"
+
+
+def test_a_service_edge_failure_without_a_verdict_is_a_failure_with_no_cooldown(runner):
+    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, SERVICE_EDGE))
+    assert (out["rc"], out["status"], out["defer"]) == (1, "failure", "") and not cooldown.exists()
+
+
+@pytest.mark.parametrize("diagnostics, status", [
+    (["Error: rate_limited"], "busy"),
+    ([CONNECTION, "Error: rate_limited"], "busy"),
+    (["Error: usage_limit_reached"], "quota"),
+    ([CONNECTION, "Error: usage_limit_reached"], "quota"),
+])
+def test_a_capacity_or_quota_stop_without_a_verdict_defers_even_after_a_transport_diagnostic(runner, diagnostics, status):
+    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, *diagnostics))
+    assert (out["rc"], out["status"]) == (75, status) and cooldown.read_text().strip().isdigit()
+
+
+def test_a_rate_limited_diagnostic_before_a_review_verdict_returns_the_verdict(runner):
+    from conftest import grok_stream
+    out, cooldown = grok_dispatch(runner, lines("Error: rate_limited") + grok_stream("REVIEW: pass"), rc=0)
+    assert (out["rc"], out["status"], out["outcome"]) == (0, "success", "REVIEW: pass") and not cooldown.exists()
