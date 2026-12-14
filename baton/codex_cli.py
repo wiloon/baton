@@ -243,8 +243,7 @@ def model(text):
     """"model=M effort=E" as the session rollout recorded them (without -m, Codex picks
     its default model, which a CLI upgrade can change)."""
     if thread := thread_id(text):
-        sessions = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
-        for rollout in sessions.rglob(f"rollout-*-{thread}.jsonl"):
+        for rollout in rollouts(thread):
             for _, obj in events(read(rollout)):
                 if isinstance(obj, dict) and obj.get("type") == "turn_context":
                     p = obj.get("payload") or {}
@@ -391,11 +390,18 @@ def reconnect_row(row):
     return False
 
 
-def codex_model(thread, codex_home=None):
-    if not re.fullmatch(r"[A-Za-z0-9-]{1,80}", thread):
-        return None
+def rollouts(thread, codex_home=None, day=None):
+    """The session rollouts of THREAD under CODEX_HOME (the one place that finds them): all of them,
+    or only those in DAY's date directory. Nothing for an id that is not a plain thread id."""
+    if not isinstance(thread, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,80}", thread):
+        return iter(())
     sessions = Path(codex_home or os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
-    for rollout in sessions.rglob(f"rollout-*-{thread}.jsonl"):
+    pattern = f"rollout-*-{thread}.jsonl"
+    return sessions.glob(f"{day:%Y/%m/%d}/{pattern}") if day else sessions.rglob(pattern)
+
+
+def codex_model(thread, codex_home=None):
+    for rollout in rollouts(thread, codex_home):
         with rollout.open() as stream:
             for line in stream:
                 try:
@@ -410,17 +416,13 @@ def codex_model(thread, codex_home=None):
 def _rollout(thread, started):
     """The session rollout of THREAD: its date directories from the day before STARTED through today
     first, then every directory (a resumed run's rollout stays under the conversation's first day)."""
-    if not re.fullmatch(r"[A-Za-z0-9-]{1,80}", thread):
-        return None
-    sessions = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
-    pattern = f"rollout-*-{thread}.jsonl"
     day = datetime.fromtimestamp(started).date() - timedelta(days=1)
     while day <= datetime.now().date():
-        found = next(sessions.glob(f"{day:%Y/%m/%d}/{pattern}"), None)
+        found = next(rollouts(thread, day=day), None)
         if found:
             return found
         day += timedelta(days=1)
-    return next(sessions.rglob(pattern), None)
+    return next(rollouts(thread), None)
 
 
 def _token_totals(rollout, started):
