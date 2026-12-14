@@ -795,9 +795,10 @@ def ready_pending_path(env, number):
     return Path(env.dirs.state, f"{READY_PENDING}{number}")
 
 
-def _write_ready_pending(env, number, attempts=0):
+def _write_ready_pending(env, number, attempts=0, comments=()):
+    """COMMENTS are hand-off comments that did not land: the retry posts them before the label (ADR 0032)."""
     try:
-        atomic_json(ready_pending_path(env, number), {"attempts": attempts})
+        atomic_json(ready_pending_path(env, number), {"attempts": attempts, "comments": list(comments)})
     except OSError as exc:
         notify.log(f"could not save {READY_PENDING}{number}: {exc}")
 
@@ -809,26 +810,31 @@ def retry_ready_labels(env):
         number = path.name.removeprefix(READY_PENDING)
         if not number.isdecimal():
             continue
+        comments = []
         try:
-            attempts = int(json.loads(path.read_text())["attempts"])
-        except (OSError, ValueError, KeyError, TypeError):
+            saved = json.loads(path.read_text())
+            attempts = int(saved["attempts"])
+            comments = [body for body in saved.get("comments") or () if isinstance(body, str)]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             attempts = 0
-        result = label_ready(env, "pr", number)
-        if result.returncode == 0:
+        unposted = [body for body in comments if not post_body(env, number, body, anywhere=True)]
+        result = None if unposted else label_ready(env, "pr", number)
+        if result is not None and result.returncode == 0:
             path.unlink(missing_ok=True)
             advisor.clear_item_published(env, number)   # the stop is over: its kept record is not for a later one
             notify.log(f"PR #{number}: ready-for-human applied after an earlier failure")
             continue
         attempts += 1
         if attempts >= READY_TICKS:
-            notify.log(f"PR #{number}: ready-for-human could not be applied after {attempts} ticks{pr_helpers.why(result)}")
+            notify.log(f"PR #{number}: ready-for-human could not be applied after {attempts} ticks"
+                       f"{pr_helpers.why(result) if result is not None else ' (the hand-off comment did not post)'}")
             notify.notify(f"PR #{number} needs you",
                           f"baton handed this PR off but could not add {READY} after {attempts} ticks. "
                           "Label it by hand.")
             path.unlink(missing_ok=True)
             advisor.clear_item_published(env, number)
         else:
-            _write_ready_pending(env, number, attempts)
+            _write_ready_pending(env, number, attempts, unposted)
 
 
 COMMENT_CAP = 1500   # for the why text and for the advisor note, each
@@ -934,7 +940,7 @@ def handed_off_marker(comments, owner):
     return found
 
 
-def _post_reason(env, reason, entry, *, kind, number, why, decision, head=""):
+def _post_reason(env, reason, entry, *, kind, number, why, decision, head="", unposted=None):
     """Comment why NUMBER is handed to the owner (#391). Never blocks the handoff. True when the comment
     is up (or was already the last one), False when it could not be read or posted."""
     parts = [f"Handed to the owner: `{reason}` (category {entry.category}).", _sanitize(env, why)]
@@ -942,7 +948,10 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision, head=""):
         parts.append(_sanitize(env, advisor.handoff_note(decision)))
     parts.append(f"Next: {_owner_action(env, reason, kind, number)}")
     body = "\n\n".join([f"{marker_line(reason, head)}\n{parts[0]}", *filter(None, parts[1:])])
-    return post_body(env, number, body, kind=kind)
+    posted = post_body(env, number, body, kind=kind)
+    if not posted and unposted is not None:
+        unposted.append(body)
+    return posted
 
 
 def post_body(env, number, body, *, kind="pr", anywhere=False):
@@ -996,9 +1005,10 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
     one-way-door comment, after a caller's before_labels callback has explained the stop. DOOR is the
     door's (why, options), kept with the decision when the label write fails. A failed post is logged and
     the hand-off still completes: a one-way door reaches the owner either way."""
+    unposted = []   # hand-off comments that did not land: the PR's label retry posts them first
     if required and not before_labels:
         _post_reason(env, reason, entry, kind=kind, number=number,
-                     why=text() if callable(text) else text, decision=decision, head=head)
+                     why=text() if callable(text) else text, decision=decision, head=head, unposted=unposted)
     def clear_handoff_episode():
         clear_episode(env, episode, item or number)
         recovery.clear_episode(env, episode)
@@ -1022,22 +1032,26 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
         before_labels()
         if required:   # the caller's comment came first: the question and its options follow as the record
             _post_reason(env, reason, entry, kind=kind, number=number,
-                         why=text() if callable(text) else text, decision=decision, head=head)
+                         why=text() if callable(text) else text, decision=decision, head=head, unposted=unposted)
         note = _sanitize(env, advisor.handoff_note(decision)) if decision and not required else ""
         if note:   # the caller's comment stays whole; the advisor's record is its own comment
-            post_body(env, number, f"{marker_line(reason, head)}\nAdvisor record for `{reason}`: {note}", kind=kind)
+            record = f"{marker_line(reason, head)}\nAdvisor record for `{reason}`: {note}"
+            if not post_body(env, number, record, kind=kind):
+                unposted.append(record)
     elif not required:
         _post_reason(env, reason, entry, kind=kind, number=number, why=text() if callable(text) else text,
-                     decision=decision, head=head)
+                     decision=decision, head=head, unposted=unposted)
+    if kind == "pr" and unposted:
+        _write_ready_pending(env, number, comments=unposted)
     result = label_ready(env, kind, number, remove=remove)
-    if decision:   # a failed label write is repeated by a later tick, which publishes this record again
-        if getattr(result, "returncode", 0) != 0:
+    if getattr(result, "returncode", 0) != 0:   # a later tick repeats the write, and publishes this record again
+        if decision:
             advisor.save_published(env, reason, item or number, decision, door)
-        else:
-            advisor.clear_published(env, reason, item or number)
+    else:
+        advisor.clear_published(env, reason, item or number)
     if finishing_spec_review and result.returncode == 0:
         clear_handoff_episode()
-    if kind == "pr" and result.returncode == 0:
+    if kind == "pr" and result.returncode == 0 and not unposted:
         ready_pending_path(env, number).unlink(missing_ok=True)
     if after_labels:
         after_labels(result)

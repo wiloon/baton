@@ -8,14 +8,20 @@ from test_advisor import EXTRA, adv  # noqa: F401  (fixture)
 from baton import advisor
 from test_handoff import _hooks, env  # noqa: F401  (fixture)
 
-HANDOFF_REPLY = {"action": "handoff", "reason": "nothing left to try", "evidence": []}
+REAL_POST_REASON = handoff._post_reason
+HANDOFF_REPLY ={"action": "handoff", "reason": "nothing left to try", "evidence": []}
 
 
-def door_setup(monkeypatch, *, label_rc=0, mode="live"):
+def door_setup(monkeypatch, *, label_rc=0, mode="live", landed=None):
     """A one-way-door hand-off at dev_blocked whose posts and label write are recorded."""
     order, hooks = [], _hooks()[0]
-    monkeypatch.setattr(handoff, "_post_reason", lambda env_, reason, entry, **k: order.append(("post", k["why"])))
-    monkeypatch.setattr(handoff, "post_body", lambda *a, **k: order.append(("record", a[2])) or True)
+    if landed is None:
+        monkeypatch.setattr(handoff, "_post_reason", lambda env_, reason, entry, **k: order.append(("post", k["why"])))
+        monkeypatch.setattr(handoff, "post_body", lambda *a, **k: order.append(("record", a[2])) or True)
+    else:   # the real _post_reason (the fixture stubs it): a comment that did not land is kept for the label retry
+        monkeypatch.setattr(handoff, "_post_reason", REAL_POST_REASON)
+        monkeypatch.setattr(handoff, "post_body", lambda e, n, body, **k: order.append(("post", body)) or landed["ok"])
+        monkeypatch.setattr(handoff, "_owner_action", lambda *a: "ask")
     rcs = {"rc": label_rc}
     monkeypatch.setattr(handoff, "label_ready",
                         lambda *a, **k: order.append(("label",)) or MagicMock(returncode=rcs["rc"]))
@@ -65,6 +71,40 @@ def test_turning_the_advisor_off_between_attempts_publishes_no_kept_record(env, 
     monkeypatch.setattr(handoff.advisor, "settings", lambda e: off)
     result = stop(env, hooks)
     assert result.handed_off and result.decision is None and len(calls) == 1
+
+
+def test_a_label_retry_posts_the_door_comment_the_first_attempt_could_not_before_the_label(env, monkeypatch):
+    landed = {"ok": False}
+    order, calls, rcs, hooks = door_setup(monkeypatch, label_rc=1, landed=landed)
+    stop(env, hooks)
+    assert [step[0] for step in order] == ["post", "label"]   # both writes failed
+    order.clear()
+    landed["ok"], rcs["rc"] = True, 0
+    handoff.retry_ready_labels(env)
+    assert [step[0] for step in order] == ["post", "label"]
+    assert "Which way?" in order[0][1] and "Options: handoff." in order[0][1]
+    assert len(calls) == 1 and not handoff.ready_pending_path(env, "5").exists()
+
+
+def test_a_label_retry_waits_for_the_door_comment(env, monkeypatch):
+    order, calls, rcs, hooks = door_setup(monkeypatch)
+    handoff._write_ready_pending(env, "5", comments=["body"])
+    monkeypatch.setattr(handoff, "post_body", lambda *a, **k: order.append(("post",)) or False)
+    handoff.retry_ready_labels(env)
+    assert order == [("post",)] and handoff.ready_pending_path(env, "5").exists()
+
+
+def test_completing_a_hand_off_with_the_advisor_off_drops_the_kept_decision(env, monkeypatch):
+    order, calls, rcs, hooks = door_setup(monkeypatch, label_rc=1)
+    stop(env, hooks)
+    rcs["rc"] = 0
+    off = Advisor(env_file=None, backend_order=("deepseek",), mode="off")
+    monkeypatch.setattr(handoff.advisor, "settings", lambda e: off)
+    stop(env, hooks)
+    live = Advisor(env_file=None, backend_order=("deepseek",), mode="live")
+    monkeypatch.setattr(handoff.advisor, "settings", lambda e: live)
+    stop(env, hooks)   # the advisor is back on for a fresh stop: a new consultation, not the old record
+    assert len(calls) == 2
 
 
 def test_an_exhausted_category_1_fallback_is_not_consulted(env, monkeypatch):
