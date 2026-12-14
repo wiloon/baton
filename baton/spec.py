@@ -162,27 +162,6 @@ def has_parent_context(text):
     return "<parent-issue " in text or PARENT_UNREAD in text or PARENT_RESUMED in text
 
 
-def parent_link(env, issue):
-    """(state, number, login) of ISSUE's native parent. State: "none" (HTTP 404), "foreign" (another
-    repository), "failed" (any other failure) or "found"; LOGIN is who opened the parent."""
-    repo = env.repo.gh_repo
-    result = pr_helpers.gh("api", f"repos/{repo}/issues/{issue}/parent", quiet=True)
-    if result.returncode != 0:
-        text = f"{result.stdout or ''}{result.stderr or ''}"
-        return ("none" if re.search(r"\b404\b|Not Found", text) else "failed"), None, ""
-    try:
-        data = json.loads(result.stdout)
-    except (TypeError, ValueError):
-        return "failed", None, ""
-    if not isinstance(data, dict) or type(data.get("number")) is not int:
-        return "failed", None, ""
-    number = inherit.parent_number(data, repo)
-    if number is None:
-        return "foreign", None, ""
-    user = data.get("user")
-    return "found", number, (user.get("login") or "") if isinstance(user, dict) else ""
-
-
 def parent_block(number, login, data, owner, limit):
     """One `<parent-issue>` block: the title, body and the owner's own comments (runner posts left out).
     The body counts as the owner's only with positive provenance: the owner opened it, no runner marker
@@ -208,7 +187,7 @@ def read_ancestors(env, issue):
     limit = int(env.config.scheduling.review_context_max_chars or 20000)
     blocks, current, first = [], issue, "root"
     for depth in range(inherit.MAX_DEPTH):
-        state, number, login = parent_link(env, current)
+        state, number, login = eligibility.parent_link(env.repo.gh_repo, current)
         if depth == 0:
             first = {"none": "root", "failed": "failed"}.get(state, "parent")
         if state == "failed":
