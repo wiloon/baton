@@ -40,12 +40,13 @@ BUSY_ERROR = rf"{CAPACITY_ERROR}|service_unavailable"  # only a run with no verd
 # What the CLI prints when it could not reach the vendor (ADR 0052), matched per diagnostic line:
 # a 503 service_unavailable, a refused or reset connection, DNS, TLS and request/connect timeouts.
 # `Cannot use this model` counts only when its `Available models:` list is empty.
+HTTP_503 = r"(?:HTTP(?:/\d(?:\.\d)?)?|status(?:[_ ]?code)?)[ :=]*503"   # the whole status value, not `1503`
 TRANSPORT_ERROR = re.compile(
-    r"(?:HTTP|status)\S*[ :=]*503\b.*service_unavailable|service_unavailable.*(?:HTTP|status)\S*[ :=]*503\b"
+    rf"{HTTP_503}\b.*service_unavailable|service_unavailable.*{HTTP_503}\b"
     r"|connection (?:refused|reset)|ECONN(?:REFUSED|RESET)|could not resolve host|ENOTFOUND|EAI_AGAIN"
     r"|no such host|name resolution|(?:TLS|SSL)\b.*(?:handshake|certificate|error)|certificate verify failed"
     r"|(?:request|connect(?:ion)?)[ _-]time(?:d[ _-]?out|out)|ETIMEDOUT"
-    r"|Cannot use this model[^\n]*\n?[ \t]*Available models:[ \t]*(?:\[\s*\]|$(?!\n[ \t]*(?!\{|(?:error|warn(?:ing)?|fatal|exiting)\b)\S))",
+    r"|Cannot use this model[^\n]*\n?[ \t]*Available models:[ \t]*(?:\[\s*\]|$(?!\n[ \t]*(?!\{|\x1e|(?:error|warn(?:ing)?|fatal|exiting)\b)\S))",
     re.IGNORECASE | re.MULTILINE)
 IMAGES = True
 SCAN = False

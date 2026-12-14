@@ -374,6 +374,8 @@ TRANSPORT_DIAGNOSTICS = {
     "503 (raw)": "Error: HTTP 503 service_unavailable",
     "503 (versioned status line)": "HTTP/1.1 503 service_unavailable",
     "legacy empty model list": "Cannot use this model: grok-9\nAvailable models:",
+    "legacy empty model list, then a structured error": "Cannot use this model: grok-9\nAvailable models:\n"
+                                                 + json.dumps({"type": "error", "message": "request failed"}),
     "legacy empty model list, trailing event": "Cannot use this model: grok-9\nAvailable models:\n"
                                                + json.dumps({"type": "error", "message": "exiting"}),
 }

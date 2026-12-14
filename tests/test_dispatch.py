@@ -616,13 +616,16 @@ def grok_dispatch(runner, stream, rc=1):
     return runner.run("grok", "review"), runner.state_dir / "grok-cooldown-until"
 
 
-def test_a_service_edge_failure_without_a_verdict_is_a_failure_with_no_cooldown(runner):
-    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, SERVICE_EDGE))
+@pytest.mark.parametrize("edge", [SERVICE_EDGE, "HTTP/1.1 503 service_unavailable"], ids=["event", "versioned line"])
+def test_a_service_edge_failure_without_a_verdict_is_a_failure_with_no_cooldown(runner, edge):
+    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, edge))
     assert (out["rc"], out["status"], out["defer"]) == (1, "failure", "") and not cooldown.exists()
 
 
-def test_an_unrelated_503_is_not_a_service_edge_failure(runner):
-    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, UNRELATED_503))
+@pytest.mark.parametrize("stream", [UNRELATED_503, {**UNRELATED_503, "status": 1503}, "HTTP 1503 service_unavailable"],
+                         ids=["incident 503", "status 1503", "HTTP 1503"])
+def test_an_unrelated_503_is_not_a_service_edge_failure(runner, stream):
+    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, stream))
     assert (out["rc"], out["status"]) == (75, "busy") and cooldown.exists()
 
 

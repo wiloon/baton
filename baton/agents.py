@@ -113,9 +113,12 @@ def _fields(value, keys):
     return []
 
 
+EVENT_MARK = "\x1e"   # opens every structured-event line of diagnostics(), so a raw line is told from an event
+
+
 def diagnostics(text):
     """The vendor's own words about a failure: a raw line whole, a structured event only by its diagnostic
-    fields (`error`, `subtype`, and the `message`/`code` of an error event), one line per event. A `result`
+    fields (`error`, `subtype`, and the `message`/`code` of an error event), one line per event opened by EVENT_MARK. A `result`
     event's `result` text is left out: it can repeat the reply."""
     out = []
     for line, obj in _diagnostic_events(text):
@@ -125,7 +128,7 @@ def diagnostics(text):
         parts = _fields(obj.get("error"), ("message", "code", "type", "status")) + _fields(obj.get("subtype"), ())
         if obj.get("type") in ("error", "turn.failed"):
             parts += _fields(obj, ("message", "code"))
-        out.append(" ".join(parts))
+        out.append(EVENT_MARK + " ".join(parts))
     return "\n".join(out)
 
 
