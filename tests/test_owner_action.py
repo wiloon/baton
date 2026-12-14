@@ -44,9 +44,33 @@ def test_a_descendant_under_an_open_owner_action_ancestor_is_not_listed_until_it
     assert candidates(ctx) == [8]
 
 
-def test_a_sub_issue_of_an_owner_action_parent_does_not_inherit(ctx):
-    issues(ctx, ready=[issue(7, labels=["ready-for-agent", "owner-action"])])
+def inheriting_tree(ctx, *, root_labels=("ready-for-agent",), middle_labels=()):
+    """#7 (ready) with open sub-issue #11, which has sub-issue #12; every link is owner-created."""
+    issues(ctx, ready=[issue(7, labels=list(root_labels))])
     ctx.gh.answers[f"{BASE}/7/sub_issues?per_page=100"] = [[{"number": 11, "state": "open"}]]
+    ctx.gh.answers[f"{BASE}/11/sub_issues?per_page=100"] = [[{"number": 12, "state": "open"}]]
+    for child, parent in ((11, 7), (12, 11)):
+        ctx.gh.answers[f"{BASE}/{child}/parent"] = {"number": parent}
+        ctx.gh.answers[f"{BASE}/{child}/timeline?per_page=100"] = [[
+            {"event": "parent_issue_added", "actor": {"login": "owner"}}]]
+    labels = {7: root_labels, 11: middle_labels}
+    ctx.gh.answers["issue view"] = lambda args: {
+        "state": "OPEN", "labels": [{"name": x} for x in labels.get(int(args[2]), ())], "body": "",
+        "author": {"login": "owner"}, "blockedBy": {"nodes": [], "totalCount": 0}}
+
+
+def test_a_sub_issue_inherits_an_authorized_parent_without_owner_action(ctx):   # the control
+    inheriting_tree(ctx)
+    assert candidates(ctx) == [12]   # the leaf two links below the labelled #7
+
+
+def test_a_sub_issue_of_an_owner_action_parent_does_not_inherit(ctx):
+    inheriting_tree(ctx, root_labels=("ready-for-agent", "owner-action"))
+    assert candidates(ctx) == []
+
+
+def test_a_grandchild_under_an_owner_action_middle_parent_is_not_listed(ctx):
+    inheriting_tree(ctx, middle_labels=("owner-action",))
     assert candidates(ctx) == []
 
 
