@@ -13,7 +13,7 @@ from test_spec_limit import adoptable_loop, adoptions
 from test_tick_inherit import inherited_world
 from test_tick import ctx, env, issue, issues, label_event, label_history  # noqa: F401  (fixtures)
 
-from baton import dev, eligibility, review, session, spec
+from baton import dev, eligibility, pick, review, session, spec
 from baton.common import PROFILE_MARKER, bot_login_of, runner_authored
 from baton.config import GitHubApp
 
@@ -130,6 +130,7 @@ def test_a_posted_review_comment_of_the_runner_is_recognized_on_read_back(loop, 
     binding = {"comment_ids": [], "author": "owner", "body": REVIEW, "issue": N}
     data, _ = spec.read_issue(step.env, N, once=True)
     new = [r for r in data["comments"] if r["id"] not in binding["comment_ids"]]
+    assert [r["id"] for r in new] == [1]
     assert all(step.runner_row(r, binding["author"]) for r in new)
 
 
@@ -204,8 +205,15 @@ def test_a_bot_review_reaches_the_reviser_context_and_the_reviser_follows_its_ve
     post_as(loop, monkeypatch, "app/baton")
     loop.gh._comment("plain bot words")
     loop.script = [CHANGES, reviser(), ACCEPT]
+    real, excluded = pick.choose, {}
+
+    def choose(env, role, *args, **kwargs):
+        excluded.setdefault(role, kwargs.get("exclude"))
+        return real(env, role, *args, **kwargs)
+    monkeypatch.setattr(pick, "choose", choose)
     assert loop.run() is True
     reviewer, revision, _ = loop.runs
+    assert excluded["reviser"] == reviewer["vendor"]   # the picker was told to avoid the reviewer
     context, = Path(loop.env["CTX"]).glob(f"issue-{N}-spec-1-revise-*.md")
     text = context.read_text()
     assert "fix the step" in text and "plain bot words" not in text   # the review is read, plain bot text is not
