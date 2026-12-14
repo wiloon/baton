@@ -13,7 +13,7 @@ import pytest
 
 from conftest import runner_log
 
-from baton import advisor, digest, initialization, notify, pr as pr_helpers, session, tick
+from baton import advisor, digest, initialization, needs_verify, notify, pr as pr_helpers, session, tick
 from test_notify import PNG, Telegram
 from test_repos import TWO, load
 
@@ -40,6 +40,7 @@ class World:
         self.fail_issues = False
         self.fail_queue = False
         self.unindexed = set()
+        self.events = {}   # (repo, issue number) -> the issue's timeline events, or None when unreadable
 
     def pr(self, repo, number, title, merged, body="", branch="agent/issue-5", state="MERGED"):
         self.prs[repo].append({"number": number, "title": title, "url": f"https://github.com/{repo}/pull/{number}",
@@ -56,6 +57,12 @@ class World:
         if args[0] == "api":   # the pulls API: current, newest update first, paged
             path, _, query = args[1].partition("?")
             q = urllib.parse.parse_qs(query)
+            if "/issues/" in path and path.endswith("/events"):
+                repo, _, number = path.removeprefix("repos/").removesuffix("/events").partition("/issues/")
+                events = self.events.get((repo, int(number)))
+                if events is None:
+                    return subprocess.CompletedProcess(args, 1, "", "boom")
+                return subprocess.CompletedProcess(args, 0, json.dumps([events]), "")
             if path.endswith("/issues"):   # the open needs-verify queue, as `--paginate --slurp` returns it
                 if self.fail_queue:
                     return subprocess.CompletedProcess(args, 1, "", "boom")
@@ -411,6 +418,70 @@ def test_the_spool_is_untouched_when_the_digest_is_not_configured(host):
     host.world.pr(APP, 7, "Quiet", at(4, "02:00"))
     host.housekeeping()
     assert host.telegram.requests == []
+
+
+# --- advisor decisions and their overturn count (ADR 0032 decision 5, #925) --------------------------
+
+def decision(host, number, ts, repo=APP, executed="retry_step", item="7", **fields):
+    advisor.append(host.sessions[0], {
+        "kind": "decision", "ts": ts, "point": "dev_verify_failed", "repo": repo, "task_kind": "pr", "item": item,
+        "episode": item, "decision_id": f"d{number}", "actions": ["retry_step", "handoff"], "advised": executed,
+        "executed": executed, "rule": "handoff", "reason": f"why {number}", **fields})
+
+
+def filed(host, pr, issue, decisions, at_=None, repo=0, events=None):
+    """A needs-verify record with an issue and DECISIONS advisor entries, and the issue's timeline."""
+    scope = host.sessions[repo]
+    needs_verify.write(needs_verify.path(scope.dirs.state, pr), {
+        "pr": str(pr), "title": "t", "url": "u", "issue": "", "checks": [], "findings": [], "shots": [],
+        "needs_verify_issue": issue, "filed_at": at_ or host.now - DAY,
+        "advisor": [{"decision_id": f"f{pr}-{n}"} for n in range(decisions)]})
+    host.world.events[(scope.repo.gh_repo, issue)] = events if events is not None else []
+
+
+def label_event(number, event, login, label="advisor-overturned"):
+    return {"id": number, "event": event, "label": {"name": label}, "actor": {"login": login}}
+
+
+def overturn_line(host):
+    [line] = [l for l in "\n".join(host.texts()).splitlines() if l.startswith("advisor decisions, 30 days")]
+    return line
+
+
+def test_the_digest_lists_the_days_choice_decisions_per_decision(host):
+    host.build()
+    decision(host, 1, at(4, "02:00"), reason="r" * 200)
+    decision(host, 2, at(4, "03:00"), executed="handoff")
+    decision(host, 3, at(2, "03:00"))                          # before the window
+    decision(host, 4, at(4, "03:00"), repo=SHOP, item="9")
+    host.housekeeping()
+    text = "\n".join(t for t in host.texts() if "== acme/app" in t)   # not the advisor's own digest message
+    assert "advisor decisions (1):" in text
+    assert "dev_verify_failed https://github.com/acme/app/pull/7 retry_step: " + "r" * 160 in text
+    assert "r" * 161 not in text and "why 2" not in text and "why 3" not in text
+    assert "https://github.com/acme/shop/pull/9" in text
+
+
+def test_the_30_day_counts_are_per_decision_and_follow_the_owners_latest_label_event(host):
+    host.build()
+    owner = host.config.repos[0].owner
+    host.world.pr(APP, 7, "x", at(4, "02:00"))
+    filed(host, 10, 501, 2, events=[label_event(1, "labeled", owner)])                   # overturned: 2
+    filed(host, 11, 502, 1, events=[label_event(2, "labeled", "stranger")])              # not the owner's label
+    filed(host, 12, 503, 1, events=[label_event(3, "labeled", owner), label_event(4, "unlabeled", owner)])
+    filed(host, 13, 504, 3, at_=host.now - 31 * DAY, events=[label_event(5, "labeled", owner)])   # too old
+    host.housekeeping()
+    assert "decided 4, overturned 2" in overturn_line(host)
+
+
+def test_an_unreadable_timeline_shows_unknown_never_zero(host):
+    host.build()
+    host.world.pr(APP, 7, "x", at(4, "02:00"))
+    filed(host, 10, 501, 2)
+    host.world.events[(APP, 501)] = None
+    host.housekeeping()
+    line = overturn_line(host)
+    assert "decided 2" in line and "overturned: unknown (1 issues unreadable)" in line
 
 
 def test_the_advisor_digest_state_is_a_different_file(host):
