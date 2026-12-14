@@ -175,6 +175,23 @@ def test_begin_carries_the_run_log_path(runner):
     assert begin[begin.index("--log") + 1] == out["log"]
 
 
+def test_the_real_ledger_stores_the_run_log_path(runner):
+    """The fake CLI only sees argv; here the real bin/telemetry.py opens the record (#992)."""
+    from conftest import full_text
+    config = runner.root / "runner.toml"
+    config.write_text(full_text().replace('logs = "~/.local/state/baton/logs"', f'logs = "{runner.root / "logs"}"'))
+    real = Path(dispatch.__file__).resolve().parents[1] / "bin" / "telemetry.py"
+    wrapper = runner.root / "bin" / "telemetry.py"
+    wrapper.write_text(f"#!{sys.executable}\nimport os, sys\n"
+                       f"argv = [sys.executable, {str(real)!r}, '--runner-config', {str(config)!r}, *sys.argv[3:]]\n"
+                       "os.execv(argv[0], argv)\n")
+    runner.enable_telemetry()
+    runner.plan(stream=claude_stream("REVIEW: pass"))
+    out = runner.run()
+    records = [json.loads(path.read_text()) for path in runner.state_dir.rglob("runs/*.json")]
+    assert out["log"] and [record.get("log") for record in records] == [str(Path(out["log"]).resolve())]
+
+
 def test_claude_exports_metrics_only_to_the_loopback_collector(runner):
     runner.enable_telemetry()
     runner.plan(stream=claude_stream("REVIEW: pass"))

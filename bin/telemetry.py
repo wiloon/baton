@@ -1181,14 +1181,19 @@ def emit_tokens(saved, declared, emit):
         emit('tokens_reconcile_mismatch_total', saved['mismatch'].get(agent, 0), label(agent=agent))
 
 
+def live_sample(record, logs):
+    """The vendor hook's usage over the run's stored log (re-checked under LOGS), or None."""
+    hook = getattr(agents.ADAPTERS.get(record['agent']), 'usage_so_far', None)
+    log = under_logs(record.get('log'), logs) if hook else None
+    return hook(str(log), record) if log else None
+
+
 def final_usage(record, logs):
     """What a finished run is reconciled against: this invocation's own usage. A vendor with the live
     hook and a stored log reads the complete log (the record's result is cumulative for a resumed
     conversation); every other run uses the validated fields usage() wrote to the record."""
-    hook = getattr(agents.ADAPTERS.get(record['agent']), 'usage_so_far', None)
-    if hook and record.get('log'):
-        log = under_logs(record['log'], logs)
-        return hook(str(log), record) if log else None
+    if getattr(agents.ADAPTERS.get(record['agent']), 'usage_so_far', None) and record.get('log'):
+        return live_sample(record, logs)
     return {f: record[f] for f in TOKEN_FIELDS if token_value(record.get(f))}
 
 
@@ -1219,10 +1224,7 @@ def count_run(saved, record, logs):
     totals = saved['totals'].setdefault(agent, {})
     live = saved['live'].get(run_id, {})
     if record['status'] == 'running':
-        hook = getattr(agents.ADAPTERS.get(agent), 'usage_so_far', None)
-        log = under_logs(record.get('log'), logs) if hook else None
-        sample = hook(str(log), record) if log else None
-        usage = {f: v for f, v in (sample or {}).items() if f in TOKEN_FIELDS and token_value(v)}
+        usage = {f: v for f, v in (live_sample(record, logs) or {}).items() if f in TOKEN_FIELDS and token_value(v)}
         mismatch = False
     else:
         usage = {f: v for f, v in (final_usage(record, logs) or {}).items() if f in TOKEN_FIELDS and token_value(v)}
@@ -1332,7 +1334,7 @@ def collect(ledger, config, output):
     records = attempt(ledger.reconcile, None)
     activity_metrics(records, emit, now, ledger.state, declared)
     attempt(lambda: token_metrics(records, cfg_obj.paths.logs if cfg_obj else None, ledger.state, emit, now, declared), None)
-    running =[r for r in (records or []) if r['status'] == 'running']
+    running = [r for r in (records or []) if r['status'] == 'running']
     emit('running', len(running) if records is not None else math.nan)
     emit('execution_healthy', int(held == 1 and any(health(r) == 'running' for r in running)) if records is not None and not math.isnan(held) else math.nan)
     emit('execution_deadline_seconds', max((r['deadline'] for r in running), default=0))
