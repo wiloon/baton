@@ -736,10 +736,10 @@ class Review:
         link = "" if self.url in sentence else self.url
         return owner_handoff.Evidence(" ".join(filter(None, [sentence, *facts, link, lead])), detail, tail)
 
-    def reason_evidence(self, reason, text):
-        """The Evidence of a reviewer-role handoff for REASON: the settled outcome of a failed run stays out of
-        the comment, any other reason keeps the runner's own TEXT."""
-        return self.evidence("The review run failed." if reason == "review_run_failed" else text)
+    def reason_evidence(self, reason, text, *, settled=False):
+        """The Evidence of a reviewer-role handoff for REASON: the settled outcome of a failed run (SETTLED)
+        stays out of the comment, any other TEXT is the runner's own and stays the lead."""
+        return self.evidence("The review run failed." if settled and reason == "review_run_failed" else text)
 
     # --- small steps every gate shares ---
     def label(self, *options):
@@ -784,7 +784,7 @@ class Review:
         def hand_off(text=None, **kw):
             # The settled outcome of a run carries worker text and a host path: the comment gets the
             # runner's sentence and the evidence fields instead (#920).
-            evidence = self.reason_evidence(reason, detail if text is None else text) if role == "reviewer" else None
+            evidence = self.reason_evidence(reason, detail if text is None else text, settled=text is None) if role == "reviewer" else None
             return self.handoff(reason, title, f"{detail if text is None else text} {self.url}",
                                 fallback=fallback, evidence=evidence, **kw)
         result = task_recovery.request(
@@ -1871,7 +1871,7 @@ class Review:
                         if self.fail_reason != ALREADY:   # a refusal handed off where it was decided
                             reason = self.fail_reason or "review_run_failed"
                             self.handoff(reason, f"PR #{pr} review failed ({reviewer})", f"{outcome} {self.url}",
-                                         evidence=self.reason_evidence(reason, outcome))
+                                         evidence=self.reason_evidence(reason, outcome, settled=True))
                         self.drop()
                         return 0
                     task_recovery.clear(self.env, self.issue or str(pr), str(pr))

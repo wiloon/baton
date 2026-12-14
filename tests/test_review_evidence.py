@@ -135,21 +135,38 @@ def test_a_failing_history_read_reaches_the_notification_when_no_comment_can_be_
     assert "Run exit code: 2" in text and "gh exited 1" in text and "FINAL-END-OF-STDERR" in text
 
 
-def test_a_history_read_that_fails_once_still_posts_the_comment_with_the_gh_diagnostic(advised, monkeypatch):
-    history_calls = []
+def test_a_failing_feedback_history_read_still_posts_the_comment_when_the_posting_read_succeeds(advised, monkeypatch):
+    reading = {"feedback": False}
+    real = review.read_feedback_history
 
-    def match(args):
-        if only_history(args):
-            history_calls.append(1)
-            return len(history_calls) == 1   # the transient read: one failure, then it succeeds
-        return only_view(args)
+    def read_feedback(*args, **kwargs):
+        reading["feedback"] = True
+        try:
+            return real(*args, **kwargs)
+        finally:
+            reading["feedback"] = False
 
-    deferred_read_after_a_failed_run(advised, monkeypatch, match)
-    assert len(history_calls) > 1
+    monkeypatch.setattr(review, "read_feedback_history", read_feedback)
+    # Only the issue-comments read inside read_feedback_history fails; `pr view` and the posting read succeed.
+    deferred_read_after_a_failed_run(advised, monkeypatch, lambda args: reading["feedback"] and only_history(args))
     [body] = handoff_bodies(advised)
     why = why_of(body)
     assert "claude" in why and "Run exit code: 2" in why and "gh exited 1" in why
     assert why.endswith("FINAL-END-OF-STDERR")
+
+
+def test_a_recovery_sentence_stays_the_lead_of_the_handoff_with_the_saved_run_evidence(advised, monkeypatch):
+    _watch(monkeypatch)
+    log = write_log(advised)
+    attach_log(monkeypatch, log)
+    advised.reviews[:] = [failed(2, log)]
+    sentence = "Saved recovery inputs changed or could not be read."
+    monkeypatch.setattr(review.task_recovery, "request", lambda *a, **k: a[9](text=sentence) and None)
+    assert advised.run(fixer="grok", reviewer="claude") == 0
+    [body] = handoff_bodies(advised)
+    why = why_of(body)
+    assert sentence in why and "Run exit code: 2" in why and "claude" in why
+    assert "The review run failed." not in why and PRIVATE not in body
 
 
 def failed_run_then(advised, monkeypatch, reason, advice_after):
