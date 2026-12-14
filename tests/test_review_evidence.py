@@ -211,6 +211,25 @@ def test_a_saved_grant_that_cannot_be_revalidated_hands_off_with_the_saved_evide
     assert not Path(advised.env["STATE"], f"review-failure-{PR}.json").exists()
 
 
+def test_an_unreadable_retry_record_hands_off_without_an_earlier_reads_evidence(advised, monkeypatch):
+    _watch(monkeypatch)
+    log = write_log(advised)
+    attach_log(monkeypatch, log)
+    advised.reviews[:] = [failed(2, log)]
+    advised.advice = [RETRY]
+    real = review.owner_handoff.load_retry
+
+    def load_retry(env, episode, reason, item=""):
+        if advised.agents and reason == "review_comment_missing":   # the advisor's retry, after a good first read
+            raise review.owner_handoff.RetryUnreadable("unreadable")
+        return real(env, episode, reason, item)
+
+    monkeypatch.setattr(review.owner_handoff, "load_retry", load_retry)
+    assert advised.run(fixer="grok", reviewer="claude") == 0
+    [body] = handoff_bodies(advised)
+    assert "review_pr_read_failed" in body and "invalid" not in body and "gh exited" not in body
+
+
 def test_a_failure_file_of_another_head_is_ignored(loop, monkeypatch):
     _watch(monkeypatch)
     path = Path(loop.env["STATE"], f"review-failure-{PR}.json")

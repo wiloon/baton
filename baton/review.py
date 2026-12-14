@@ -1235,6 +1235,7 @@ class Review:
         A transient `gh` failure waits on the category-1 retry stored under `review_comment_missing` (the
         on-disk key stays across releases, ADR 0008), bound to the pre-review read so it never equals the
         fixer's checkpoint binding (#858). A read that cannot succeed hands off as `review_pr_read_failed`."""
+        self.read_result = None   # an early handoff below must not show an earlier read's result
         pr = str(self.pr)
         episode = self.issue or pr
         reason = "review_comment_missing"
