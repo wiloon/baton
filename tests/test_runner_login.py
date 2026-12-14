@@ -3,7 +3,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from test_eligibility import FakeGH as EligibilityGH, issue as eligible_issue, labelled_by_owner
+from test_eligibility import (
+    REPOS, FakeGH as EligibilityGH, PassGH, issue as eligible_issue, labelled_by_owner, two_repos,
+)
 from test_spec import (  # noqa: F401  (fixtures)
     ACCEPT, CHANGES, EXCERPT, N, PENDING, RUNNER_FORMS, STUB_VERDICT, advice, advised, loop, post_as, reviser,
 )
@@ -156,6 +158,41 @@ def test_a_ready_label_applied_by_the_bot_admits_nothing(by, admitted):
 def test_a_child_written_or_attached_by_the_bot_does_not_inherit(ctx, monkeypatch, author, attached_by):
     inherited_world(ctx, monkeypatch, author=author, attached_by=attached_by)
     assert not ctx.make().assigned_ready("11")
+
+
+class ActorGH(PassGH):
+    """PassGH whose ready-for-agent label events all carry ACTOR (None keeps each repository's owner)."""
+    def __init__(self, actor=None):
+        super().__init__()
+        self.actor = actor
+
+    def __call__(self, *args):
+        found = super().__call__(*args)
+        if self.actor and args[0] == "api" and "/events" in args[1]:
+            return labelled_by_owner(1, self.actor)
+        return found
+
+
+@pytest.mark.parametrize("actor, listed", [(None, [[1], [1]]), (BOT, [[], []]), ("app/baton", [[], []])])
+def test_a_listing_pass_admits_only_the_owners_ready_label(tmp_path, actor, listed):
+    gh = ActorGH(actor)
+    found = eligibility.list_due(two_repos(tmp_path), REPOS, gh_json=gh, clock=lambda: gh.t)
+    assert [[c.number for c in found[name].candidates] for name in REPOS] == listed
+
+
+@pytest.mark.parametrize("parent_by, picked", [("owner", [11]), (BOT, []), ("app/baton", [])])
+def test_the_tick_picks_an_inherited_child_only_for_the_owners_parent_label(ctx, monkeypatch, parent_by, picked):
+    inherited_world(ctx, monkeypatch, parent_by=parent_by)
+    assert ctx.make().candidates() == picked
+
+
+@pytest.mark.parametrize("author, attached_by, picked", [
+    ("owner", "owner", [11]), ("app/baton", "owner", []), ("owner", BOT, []), ("owner", "app/baton", [])])
+def test_the_tick_inherits_a_child_only_when_the_owner_wrote_and_attached_it(ctx, monkeypatch, author, attached_by, picked):
+    inherited_world(ctx, monkeypatch, author=author, attached_by=attached_by)
+    t = ctx.make()
+    assert t.candidates() == picked
+    assert t.child_authorized("11") is bool(picked)
 
 
 # --- the live loop, driven end to end on fake GitHub, for the runner posting as each login form ---
