@@ -2,12 +2,15 @@
 import json
 import re
 import subprocess
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from test_tick import ctx, env  # noqa: F401  (fixtures)
 
 from baton import closing_check, pr, tick
 from baton.common import Deferred
+from baton.config import GitHubApp
 
 REAL_GH = pr.gh   # the retry wrapper itself, before a fixture replaces it
 SUBS = [{"number": 11, "state": "closed", "state_reason": "completed", "title": "First", "repository_url": None},
@@ -414,6 +417,40 @@ def test_a_prior_summary_in_either_format_counts_and_no_second_summary_is_posted
     check.gh.events, check.gh.comments = [[CLOSED]], [{**NEW_SUMMARY, "body": prior.format("completed")}]
     assert check.run() == 80 and check.handoffs == []
     assert calls(check, "issue", "comment") == [] and "state_reason=completed" in closes(check)[0]
+
+
+BOT = "baton-runner[bot]"
+
+
+@pytest.fixture
+def app_check(check):
+    """CHECK with an App configured: the bot login is known, so no user identity is read."""
+    config = replace(check.tick.env.config, github_app=GitHubApp(app_id=1, key_file=Path("/k.pem"), bot_login=BOT))
+    check.tick.env = replace(check.tick.env, config=config)
+    check.gh.login = failure()   # an installation token has no user
+    return check
+
+
+@pytest.mark.parametrize("author", [BOT, "app/baton-runner", "owner", "Owner", "Baton-Runner[bot]"])
+def test_with_an_app_a_prior_bot_or_owner_summary_counts_and_no_user_is_read(app_check, author):
+    verdict(app_check, "SPEC: close completed")
+    app_check.gh.events = [[CLOSED]]
+    app_check.gh.comments = [{**NEW_SUMMARY, "user": {"login": author}, "body": MARKER.format("completed")}]
+    assert app_check.run() == 80 and app_check.handoffs == []
+    assert calls(app_check, "issue", "comment") == [] and "state_reason=completed" in closes(app_check)[0]
+    assert ("api", "user") not in [tuple(c) for c in app_check.gh.calls]
+
+
+def test_with_an_app_a_summary_by_another_login_does_not_count(app_check):
+    verdict(app_check, "SPEC: close completed")
+    app_check.gh.comments = [{**NEW_SUMMARY, "user": {"login": "stranger"}, "body": MARKER.format("not_planned")}]
+    assert app_check.run() == 80
+    assert len(calls(app_check, "issue", "comment")) == 1 and ("api", "user") not in [tuple(c) for c in app_check.gh.calls]
+
+
+def test_without_an_app_the_legacy_login_is_read_from_gh_api_user(check):
+    verdict(check, "SPEC: close completed")
+    assert check.run() == 80 and ["api", "user"] in check.gh.calls
 
 
 def test_a_summary_with_a_malformed_model_names_unknown(check):
