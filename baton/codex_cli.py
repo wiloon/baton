@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, child_env, events, git,
@@ -404,6 +405,73 @@ def codex_model(thread, codex_home=None):
                 if isinstance(row, dict) and row.get("type") == "turn_context":
                     return (row.get("payload") or {}).get("model")
     return None
+
+
+def _rollout(thread, started):
+    """The session rollout of THREAD: its date directories from the day before STARTED through today
+    first, then every directory (a resumed run's rollout stays under the conversation's first day)."""
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,80}", thread):
+        return None
+    sessions = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    pattern = f"rollout-*-{thread}.jsonl"
+    day = datetime.fromtimestamp(started).date() - timedelta(days=1)
+    while day <= datetime.now().date():
+        found = next(sessions.glob(f"{day:%Y/%m/%d}/{pattern}"), None)
+        if found:
+            return found
+        day += timedelta(days=1)
+    return next(sessions.rglob(pattern), None)
+
+
+def _token_totals(rollout, started):
+    """(latest, base): the last cumulative `total_token_usage` in ROLLOUT, and the last one logged
+    before STARTED (None when there is none). Both None when nothing was logged at or after STARTED."""
+    latest = base = None
+    with rollout.open() as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            payload = row.get("payload") if isinstance(row, dict) else None
+            info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
+            total = info.get("total_token_usage") if isinstance(info, dict) else None
+            if not isinstance(total, dict):
+                continue
+            try:
+                at = datetime.fromisoformat(str(row.get("timestamp")).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                at = started
+            if at < started:
+                base = total
+            else:
+                latest = total
+    return (latest, base) if latest else (None, None)
+
+
+def usage_so_far(log, run):
+    """This invocation's cumulative usage in baton's field names, from the `token_count` events of the
+    thread's rollout (the run log reports usage only at `turn.completed`): the rollout's last total minus
+    the last total logged before the run started. Cache is split out of input as `usage()` does for
+    the record. None when the thread, the rollout or a total at or after the start is missing."""
+    try:
+        thread = thread_id(read(log))
+        rollout = _rollout(str(thread), run["started"]) if thread else None
+        latest, base = _token_totals(rollout, run["started"]) if rollout else (None, None)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not latest:
+        return None
+    used = {}
+    for field, source in USAGE_FIELDS.items():
+        now, before = latest.get(source), (base or {}).get(source, 0)
+        if all(type(v) is int and 0 <= v <= 10**12 for v in (now, before)) and now >= before:
+            used[field] = now - before
+    if "input_tokens" in used and "cache_read_tokens" in used and used["cache_read_tokens"] <= used["input_tokens"]:
+        used["input_tokens"] -= used["cache_read_tokens"]
+    else:
+        used.pop("input_tokens", None)
+    return used or None
 
 
 def log_model(row, codex_home=None):

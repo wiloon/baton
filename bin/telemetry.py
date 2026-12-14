@@ -1191,9 +1191,11 @@ def live_sample(record, logs):
 def final_usage(record, logs):
     """What a finished run is reconciled against: this invocation's own usage. A vendor with the live
     hook and a stored log reads the complete log (the record's result is cumulative for a resumed
-    conversation); every other run uses the validated fields usage() wrote to the record."""
+    conversation); every other run, and a hook with no data, uses the validated fields usage() wrote
+    to the record."""
     if getattr(agents.ADAPTERS.get(record['agent']), 'usage_so_far', None) and record.get('log'):
-        return live_sample(record, logs)
+        if sample := live_sample(record, logs):
+            return sample
     return {f: record[f] for f in TOKEN_FIELDS if token_value(record.get(f))}
 
 
