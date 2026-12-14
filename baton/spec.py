@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from . import advisor, agents, checks as check_section, closing_check, design_findings, dispatch, e2e_gate, eligibility, fix, handoff as owner_handoff, hooks as telemetry, merge, names, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, tiers, vendors
+from . import advisor, agents, checks as check_section, closing_check, design_findings, dispatch, e2e_gate, eligibility, fix, inherit, handoff as owner_handoff, hooks as telemetry, merge, names, notify, pick, pr as pr_helpers, prompts, recovery, review, runner_log, scratch, tiers, vendors
 from .common import (ADR_CITATION, MODEL_FIELD, Deferred, PROFILE_MARKER, TOO_LARGE_VERDICT, child_env, format_author_marker, git,
                      last_line, marker_vendor as resolve_marker_vendor, MARKER_VENDOR, parse_author_marker, permission_denials, push, push_transient,
                      defang_markers, defang_value, format_spec_body_marker, model_suffix, rebuild_body_metadata)
@@ -150,6 +150,79 @@ def read_decisions(env, issue):
         return "", False
     return ("<decision-issues>\nThe owner's decisions for this issue were recorded in these closed decision issues "
             "(its blockers):\n" + "\n".join(lines) + "\n</decision-issues>\n"), False
+
+
+PARENT_UNREAD = "Note: the parent issues of this issue could not be read, so their context is missing.\n"
+PARENT_RESUMED = "Note: this issue has a parent issue whose context is not rebuilt here.\n"
+RUNNER_BODY_MARKERS = ("<!-- baton-spec-body", "<!-- baton-author")
+
+
+def has_parent_context(text):
+    """Whether a spec context file shows (or cannot show) the issue's ancestors: adoption evidence then lacks them."""
+    return "<parent-issue " in text or PARENT_UNREAD in text or PARENT_RESUMED in text
+
+
+def parent_link(env, issue):
+    """(state, number, login) of ISSUE's native parent. State: "none" (HTTP 404), "foreign" (another
+    repository), "failed" (any other failure) or "found"; LOGIN is who opened the parent."""
+    repo = env.repo.gh_repo
+    result = pr_helpers.gh("api", f"repos/{repo}/issues/{issue}/parent", quiet=True)
+    if result.returncode != 0:
+        text = f"{result.stdout or ''}{result.stderr or ''}"
+        return ("none" if re.search(r"\b404\b|Not Found", text) else "failed"), None, ""
+    try:
+        data = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        return "failed", None, ""
+    if not isinstance(data, dict) or type(data.get("number")) is not int:
+        return "failed", None, ""
+    number = inherit.parent_number(data, repo)
+    if number is None:
+        return "foreign", None, ""
+    user = data.get("user")
+    return "found", number, (user.get("login") or "") if isinstance(user, dict) else ""
+
+
+def parent_block(number, login, data, owner, limit):
+    """One `<parent-issue>` block: the title, body and the owner's own comments (runner posts left out).
+    The body counts as the owner's only with positive provenance: the owner opened it, no runner marker
+    is in it and it was never edited."""
+    owner_body = (login == owner and data["lastEditedAt"] is None
+                  and not any(marker in data["body"] for marker in RUNNER_BODY_MARKERS))
+    lines = [f'# {review.jq_str(data["title"])}\n\n{review.cut(data["body"], limit)}']
+    for comment in data["comments"]:
+        body = comment["body"]
+        if (comment["author"] or {}).get("login") == owner and not body.startswith("<!-- baton"):
+            lines.append(f'<issue-comment author="{owner}"{review.created(comment["createdAt"])}>\n'
+                         f'{review.cut(body, limit)}\n</issue-comment>')
+    inner = "\n".join(lines).replace("</parent-issue>", "<\\/parent-issue>")
+    return (f'<parent-issue number="{number}" author="{login}" owner-body="{"yes" if owner_body else "no"}">\n'
+            f"{inner}\n</parent-issue>\n")
+
+
+def read_ancestors(env, issue):
+    """(text, first): the `<parent-issue>` blocks of ISSUE's ancestors, nearest first, and what the first
+    link was ("root", "parent" or "failed"). The walk follows at most inherit.MAX_DEPTH links and stops,
+    keeping the nearer blocks, at the first ancestor that is closed or in another repository. A failed
+    read at any hop drops every block for one note line (the spec round runs as before)."""
+    limit = int(env.config.scheduling.review_context_max_chars or 20000)
+    blocks, current, first = [], issue, "root"
+    for depth in range(inherit.MAX_DEPTH):
+        state, number, login = parent_link(env, current)
+        if depth == 0:
+            first = {"none": "root", "failed": "failed"}.get(state, "parent")
+        if state == "failed":
+            return PARENT_UNREAD, "failed"
+        if state != "found":
+            break
+        data, _ = read_issue(env, number)
+        if data is None:
+            return PARENT_UNREAD, "failed"
+        if data["state"] != "OPEN":
+            break
+        blocks.append(parent_block(number, login, data, env.owner, limit))
+        current = number
+    return "".join(blocks), first
 
 
 def read_issue(env, issue, *, once=False, recovery=False):
@@ -1385,7 +1458,11 @@ class Spec:
                             return "stop"
                         self.fresh_payload = payload
                         path = Path(self.ctx, f"issue-{n}-spec-post.md")
-                        path.write_text(review.issue_context(self.env, n, data=payload))
+                        # It cannot tell whether the original review saw the ancestors: any parent, or a
+                        # lookup that fails, withholds adoption; only a confirmed root keeps it.
+                        first = read_ancestors(self.env, n)[1]
+                        path.write_text(review.issue_context(self.env, n, data=payload)
+                                        + {"root": "", "parent": PARENT_RESUMED, "failed": PARENT_UNREAD}[first])
                     if not self.at_limit(binding["round"], binding["max_rounds"], binding["reviewer"],
                                          binding["reply"], path, binding["limit_why"],
                                          binding.get("reply_cut", False)):
@@ -1613,7 +1690,7 @@ class Spec:
         diff_excerpt = ""
         if env.repo.advisor_diff_excerpts:
             diff_excerpt = (git(self.wt, "diff", "origin/main...HEAD") or "")[:4000]
-        adopting = (None if reply_cut else
+        adopting = (None if reply_cut or has_parent_context(issue_text) else
                     self.adoption_snapshot(round, reviewer, reply, payload, found, diff, diff_excerpt))
         if adopting:
             snapshot, adoption, revision = adopting
@@ -3234,7 +3311,8 @@ class Spec:
                                        "spec_adr_tracking_read_failed")
             if tracking is None:
                 return False
-            context.write_text(review.issue_context(env, n, data=issue_payload) + decisions + tracking)
+            ancestors, _ = read_ancestors(env, n)
+            context.write_text(review.issue_context(env, n, data=issue_payload) + ancestors + decisions + tracking)
             if step == "review":
                 result = self.review_round(round, max_rounds, context, issue_payload)
                 self.moved = None
