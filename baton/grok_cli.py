@@ -41,11 +41,12 @@ BUSY_ERROR = rf"{CAPACITY_ERROR}|service_unavailable"  # only a run with no verd
 # a 503 service_unavailable, a refused or reset connection, DNS, TLS and request/connect timeouts.
 # `Cannot use this model` counts only when its `Available models:` list is empty.
 TRANSPORT_ERROR = re.compile(
-    r"\b503\b.*service_unavailable|service_unavailable.*\b503\b"
+    r"(?:HTTP|status)[ :=]*503\b.*service_unavailable|service_unavailable.*(?:HTTP|status)[ :=]*503\b"
     r"|connection (?:refused|reset)|ECONN(?:REFUSED|RESET)|could not resolve host|ENOTFOUND|EAI_AGAIN"
     r"|no such host|name resolution|(?:TLS|SSL)\b.*(?:handshake|certificate|error)|certificate verify failed"
     r"|(?:request|connect(?:ion)?)[ _-]time(?:d[ _-]?out|out)|ETIMEDOUT"
-    r"|Cannot use this model[^\n]*\n?[ \t]*Available models:[ \t]*(?:\[\s*\]|\s*\Z)", re.IGNORECASE)
+    r"|Cannot use this model[^\n]*\n?[ \t]*Available models:[ \t]*(?:\[\s*\]|$(?!\n[ \t]*(?:[-*•]|grok\b)))",
+    re.IGNORECASE | re.MULTILINE)
 IMAGES = True
 SCAN = False
 ROUTE_FIELDS = frozenset({"model", "effort"})

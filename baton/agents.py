@@ -109,7 +109,7 @@ def _fields(value, keys):
     if isinstance(value, str):
         return [value]
     if isinstance(value, dict):
-        return [str(value[key]) for key in keys if isinstance(value.get(key), (str, int, float))]
+        return [(f"status {value[key]}" if key == "status" else str(value[key])) for key in keys if isinstance(value.get(key), (str, int, float))]
     return []
 
 
@@ -224,7 +224,8 @@ def classify(vendor, rc, log_text, outcome="", cooldown_hours=COOLDOWN_HOURS, no
     adapter = ADAPTERS[vendor]
     busy = getattr(adapter, "BUSY_ERROR", None)
     capacity = getattr(adapter, "CAPACITY_ERROR", busy)
-    if capacity and no_verdict and re.search(capacity, found, re.I):
+    # A transport failure yields to a capacity stop only when the vendor's own diagnostics say so, not a reply.
+    if capacity and no_verdict and re.search(capacity, diagnostics(log_text) if unreachable else found, re.I):
         return "busy", int(time.time()) + BUSY_MINUTES * 60
     if unreachable:
         return "failure", None
