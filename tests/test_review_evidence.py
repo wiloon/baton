@@ -135,6 +135,46 @@ def test_a_failing_history_read_reaches_the_notification_when_no_comment_can_be_
     assert "Run exit code: 2" in text and "gh exited 1" in text and "FINAL-END-OF-STDERR" in text
 
 
+def test_a_history_read_that_fails_once_still_posts_the_comment_with_the_gh_diagnostic(advised, monkeypatch):
+    history_calls = []
+
+    def match(args):
+        if only_history(args):
+            history_calls.append(1)
+            return len(history_calls) == 1   # the transient read: one failure, then it succeeds
+        return only_view(args)
+
+    deferred_read_after_a_failed_run(advised, monkeypatch, match)
+    assert len(history_calls) > 1
+    [body] = handoff_bodies(advised)
+    why = why_of(body)
+    assert "claude" in why and "Run exit code: 2" in why and "gh exited 1" in why
+    assert why.endswith("FINAL-END-OF-STDERR")
+
+
+def failed_run_then(advised, monkeypatch, reason, advice_after):
+    """A failed review run, then a retry that dies in the step of REASON; returns the handoff body."""
+    _watch(monkeypatch)
+    log = write_log(advised)
+    attach_log(monkeypatch, log)
+    advised.reviews[:] = [failed(2, log)]
+    advised.advice = [RETRY, {"action": "handoff", "reason": "x", "evidence": [advice_after]}]
+    real_seed, real_context = review.Review.seed, review.Review.review_context_text
+    monkeypatch.setattr(review.Review, "seed", lambda self: real_seed(self) if not advised.agents or reason != "seed" else False)
+    monkeypatch.setattr(review.Review, "review_context_text",
+                        lambda self, data: None if advised.agents and reason == "adr" else real_context(self, data))
+    assert advised.run(fixer="grok", reviewer="claude") == 0
+    return handoff_bodies(advised)
+
+
+@pytest.mark.parametrize("step, reason", [("seed", "review_author_state_failed"), ("adr", "review_adr_tracking_failed")])
+def test_a_retry_that_dies_after_a_failed_run_hands_off_with_the_saved_evidence(advised, monkeypatch, step, reason):
+    [body] = failed_run_then(advised, monkeypatch, step, f"Decision point: {reason}")
+    why = why_of(body)
+    assert reason in body and "claude" in why and "Run exit code: 2" in why
+    assert "The review run failed." not in why and PRIVATE not in body
+
+
 def test_a_saved_grant_that_cannot_be_revalidated_hands_off_with_the_saved_evidence(advised, monkeypatch):
     seen = _watch(monkeypatch)
     log = write_log(advised)
@@ -229,6 +269,14 @@ def test_the_log_tail_goes_last_whole_when_it_fits_and_cut_from_its_front_otherw
     assert units(text) <= 4096 and len(cut) < 2000 and text.endswith("\nfinal line") and "line 0" not in text
     short = handoff.Evidence("lead", "", "one\ntwo")
     assert hand_off(sizing, monkeypatch, short).endswith("\none\ntwo")      # fits whole: unchanged
+
+
+def test_the_log_tail_is_capped_at_2000_units_even_when_the_room_allows_more(sizing, monkeypatch):   # (a)
+    tail = "\n".join(f"line {n} " + "t" * 300 for n in range(9)) + "\nfinal line"
+    text = hand_off(sizing, monkeypatch, handoff.Evidence("lead", "", tail), reason="short")
+    sent = "…" + text.rsplit("\n…", 1)[1]
+    assert units(tail) > 2000
+    assert units(sent) <= 2000 and sent.startswith("…") and sent.endswith("\nfinal line") and "line 0" not in sent
 
 
 def test_a_final_log_line_longer_than_the_room_keeps_its_last_characters(sizing, monkeypatch):   # (b)

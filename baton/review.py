@@ -736,6 +736,11 @@ class Review:
         link = "" if self.url in sentence else self.url
         return owner_handoff.Evidence(" ".join(filter(None, [sentence, *facts, link, lead])), detail, tail)
 
+    def reason_evidence(self, reason, text):
+        """The Evidence of a reviewer-role handoff for REASON: the settled outcome of a failed run stays out of
+        the comment, any other reason keeps the runner's own TEXT."""
+        return self.evidence("The review run failed." if reason == "review_run_failed" else text)
+
     # --- small steps every gate shares ---
     def label(self, *options):
         pr_helpers.gh("pr", "edit", str(self.pr), "-R", self.repo, *options)
@@ -779,9 +784,7 @@ class Review:
         def hand_off(text=None, **kw):
             # The settled outcome of a run carries worker text and a host path: the comment gets the
             # runner's sentence and the evidence fields instead (#920).
-            sentence = {"review_run_failed": "The review run failed.",
-                        "review_comment_missing": detail}.get(reason) if role == "reviewer" else None
-            evidence = self.evidence(sentence if text is None else text) if sentence else None
+            evidence = self.reason_evidence(reason, detail if text is None else text) if role == "reviewer" else None
             return self.handoff(reason, title, f"{detail if text is None else text} {self.url}",
                                 fallback=fallback, evidence=evidence, **kw)
         result = task_recovery.request(
@@ -1759,7 +1762,8 @@ class Review:
             pending_seed = task_recovery.resume(
                 self.env, self.issue or pr, pr, lambda reason: reason == seed_reason,
                 lambda: self.retry_binding("reviewer"),
-                lambda text: self.handoff(seed_reason, f"PR #{pr} needs you", text), local=True)
+                lambda text: self.handoff(seed_reason, f"PR #{pr} needs you", text,
+                                          evidence=self.reason_evidence(seed_reason, text)), local=True)
             if pending_seed is False:
                 self.drop()
                 return 0
@@ -1767,7 +1771,8 @@ class Review:
             if pending_seed:
                 if not seeded:
                     self.handoff(seed_reason, f"PR #{pr} needs you",
-                                 f"RESULT: failed recording PR authors after retry {self.url}")
+                                 f"RESULT: failed recording PR authors after retry {self.url}",
+                                 evidence=self.reason_evidence(seed_reason, "RESULT: failed recording PR authors after retry"))
                     self.drop()
                     return 0
                 task_recovery.clear(self.env, self.issue or pr, pr)
@@ -1780,12 +1785,14 @@ class Review:
                     # Live: a handoff advice or a grant that failed revalidation ends it, with one
                     # handoff. Only off and observe keep the old continuation below.
                     self.handoff(seed_reason, f"PR #{pr} needs you",
-                                 f"RESULT: failed recording PR authors {self.url}")
+                                 f"RESULT: failed recording PR authors {self.url}",
+                                 evidence=self.reason_evidence(seed_reason, "RESULT: failed recording PR authors"))
                     self.drop()
                     return 0
                 if action != owner_handoff.HANDOFF and not self.seed():
                     self.handoff(seed_reason, f"PR #{pr} needs you",
-                                 f"RESULT: failed recording PR authors after retry {self.url}")
+                                 f"RESULT: failed recording PR authors after retry {self.url}",
+                                 evidence=self.reason_evidence(seed_reason, "RESULT: failed recording PR authors after retry"))
                     self.drop()
                     return 0
                 if action != owner_handoff.HANDOFF:
@@ -1862,8 +1869,9 @@ class Review:
                         return 75
                     if not outcome.startswith(REVIEWED):
                         if self.fail_reason != ALREADY:   # a refusal handed off where it was decided
-                            self.handoff(self.fail_reason or "review_run_failed", f"PR #{pr} review failed ({reviewer})",
-                                         f"{outcome} {self.url}")
+                            reason = self.fail_reason or "review_run_failed"
+                            self.handoff(reason, f"PR #{pr} review failed ({reviewer})", f"{outcome} {self.url}",
+                                         evidence=self.reason_evidence(reason, outcome))
                         self.drop()
                         return 0
                     task_recovery.clear(self.env, self.issue or str(pr), str(pr))
