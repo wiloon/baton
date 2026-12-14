@@ -175,7 +175,7 @@ def cap_allows(priority, pending, deferred, cap):
     return len(pending) - len(deferred) < cap and len(pending) < cap + 1
 
 
-HOLD_LABELS = ("ready-for-human", "needs-info", "agent-wip", "needs-verify", "decision")
+HOLD_LABELS = ("ready-for-human", "needs-info", "agent-wip", "needs-verify", "decision", "owner-action")
 
 
 class SubIssues(NamedTuple):
@@ -250,10 +250,47 @@ def closing_authorized(gh_json, repo, issue, owner, labels=None, *, cache=None, 
     return child_origin(gh_json, repo, issue, owner, cache=cache) is not None and never_closed(gh_json, repo, issue)
 
 
-def admission(gh_json, repo, issue, owner, *, labels=None, cache=None, updated_at=None):
-    """Whether ISSUE may start, reading its sub-issues now: the guard before any vendor is launched."""
+def label_names_of(data):
+    return [label.get("name") for label in data.get("labels") or [] if isinstance(label, dict)]
+
+
+def owner_action_hold(gh_json, repo, issue, until=None, *, labels=None):
+    """Why ISSUE waits for the owner's own work (ADR 0053), or None. An open issue carrying owner-action
+    holds itself and everything below it: this checks ISSUE (its LABELS when the caller has them), then
+    walks up at most inherit.MAX_DEPTH parents. A closed ancestor's label has no effect and the walk
+    continues above it. The parent link is read through parent_link, so a failed read waits (UNTIL bounds
+    each read) while "none" (HTTP 404) ends the walk."""
+    number = int(issue)
+    if labels is None:
+        data = gh_json("issue", "view", str(number), "-R", repo, "--json", "labels,state")
+        if not isinstance(data, dict):
+            return f"#{number} cannot be read"
+        labels = label_names_of(data) if data.get("state") == "OPEN" else []
+    if "owner-action" in labels:
+        return f"#{number} carries owner-action (ADR 0053)"
+    for _ in range(inherit.MAX_DEPTH):
+        link, parent, _ = parent_link(repo, number, until=until)
+        if link == "none":
+            return None
+        if link != "found":
+            return f"parent of #{number} unreadable"
+        data = gh_json("issue", "view", str(parent), "-R", repo, "--json", "labels,state")
+        if not isinstance(data, dict):
+            return f"#{parent} cannot be read"
+        if data.get("state") == "OPEN" and "owner-action" in label_names_of(data):
+            return f"#{parent} carries owner-action (ADR 0053)"
+        number = parent
+    return None
+
+
+def admission(gh_json, repo, issue, owner, *, labels=None, cache=None, updated_at=None, until=None,
+              check_hold=True):
+    """Whether ISSUE may start, reading its sub-issues now: the guard before any vendor is launched.
+    CHECK_HOLD False is for a caller that has already run owner_action_hold on the issue or an ancestor."""
     read = read_sub_issues(gh_json, repo, issue)
     reasons = wait_reasons(None if read is None else read.open)
+    if check_hold and (hold := owner_action_hold(gh_json, repo, issue, until, labels=labels)):
+        reasons.append(hold)
     closing = False
     if not reasons and read and read.closed:   # a parent, every sub-issue closed
         closing = closing_authorized(gh_json, repo, issue, owner, labels, cache=cache, updated_at=updated_at)
@@ -312,12 +349,12 @@ def inherited(gh_json, repo, issue, owner):
     return inherit.parent_of(gh_json, repo, issue) is not None and not owner_ready(gh_json, repo, issue, owner)
 
 
-def parent_link(repo, issue):
+def parent_link(repo, issue, until=None):
     """(state, number, login) of ISSUE's native parent, read through the shared GitHub client without a
     failure log. State: "none" (HTTP 404), "foreign" (another repository), "failed" (any other failure or
     an unusable answer) or "found"; LOGIN is who opened the parent."""
     from . import pr as pr_helpers
-    result = pr_helpers.gh("api", f"repos/{repo}/issues/{issue}/parent", quiet=True)
+    result = pr_helpers.gh("api", f"repos/{repo}/issues/{issue}/parent", quiet=True, until=until)
     if pr_helpers.mint_failed(result):
         return "failed", None, ""   # inheritance unknown: a 404 from the installation lookup is not "no parent"
     if result.returncode != 0:
@@ -377,7 +414,7 @@ def inherited_descendants(gh_json, repo, parent, children, owner, found, *, nest
             skip(child, f"cannot verify it inherits #{parent}'s authorization")
             continue
         label_names = [label["name"] for label in data.get("labels") or []]
-        admitted = admission(gh_json, repo, child, owner, labels=label_names)
+        admitted = admission(gh_json, repo, child, owner, labels=label_names, check_hold=False)
         log_wait_reasons(child, admitted.reasons, log)
         if admitted.open:   # a middle parent is no candidate itself; its sub-issues are checked in turn
             if depth >= inherit.MAX_DEPTH:
@@ -392,7 +429,7 @@ def inherited_descendants(gh_json, repo, parent, children, owner, found, *, nest
             found.setdefault(child, Candidate(child, priority_of(label_names), parent, admitted.closing))
 
 
-def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
+def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None, until=None):
     """Ready-for-agent issues the child would accept, plus the sub-issues at every depth that inherit an
     owner-authorized issue (ADR 0051), ordered by (priority, number). ONLY keeps these
     numbers of the expanded set; a listed issue outside it is still walked for its sub-issues."""
@@ -415,8 +452,12 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
             if log:
                 log(f"#{number}: skipped; cannot verify ready-for-agent was applied by {owner}")
             continue
+        if hold := owner_action_hold(gh_json, repo, number, until, labels=label_names):
+            if log:
+                log(f"#{number}: skipped; {hold}")
+            continue
         admitted = admission(gh_json, repo, number, owner, labels=label_names, cache=cache,
-                             updated_at=item.get("updatedAt"))
+                             updated_at=item.get("updatedAt"), check_hold=False)
         children, reasons = admitted.open, admitted.reasons
         log_wait_reasons(number, reasons, log)
         if children:    # a parent with an open sub-issue is no candidate itself; its sub-issues may be
@@ -584,9 +625,9 @@ def in_flight_items(gh_json, repo, state: Path, prs):
     return found
 
 
-def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None):
+def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, cache=None, log=None, until=None):
     """Candidates that may start now (no open agent PR, no pending spec, under the cap; P0 uncapped)."""
-    ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log)
+    ready = ready_candidates(gh_json, repo, owner=owner, only=only, cache=cache, log=log, until=until)
     if ready is None:
         return None
     prs = list_open_prs(gh_json, repo)
@@ -609,10 +650,10 @@ def eligible_candidates(gh_json, repo, state: Path, *, owner, cap, only=None, ca
     return out, prs
 
 
-def list_repository(gh_json, repo, state: Path, *, owner, cap, cache=None, log=None, verify_limit=None):
+def list_repository(gh_json, repo, state: Path, *, owner, cap, cache=None, log=None, verify_limit=None, until=None):
     """One repository's read-only listing for the supervisor."""
     try:
-        result = eligible_candidates(gh_json, repo, state, owner=owner, cap=cap, cache=cache, log=log)
+        result = eligible_candidates(gh_json, repo, state, owner=owner, cap=cap, cache=cache, log=log, until=until)
         items = None if result is None else in_flight_items(gh_json, repo, state, result[1])
     except Exception as error:
         return RepoListing(name=repo, failed=True, reason=f" (exception {type(error).__name__})")
@@ -786,7 +827,8 @@ def list_due(config, names, *, gh_json=None, clock=None, stop=None, cache=None, 
         repo = config.repo(name)
         state = repo_dirs(config.paths, repo).state
         listing = list_repository(bounded, name, state, owner=repo.owner, cap=cap, cache=cache, log=log,
-                                  verify_limit=repo.needs_verify_limit)
+                                  verify_limit=repo.needs_verify_limit,
+                                  until=time.time() + max(0, deadline - clock()))
         found[name] = listing
         if listing.failed:
             log_failed(name, listing.reason or gh_failed[0] or fallback[0])

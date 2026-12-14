@@ -191,17 +191,21 @@ class ByRepo:
     def __init__(self, answers):
         self.answers = answers
 
-    def __call__(self, *args, input=None):
+    def __call__(self, *args, input=None, **kwargs):
         repo = args[args.index("-R") + 1] if "-R" in args else ""
         if args[0] == "api" and "labels=needs-verify" in args[1]:   # an empty needs-verify queue
             return subprocess.CompletedProcess(args, 0, "[[]]", "")
         if args[0] == "api" and "/sub_issues?" in args[1]:   # no sub-issues
             return subprocess.CompletedProcess(args, 0, "[[]]", "")
+        if args[0] == "api" and args[1].endswith("/parent"):   # no parent
+            return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
         if args[:2] == ("api", "graphql"):
             fields = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "-f")
             repo = f"{fields['owner']}/{fields['repo']}"
         label = args[args.index("--label") + 1] if "--label" in args else ""
         answer = self.answers.get((repo, " ".join(args[:2]), label), [] if args[1:2] == ("list",) else "")
+        if args[:2] == ("issue", "view") and not answer:
+            answer = {"state": "OPEN", "labels": []}
         return subprocess.CompletedProcess(args, 0, answer if isinstance(answer, str) else json.dumps(answer), "")
 
 

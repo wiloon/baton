@@ -834,6 +834,10 @@ class Tick:
                 path.unlink(missing_ok=True)
                 return 0
         self.active["pr"] = str(pr)
+        if str(saved.get("ISSUE") or "").isdecimal() and (
+                hold := eligibility.owner_action_hold(self.gh_json, self.gh_repo, saved["ISSUE"])):
+            self.log(f"PR #{pr}: review waits; {hold}")   # the checkpoint stays: the review resumes after the hold
+            return 0
         rc = self.review_loop(pr, saved.get("wt", ""), saved.get("note", ""), saved.get("fixer", ""),
                               saved.get("reviewer", ""), issue=saved.get("ISSUE", ""))
         return 75 if rc == 75 else 80

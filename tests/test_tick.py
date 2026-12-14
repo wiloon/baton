@@ -43,6 +43,8 @@ class FakeGH:
         if args[0] == "api" and args[1].endswith("/parent") and head not in self.answers:
             return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")   # no parent
         answer = self.answers.get(head, "[]" if list(args[1:2]) == ["list"] else "")
+        if head == "issue view" and head not in self.answers and not graphql:
+            answer = {"state": "OPEN", "labels": []}   # a readable issue without hold labels (owner_action_hold reads it)
         if head.startswith(VERIFY_HEAD) and head not in self.answers:
             answer = "[[]]"   # an empty needs-verify queue, as `--paginate --slurp` returns it
         if args[0] == "api" and "/sub_issues?" in args[1] and head not in self.answers:

@@ -564,7 +564,7 @@ def linear_create(title, description):
 def owner_actions(pr, issue):
     """Each "## Before release" item becomes a Linear task, once per issue: every partial
     slice of an issue repeats the issue's list. Without [linear], or if Linear fails, a
-    ready-for-human GitHub issue carries the items, never just the log."""
+    owner-action GitHub issue carries the items, never just the log."""
     use_linear = session.resolve().config.linear is not None
     state = str(session.resolve().dirs.state)
     done = Path(state, f"owner-actions-pr-{pr}")
@@ -605,14 +605,14 @@ def owner_actions(pr, issue):
                 f"so they are here instead (principle P-3). From {src}.\n\n{failed}")
         created, applied = create_issue(
             repo(), title=f"Before the next release: owner actions from #{pr}",
-            labels=("ready-for-human",), body=body, allow_unlabelled=True, context=f"PR #{pr}: owner actions")
+            labels=("owner-action",), body=body, allow_unlabelled=True, context=f"PR #{pr}: owner actions")
         if created.returncode != 0:
             log(f"PR #{pr}: owner actions lost, Linear and GitHub both failed{why(created)}: {failed}")
         else:
             url = created.stdout.rstrip("\n")
             kind = "owner actions" + (" (Linear failed)" if use_linear else "")
             if not applied:
-                notify(f"PR #{pr}: {kind} without label ready-for-human — apply it", url)
+                notify(f"PR #{pr}: {kind} without label owner-action — apply it", url)
             else:
                 notify(f"PR #{pr}: {kind}", url)
     done.touch()
