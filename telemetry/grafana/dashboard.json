@@ -2,7 +2,7 @@
   "id": null,
   "uid": "baton",
   "title": "Baton",
-  "description": "Agent scheduler state, validated run consumption, native Codex telemetry and Tempo traces. Incremental coverage for issue #142; unavailable pipeline/quality/pricing data is explicitly identified. Provider quota snapshots include 5h/weekly balances, runner headroom, resets and independent observation freshness.\n\n**Live telemetry from $host.** State refreshes every minute. Daily counters follow **America/Los_Angeles** and include manual runs. Current executions and Agent activity always show all Agents. Agent/Role filters apply to quota/usage panels and run summaries; task history spans all vendors.\n\nTask episodes and events start after their instrumentation rollout. Earlier runs are not backfilled. Task identity links review, CI, handoff and run consumption. Missing data is **N/A / Unknown**. Pricing, quality-rate cohorts and CI/dispatch live health are still pending.\n\nDashboard updates are managed in Git and applied automatically by Argo CD.",
+  "description": "Agent scheduler state, live token usage, validated run consumption, native telemetry and Tempo traces. Incremental coverage for issue #142; unavailable pipeline/quality/pricing data is explicitly identified. Provider quota snapshots include 5h/weekly balances, runner headroom, resets and independent observation freshness.\n\n**Live telemetry from $host.** State refreshes every minute. Daily counters follow **America/Los_Angeles** and include manual runs. Current executions and Agent activity always show all Agents. Run summaries follow Agent and Role. Task history spans all vendors.\n\nToken totals follow Host and Agent across all roles. They measure observed counter increases from live usage and final reconciliation. Earlier run history is not backfilled. The 24h and 7d windows may be partially covered after rollout or a baseline reset. Totals show N/A with insufficient samples and zero when valid samples show no increase.\n\nTask episodes and events start after their instrumentation rollout. Earlier runs are not backfilled. Task identity links review, CI, handoff and run consumption. Missing data is **N/A / Unknown**. Pricing, quality-rate cohorts and CI/dispatch live health are still pending.\n\nDashboard updates are managed in Git and applied automatically by Argo CD.",
   "tags": [
     "baton",
     "agents",
@@ -553,7 +553,7 @@
       "id": 137,
       "type": "stat",
       "title": "Tokens · last hour",
-      "description": "Non-cached input + cache write + output tokens from run summaries, for the selected Agent and Role. Cache reads are left out: they dominate the volume and weigh little on quota. Codex output already includes reasoning. A run counts when it ends. The sparkline is the rolling one-hour total.",
+      "description": "Observed increases in the live token counter, following Host and Agent across all roles. Totals exclude cache reads and separate Codex reasoning because Codex output already includes reasoning. The counter includes live usage and final reconciliation. Vendors without live usage contribute at reconciliation. Earlier run history is not backfilled, so windows may be partially covered after rollout or a baseline reset. With insufficient samples the total is N/A. Valid samples with no increase show zero. The area sparkline shows the rolling one-hour total.",
       "gridPos": {
         "x": 12,
         "y": 1,
@@ -561,20 +561,21 @@
         "h": 3
       },
       "datasource": {
-        "type": "loki",
-        "uid": "${loki}"
+        "type": "prometheus",
+        "uid": "${prometheus}"
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "loki",
-            "uid": "${loki}"
+            "type": "prometheus",
+            "uid": "${prometheus}"
           },
-          "expr": "(sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.input_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [1h])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.cache_write_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [1h])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.output_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [1h])) or vector(0))",
-          "queryType": "range",
+          "expr": "(sum(increase(baton_tokens_total{hostname=\"$host\",agent=~\"${agent:regex}\",type!=\"cache_read\"}[1h]) unless increase(baton_tokens_total{hostname=\"$host\",agent=~\"${agent:regex}\",agent=\"codex\",type=\"reasoning\"}[1h]))) or on() vector(0/0)",
           "editorMode": "code",
-          "legendFormat": "Tokens"
+          "legendFormat": "Tokens",
+          "instant": false,
+          "range": true
         }
       ],
       "options": {
@@ -594,7 +595,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "noValue": "0",
+          "noValue": "N/A",
           "color": {
             "mode": "thresholds"
           },
@@ -606,7 +607,18 @@
                 "value": null
               }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "N/A"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       }
@@ -1443,7 +1455,7 @@
       "id": 142,
       "type": "timeseries",
       "title": "Token rate by vendor",
-      "description": "Tokens per minute, from baton_tokens_total, which the collector raises about once a minute during a run and reconciles once when the run ends. Values update while runs are going; a step at a run's end is that reconciliation, not new usage. A vendor without live usage appears only at the end of its run. Token types are input, cache_write, output, reasoning and cache_read. Cache reads are excluded because they dominate the total. All vendors are shown regardless of the Agent/Role filters.",
+      "description": "Tokens per minute, from baton_tokens_total, which the collector raises about once a minute during a run and reconciles once when the run ends. Values update while runs are going; a step at a run's end is that reconciliation, not new usage. A vendor without live usage appears only at the end of its run. Totals exclude cache reads and the separate Codex reasoning series because Codex output already includes reasoning. Follows Host and shows all vendors and roles regardless of the Agent or Role filter. Earlier run history is not backfilled after rollout or a baseline reset. Insufficient samples leave gaps.",
       "gridPos": {
         "x": 0,
         "y": 20,
@@ -1461,7 +1473,7 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum by (agent) (rate(baton_tokens_total{hostname=\"$host\",type!=\"cache_read\"}[$__rate_interval])) * 60 * on(agent) group_left(display_name) (max by (agent, display_name) (baton_vendor_info{hostname=\"$host\"}) or on() max by (agent, display_name) (last_over_time(baton_vendor_info{hostname=\"$host\"}[5m])))",
+          "expr": "sum by (agent) (rate(baton_tokens_total{hostname=\"$host\",type!=\"cache_read\"}[$__rate_interval]) unless rate(baton_tokens_total{hostname=\"$host\",agent=\"codex\",type=\"reasoning\"}[$__rate_interval])) * 60 * on(agent) group_left(display_name) (max by (agent, display_name) (baton_vendor_info{hostname=\"$host\"}) or on() max by (agent, display_name) (last_over_time(baton_vendor_info{hostname=\"$host\"}[5m])))",
           "legendFormat": "{{display_name}}",
           "instant": false,
           "range": true,
@@ -1590,7 +1602,7 @@
       "id": 138,
       "type": "stat",
       "title": "Tokens · 24h",
-      "description": "Non-cached input + cache write + output tokens from run summaries, for the selected Agent and Role. Cache reads are left out: they dominate the volume and weigh little on quota. Codex output already includes reasoning. A run counts when it ends.",
+      "description": "Observed increases in the live token counter, following Host and Agent across all roles. Totals exclude cache reads and separate Codex reasoning because Codex output already includes reasoning. The counter includes live usage and final reconciliation. Vendors without live usage contribute at reconciliation. Earlier run history is not backfilled, so windows may be partially covered after rollout or a baseline reset. With insufficient samples the total is N/A. Valid samples with no increase show zero.",
       "gridPos": {
         "x": 0,
         "y": 36,
@@ -1598,20 +1610,21 @@
         "h": 3
       },
       "datasource": {
-        "type": "loki",
-        "uid": "${loki}"
+        "type": "prometheus",
+        "uid": "${prometheus}"
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "loki",
-            "uid": "${loki}"
+            "type": "prometheus",
+            "uid": "${prometheus}"
           },
-          "expr": "(sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.input_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [24h])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.cache_write_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [24h])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.output_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [24h])) or vector(0))",
-          "queryType": "instant",
+          "expr": "(sum(increase(baton_tokens_total{hostname=\"$host\",agent=~\"${agent:regex}\",type!=\"cache_read\"}[24h]) unless increase(baton_tokens_total{hostname=\"$host\",agent=~\"${agent:regex}\",agent=\"codex\",type=\"reasoning\"}[24h]))) or on() vector(0/0)",
           "editorMode": "code",
-          "legendFormat": "Tokens"
+          "legendFormat": "Tokens",
+          "instant": true,
+          "range": false
         }
       ],
       "options": {
@@ -1631,7 +1644,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "noValue": "0",
+          "noValue": "N/A",
           "color": {
             "mode": "thresholds"
           },
@@ -1643,7 +1656,18 @@
                 "value": null
               }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "N/A"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       }
@@ -1652,7 +1676,7 @@
       "id": 139,
       "type": "stat",
       "title": "Tokens · 7d",
-      "description": "Non-cached input + cache write + output tokens from run summaries, for the selected Agent and Role. Cache reads are left out: they dominate the volume and weigh little on quota. Codex output already includes reasoning. A run counts when it ends.",
+      "description": "Observed increases in the live token counter, following Host and Agent across all roles. Totals exclude cache reads and separate Codex reasoning because Codex output already includes reasoning. The counter includes live usage and final reconciliation. Vendors without live usage contribute at reconciliation. Earlier run history is not backfilled, so windows may be partially covered after rollout or a baseline reset. With insufficient samples the total is N/A. Valid samples with no increase show zero.",
       "gridPos": {
         "x": 12,
         "y": 36,
@@ -1660,20 +1684,21 @@
         "h": 3
       },
       "datasource": {
-        "type": "loki",
-        "uid": "${loki}"
+        "type": "prometheus",
+        "uid": "${prometheus}"
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "loki",
-            "uid": "${loki}"
+            "type": "prometheus",
+            "uid": "${prometheus}"
           },
-          "expr": "(sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.input_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [7d])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.cache_write_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [7d])) or vector(0)) + (sum(sum_over_time({source=\"runner\",host=\"$host\"} |= \"baton.run_summary\" | json agent=\"attributes.agent\", role=\"attributes[\\\"baton.role\\\"]\", value=\"attributes.output_tokens\" | agent=~\"${agent:regex}\" | role=~\"${role:regex}\" | unwrap value | __error__=\"\" [7d])) or vector(0))",
-          "queryType": "instant",
+          "expr": "(sum(increase(baton_tokens_total{hostname=\"$host\",agent=~\"${agent:regex}\",type!=\"cache_read\"}[7d]) unless increase(baton_tokens_total{hostname=\"$host\",agent=~\"${agent:regex}\",agent=\"codex\",type=\"reasoning\"}[7d]))) or on() vector(0/0)",
           "editorMode": "code",
-          "legendFormat": "Tokens"
+          "legendFormat": "Tokens",
+          "instant": true,
+          "range": false
         }
       ],
       "options": {
@@ -1693,7 +1718,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "noValue": "0",
+          "noValue": "N/A",
           "color": {
             "mode": "thresholds"
           },
@@ -1705,7 +1730,18 @@
                 "value": null
               }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "N/A"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       }
