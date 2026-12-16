@@ -14,13 +14,14 @@ DISPLAY_NAME = "Claude"
 ANALYST_ALIAS = "claude_strong"
 SUPPORTED_ROLES = frozenset({
     "dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser",
-    "retrospective", "scan",
+    "retrospective",
 })
 QUOTA_SOURCE = "probe-run"
 QUOTA_WINDOWS = frozenset({"five_hour", "seven_day"})
+# Organization policy rejects the subscription even when the OAuth credential is valid.
+ACCESS_DENIED = r"\boauth_org_not_allowed\b|your organization has disabled claude subscription access"
 QUOTA_ERROR = r"usage limit|session limit|hit your .*limit|limit reached|out of (extra )?usage|rate_limit_error"
 IMAGES = True
-SCAN = True
 ROUTE_FIELDS = frozenset({"model", "effort", "subagent_model"})
 EMPTY_MODEL_OK = False
 RECORDS_AUTHOR_MODEL = True
@@ -54,7 +55,7 @@ CONTINUITY_PIN = False
 FIX_SCOPE_POLICY = "every_point"
 # Short roles finish in minutes; a five-minute cache avoids writing the hour-long cache at 2x.
 FIVE_MINUTE_CACHE_ROLES = ("spec_review", "spec", "review", "screenshot_review", "fix")
-KINDS = ("RESULT", "REVIEW", "VERDICT", "SCAN", "SPEC")
+KINDS = ("RESULT", "REVIEW", "VERDICT", "SPEC")
 USAGE_EVENT = "result"
 USAGE_FIELDS = {"input_tokens": "input_tokens", "cache_read_tokens": "cache_read_input_tokens",
                 "cache_write_tokens": "cache_creation_input_tokens", "output_tokens": "output_tokens"}

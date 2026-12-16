@@ -300,7 +300,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         run = hooks.begin(vendor, role, run_minutes, requested_model=model, tier=tier,
                           requested_effort=run_options.get("effort", ""), retry=retry,
                           tier_source=chosen.source, tier_advised=chosen.advised,
-                          tier_floored=chosen.floored, route=route)
+                          tier_floored=chosen.floored, route=route, log=str(run_log))
         child_overrides = hooks.child_env(vendor, role, run)
         child_overrides.update(adapter.run_env(role, run))
         child_overrides.update(secret_overrides(env, role))
@@ -418,7 +418,8 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         rc, outcome, defer = settle.settle(state, vendor, ran.status, ran.rc, str(run_log), tag,
                                            "" if ran.cooldown_until is None else str(ran.cooldown_until),
                                            ran.outcome, credential=True)
-        hooks.end(run, ran.status, str(run_log))
+        # Account denials use the existing auth status on the telemetry wire.
+        hooks.end(run, "auth" if ran.status == "auth_denied" else ran.status, str(run_log))
         out = result(rc, ran.status, outcome, ran.reply, ran.model, defer, str(run_log), interrupted)
         out["discarded"] = needs_restore and not started_in_operation
         out["no_verdict"] = ran.no_verdict

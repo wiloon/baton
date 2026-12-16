@@ -12,7 +12,7 @@ import pytest
 
 from baton import dispatch, hooks
 from conftest import in_flight, without_tier_tables
-from test_agents import CODEX_STREAM, FAKE_CLI, claude_stream, lines
+from test_agents import CODEX_STREAM, FAKE_CLI, GROK_INIT, TRANSPORT_DIAGNOSTICS, claude_stream, lines
 
 REAL_SETTINGS = str(Path(dispatch.__file__).resolve().parents[1] / "bin" / "settings.json")
 FAKE_TELEMETRY = f"""#!{sys.executable}
@@ -162,8 +162,34 @@ def test_codex_gets_the_run_context_in_its_child_only(runner):
     assert child["OTEL_METRIC_EXPORT_INTERVAL"] == "1000"
     assert not {"TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"} & set(os.environ)
     begin, end = runner.calls()[0], runner.calls()[-1]
-    assert begin[:2] == ["begin", "codex"] and begin[2] == "review" and begin[-2:] == ["--repo", "owner/app"]
+    assert begin[:2] == ["begin", "codex"] and begin[2] == "review" and begin[begin.index("--repo") + 1] == "owner/app"
     assert end[0] == "end" and end[2:3] == ["success"]
+
+
+def test_begin_carries_the_run_log_path(runner):
+    runner.enable_telemetry()
+    runner.plan(stream=claude_stream("REVIEW: pass"))
+    out = runner.run()
+    begin = next(call for call in runner.calls() if call[0] == "begin")
+    assert out["log"]
+    assert begin[begin.index("--log") + 1] == out["log"]
+
+
+def test_the_real_ledger_stores_the_run_log_path(runner):
+    """The fake CLI only sees argv; here the real bin/telemetry.py opens the record (#992)."""
+    from conftest import full_text
+    config = runner.root / "runner.toml"
+    config.write_text(full_text().replace('logs = "~/.local/state/baton/logs"', f'logs = "{runner.root / "logs"}"'))
+    real = Path(dispatch.__file__).resolve().parents[1] / "bin" / "telemetry.py"
+    wrapper = runner.root / "bin" / "telemetry.py"
+    wrapper.write_text(f"#!{sys.executable}\nimport os, sys\n"
+                       f"argv = [sys.executable, {str(real)!r}, '--runner-config', {str(config)!r}, *sys.argv[3:]]\n"
+                       "os.execv(argv[0], argv)\n")
+    runner.enable_telemetry()
+    runner.plan(stream=claude_stream("REVIEW: pass"))
+    out = runner.run()
+    records = [json.loads(path.read_text()) for path in runner.state_dir.rglob("runs/*.json")]
+    assert out["log"] and [record.get("log") for record in records] == [str(Path(out["log"]).resolve())]
 
 
 def test_claude_exports_metrics_only_to_the_loopback_collector(runner):
@@ -210,11 +236,6 @@ def test_claude_quota_probe_alias_matches_cli_and_telemetry(runner, monkeypatch,
     args = json.loads((runner.root / "fake" / "args.json").read_text())
     assert args[args.index("--model") + 1] == "claude-haiku-4-5"
     assert requests == [("claude", "probe", "claude-haiku-4-5")]
-
-
-def test_codex_adapter_does_not_support_scan_role():
-    from baton import codex_cli
-    assert "scan" not in codex_cli.SUPPORTED_ROLES
 
 
 @pytest.mark.parametrize("role", ["spec_review", "spec", "review", "screenshot_review", "fix"])
@@ -596,9 +617,58 @@ def test_a_codex_spec_review_flags_a_terminal_line_that_is_no_verdict(runner, mo
 @pytest.mark.parametrize("reply, no_verdict", [
     ("Because.\nSPEC: close completed", False),
     ("Because, with no verdict line.", True),
+    ("Because.\nSCAN: nothing to file", True),   # scan is no longer a verdict kind
 ])
 def test_a_claude_spec_review_flags_a_reply_without_an_outcome_as_no_verdict(runner, reply, no_verdict):
     runner.plan(stream=claude_stream(reply))
     out = runner.run("claude", "spec_review")
     assert out["no_verdict"] is no_verdict
     assert out["rc"] == (1 if no_verdict else 0)
+
+
+# --- a CLI that could not reach its vendor (ADR 0052) -------------------------------------------
+
+CONNECTION = TRANSPORT_DIAGNOSTICS["refused (raw)"]
+SERVICE_EDGE = TRANSPORT_DIAGNOSTICS["503 (event)"]
+UNRELATED_503 = {"type": "error", "status": 500, "code": "service_unavailable", "message": "incident 503"}
+
+
+def grok_dispatch(runner, stream, rc=1):
+    runner.plan(stream=stream, rc=rc)
+    return runner.run("grok", "review"), runner.state_dir / "grok-cooldown-until"
+
+
+@pytest.mark.parametrize("edge", [SERVICE_EDGE, "HTTP/1.1 503 service_unavailable"], ids=["event", "versioned line"])
+def test_a_service_edge_failure_without_a_verdict_is_a_failure_with_no_cooldown(runner, edge):
+    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, edge))
+    assert (out["rc"], out["status"], out["defer"]) == (1, "failure", "") and not cooldown.exists()
+
+
+@pytest.mark.parametrize("stream", [UNRELATED_503, {**UNRELATED_503, "status": 1503}, "HTTP 1503 service_unavailable"],
+                         ids=["incident 503", "status 1503", "HTTP 1503"])
+def test_an_unrelated_503_is_not_a_service_edge_failure(runner, stream):
+    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, stream))
+    assert (out["rc"], out["status"]) == (75, "busy") and cooldown.exists()
+
+
+def test_a_result_that_only_quotes_rate_limited_does_not_hide_a_connection_failure(runner):
+    quoting = {"type": "result", "subtype": "error", "is_error": True, "result": "the CLI said rate_limited"}
+    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, CONNECTION, quoting))
+    assert (out["rc"], out["status"], out["defer"]) == (1, "failure", "") and not cooldown.exists()
+
+
+@pytest.mark.parametrize("diagnostics, status", [
+    (["Error: rate_limited"], "busy"),
+    ([CONNECTION, "Error: rate_limited"], "busy"),
+    (["Error: usage_limit_reached"], "quota"),
+    ([CONNECTION, "Error: usage_limit_reached"], "quota"),
+])
+def test_a_capacity_or_quota_stop_without_a_verdict_defers_even_after_a_transport_diagnostic(runner, diagnostics, status):
+    out, cooldown = grok_dispatch(runner, lines(GROK_INIT, *diagnostics))
+    assert (out["rc"], out["status"]) == (75, status) and cooldown.read_text().strip().isdigit()
+
+
+def test_a_rate_limited_diagnostic_before_a_review_verdict_returns_the_verdict(runner):
+    from conftest import grok_stream
+    out, cooldown = grok_dispatch(runner, lines("Error: rate_limited") + grok_stream("REVIEW: pass"), rc=0)
+    assert (out["rc"], out["status"], out["outcome"]) == (0, "success", "REVIEW: pass") and not cooldown.exists()
