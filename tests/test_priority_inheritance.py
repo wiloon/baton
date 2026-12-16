@@ -31,8 +31,10 @@ def tree_world(tree, *, listed=(), unreadable=()):
     for number, (_, parent) in tree.items():
         gh.answers[f"{BASE}/{number}/sub_issues?per_page=100"] = [[
             {"number": c, "state": "open"} for c in children.get(number, [])]]
-        gh.answers[f"{BASE}/{number}/parent"] = (
-            {"number": parent} if parent and number not in unreadable else None)
+        if number in unreadable:
+            gh.answers[f"{BASE}/{number}/parent"] = None
+        elif parent is not None:
+            gh.answers[f"{BASE}/{number}/parent"] = {"number": parent}
         gh.answers[f"{BASE}/{number}/timeline?per_page=100"] = [[
             {"event": "parent_issue_added", "actor": {"login": "alice"}}]]
         gh.answers[f"{BASE}/{number}/events?per_page=100"] = (
@@ -62,6 +64,17 @@ def test_a_listed_sub_issue_ranks_by_its_own_label_else_by_the_ancestor(own, exp
     found = {c.number: c for c in eligibility.ready_candidates(gh, REPO, owner="alice")}
     assert found[2].priority == expected
     assert found[2].parent is None   # its own authorization stays
+
+
+@pytest.mark.parametrize("listed", [(1, 2), (2, 1)])
+def test_a_listed_middle_parent_passes_on_its_inherited_priority(listed):
+    gh = tree_world({
+        1: (["ready-for-agent", "P1"], None),
+        2: (["ready-for-agent"], 1),
+        3: ([], 2),
+    }, listed=listed)
+    assert ranks(gh) == {3: 1}
+    assert eligibility.effective_priority(gh, REPO, 3, "alice", []) == 1
 
 
 def test_an_issue_without_a_labelled_ancestor_or_label_ranks_after_p3():
@@ -105,8 +118,36 @@ def test_in_flight_work_with_its_own_label_or_no_issue_needs_no_walk(tmp_path):
     assert eligibility.NEVER in [i.rank for i in eligibility.in_flight_items(gh, REPO, tmp_path, [], owner="alice")]
 
 
-def test_effective_priority_stops_at_the_labelled_issue_and_at_the_depth_bound():
+def test_effective_priority_uses_the_issues_own_label_first():
     gh = tree_world({1: (["ready-for-agent", "P1"], None), 2: ([], 1), 3: ([], 2)}, listed=[1])
     assert eligibility.effective_priority(gh, REPO, 3, "alice", []) == 1
     assert eligibility.effective_priority(gh, REPO, 3, "alice", ["P2"]) == 2
     assert eligibility.effective_priority(gh, REPO, 1, "alice", ["ready-for-agent"]) == 4
+
+
+def test_effective_priority_verifies_authorization_before_using_a_nearer_priority():
+    tree = {1: (["ready-for-agent"], None), 2: (["P2"], 1), 3: ([], 2)}
+    gh = tree_world(tree, listed=[1])
+    assert eligibility.effective_priority(gh, REPO, 3, "alice", []) == 2
+    unverified = tree_world(tree, listed=[1], unreadable=[2])
+    assert eligibility.effective_priority(unverified, REPO, 3, "alice", []) == 4
+
+
+def test_effective_priority_respects_the_depth_limit_across_a_listed_middle_parent():
+    limit = eligibility.inherit.MAX_DEPTH
+    tree = {number: ([], number - 1) for number in range(2, limit + 3)}
+    tree[1] = (["ready-for-agent", "P1"], None)
+    tree[2] = (["ready-for-agent"], 1)
+    gh = tree_world(tree, listed=[1, 2])
+    assert eligibility.effective_priority(gh, REPO, limit + 1, "alice", []) == 1
+    assert eligibility.effective_priority(gh, REPO, limit + 2, "alice", []) == 4
+
+
+def test_effective_priority_keeps_the_nearest_owner_labelled_ancestors_priority():
+    gh = tree_world({
+        1: (["ready-for-agent", "P1"], None),
+        2: (["ready-for-agent", "P2"], 1),
+        3: ([], 2),
+    }, listed=[1, 2])
+    assert ranks(gh) == {3: 2}
+    assert eligibility.effective_priority(gh, REPO, 3, "alice", []) == 2

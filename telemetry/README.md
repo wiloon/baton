@@ -215,7 +215,11 @@ the supervisor are off or paused:
   `_active_since_seconds`);
 - `serve.json` (`baton_serve_heartbeat_seconds` and
   `baton_serve_running_children`, NaN when the file is absent or unreadable);
-- the repository locks (`baton_lock_held` is 1 when any is held).
+- the repository locks (`baton_lock_held` is 1 when any is held);
+- GitHub's `rate_limit` for `core` and `graphql`, once per GitHub App installation
+  the config serves (`installation="none"` without an App):
+  `baton_github_ratelimit_limit`, `_remaining` and `_reset_seconds`. A failed probe
+  gives NaN for that installation and leaves `baton_state_collect_success` as it is.
 
 The future no-tick alert takes its baseline from the `active_since` gauge of
 whichever unit is active, the timer or the supervisor.
@@ -310,6 +314,18 @@ whose final usage came out lower than what was already counted. State is in
   and the stored totals are emitted again;
 - a lower final value subtracts nothing; the run adds one mismatch instead;
 - a resumed Antigravity run counts only its own log, not the cumulative result.
+
+`baton_tokens_reconciled_total{agent}` is the part of `baton_tokens_total` that was
+added at reconciliation rather than live, summed over all token types (no `type`
+label). It is kept for every agent, so a vendor whose tokens mostly arrive this way
+has a broken or missing live parser: alert on its ratio to
+`sum by (agent) (baton_tokens_total)`. An older `tokens.json` without the key keeps
+its totals and starts this counter at 0. Two caveats for the alert:
+- an agent without a live hook is always 100% reconciled, so scope the alert to
+  live-capable agents;
+- a run first seen already finished (shorter than the collect interval, or `serve`
+  restarted mid-run) is wholly reconciled, so compare over a window of hours to
+  average out short runs.
 
 **What it covers:** "Running" includes waiting for tools or the network. CLI runs
 started outside the runner aren't counted.
