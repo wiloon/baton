@@ -1,4 +1,5 @@
 """owner-action is a hold label (ADR 0053): the issue and everything below it never start."""
+import json
 import subprocess
 
 import pytest
@@ -37,7 +38,7 @@ def test_an_issue_with_owner_action_is_not_listed(ctx):
 
 
 def test_a_descendant_under_an_open_owner_action_ancestor_is_not_listed_until_it_closes(ctx, monkeypatch):
-    world(ctx, monkeypatch, held=(5,), parents={8: 6, 6: 5})
+    world(ctx, monkeypatch, held=(5,), closed=(6,), parents={8: 6, 6: 5})
     assert candidates(ctx) == []
     assert "#8: skipped; #5 carries owner-action (ADR 0053)" in ctx.log()
     world(ctx, monkeypatch, closed=(5,), parents={8: 6, 6: 5})   # a closed ancestor has no effect
@@ -74,7 +75,11 @@ def test_a_grandchild_under_an_owner_action_middle_parent_is_not_listed(ctx):
     assert candidates(ctx) == []
 
 
-@pytest.mark.parametrize("stderr, expected", [("gh: Not Found (HTTP 404)", [8]), ("gh: HTTP 500 server error", [])])
+@pytest.mark.parametrize("stderr, expected", [
+    ("gh: Not Found (HTTP 404)", [8]),
+    ("gh: HTTP 500 server error", []),
+    ("gh: Not Found (HTTP 500)", []),
+])
 def test_a_failed_parent_read_lists_the_issue_only_when_it_is_a_404(ctx, monkeypatch, stderr, expected):
     world(ctx, monkeypatch)
 
@@ -84,6 +89,16 @@ def test_a_failed_parent_read_lists_the_issue_only_when_it_is_a_404(ctx, monkeyp
         return ctx.gh(*args, **kwargs)
     monkeypatch.setattr(tick.pr_helpers, "gh", gh)
     assert candidates(ctx) == expected
+
+
+@pytest.mark.parametrize("unreadable", [
+    {"labels": []}, {"state": "OPEN"}, {"state": "OPEN", "labels": [{"name": None}]},
+])
+def test_a_malformed_ancestor_read_keeps_the_issue_waiting(ctx, monkeypatch, unreadable):
+    world(ctx, monkeypatch, parents={8: 5})
+    ctx.gh.answers["issue view"] = subprocess.CompletedProcess([], 0, json.dumps(unreadable), "")
+    assert candidates(ctx) == []
+    assert "#8: skipped; #5 cannot be read" in ctx.log()
 
 
 @pytest.mark.parametrize("held, parents", [((7,), {}), ((5,), {7: 6, 6: 5})])
@@ -121,3 +136,36 @@ def test_a_saved_pr_review_under_an_owner_action_ancestor_starts_no_vendor_and_k
     assert t.pending_review(path) == 0
     assert loops == [] and path.exists()
     assert "PR #30: review waits; #5 carries owner-action (ADR 0053)" in ctx.log()
+
+
+def test_a_held_pr_opening_is_kept_until_the_issue_can_resume(ctx, monkeypatch):
+    world(ctx, monkeypatch, held=(5,), parents={7: 5})
+    t = ctx.make()
+    path = dev.opening_path(t, "7")
+    path.write_text("{}")
+    reconciled = []
+    monkeypatch.setattr(dev, "reconcile_opening", lambda *args: (reconciled.append(True) or 0, None))
+
+    assert t.pending_openings() is None
+    assert not reconciled and path.exists()
+
+    world(ctx, monkeypatch, closed=(5,), parents={7: 5})
+    assert t.pending_openings() is None
+    assert reconciled == [True]
+
+
+@pytest.mark.parametrize("force", ["fix", "review"])
+def test_a_held_review_checkpoint_blocks_its_explicit_pr_picker(ctx, monkeypatch, force):
+    world(ctx, monkeypatch, held=(7,))
+    ctx.gh.answers["pr view"] = "OPEN"
+    launched = []
+    for method in ("fix_item", "review_item", "review_loop"):
+        monkeypatch.setattr(tick.Tick, method, lambda *args, **kwargs: launched.append(True) or 80)
+    t = ctx.make()
+    setattr(t, "force_pr" if force == "fix" else "force_review", "30")
+    path = t.state / "review-pending-30"
+    checkpoint.write(path, {"ISSUE": "7", "wt": "/x", "pr": "30", "step": "review"})
+
+    assert t.pending_reviews() is None
+    assert getattr(t, f"pick_{force}")() is None
+    assert not launched and path.exists()

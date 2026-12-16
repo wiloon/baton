@@ -1,6 +1,6 @@
 """Linear and Telegram are optional, and the runner's credentials come from its environment or a
 private env file (#328). Real Sessions on a minimal config, no legacy test adapter."""
-from conftest import runner_log
+from conftest import runner_log, no_issue_parent, open_issue_response
 import json
 import re
 from pathlib import Path
@@ -199,13 +199,13 @@ class GH:
         self.calls.append(list(args))
         answer = self.answers.get(" ".join(args[:2]), "[]" if list(args[1:2]) == ["list"] else "")
         if args[:2] == ("issue", "view") and not answer:
-            answer = {"state": "OPEN", "labels": []}
+            answer = open_issue_response()
         if args[0] == "api" and "labels=needs-verify" in args[1]:
             answer = "[[]]"   # an empty needs-verify queue
         if args[0] == "api" and "/sub_issues?" in args[1] and " ".join(args[:2]) not in self.answers:
             answer = "[[]]"   # no sub-issues
         if args[0] == "api" and args[1].endswith("/parent") and " ".join(args[:2]) not in self.answers:
-            return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")   # no parent
+            return no_issue_parent(args)
         answer = answer(args) if callable(answer) else answer
         return subprocess.CompletedProcess(args, 0, answer if isinstance(answer, str) else json.dumps(answer), "")
 
