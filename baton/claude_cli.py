@@ -213,9 +213,16 @@ def usage_so_far(log, run):
     try:
         for row in log_objects(log):
             message = row.get("message")
-            if row.get("type") == "assistant" and isinstance(message, dict) and isinstance(message.get("id"), str) \
-                    and isinstance(message.get("usage"), dict):
-                last[message["id"]] = message["usage"]
+            if row.get("type") != "assistant" or not isinstance(message, dict):
+                continue
+            message_id = message.get("id")
+            if not isinstance(message_id, str):
+                continue
+            raw = message.get("usage")
+            if isinstance(raw, dict):
+                last[message_id] = raw
+            else:
+                last.pop(message_id, None)
     except OSError:
         return None
     return usage_total(last.values(), USAGE_FIELDS)

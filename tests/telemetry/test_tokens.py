@@ -405,6 +405,16 @@ class VendorHooks(TokenCase):
                 assistant('b', {'input_tokens': 10**12, 'output_tokens': 10**13})]
         self.assertEqual(claude_cli.usage_so_far(self.log(rows), None), {'input_tokens': 10**12})
 
+    def test_a_torn_utf8_line_keeps_usage_from_complete_grok_events(self):
+        log = self.log(GROK_ROWS)
+        with open(log, 'ab') as stream:
+            stream.write(b'{"text": "' + "中".encode()[:1])
+        self.assertEqual(grok_cli.usage_so_far(log, None)['output_tokens'], GROK_SUM['output'])
+
+    def test_claude_uses_the_last_message_even_when_it_has_no_usage(self):
+        rows = [assistant('a', use(5, 10)), assistant('b', use(7, 13)), assistant('a', None)]
+        self.assertEqual(claude_cli.usage_so_far(self.log(rows), None)['output_tokens'], 13)
+
     def test_claude_counts_each_message_id_once_at_its_last_occurrence(self):
         got = claude_cli.usage_so_far(self.log(CLAUDE_ROWS + [CLAUDE_RESULT], ['oops']), None)
         self.assertEqual(got, {'input_tokens': 17, 'cache_read_tokens': 350, 'cache_write_tokens': 25,

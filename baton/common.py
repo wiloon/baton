@@ -333,8 +333,8 @@ def events(text):
 
 
 def log_objects(log):
-    """The JSON-object lines of a run log, read as written; other lines are skipped. OSError if unreadable."""
-    with open(log) as stream:
+    """Read JSON-object lines from a run log, skipping malformed or partially written lines."""
+    with open(log, "rb") as stream:
         for line in stream:
             try:
                 row = json.loads(line)
