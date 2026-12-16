@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import time
 
@@ -24,6 +25,34 @@ def alive(pid):
         return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
     except OSError:
         return False
+
+
+def empty_issue_pages(args):
+    """An empty needs-verify queue or sub-issue list from a paginated API read."""
+    if args[0] == "api" and ("labels=needs-verify" in args[1] or "/sub_issues?" in args[1]):
+        return subprocess.CompletedProcess(args, 0, "[[]]", "")
+
+
+def no_issue_parent(args):
+    return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+
+
+def open_issue_response():
+    return {"state": "OPEN", "labels": []}
+
+
+def write_decision(env, decision_id, executed="retry_step", *, ts=1000, repo="owner/app", task_kind="pr", item="7",
+                   **fields):
+    """One advisor decision in the runner-wide log, as advisor.advise writes it at a stop."""
+    from baton import advisor
+    advisor.append(env, {
+        "kind": "decision", "ts": ts, "point": "dev_verify_failed", "repo": repo, "task_kind": task_kind,
+        "item": item, "episode": item, "decision_id": decision_id, "actions": ["retry_step", "handoff"],
+        "advised": executed, "executed": executed, "rule": "handoff", "reason": f"why {decision_id}", **fields})
+
+
+# What advisor.advise writes for the observe-only intake profile: not a stop, so never a choice.
+INTAKE = {"point": "intake", "rule": "standard_tier", "mode": "observe", "task_kind": "issue"}
 
 
 def runner_log(logs):
@@ -319,12 +348,16 @@ elif args[:2] == ["issue", "list"]:
     if "--label" in args:
         want = args[args.index("--label") + 1]
         issues = [t for t in issues if want in (t.get("labels") or [])]
-    print(json.dumps([{k: v for k, v in t.items() if k != "unindexed"} for t in issues
+    named = lambda labels: [{"name": x} if isinstance(x, str) else x for x in labels]   # gh lists labels as objects
+    print(json.dumps([{k: named(v) if k == "labels" else v for k, v in t.items() if k != "unindexed"} for t in issues
                       if not ("--search" in args and t.get("unindexed"))]))
 elif args[:2] == ["issue", "view"] and "--jq" in args:
     print(pr.get("issues", {}).get(args[2], {}).get(args[args.index("--jq") + 1].lstrip("."), ""))
 elif args[:2] == ["issue", "view"] and "title" in args[args.index("--json") + 1]:
     print(json.dumps(pr.get("issues", {}).get(args[2], {})))
+elif args[:2] == ["issue", "view"] and fails("issue-view"):
+    print("gh: HTTP 500", file=sys.stderr)
+    sys.exit(1)
 elif args[:2] == ["issue", "view"] and fails("issue-body") and args[args.index("--json") + 1] == "body":
     print("gh: HTTP 500", file=sys.stderr)
     sys.exit(1)
@@ -334,6 +367,8 @@ elif args[:2] == ["issue", "view"]:
         data["state"] = pr.get("issues", {}).get(args[2], {}).get("state", "OPEN")
     if "body" in args[args.index("--json") + 1].split(","):
         data["body"] = pr.get("issues", {}).get(args[2], {}).get("body", "")
+    if "comments" in args[args.index("--json") + 1].split(","):
+        data["comments"] = pr.get("issues", {}).get(args[2], {}).get("comments", [])
     print(json.dumps(data))
 elif args[:2] == ["issue", "comment"]:
     if fails("issue-comment"):

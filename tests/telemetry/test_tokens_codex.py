@@ -110,8 +110,8 @@ class Hook(CodexCase):
     def test_a_partial_last_line_is_ignored(self):
         began = time.time() - 10
         path = self.rollout([counted(total(100, 40, 9), began + 1)])
-        with open(path, 'a') as stream:
-            stream.write('{"timestamp": "2026-')
+        with open(path, 'ab') as stream:
+            stream.write(b'{"timestamp": "2026-' + "中".encode()[:1])
         self.assertEqual(self.sample([], began), {'input_tokens': 60, 'cache_read_tokens': 40, 'output_tokens': 9,
                                                   'reasoning_tokens': 0})
 
@@ -134,6 +134,11 @@ class Hook(CodexCase):
 
     def test_a_thread_id_that_is_not_an_id_finds_nothing(self):
         self.assertIsNone(codex_cli._rollout('../x*', time.time()))
+
+    def test_a_non_string_thread_id_does_not_match_a_rollout(self):
+        began = time.time() - 10
+        self.rollout([counted(total(100, 40, 9), began + 1)], thread='123')
+        self.assertIsNone(self.sample([], began, log_rows=[dict(STARTED, thread_id=123)]))
 
 
 if __name__ == '__main__':

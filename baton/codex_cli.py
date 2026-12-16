@@ -3,7 +3,6 @@ credentials are invalid. Codex writes artifacts into a scratch directory inside 
 worktree; only the runner copies them out (markers stripped) to the path the caller
 named, so only the runner publishes artifacts and markers."""
 import glob
-import json
 import os
 import re
 import shutil
@@ -14,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .common import (MODEL_CODE, Run, analyst_rows, analyst_tool_use, child_env, events, git,
-                     TOO_LARGE_VERDICT, defang_markers, has_result_line, last_line, read, resumable,
+                     TOO_LARGE_VERDICT, defang_markers, has_result_line, last_line, log_objects, read, resumable,
                      run_cli)
 
 ID = "codex"
@@ -402,14 +401,9 @@ def rollouts(thread, codex_home=None, day=None):
 
 def codex_model(thread, codex_home=None):
     for rollout in rollouts(thread, codex_home):
-        with rollout.open() as stream:
-            for line in stream:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict) and row.get("type") == "turn_context":
-                    return (row.get("payload") or {}).get("model")
+        for row in log_objects(rollout):
+            if row.get("type") == "turn_context":
+                return (row.get("payload") or {}).get("model")
     return None
 
 
@@ -429,25 +423,20 @@ def _token_totals(rollout, started):
     """(latest, base): the last cumulative `total_token_usage` in ROLLOUT, and the last one logged
     before STARTED (None when there is none). Both None when nothing was logged at or after STARTED."""
     latest = base = None
-    with rollout.open() as stream:
-        for line in stream:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            payload = row.get("payload") if isinstance(row, dict) else None
-            info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
-            total = info.get("total_token_usage") if isinstance(info, dict) else None
-            if not isinstance(total, dict):
-                continue
-            try:
-                at = datetime.fromisoformat(str(row.get("timestamp")).replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                at = started
-            if at < started:
-                base = total
-            else:
-                latest = total
+    for row in log_objects(rollout):
+        payload = row.get("payload")
+        info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
+        total = info.get("total_token_usage") if isinstance(info, dict) else None
+        if not isinstance(total, dict):
+            continue
+        try:
+            at = datetime.fromisoformat(str(row.get("timestamp")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            at = started
+        if at < started:
+            base = total
+        else:
+            latest = total
     return (latest, base) if latest else (None, None)
 
 
@@ -458,7 +447,7 @@ def usage_so_far(log, run):
     the record. None when the thread, the rollout or a total at or after the start is missing."""
     try:
         thread = thread_id(read(log))
-        rollout = _rollout(str(thread), run["started"]) if thread else None
+        rollout = _rollout(thread, run["started"]) if thread else None
         latest, base = _token_totals(rollout, run["started"]) if rollout else (None, None)
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -479,7 +468,7 @@ def usage_so_far(log, run):
 def log_model(row, codex_home=None):
     """(done, model) for one log row; done stops the scan."""
     if row.get("type") == "thread.started" and row.get("thread_id"):
-        return True, codex_model(str(row["thread_id"]), codex_home)
+        return True, codex_model(row["thread_id"], codex_home)
     return False, None
 
 
