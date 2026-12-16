@@ -607,6 +607,31 @@ def test_held_saved_fix_resumes_after_release(ctx, worktree, monkeypatch, scenar
     assert ctx.loops[1][0][0] == "20"
 
 
+@pytest.mark.parametrize("blocked", ["held", "issue-lookup-failed"])
+@pytest.mark.parametrize("next_saved", [False, True], ids=["labelled", "saved"])
+def test_fix_queue_skips_blocked_saved_continuation(ctx, worktree, monkeypatch, blocked, next_saved):
+    from baton import handoff
+
+    fix_ctx(ctx, worktree, monkeypatch)
+    t = ctx.make()
+    if blocked == "held":
+        episode, saved_issue = "298", "298"
+        ctx.gh.answers["issue view"] = lambda args: issue(args[2], labels=["owner-action"] if args[2] == "298" else [])
+    else:
+        episode, saved_issue = "19", ""
+        view = ctx.gh.answers["pr view"]
+        ctx.gh.answers["pr view"] = lambda args: None if args[2] == "19" else view(args)
+    first = dict(saved_fix_push(worktree), pr="19", issue=saved_issue, branch="cursor/issue-298")
+    assert handoff.prepare_retry(t.env, episode, handoff.FIX_PUSH, "19", first)
+    if next_saved:
+        assert handoff.prepare_retry(t.env, "297", handoff.FIX_PUSH, "20", saved_fix_push(worktree))
+
+    assert t.pick_fix() == 0
+    assert [args[0] for kind, args, *_ in ctx.loops if kind == "fix"] == ["20"]
+    assert not ctx.gh.ran("pr", "edit", "19")
+    assert handoff.load_retry(t.env, episode, handoff.FIX_PUSH, "19")["continuation"] == first
+
+
 def test_an_agent_fix_review_excludes_every_attempt_author(ctx, worktree, monkeypatch):
     from types import SimpleNamespace
 
