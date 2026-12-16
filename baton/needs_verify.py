@@ -129,7 +129,7 @@ def render(data):
     if loose:
         lines += ["", "## Open design findings", ""] + [finding_lines(item) for item in loose]
     if decisions:
-        lines += ["", "## Advisor decisions", "", f"Add the `{OVERTURNED_LABEL}` label to a decision you overturn.", ""]
+        lines += ["", "## Advisor decisions", "", f"Apply `{OVERTURNED_LABEL}` to this issue to mark its recorded decisions as overturned.", ""]
         for item in decisions:
             lines += decision_lines(item)
     if data["shots"]:

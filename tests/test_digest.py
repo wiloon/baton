@@ -456,7 +456,7 @@ def test_the_digest_lists_the_days_choice_decisions_per_decision(host):
     text = "\n".join(t for t in host.texts() if "== acme/app" in t)   # not the advisor's own digest message
     assert "advisor decisions (1):" in text and "why d5" not in text
     assert "dev_verify_failed https://github.com/acme/app/pull/7 retry_step: " + "r" * 160 in text
-    assert "r" * 161 not in text and "why 2" not in text and "why 3" not in text
+    assert "r" * 161 not in text and "why d2" not in text and "why d3" not in text
     assert "https://github.com/acme/shop/pull/9" in text
 
 
@@ -472,11 +472,14 @@ def test_the_30_day_counts_are_per_decision_and_follow_the_owners_latest_label_e
     assert "decided 4, overturned 2" in overturn_line(host)
 
 
-def test_an_unreadable_timeline_shows_unknown_never_zero(host):
+@pytest.mark.parametrize("events", [None, [{"event": "labeled", "id": 1, "label": "advisor-overturned"}],
+                                    [{"event": "labeled", "id": 1, "label": {"name": "advisor-overturned"},
+                                      "actor": {"login": 42}}]])
+def test_an_unreadable_timeline_shows_unknown_never_zero(host, events):
     host.build()
     host.world.pr(APP, 7, "x", at(4, "02:00"))
     filed(host, 10, 501, 2)
-    host.world.events[(APP, 501)] = None
+    host.world.events[(APP, 501)] = events
     host.housekeeping()
     line = overturn_line(host)
     assert "decided 2" in line and "overturned: unknown (1 issues unreadable)" in line
