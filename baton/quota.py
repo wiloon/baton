@@ -215,21 +215,30 @@ def credential_verified_since(state, vendor, since):
         return False
 
 
-def credential_result(state, vendor):
+def credential_observation(state, vendor):
     try:
-        return json.loads(vendor_state.credential(state, vendor).read_text()).get("result")
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None
+        row = json.loads(vendor_state.credential(state, vendor).read_text())
+        return row if isinstance(row, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def credential_expired(state, vendor):
     """The latest credential check found VENDOR logged out."""
-    return credential_result(state, vendor) == "auth_expired"
+    return credential_observation(state, vendor).get("result") == "auth_expired"
 
 
 def credential_denied(state, vendor):
     """The provider rejected access independently of the credential's expiry."""
-    return credential_result(state, vendor) == "auth_denied"
+    return credential_denied_at(state, vendor) is not None
+
+
+def credential_denied_at(state, vendor):
+    row = credential_observation(state, vendor)
+    if row.get("result") != "auth_denied":
+        return None
+    observed = row.get("observed_at")
+    return observed if type(observed) in (int, float) else 0
 
 
 def stale(state, vendor, now, minutes):
