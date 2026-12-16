@@ -18,6 +18,7 @@ from . import checkpoint, handoff, inherit, names
 CALL_LIMIT = 20          # seconds per GitHub call
 PASS_BUDGET = 60         # seconds for one listing pass
 HOUR = 3600
+NO_PARENT = object()   # a confirmed /parent 404, distinct from an unreadable response
 
 SPEC_PENDING = (
     "spec_comments_read_failed", "spec_decisions_read_failed", "spec_adr_tracking_read_failed",
@@ -83,31 +84,43 @@ def owner_ready(gh_json, repo, issue, owner, *, cache=None, updated_at=None, aft
         return cache[key]
     pages = gh_json("api", f"repos/{repo}/issues/{issue}/events?per_page=100", "--paginate", "--slurp")
     ready = False
-    if isinstance(pages, list) and all(isinstance(page, list) for page in pages):
-        latest = None
-        closed = 0
-        valid = True
-        for page in pages:
-            for event in page:
-                if not isinstance(event, dict):
-                    valid = False
-                    break
-                if event.get("event") not in ("labeled", "unlabeled") or (event.get("label") or {}).get("name") != "ready-for-agent":
-                    continue
-                if type(event.get("id")) is not int:
-                    valid = False
-                    break
-                if latest is None or event["id"] > latest["id"]:
-                    latest = event
-            if not valid:
-                break
-            closed = max(closed, (latest_closed(page) or {}).get("id", 0))
-        if valid:
-            ready = bool(latest and latest["event"] == "labeled" and (not after_close or latest["id"] > closed)
-                         and ((latest.get("actor") or {}).get("login") or "").casefold() == owner.casefold())
-            if cache is not None:
-                cache[key] = ready
+    readable, latest = latest_label_event(pages, "ready-for-agent")
+    if readable:
+        closed = max((latest_closed(page) or {}).get("id", 0) for page in pages) if pages else 0
+        ready = bool(latest and latest["event"] == "labeled" and (not after_close or latest["id"] > closed)
+                     and ((latest.get("actor") or {}).get("login") or "").casefold() == owner.casefold())
+        if cache is not None:
+            cache[key] = ready
     return ready
+
+
+def latest_label_event(pages, label, actor=None):
+    """(readable, event): the `labeled`/`unlabeled` event of LABEL with the highest id in the --slurp
+    PAGES of an issue timeline, from ACTOR's events only when given (else any actor's); event is None
+    without one. readable is False when PAGES is not a list of pages of event objects with int ids."""
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        return False, None
+    latest = None
+    for event in (event for page in pages for event in page):
+        if not isinstance(event, dict):
+            return False, None
+        if event.get("event") not in ("labeled", "unlabeled"):
+            continue
+        details = event.get("label")
+        if not isinstance(details, dict) or not isinstance(details.get("name"), str):
+            return False, None
+        if details["name"] != label:
+            continue
+        author = event.get("actor")
+        login = author.get("login", "") if isinstance(author, dict) else ""
+        if (type(event.get("id")) is not int or (author is not None and not isinstance(author, dict))
+                or not isinstance(login, str)):
+            return False, None
+        if actor is not None and login.casefold() != actor.casefold():
+            continue
+        if latest is None or event["id"] > latest["id"]:
+            latest = event
+    return True, latest
 
 
 def latest_closed(events):
@@ -175,7 +188,7 @@ def cap_allows(priority, pending, deferred, cap):
     return len(pending) - len(deferred) < cap and len(pending) < cap + 1
 
 
-HOLD_LABELS = ("ready-for-human", "needs-info", "agent-wip", "needs-verify", "decision")
+HOLD_LABELS = ("ready-for-human", "needs-info", "agent-wip", "needs-verify", "decision", "owner-action")
 
 
 class SubIssues(NamedTuple):
@@ -250,10 +263,44 @@ def closing_authorized(gh_json, repo, issue, owner, labels=None, *, cache=None, 
     return child_origin(gh_json, repo, issue, owner, cache=cache) is not None and never_closed(gh_json, repo, issue)
 
 
-def admission(gh_json, repo, issue, owner, *, labels=None, cache=None, updated_at=None):
-    """Whether ISSUE may start, reading its sub-issues now: the guard before any vendor is launched."""
+def label_names(labels):
+    return {label.get("name") for label in labels if isinstance(label, dict)}
+
+
+def owner_action_hold(gh_json, repo, issue, *, labels=None):
+    """Why ISSUE waits for the owner's work (ADR 0053), or None. LABELS, when supplied, came
+    from the open issue listing. A closed ancestor's label has no effect, and the walk continues."""
+    number = int(issue)
+    for depth in range(inherit.MAX_DEPTH + 1):
+        if depth or labels is None:
+            data = gh_json("issue", "view", str(number), "-R", repo, "--json", "labels,state")
+            if not isinstance(data, dict) or data.get("state") not in ("OPEN", "CLOSED"):
+                return f"#{number} cannot be read"
+            labels = data.get("labels") if data["state"] == "OPEN" else []
+            if not isinstance(labels, list) or any(not isinstance(label, dict)
+                                                  or not isinstance(label.get("name"), str) for label in labels):
+                return f"#{number} cannot be read"
+            labels = label_names(labels)
+        if "owner-action" in labels:
+            return f"#{number} carries owner-action (ADR 0053)"
+        if depth == inherit.MAX_DEPTH:
+            break
+        link, parent, _ = parent_link(repo, number, gh_json=gh_json)
+        if link == "none":
+            return None
+        if link != "found":
+            return f"parent of #{number} unreadable"
+        number = parent
+    return None
+
+
+def admission(gh_json, repo, issue, owner, *, labels=None, cache=None, updated_at=None, check_hold=True):
+    """Whether ISSUE may start, reading its sub-issues now: the guard before any vendor is launched.
+    CHECK_HOLD False is for a caller that has already checked the issue's path for owner-action."""
     read = read_sub_issues(gh_json, repo, issue)
     reasons = wait_reasons(None if read is None else read.open)
+    if check_hold and (hold := owner_action_hold(gh_json, repo, issue, labels=labels)):
+        reasons.append(hold)
     closing = False
     if not reasons and read and read.closed:   # a parent, every sub-issue closed
         closing = closing_authorized(gh_json, repo, issue, owner, labels, cache=cache, updated_at=updated_at)
@@ -285,25 +332,49 @@ def held_by(data):
     return ""
 
 
-def child_origin(gh_json, repo, child, owner, *, cache=None):
-    """How CHILD runs on an ancestor's authorization right now ("owner"), or None. It walks up from
-    CHILD until an issue the owner labelled, at most inherit.MAX_DEPTH links: every link must pass
-    inherit.decide, and a middle parent (one without the owner's label) must be open and carry no hold
-    label or open blocker (ADR 0051). Reads fresh."""
+def authorization_path(gh_json, repo, child, owner, *, cache=None):
+    """The open authorization links above CHILD, nearest first as (ancestor, owner_labelled).
+    Walk at most inherit.MAX_DEPTH links that pass inherit.decide, stopping at an unreadable link
+    or a held middle parent (ADR 0051). Consumers stop once their authorization is verified."""
     issue = int(child)
     for depth in range(inherit.MAX_DEPTH):
         parent = inherit.parent_of(gh_json, repo, issue)
         data = child_data(gh_json, repo, issue) if parent is not None else None
         if data is None or depth and held_by(data):
-            return None
+            return
         if inherit.decide(gh_json, repo, parent, issue, owner,
                           author=((data.get("author") or {}).get("login") or ""), body=data.get("body"),
                           parent_ready=True) is None:
-            return None
-        if owner_ready(gh_json, repo, parent, owner, cache=cache):
-            return "owner"
+            return
+        yield parent, owner_ready(gh_json, repo, parent, owner, cache=cache)
         issue = parent
+
+
+def child_origin(gh_json, repo, child, owner, *, cache=None):
+    """How CHILD runs on an ancestor's authorization right now ("owner"), or None."""
+    for _, labelled in authorization_path(gh_json, repo, child, owner, cache=cache):
+        if labelled:
+            return "owner"
     return None
+
+
+def effective_priority(gh_json, repo, issue, owner, labels, *, cache=None):
+    """ISSUE's own P label or the nearest P label on a path verified up to an owner-labelled
+    ancestor (ADR 0055). An owner-labelled ancestor without a priority can also inherit one."""
+    rank = priority_of(labels)
+    if rank < 4:
+        return rank
+    for ancestor, labelled in authorization_path(gh_json, repo, issue, owner, cache=cache):
+        if rank == 4:
+            data = gh_json("issue", "view", str(ancestor), "-R", repo, "--json", "labels")
+            found = data.get("labels") if isinstance(data, dict) else None
+            if not isinstance(found, list) or any(not isinstance(label, dict)
+                                                  or not isinstance(label.get("name"), str) for label in found):
+                return 4
+            rank = priority_of(label_names(found))
+        if labelled and rank < 4:
+            return rank
+    return 4
 
 
 def inherited(gh_json, repo, issue, owner):
@@ -312,21 +383,16 @@ def inherited(gh_json, repo, issue, owner):
     return inherit.parent_of(gh_json, repo, issue) is not None and not owner_ready(gh_json, repo, issue, owner)
 
 
-def parent_link(repo, issue):
-    """(state, number, login) of ISSUE's native parent, read through the shared GitHub client without a
-    failure log. State: "none" (HTTP 404), "foreign" (another repository), "failed" (any other failure or
-    an unusable answer) or "found"; LOGIN is who opened the parent."""
-    from . import pr as pr_helpers
-    result = pr_helpers.gh("api", f"repos/{repo}/issues/{issue}/parent", quiet=True)
-    if pr_helpers.mint_failed(result):
-        return "failed", None, ""   # inheritance unknown: a 404 from the installation lookup is not "no parent"
-    if result.returncode != 0:
-        text = f"{result.stdout or ''}{result.stderr or ''}"
-        return ("none" if re.search(r"\b404\b|Not Found", text) else "failed"), None, ""
-    try:
-        data = json.loads(result.stdout)
-    except (TypeError, ValueError):
-        return "failed", None, ""
+def parent_request(args):
+    return len(args) == 2 and args[0] == "api" and args[1].endswith("/parent")
+
+
+def parent_link(repo, issue, *, gh_json=None):
+    """The state, number and author login of ISSUE's parent using the caller's GitHub reader."""
+    path = f"repos/{repo}/issues/{issue}/parent"
+    data = default_gh_json("api", path, limit=None) if gh_json is None else gh_json("api", path)
+    if data is NO_PARENT:
+        return "none", None, ""
     if not isinstance(data, dict) or type(data.get("number")) is not int:
         return "failed", None, ""
     number = inherit.parent_number(data, repo)
@@ -352,11 +418,13 @@ def inherited_now(repo, issue, owner, state=None):
     return not owner_ready(lambda *args: default_gh_json(*args, quiet=True), repo, issue, owner)
 
 
-def inherited_descendants(gh_json, repo, parent, children, owner, found, *, nested=(), depth=1, log=None):
+def inherited_descendants(gh_json, repo, parent, children, owner, found, *, nested=(), depth=1, log=None,
+                          inherited=4):
     """Add to FOUND, as {number: Candidate}, the open descendants of the authorized PARENT that inherit
     its authorization and pass the ordinary filters (ADR 0051). CHILDREN are PARENT's open sub-issues,
     DEPTH links below the labelled issue. A sub-issue that fails a filter or its link stops everything
-    below it; NESTED names the ones known to be parents, whose skip is then logged."""
+    below it; NESTED names the ones known to be parents, whose skip is then logged. INHERITED is the rank
+    of the nearest labelled ancestor, 4 without one: a sub-issue without a P label of its own takes it."""
     def skip(child, reason):
         if log:
             log(f"#{child}: skipped; {reason}" + ("; nothing below it inherits" if child in nested else ""))
@@ -377,7 +445,9 @@ def inherited_descendants(gh_json, repo, parent, children, owner, found, *, nest
             skip(child, f"cannot verify it inherits #{parent}'s authorization")
             continue
         label_names = [label["name"] for label in data.get("labels") or []]
-        admitted = admission(gh_json, repo, child, owner, labels=label_names)
+        own_rank = priority_of(label_names)
+        rank = own_rank if own_rank < 4 else inherited
+        admitted = admission(gh_json, repo, child, owner, labels=label_names, check_hold=False)
         log_wait_reasons(child, admitted.reasons, log)
         if admitted.open:   # a middle parent is no candidate itself; its sub-issues are checked in turn
             if depth >= inherit.MAX_DEPTH:
@@ -387,9 +457,10 @@ def inherited_descendants(gh_json, repo, parent, children, owner, found, *, nest
                 continue
             local = [number for number in admitted.open if number is not None]
             inherited_descendants(gh_json, repo, child, local, owner, found, nested=admitted.nested,
-                                  depth=depth + 1, log=log)
+                                  depth=depth + 1, log=log, inherited=rank)
         if not admitted.reasons:
-            found.setdefault(child, Candidate(child, priority_of(label_names), parent, admitted.closing))
+            candidate = found.setdefault(child, Candidate(child, rank, parent, admitted.closing))
+            candidate.priority = min(candidate.priority, rank)
 
 
 def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
@@ -415,19 +486,25 @@ def ready_candidates(gh_json, repo, *, owner, only=None, cache=None, log=None):
             if log:
                 log(f"#{number}: skipped; cannot verify ready-for-agent was applied by {owner}")
             continue
+        if hold := owner_action_hold(gh_json, repo, number, labels=label_names):
+            if log:
+                log(f"#{number}: skipped; {hold}")
+            continue
         admitted = admission(gh_json, repo, number, owner, labels=label_names, cache=cache,
-                             updated_at=item.get("updatedAt"))
+                             updated_at=item.get("updatedAt"), check_hold=False)
         children, reasons = admitted.open, admitted.reasons
         log_wait_reasons(number, reasons, log)
         if children:    # a parent with an open sub-issue is no candidate itself; its sub-issues may be
             local = [child for child in children if child is not None]
             inherited_descendants(gh_json, repo, number, local, owner, inherited_found, nested=admitted.nested,
-                                  log=log)
+                                  log=log, inherited=priority_of(label_names))
         if reasons:
             continue
         found[number] = Candidate(number, priority_of(label_names), None, admitted.closing)
     for number, candidate in inherited_found.items():   # an issue's own owner label comes first
-        found.setdefault(number, candidate)
+        listed_own = found.setdefault(number, candidate)
+        if listed_own is not candidate and listed_own.priority == 4:   # no P label of its own: the ancestor's
+            listed_own.priority = candidate.priority
     return [c for c in sorted(found.values(), key=lambda c: (c.priority, c.number))
             if only is None or str(c.number) in only]
 
@@ -532,9 +609,10 @@ def list_open_issue_labels(gh_json, repo):
     return found
 
 
-def in_flight_items(gh_json, repo, state: Path, prs):
+def in_flight_items(gh_json, repo, state: Path, prs, *, owner):
     """The in-flight work of one repository, for the supervisor and the child. PRS is
-    list_open_prs(); without it, what needs it has rank None, as has what needs unreadable labels."""
+    list_open_prs(); without it, what needs it has rank None, as has what needs unreadable labels. An
+    issue without a P label ranks with its nearest labelled ancestor (effective_priority)."""
     found = [InFlight("opening", p.name.removeprefix("pr-opening-").removesuffix(".json"), "", NEVER)
              for p in state.glob("pr-opening-*.json")]
     held = set(handoff.episodes_in(state, HELD_PR))
@@ -578,7 +656,8 @@ def in_flight_items(gh_json, repo, state: Path, prs):
             if labels is None:
                 found.append(InFlight(kind, number, issue, None))
             elif issue in labels:
-                found.append(InFlight(kind, number, issue, priority_of(labels[issue])))
+                found.append(InFlight(kind, number, issue,
+                                       effective_priority(gh_json, repo, issue, owner, labels[issue])))
             else:
                 found.append(InFlight(kind, number, "", NEVER))
     return found
@@ -613,7 +692,7 @@ def list_repository(gh_json, repo, state: Path, *, owner, cap, cache=None, log=N
     """One repository's read-only listing for the supervisor."""
     try:
         result = eligible_candidates(gh_json, repo, state, owner=owner, cap=cap, cache=cache, log=log)
-        items = None if result is None else in_flight_items(gh_json, repo, state, result[1])
+        items = None if result is None else in_flight_items(gh_json, repo, state, result[1], owner=owner)
     except Exception as error:
         return RepoListing(name=repo, failed=True, reason=f" (exception {type(error).__name__})")
     if items is None or any(item.rank is None for item in items):
@@ -719,12 +798,18 @@ def _turns(due, listings, *, order, last_child, born, now, dropped, hour, weight
 
 
 def default_gh_json(*args, limit=CALL_LIMIT, until=None, quiet=False, on_failure=None, **app):
-    """GitHub JSON via baton.pr.gh; None on failure. The call and its retries end by UNTIL
+    """GitHub JSON via baton.pr.gh; NO_PARENT on a /parent 404, None on failure. Calls end by UNTIL
     (`time.time()`). APP carries pr.gh's `app` and `on_mint_failure` when the caller has them.
     ON_FAILURE(reason) hears why a call failed: ` (gh: <stderr>)` or ` (unreadable response)`."""
     from . import pr as pr_helpers
-    result = pr_helpers.gh(*args, limit=limit, until=until, quiet=quiet, **app)
+    parent = parent_request(args)
+    result = pr_helpers.gh(*args, limit=limit, until=until, quiet=quiet or parent, **app)
     if result.returncode != 0:
+        if parent and not pr_helpers.mint_failed(result):
+            status = re.search(r"\bHTTP (\d{3})\b", f"{result.stderr or ''}\n{result.stdout or ''}")
+            if (status and status[1] == "404") or (not status and (result.stderr or "").strip()
+                                                  in ("Not Found", "gh: Not Found")):
+                return NO_PARENT
         if on_failure:
             on_failure(pr_helpers.why(result) or f" (gh exited {result.returncode})")
         return None

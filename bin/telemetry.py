@@ -786,6 +786,47 @@ def _runner_config(config):
     return load(config)
 
 
+RATE_LIMIT_RESOURCES = ('core', 'graphql')
+RATE_LIMIT_SECONDS = 5
+
+
+def rate_limit(token):
+    """{resource: (limit, remaining, reset epoch)} of core and graphql from `gh api rate_limit` under
+    TOKEN (None: the ambient `gh` credential), or None when the call or its answer is unusable."""
+    env = {**os.environ, 'GH_TOKEN': token, 'GH_HOST': 'github.com'} if token else None
+    try:
+        out = subprocess.run(['gh', 'api', 'rate_limit'], capture_output=True, text=True,
+                             timeout=RATE_LIMIT_SECONDS, check=True, env=env).stdout
+        resources = json.loads(out)['resources']
+        found = {name: tuple(resources[name][key] for key in ('limit', 'remaining', 'reset'))
+                 for name in RATE_LIMIT_RESOURCES}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    return found if all(type(v) in (int, float) for values in found.values() for v in values) else None
+
+
+def github_ratelimit_metrics(config, emit, now):
+    """Gauges of the GitHub rate limit per App installation the host serves ("none": the ambient
+    credential). A failed probe gives NaN for that installation and never fails the collection."""
+    from baton import github_app, pr
+    if config.github_app is None:
+        probes = [('none', None)]
+    else:
+        try:
+            probes = [(str(installation), token) for installation, token in pr.installation_tokens(
+                config.github_app, [repo.gh_repo for repo in config.repos], RATE_LIMIT_SECONDS)]
+        except github_app.GitHubAppError:
+            probes = []
+    for installation, token in probes:
+        found = rate_limit(token) if token or config.github_app is None else None
+        for resource in RATE_LIMIT_RESOURCES:
+            limit, remaining, reset = found[resource] if found else (math.nan,) * 3
+            labels = f'{{installation="{installation}",resource="{resource}"}}'
+            emit('github_ratelimit_limit', limit, labels)
+            emit('github_ratelimit_remaining', remaining, labels)
+            emit('github_ratelimit_reset_seconds', max(reset - now, 0) if found else math.nan, labels)
+
+
 def _declared_from_runner_config():
     if CONFIG_PATH is None:
         return None
@@ -1168,17 +1209,20 @@ def load_tokens(path):
               and isinstance(saved['retired'], list) and all(isinstance(i, str) for i in saved['retired'])
               and all(isinstance(v, dict) and all(token_value(n) for n in v.values())
                       for key in ('totals', 'live') for v in saved[key].values())
-              and all(token_value(v) for v in saved['mismatch'].values()))
+              and all(token_value(v) for v in saved['mismatch'].values())
+              and isinstance(saved.setdefault('reconciled', {}), dict)     # absent in files saved before #997
+              and all(token_value(v) for v in saved['reconciled'].values()))
     except (OSError, ValueError, KeyError):
         return None
     return saved if ok else None
 
 
 def emit_tokens(saved, declared, emit):
-    for agent in sorted(set(saved['totals']) | set(saved['mismatch']) | set(declared)):
+    for agent in sorted(set(saved['totals']) | set(saved['mismatch']) | set(saved['reconciled']) | set(declared)):
         for field in TOKEN_FIELDS:
             emit('tokens_total', saved['totals'].get(agent, {}).get(field[:-7], 0), label(agent=agent, type=field[:-7]))
         emit('tokens_reconcile_mismatch_total', saved['mismatch'].get(agent, 0), label(agent=agent))
+        emit('tokens_reconciled_total', saved['reconciled'].get(agent, 0), label(agent=agent))
 
 
 def live_sample(record, logs):
@@ -1189,12 +1233,18 @@ def live_sample(record, logs):
 
 
 def final_usage(record, logs):
-    """What a finished run is reconciled against: this invocation's own usage. A vendor with the live
-    hook and a stored log reads the complete log (the record's result is cumulative for a resumed
-    conversation); every other run uses the validated fields usage() wrote to the record."""
-    if getattr(agents.ADAPTERS.get(record['agent']), 'usage_so_far', None) and record.get('log'):
-        return live_sample(record, logs)
-    return {f: record[f] for f in TOKEN_FIELDS if token_value(record.get(f))}
+    """Reconcile against this invocation's usage. Prefer the result for adapters that declare it
+    authoritative. Otherwise use the log, whose increments exclude earlier invocations, and fall
+    back to the record's validated fields when the log has no sample."""
+    adapter = agents.ADAPTERS.get(record['agent'])
+    own = {f: record[f] for f in TOKEN_FIELDS if token_value(record.get(f))}
+    if own and getattr(adapter, 'USAGE_FINAL_FROM_RESULT', False):
+        return own
+    if getattr(adapter, 'usage_so_far', None) and record.get('log'):
+        sample = live_sample(record, logs)
+        if sample is not None:
+            return sample
+    return own
 
 
 def token_metrics(records, logs, state, emit, now, declared=()):
@@ -1204,7 +1254,7 @@ def token_metrics(records, logs, state, emit, now, declared=()):
     saved = load_tokens(path)
     if records is not None and logs is not None:
         if saved is None:
-            saved = dict(baseline=now, totals={}, mismatch={}, live={}, retired=[])   # a counter reset
+            saved = dict(baseline=now, totals={}, mismatch={}, reconciled={}, live={}, retired=[])   # a counter reset
         else:
             for run in records:
                 count_run(saved, run, logs)
@@ -1232,6 +1282,8 @@ def count_run(saved, record, logs):
     for field, value in usage.items():
         new = max(live.get(field, 0), value)
         totals[field[:-7]] = totals.get(field[:-7], 0) + new - live.get(field, 0)
+        if record['status'] != 'running':
+            saved['reconciled'][agent] = saved['reconciled'].get(agent, 0) + new - live.get(field, 0)
         live[field] = new
     if record['status'] == 'running':
         if usage:
@@ -1294,6 +1346,8 @@ def collect(ledger, config, output):
             emit('cooldown_until_seconds', attempt(lambda v=vendor: count(vendor_policy.cooldown_path(ledger.state, v)), math.nan), labels)
 
     quota_metrics(ledger.state, cfg_obj, emit, now)
+    if cfg_obj:
+        github_ratelimit_metrics(cfg_obj, emit, now)
     credential_metrics(ledger.state, emit, now, declared)
     attempt(lambda: contribution_metrics(ledger.state, emit, now, declared) if declared else None, None)
 

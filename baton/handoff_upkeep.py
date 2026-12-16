@@ -37,8 +37,8 @@ def publish_record(state, pr, key):
 
 def run(env, hooks, pr, head, prepare):
     """One upkeep run for PR, handed off at HEAD ("" when only a saved state is resumed). PREPARE(expected) gives
-    the PR worktree on its branch with a clean tree (at EXPECTED when given), or None. Deferred when the run
-    is not finished and must be repeated."""
+    the PR worktree on its branch (at EXPECTED when given), or None. A recorded conflict merge can reach the
+    fixer for recovery with its worktree intact. Deferred when the run is not finished and must be repeated."""
     state = str(env.dirs.state)
     path = state_path(state, pr)
     saved = read(path)

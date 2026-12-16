@@ -43,7 +43,9 @@ first thing it finds, in this order:
 
 **Priority.** The labels `P0`, `P1`, `P2` and `P3` (any letter case) on an issue order its
 repository's queue: `P0` first, then by issue number within one priority. An issue with none ranks
-after `P3`; with several, the highest counts. Create the labels in each repository you want to use them
+after `P3`; with several, the highest counts. A sub-issue without a `P` label of its own takes the
+priority of the nearest labelled ancestor on the path its authorization is inherited through; its own
+label always wins. Create the labels in each repository you want to use them
 in. Priority never makes an issue a candidate: `ready-for-agent`, the excluded
 labels, open blockers and owner authorization still decide that. Work already on a PR goes before a
 new issue, and `max_pending_prs` limits new issues, with one exception: `P0`, for urgent bugs. A
@@ -53,7 +55,8 @@ running step is never interrupted, and a `P0` that cannot run now does not hold 
 Under `baton serve`, priority is global across repositories: when free slots are contended the
 supervisor lists each due repository and starts the best ready work first (`P0` anywhere before
 `P1`, and so on). Work already in progress competes there too, at the priority of the issue behind
-it (read from its `agent/issue-N` branch or saved spec step; no label ranks after `P3`): a strictly
+it (read from its `agent/issue-N` branch or saved spec step; the same own-or-ancestor label, and none
+ranks after `P3`): a strictly
 higher-priority new issue in another repository starts before that waiting step, and at equal
 priority the in-flight work goes first. Between new issues of equal priority, each repository's
 `weight` (an integer ≥ 1 in `[[repos]]`, default 1; higher first) decides, then rotation; it comes
@@ -107,6 +110,10 @@ from the vendors' CLIs, refreshed by a one-turn probe run when older than `quota
 failure is probed every `quota_cooldown_probe_minutes` (default 30), and the rest ends early when the
 probe shows its quota back. A vendor resting after an auth failure is probed every
 `quota_auth_probe_minutes` (default 30), and the rest ends early when its login works again.
+When the provider explicitly denies account access, the vendor stays out of the workload pool and
+is probed once every four quota cooldown probe intervals (120 minutes by default). The interval
+starts at the denial or the last probe, whichever is later. A successful access check restores
+eligibility, and an inconclusive probe leaves the vendor out of the pool.
 
 The fixer of a review round's findings is the vendor with the highest burn rate among all that may
 fix, pool and extra alike, even when it wrote the PR; rates within 5% follow the fixer preference,
@@ -147,6 +154,7 @@ Create these labels in each watched repository (see the quick start).
 | `ready-for-human` | baton | the owner must decide or check something; baton leaves it alone |
 | `pr-ready-for-human` | baton | this issue's PR waits for the owner (the PR carries `ready-for-human`); display only, set and cleared by baton each pass, never by hand, and not a hold |
 | `needs-info` | owner | waiting for information; baton skips it |
+| `owner-action` | owner | the owner's own work (baton files the "Before the next release" list with it); baton never starts the issue or any sub-issue below it while it is open (ADR 0053) |
 | `agent-review` | owner | review an eligible same-repository PR by the owner or configured Grok account |
 | `agent-fix` | owner | the owner left feedback on an agent PR; fix it |
 | `claude-found` | baton | an issue a code scan filed; without `ready-for-agent` it waits for the owner |
@@ -236,7 +244,7 @@ cp config.example.toml config.toml
 git clone https://github.com/OWNER/NAME ~/baton/repos/OWNER/NAME
 
 # 3. Create the labels in that repository
-for l in ready-for-agent agent-wip ready-for-human pr-ready-for-human needs-info agent-review agent-fix claude-found needs-triage follow-up; do
+for l in ready-for-agent agent-wip ready-for-human pr-ready-for-human needs-info owner-action agent-review agent-fix claude-found needs-triage follow-up; do
   gh label create "$l" -R OWNER/NAME 2>/dev/null || true
 done
 

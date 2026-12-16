@@ -118,6 +118,8 @@ class Tick:
         return result.stdout if result.returncode == 0 else None
 
     def gh_json(self, *args):
+        if eligibility.parent_request(args):
+            return eligibility.default_gh_json(*args, limit=None)
         out = self.gh(*args)
         try:
             return json.loads(out) if out is not None else None
@@ -739,7 +741,8 @@ class Tick:
             return True
         if self.flight is None:
             prs = eligibility.list_open_prs(self.gh_json, self.gh_repo)
-            self.flight = eligibility.in_flight_items(self.gh_json, self.gh_repo, self.state, prs)
+            self.flight = eligibility.in_flight_items(self.gh_json, self.gh_repo, self.state, prs,
+                                                    owner=self.owner)
         ranks = [item.rank for item in self.flight if (item.kind, item.number) == (kind, str(number))]
         if eligibility.NEVER in ranks:
             return True
@@ -834,6 +837,11 @@ class Tick:
                 path.unlink(missing_ok=True)
                 return 0
         self.active["pr"] = str(pr)
+        if str(saved.get("ISSUE") or "").isdecimal() and (
+                hold := eligibility.owner_action_hold(self.gh_json, self.gh_repo, saved["ISSUE"])):
+            self.log(f"PR #{pr}: review waits; {hold}")
+            self.tried.add(("held-review", pr))
+            return 0
         rc = self.review_loop(pr, saved.get("wt", ""), saved.get("note", ""), saved.get("fixer", ""),
                               saved.get("reviewer", ""), issue=saved.get("ISSUE", ""))
         return 75 if rc == 75 else 80
@@ -848,13 +856,14 @@ class Tick:
             return stopped
         pr = self.force_review
         pushes = self.fix_push_episodes()
-        if pr in pushes or pr in self.fix_stopped:
+        if pr in pushes or pr in self.fix_stopped or ("held-review", pr) in self.tried:
             return None
         if not pr:
             listed = self.gh_json("pr", "list", "-R", self.gh_repo, "--state", "open", "--label", "agent-review",
                                   "--limit", "20", "--json", "number") or []
             pr = str(min((p["number"] for p in listed if str(p["number"]) not in pushes
                           and str(p["number"]) not in self.fix_stopped
+                          and ("held-review", str(p["number"])) not in self.tried
                           and not self.comment_post_pending(str(p["number"]))
                           and self.resumes("pr", p["number"])), default=""))
         if not pr:
@@ -883,8 +892,8 @@ class Tick:
             rc = self.review_loop(pr, wt, AGENT_REVIEW_NOTE.format(issue=f" and issue #{issue}" if issue else ""), "agent", "pool", issue=issue)
         return 75 if rc == 75 else 80
 
-    def pr_worktree(self, pr, head_ref):
-        """The worktree on PR's branch, fast-forwarded to its remote head: found by branch or added as pr-N.
+    def pr_worktree(self, pr, head_ref, *, pull=True):
+        """Find or add the worktree on PR's branch, and fast-forward it when PULL is set.
         None, logged, when it cannot be had."""
         wt = ""
         for candidate in sorted(glob.glob(str(self.wt_root / "*/"))):
@@ -900,7 +909,7 @@ class Tick:
             if not added:
                 self.log(f"worktree for PR #{pr} ({head_ref}) failed")
                 return None
-        if session.run_process(["git", "-C", wt, "pull", "-q", "--ff-only", "origin", head_ref]).returncode != 0:
+        if pull and session.run_process(["git", "-C", wt, "pull", "-q", "--ff-only", "origin", head_ref]).returncode != 0:
             self.log(f"pull of {head_ref} failed")
             return None
         return wt
@@ -940,7 +949,7 @@ class Tick:
             done = self.attempt(lambda pr=pr, episodes=episodes: self.resume_standalone_push(pr, episodes))
             if done is not None:
                 return done
-        if self.force_pr in pushes or self.force_pr in self.fix_stopped:
+        if self.force_pr in pushes or self.force_pr in self.fix_stopped or ("held-review", self.force_pr) in self.tried:
             return None
         if self.force_pr:
             head_ref = (self.gh("pr", "view", self.force_pr, "-R", self.gh_repo, "--json", "headRefName",
@@ -952,6 +961,7 @@ class Tick:
             listed = sorted((p for p in listed if (issue := names.issue_of(p["headRefName"]))
                              and (only is None or issue in only)
                              and ("fix", str(p["number"])) not in self.tried
+                             and ("held-review", str(p["number"])) not in self.tried
                              and str(p["number"]) not in pushes
                              and not self.comment_post_pending(str(p["number"]))
                              and (only is not None or self.resumes("pr", p["number"]))), key=lambda p: p["number"])
@@ -1017,15 +1027,18 @@ class Tick:
         return [found[pr] for pr in sorted(found, key=int)]
 
     def upkeep_item(self, pr, branch, head, checked):
+        from . import conflict_fix
         self.active["pr"] = pr
 
         def prepare(expected):
-            """The PR worktree, clean on its branch at EXPECTED (any head when empty)."""
-            if (wt := self.pr_worktree(pr, branch)) is None:
+            """The PR worktree on its branch at EXPECTED (any head when empty)."""
+            # Pass a recorded merge through intact so the conflict fixer can check ownership and recover it.
+            recovering = bool(expected and conflict_fix.merge_state(self.state, pr).is_file())
+            if (wt := self.pr_worktree(pr, branch, pull=not recovering)) is None:
                 return None
             if ((expected and git(wt, "rev-parse", "HEAD") != expected)
                     or git(wt, "symbolic-ref", "--short", "-q", "HEAD") != branch
-                    or git(wt, "status", "--porcelain") != ""):
+                    or not recovering and git(wt, "status", "--porcelain") != ""):
                 self.log(f"PR #{pr}: upkeep skipped: the worktree is not clean on {branch} at the expected head")
                 return None
             return wt
@@ -1397,7 +1410,8 @@ class Tick:
             print(f"#{self.force_issue} not started: its labels and blockers cannot be read", file=sys.stderr)
             raise Stop(2)
         label_names = [label["name"] for label in labels["labels"]]
-        self.priorities[self.force_issue] = priority_of(label_names)
+        self.priorities[self.force_issue] = eligibility.effective_priority(
+            self.gh_json, self.gh_repo, self.force_issue, self.owner, label_names)
         if "needs-verify" in label_names:
             print(f"#{self.force_issue} is labelled needs-verify (ADR 0031): it waits for the owner and is never run; "
                   "close it, or open a new issue for what is wrong", file=sys.stderr)
@@ -1649,14 +1663,30 @@ class Tick:
         return [candidate.number for candidate in ready]
 
     def p0_issues(self):
-        """The open issues labelled P0 (the cheap probe); none when the listing fails."""
+        """The open issues of rank P0: the ones labelled P0 (the cheap probe), plus, when there are any, the
+        candidates and in-flight issues that inherit P0 (ADR 0055); none when the probe fails."""
         listed = self.gh_json("issue", "list", "-R", self.gh_repo, "--state", "open", "--label", "P0", "--limit", "1000",
                               "--json", "number,labels")
         if not isinstance(listed, list):
             self.log("could not list open P0 issues; no P0 preemption this tick")
             return set()
-        return {str(i["number"]) for i in listed
-                if priority_of(label["name"] for label in i.get("labels") or []) == 0}
+        found = {str(i["number"]) for i in listed
+                 if priority_of(label["name"] for label in i.get("labels") or []) == 0}
+        if not found:   # an inherited P0 has a P0-labelled ancestor, so none is labelled: none inherits
+            return found
+        try:
+            ready = eligibility.ready_candidates(self.gh_json, self.gh_repo, owner=self.owner, log=self.log)
+            prs = eligibility.list_open_prs(self.gh_json, self.gh_repo)
+            if ready is not None and prs is not None:
+                items = eligibility.in_flight_items(self.gh_json, self.gh_repo, self.state, prs, owner=self.owner)
+                if all(item.rank is not None for item in items):
+                    return found | {str(c.number) for c in ready if c.priority == 0} | {
+                        item.issue for item in items if item.rank == 0 and item.issue}
+        except Exception as error:
+            self.log(f"could not read the inherited P0 issues ({type(error).__name__}); the labelled ones only")
+            return found
+        self.log("could not read the inherited P0 issues; the labelled ones only")
+        return found
 
 
 def rotation(names, last):

@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from baton import conflict_fix, handoff, merge, review, tick
+from baton import conflict_fix, fix, handoff, merge, review, tick
 from baton.common import Deferred
 from conftest import sh
+from test_conflict_fix import advance_main, remote_head, resolver
 from test_tick import ctx, env  # noqa: F401  (fixtures)
 
 PR = "5"
@@ -24,7 +25,7 @@ def marker_comment(reason="owner_review_paths", head="", login="owner", comment_
 class World:
     """The stubbed PR: its state on GitHub and what the conflict fix, the reviewer and CI do."""
 
-    def __init__(self, ctx, worktree, monkeypatch):
+    def __init__(self, ctx, worktree, monkeypatch, *, stub_fix=True):
         self.ctx, self.worktree = ctx, worktree
         self.head = sh(worktree.wt, "git", "rev-parse", "HEAD").strip()
         self.handed = self.head
@@ -41,7 +42,8 @@ class World:
                                               "baseRefName": "main", "labels": [{"name": name} for name in self.labels]}
         gh.answers[COMMENTS] = lambda args: [self.comments]
         gh.answers["pr comment"] = self.post
-        monkeypatch.setattr(conflict_fix, "run_handed_off", self.run_handed_off)
+        if stub_fix:
+            monkeypatch.setattr(conflict_fix, "run_handed_off", self.run_handed_off)
         monkeypatch.setattr(review, "upkeep_review", self.upkeep_review)
         monkeypatch.setattr(merge.Merger, "ci_green", lambda merger, minutes: self.ci_green(merger, minutes))
 
@@ -211,6 +213,62 @@ def test_after_an_upkeep_note_without_a_head_the_next_tick_starts_nothing(ctx, w
     world.comments.append(marker_comment(comment_id=2))
     assert run_step(ctx) is None
     assert world.fixes == []
+
+
+@pytest.fixture
+def conflicted(ctx, worktree, monkeypatch):
+    world = World(ctx, worktree, monkeypatch, stub_fix=False)
+    base = advance_main(worktree.repo, "b.txt", "main\n")
+    listed = ctx.gh.answers["pr list"]
+    ctx.gh.answers["pr list"] = lambda args: listed(args) if "label:ready-for-human" in args else []
+    monkeypatch.setattr(conflict_fix.pick, "choose", lambda *args, **kwargs: "claude")
+    return world, base
+
+
+def test_an_interrupted_runner_merge_is_recovered_by_a_fresh_tick(ctx, conflicted, monkeypatch):
+    world, base = conflicted
+    wt = world.worktree.wt
+    calls = []
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fix.Runner, "agent", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            ctx.make().pick_upkeep()
+    assert sh(wt, "git", "rev-parse", "MERGE_HEAD") == base
+    assert ctx.path(f"conflict-merge-{PR}").exists()
+    # A failed result keeps the test on the local restore path, with no push after the retry.
+    monkeypatch.setattr(review.dispatch, "dispatch", resolver(wt, calls, outcome="RESULT: failed to resolve"))
+
+    assert ctx.make().pick_upkeep() is None
+
+    assert len(calls) == 1 and len(world.posts) == 1
+    assert not ctx.path(f"conflict-merge-{PR}").exists()
+    assert sh(wt, "git", "status", "--porcelain") == ""
+    assert sh(wt, "git", "rev-parse", "HEAD") == world.handed
+
+
+def test_a_failed_fix_keeps_its_head_and_leaves_the_next_tick_free_for_new_work(ctx, conflicted, monkeypatch):
+    world, base = conflicted
+    wt = world.worktree.wt
+    calls = []
+    monkeypatch.setattr(review.dispatch, "dispatch", resolver(wt, calls, outcome="RESULT: failed to resolve"))
+    assert ctx.make().pick_upkeep() is None
+    assert ctx.path(f"conflict-fix-{PR}-{world.handed}-{base}").exists()
+    (body,) = world.posts
+    assert body.splitlines()[0] == handoff.marker_line("owner_review_paths", world.handed)
+    world.comments.append({"id": 2, "user": {"login": "owner"}, "body": body})
+    picked = []
+    monkeypatch.setattr(tick.Tick, "pick_issue", lambda self: picked.append(True))
+
+    assert ctx.make().work() is None
+
+    assert picked == [True]
+    assert len(calls) == 1 and world.posts == [body]
+    assert remote_head(world.worktree.repo) == world.handed
+    assert not world.reviews and not world.ci_calls and not world.edits()
 
 
 # --- review failures -----------------------------------------------------------------------------------
