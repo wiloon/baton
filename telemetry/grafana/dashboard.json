@@ -6771,7 +6771,7 @@
       }
     },
     {
-      "id": 142,
+      "id": 144,
       "type": "timeseries",
       "title": "GitHub rate limit remaining",
       "description": "Requests left in each GitHub rate-limit budget, per App installation (\"none\" is the ambient gh login) and resource, with the limit as a dashed reference line. Reading the rate limit costs no requests. NaN means the probe failed.",
