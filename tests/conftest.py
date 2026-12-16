@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import time
 
@@ -24,6 +25,34 @@ def alive(pid):
         return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
     except OSError:
         return False
+
+
+def empty_issue_pages(args):
+    """An empty needs-verify queue or sub-issue list from a paginated API read."""
+    if args[0] == "api" and ("labels=needs-verify" in args[1] or "/sub_issues?" in args[1]):
+        return subprocess.CompletedProcess(args, 0, "[[]]", "")
+
+
+def no_issue_parent(args):
+    return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+
+
+def open_issue_response():
+    return {"state": "OPEN", "labels": []}
+
+
+def write_decision(env, decision_id, executed="retry_step", *, ts=1000, repo="owner/app", task_kind="pr", item="7",
+                   **fields):
+    """One advisor decision in the runner-wide log, as advisor.advise writes it at a stop."""
+    from baton import advisor
+    advisor.append(env, {
+        "kind": "decision", "ts": ts, "point": "dev_verify_failed", "repo": repo, "task_kind": task_kind,
+        "item": item, "episode": item, "decision_id": decision_id, "actions": ["retry_step", "handoff"],
+        "advised": executed, "executed": executed, "rule": "handoff", "reason": f"why {decision_id}", **fields})
+
+
+# What advisor.advise writes for the observe-only intake profile: not a stop, so never a choice.
+INTAKE = {"point": "intake", "rule": "standard_tier", "mode": "observe", "task_kind": "issue"}
 
 
 def runner_log(logs):

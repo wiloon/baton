@@ -1209,17 +1209,20 @@ def load_tokens(path):
               and isinstance(saved['retired'], list) and all(isinstance(i, str) for i in saved['retired'])
               and all(isinstance(v, dict) and all(token_value(n) for n in v.values())
                       for key in ('totals', 'live') for v in saved[key].values())
-              and all(token_value(v) for v in saved['mismatch'].values()))
+              and all(token_value(v) for v in saved['mismatch'].values())
+              and isinstance(saved.setdefault('reconciled', {}), dict)     # absent in files saved before #997
+              and all(token_value(v) for v in saved['reconciled'].values()))
     except (OSError, ValueError, KeyError):
         return None
     return saved if ok else None
 
 
 def emit_tokens(saved, declared, emit):
-    for agent in sorted(set(saved['totals']) | set(saved['mismatch']) | set(declared)):
+    for agent in sorted(set(saved['totals']) | set(saved['mismatch']) | set(saved['reconciled']) | set(declared)):
         for field in TOKEN_FIELDS:
             emit('tokens_total', saved['totals'].get(agent, {}).get(field[:-7], 0), label(agent=agent, type=field[:-7]))
         emit('tokens_reconcile_mismatch_total', saved['mismatch'].get(agent, 0), label(agent=agent))
+        emit('tokens_reconciled_total', saved['reconciled'].get(agent, 0), label(agent=agent))
 
 
 def live_sample(record, logs):
@@ -1230,12 +1233,18 @@ def live_sample(record, logs):
 
 
 def final_usage(record, logs):
-    """What a finished run is reconciled against: this invocation's own usage. A vendor with the live
-    hook and a stored log reads the complete log (the record's result is cumulative for a resumed
-    conversation); every other run uses the validated fields usage() wrote to the record."""
-    if getattr(agents.ADAPTERS.get(record['agent']), 'usage_so_far', None) and record.get('log'):
-        return live_sample(record, logs)
-    return {f: record[f] for f in TOKEN_FIELDS if token_value(record.get(f))}
+    """Reconcile against this invocation's usage. Prefer the result for adapters that declare it
+    authoritative. Otherwise use the log, whose increments exclude earlier invocations, and fall
+    back to the record's validated fields when the log has no sample."""
+    adapter = agents.ADAPTERS.get(record['agent'])
+    own = {f: record[f] for f in TOKEN_FIELDS if token_value(record.get(f))}
+    if own and getattr(adapter, 'USAGE_FINAL_FROM_RESULT', False):
+        return own
+    if getattr(adapter, 'usage_so_far', None) and record.get('log'):
+        sample = live_sample(record, logs)
+        if sample is not None:
+            return sample
+    return own
 
 
 def token_metrics(records, logs, state, emit, now, declared=()):
@@ -1245,7 +1254,7 @@ def token_metrics(records, logs, state, emit, now, declared=()):
     saved = load_tokens(path)
     if records is not None and logs is not None:
         if saved is None:
-            saved = dict(baseline=now, totals={}, mismatch={}, live={}, retired=[])   # a counter reset
+            saved = dict(baseline=now, totals={}, mismatch={}, reconciled={}, live={}, retired=[])   # a counter reset
         else:
             for run in records:
                 count_run(saved, run, logs)
@@ -1273,6 +1282,8 @@ def count_run(saved, record, logs):
     for field, value in usage.items():
         new = max(live.get(field, 0), value)
         totals[field[:-7]] = totals.get(field[:-7], 0) + new - live.get(field, 0)
+        if record['status'] != 'running':
+            saved['reconciled'][agent] = saved['reconciled'].get(agent, 0) + new - live.get(field, 0)
         live[field] = new
     if record['status'] == 'running':
         if usage:
