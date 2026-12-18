@@ -364,6 +364,29 @@ def _rule(series, checks):
     return '  - interval: 1m\n    input_series:\n' + '\n'.join(series) + '\n    promql_expr_test:\n' + '\n'.join(checks)
 
 
+def _native(labels, token_type, values):
+    return _series('grok_code_token_usage_total', {**labels, 'type': token_type}, values)
+
+
+def _ledger(agent, token_type, values):
+    return _series(
+        'baton_tokens_total', {'hostname': 'testhost', 'agent': agent, 'type': token_type}, values,
+    )
+
+
+def _vendor_info(*agents, span):
+    """Vendor discovery rows. Every rule reads the same metric, so build it here."""
+    names = {'grok': 'Grok', 'claude': 'Claude'}
+    return [
+        _series(
+            'baton_vendor_info',
+            {'hostname': 'testhost', 'agent': agent, 'display_name': names[agent]},
+            span,
+        )
+        for agent in agents
+    ]
+
+
 def test_dashboard_expressions_evaluate_representative_series():
     """Prometheus evaluates the dashboard text. The Python helpers are not the oracle."""
     promtool = shutil.which('promtool')
@@ -373,20 +396,19 @@ def test_dashboard_expressions_evaluate_representative_series():
     assert _dashboard_expr('Token rate by vendor') == vendor_rate_expr()
     assert _dashboard_expr('Token rate by type') == type_rate_expr()
     native = {'host_name': 'testhost', 'agent': 'grok', 'model': 'grok-4.7'}
-    info = {'hostname': 'testhost'}
     # One token per second, so rate()*60 is 60 tokens per minute.
     step = '0+60x10'
+    fresh = '1+0x10'
     rules = [
         _rule([
-            _series('grok_code_token_usage_total', {**native, 'type': 'input'}, step),
-            _series('grok_code_token_usage_total', {**native, 'type': 'output'}, step),
-            _series('grok_code_token_usage_total', {**native, 'type': 'cache_read'}, step),
-            _series('grok_code_token_usage_total', {**native, 'type': 'reasoning'}, step),
-            _series('grok_code_token_usage_total', {**native, 'type': 'cache_creation'}, step),
-            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'grok', 'type': 'input'}, '0+600x10'),
-            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'claude', 'type': 'input'}, step),
-            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
-            _series('baton_vendor_info', {**info, 'agent': 'claude', 'display_name': 'Claude'}, '1+0x10'),
+            _native(native, 'input', step),
+            _native(native, 'output', step),
+            _native(native, 'cache_read', step),
+            _native(native, 'reasoning', step),
+            _native(native, 'cache_creation', step),
+            _ledger('grok', 'input', '0+600x10'),
+            _ledger('claude', 'input', step),
+            *_vendor_info('grok', 'claude', span=fresh),
         ], [
             _expect(vendor, [
                 ('{agent="claude",display_name="Claude"}', 60),
@@ -401,18 +423,17 @@ def test_dashboard_expressions_evaluate_representative_series():
             ]),
         ]),
         _rule([
-            _series('grok_code_token_usage_total', {**native, 'type': 'input'}, step),
-            _series('grok_code_token_usage_total', {**native, 'type': 'output'}, step),
-            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
+            _native(native, 'input', step),
+            _native(native, 'output', step),
+            *_vendor_info('grok', span=fresh),
         ], [
             _expect(vendor, [('{agent="grok",display_name="Grok"}', 120)]),
             _expect(kind, [('{type="input"}', 60), ('{type="output"}', 60)]),
         ]),
         _rule([
-            _series('grok_code_token_usage_total', {**native, 'type': 'reasoning'}, step),
-            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'claude', 'type': 'input'}, step),
-            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
-            _series('baton_vendor_info', {**info, 'agent': 'claude', 'display_name': 'Claude'}, '1+0x10'),
+            _native(native, 'reasoning', step),
+            _ledger('claude', 'input', step),
+            *_vendor_info('grok', 'claude', span=fresh),
         ], [
             _expect(f'count by (agent, display_name) ({vendor})', [
                 ('{agent="claude",display_name="Claude"}', 1),
@@ -425,17 +446,16 @@ def test_dashboard_expressions_evaluate_representative_series():
             _expect(f'count(({kind}) == ({kind}))', []),
         ]),
         _rule([
-            _series('grok_code_token_usage_total', {**native, 'type': 'cache_read'}, step),
-            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
+            _native(native, 'cache_read', step),
+            *_vendor_info('grok', span=fresh),
         ], [
             _expect(f'count by (display_name) ({vendor})', [('{display_name="Grok native unavailable"}', 1)]),
             _expect(f'count(({kind}) == ({kind}))', []),
         ]),
         _rule([
-            _series('grok_code_token_usage_total', {**native, 'type': 'input'}, '0+60x2'),
-            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'claude', 'type': 'input'}, '0+60x40'),
-            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x40'),
-            _series('baton_vendor_info', {**info, 'agent': 'claude', 'display_name': 'Claude'}, '1+0x40'),
+            _native(native, 'input', '0+60x2'),
+            _ledger('claude', 'input', '0+60x40'),
+            *_vendor_info('grok', 'claude', span='1+0x40'),
         ], [
             _expect(f'({vendor}) and on(agent) (baton_vendor_info{{hostname="testhost",agent="claude"}})',
                     [('{agent="claude",display_name="Claude"}', 60)], eval_time='30m'),
@@ -444,10 +464,9 @@ def test_dashboard_expressions_evaluate_representative_series():
             _expect(f'count(({kind}) == ({kind}))', [], eval_time='30m'),
         ]),
         _rule([
-            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'claude', 'type': 'output'}, step),
-            _series('grok_code_token_usage_total', {**native, 'type': 'reasoning'}, step),
-            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
-            _series('baton_vendor_info', {**info, 'agent': 'claude', 'display_name': 'Claude'}, '1+0x10'),
+            _ledger('claude', 'output', step),
+            _native(native, 'reasoning', step),
+            *_vendor_info('grok', 'claude', span=fresh),
         ], [
             _expect(_promql(_dashboard_expr('Token rate by type'), agent='claude'),
                     [('{type="output"}', 60)]),
