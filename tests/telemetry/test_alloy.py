@@ -3,11 +3,13 @@
 Requires `alloy` or `grafana-alloy` on PATH (or ALLOY_BIN). Opens only ephemeral loopback ports.
 """
 import copy
+import ctypes
 import gzip
 import http.server
 import json
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -24,6 +26,92 @@ TRACE = '1234567890abcdef1234567890abcdef'
 RUN = '12345678-1234-1234-1234-123456789abc'
 HOST = 'example-host'  # the modules take the host name as an argument
 
+_SNAPPY = ctypes.CDLL('libsnappy.so.1')
+_SNAPPY.snappy_uncompressed_length.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+_SNAPPY.snappy_uncompressed_length.restype = ctypes.c_int
+_SNAPPY.snappy_uncompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)]
+_SNAPPY.snappy_uncompress.restype = ctypes.c_int
+
+
+def snappy_decompress(data):
+    # Remote write is one raw snappy block. Compressed bytes may contain NUL, so the
+    # buffer is passed by address rather than as a C string.
+    src = ctypes.create_string_buffer(data)
+    length = ctypes.c_size_t()
+    status = _SNAPPY.snappy_uncompressed_length(ctypes.cast(src, ctypes.c_void_p), len(data), ctypes.byref(length))
+    if status != 0:
+        raise ValueError(f'snappy_uncompressed_length returned {status}')
+    dst = ctypes.create_string_buffer(length.value)
+    status = _SNAPPY.snappy_uncompress(ctypes.cast(src, ctypes.c_void_p), len(data),
+                                      ctypes.cast(dst, ctypes.c_void_p), ctypes.byref(length))
+    if status != 0:
+        raise ValueError(f'snappy_uncompress returned {status}')
+    return dst.raw[:length.value]
+
+
+def _proto_varint(buf, index):
+    shift = 0
+    value = 0
+    while True:
+        byte = buf[index]
+        index += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, index
+        shift += 7
+
+
+def _proto_fields(buf):
+    index = 0
+    found = []
+    while index < len(buf):
+        key, index = _proto_varint(buf, index)
+        field, wire = key >> 3, key & 7
+        if wire == 0:
+            value, index = _proto_varint(buf, index)
+        elif wire == 1:
+            value, index = buf[index:index + 8], index + 8
+        elif wire == 2:
+            length, index = _proto_varint(buf, index)
+            value, index = buf[index:index + length], index + length
+        elif wire == 5:
+            value, index = buf[index:index + 4], index + 4
+        else:
+            raise ValueError(f'unsupported protobuf wire type {wire}')
+        found.append((field, value))
+    return found
+
+
+def decode_remote_write(blob):
+    """Prometheus WriteRequest: timeseries of labels and samples. Unknown fields are ignored."""
+    samples = []
+    for field, series in _proto_fields(blob):
+        if field != 1 or not isinstance(series, (bytes, bytearray)):
+            continue
+        labels = {}
+        points = []
+        for inner, value in _proto_fields(series):
+            if inner == 1 and isinstance(value, (bytes, bytearray)):
+                name = decoded = None
+                for part, item in _proto_fields(value):
+                    if part == 1 and isinstance(item, (bytes, bytearray)):
+                        name = item.decode()
+                    elif part == 2 and isinstance(item, (bytes, bytearray)):
+                        decoded = item.decode()
+                if name is not None:
+                    labels[name] = decoded
+            elif inner == 2 and isinstance(value, (bytes, bytearray)):
+                sample_value = timestamp = None
+                for part, item in _proto_fields(value):
+                    if part == 1 and isinstance(item, (bytes, bytearray)) and len(item) == 8:
+                        sample_value = struct.unpack('<d', item)[0]
+                    elif part == 2 and isinstance(item, int):
+                        timestamp = item
+                points.append((timestamp, sample_value))
+        for timestamp, sample_value in points:
+            samples.append({'labels': labels, 'value': sample_value, 'timestamp': timestamp})
+    return samples
+
 
 def av(key, value):
     typ = 'boolValue' if isinstance(value, bool) else 'intValue' if isinstance(value, int) else 'stringValue'
@@ -37,19 +125,29 @@ def free_port():
 
 
 class AlloyHarness:
-    def __init__(self, kind='codex'):
+    def __init__(self, kind='codex', max_producers=None):
         self.kind = kind
+        self.max_producers = max_producers
 
     def __enter__(self):
         self.received = []
+        self.payloads = []
         self.errors = []
         harness = self
         class Sink(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
                 if self.headers.get('Content-Encoding') == 'gzip': body = gzip.decompress(body)
-                try: harness.received.append((self.path, json.loads(body)))
-                except (ValueError, UnicodeDecodeError): harness.errors.append('non-json output')
+                try:
+                    if harness.kind == 'grok':
+                        if self.headers.get('Content-Encoding') == 'snappy':
+                            body = snappy_decompress(body)
+                        harness.payloads.append(body)
+                        harness.received.append({'samples': decode_remote_write(body)})
+                    else:
+                        harness.received.append((self.path, json.loads(body)))
+                except (ValueError, UnicodeDecodeError, struct.error, IndexError) as exc:
+                    harness.errors.append(f'undecodable output: {exc}')
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
@@ -88,6 +186,36 @@ otelcol.exporter.otlphttp "sink" {
             content = content.replace('codex.alloy', 'grok.alloy').replace('codex.baton_codex_ingest', 'codex.baton_grok_ingest')
             content = content.replace('  logs_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
             content = content.replace('  traces_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
+            producers = '' if self.max_producers is None else f'  max_producers = {int(self.max_producers)}\n'
+            content = content.replace(
+                '  metrics_output = [otelcol.exporter.otlphttp.sink.input]\n',
+                '  metrics_output = [otelcol.exporter.prometheus.native.input]\n' + producers,
+            )
+            # The production path is the prometheus exporter plus remote write, not the OTLP sink.
+            content = content.replace(
+                f'''otelcol.exporter.otlphttp "sink" {{
+  client {{ endpoint = "http://127.0.0.1:{self.sink.server_port}" }}
+  encoding = "json"
+  retry_on_failure {{ enabled = false }}
+}}''',
+                f'''otelcol.exporter.prometheus "native" {{
+  include_scope_labels = false
+  include_target_info = false
+  resource_to_telemetry_conversion = true
+  forward_to = [prometheus.remote_write.sink.receiver]
+}}
+prometheus.remote_write "sink" {{
+  endpoint {{
+    url = "http://127.0.0.1:{self.sink.server_port}/api/v1/write"
+    queue_config {{
+      batch_send_deadline = "50ms"
+      min_shards = 1
+      max_shards = 1
+      capacity = 250000
+    }}
+  }}
+}}''',
+            )
         config.write_text(content)
         self.proc = subprocess.Popen([alloy_bin(), 'run', '--disable-reporting', '--stability.level=experimental',
                                       f'--server.http.listen-addr=127.0.0.1:{self.http_port}',
@@ -323,31 +451,36 @@ def grok_sum(points, *, name='grok_code.token.usage', temporality=2, monotonic=T
 
 
 def grok_outputs(received):
-    found = []
-    for _, payload in received:
-        for resource in payload.get('resourceMetrics', []):
-            res_attrs = resource.get('resource', {}).get('attributes', [])
-            for scoped in resource.get('scopeMetrics', []):
-                for metric in scoped.get('metrics', []):
-                    for point in metric.get('sum', {}).get('dataPoints', []):
-                        found.append((metric, point, res_attrs, scoped.get('scope', {})))
-    found.sort(key=lambda item: int(item[1]['timeUnixNano']))
+    found = [sample for item in received if isinstance(item, dict) for sample in item.get('samples', [])]
+    found.sort(key=lambda sample: sample['timestamp'] or 0)
     return found
 
 
-def grok_labels(point):
-    return {item['key']: next(iter(item['value'].values())) for item in point.get('attributes', [])}
-
-
-def grok_value(point):
-    if 'asDouble' in point:
-        return float(point['asDouble'])
-    return float(point['asInt'])
-
-
 def grok_series(received, model, typ):
-    return [grok_value(point) for _, point, _, _ in grok_outputs(received)
-            if grok_labels(point).get('model') == model and grok_labels(point).get('type') == typ]
+    return [sample['value'] for sample in grok_outputs(received)
+            if sample['labels'].get('model') == model and sample['labels'].get('type') == typ]
+
+
+def grok_observe(h, points, model, typ, value, label, **kw):
+    resource_attrs = kw.pop('resource_attrs', None)
+    before = len(grok_series(h.received, model, typ))
+    h.send('metrics', grok_request([grok_sum(points, **kw)], resource_attrs))
+    try:
+        h.wait(lambda: len(grok_series(h.received, model, typ)) > before
+               and grok_series(h.received, model, typ)[-1] == value)
+    except AssertionError:
+        raise AssertionError(f'{label}: {grok_series(h.received, model, typ)} '
+                             + ''.join(h.diagnostics)[-1500:]) from None
+
+
+def grok_holds(h, model, typ, count, label, seconds=2):
+    """A dropped point must stay absent for longer than a remote-write batch."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        seen = grok_series(h.received, model, typ)
+        if len(seen) != count:
+            raise AssertionError(f'{label}: {seen} ' + ''.join(h.diagnostics)[-1500:])
+        time.sleep(0.05)
 
 
 class GrokConfigTest(unittest.TestCase):
@@ -376,16 +509,7 @@ class GrokMetricsTest(RequiresAlloy, unittest.TestCase):
                 h.send('metrics', grok_request([grok_sum(points, **kw)], resource_attrs))
 
             def observe(points, model, typ, value, label, **kw):
-                # The sink records the export on another thread. Count before send, or a fast
-                # pipeline lands the point before the wait starts and the wait looks for another.
-                before = len(grok_series(h.received, model, typ))
-                send(points, **kw)
-                try:
-                    h.wait(lambda: len(grok_series(h.received, model, typ)) > before
-                           and grok_series(h.received, model, typ)[-1] == value)
-                except AssertionError:
-                    raise AssertionError(f'{label}: {grok_series(h.received, model, typ)} '
-                                         + ''.join(h.diagnostics)[-1500:]) from None
+                grok_observe(h, points, model, typ, value, label, **kw)
 
             recent = now
             observe([grok_point(100, recent, nxt(), session='sess-a')],
@@ -408,17 +532,21 @@ class GrokMetricsTest(RequiresAlloy, unittest.TestCase):
 
             old = now - 3_600_000_000_000
             before = len(grok_outputs(h.received))
+            held = len(grok_series(h.received, 'grok-4.7', 'input'))
             send([grok_point(1000, old, nxt(), session='sess-d')])
-            time.sleep(1)
+            grok_holds(h, 'grok-4.7', 'input', held, 'cumulative that predates the collector is a baseline')
             self.assertEqual(len(grok_outputs(h.received)), before, 'cumulative that predates the collector is a baseline')
             observe([grok_point(1050, old, nxt(), session='sess-d')],
                     'grok-4.7', 'input', 327, 'increment after the restart baseline')
 
             before = len(grok_outputs(h.received))
+            held = len(grok_series(h.received, 'grok-4.7', 'input'))
             rejected = [
                 grok_sum([grok_point(999, recent, nxt(), model=MARKER)]),
+                grok_sum([grok_point(999, recent, nxt(), model='grok-CustomerAccount123')]),
                 grok_sum([grok_point(999, recent, nxt(), typ='prompt')]),
                 grok_sum([grok_point(999, recent, nxt(), session=None)]),
+                grok_sum([grok_point(999, recent, nxt(), session='')]),
                 grok_sum([grok_point(10, recent + 1, nxt(), session='sess-a')]),
                 grok_sum([grok_point(999, recent, nxt())], monotonic=False),
                 grok_sum([grok_point(999, recent, nxt())], temporality=0),
@@ -432,7 +560,7 @@ class GrokMetricsTest(RequiresAlloy, unittest.TestCase):
                     'attributes': [av('type', 'input'), av('model', 'grok-4.7'), av('session.id', 'sess-z')]}]}},
             ]
             h.send('metrics', grok_request(rejected))
-            time.sleep(1)
+            grok_holds(h, 'grok-4.7', 'input', held, 'unsupported kinds, labels and identity are dropped')
             self.assertEqual(len(grok_outputs(h.received)), before, 'unsupported kinds, labels and identity are dropped')
             observe([grok_point(1, recent, nxt(), session=None)],
                     'grok-4.7', 'input', 328, 'later delta still counts', temporality=1)
@@ -450,24 +578,84 @@ class GrokMetricsTest(RequiresAlloy, unittest.TestCase):
             observe([grok_point(5, recent, nxt(), typ='reasoning', session=None)],
                     'grok-4.7', 'reasoning', 5, 'reasoning is not added to output', temporality=1)
 
-            serialized = json.dumps(h.received)
-            self.assertNotIn(MARKER, serialized)
-            self.assertNotIn('sess-a', serialized)
-            self.assertNotIn('inst-9', serialized)
+            blob = b''.join(h.payloads)
+            self.assertNotIn(MARKER.encode(), blob)
+            self.assertNotIn(b'sess-a', blob)
+            self.assertNotIn(b'inst-9', blob)
+            self.assertNotIn(b'grok-CustomerAccount123', blob)
             self.assertFalse(h.errors)
-            for metric, point, res_attrs, scope_info in grok_outputs(h.received):
-                self.assertEqual(metric['name'], 'grok_code.token.usage')
-                self.assertEqual(metric['sum']['aggregationTemporality'], 2)
-                self.assertEqual(metric.get('description', ''), '')
-                self.assertEqual(metric.get('unit', ''), '')
-                self.assertFalse(point.get('exemplars'))
-                self.assertEqual(sorted(grok_labels(point)), ['model', 'type'])
-                self.assertEqual({item['key'] for item in res_attrs}, {'service.name', 'host.name', 'agent'})
-                resource_values = {item['key']: item['value']['stringValue'] for item in res_attrs}
-                self.assertEqual(resource_values, {'service.name': 'grok-cli', 'host.name': HOST, 'agent': 'grok'})
-                self.assertEqual(scope_info.get('name'), 'baton.grok.metadata')
-                self.assertEqual(scope_info.get('version'), '1')
-                self.assertFalse(scope_info.get('attributes'))
+            self.assertTrue(grok_outputs(h.received))
+            for sample in grok_outputs(h.received):
+                labels = sample['labels']
+                self.assertEqual(labels.get('__name__'), 'grok_code_token_usage_total')
+                self.assertEqual(sorted(key for key in labels if key != '__name__'),
+                                 ['agent', 'host_name', 'job', 'model', 'service_name', 'type'])
+                self.assertEqual(labels['job'], 'grok-cli', labels)
+                self.assertEqual(labels['service_name'], 'grok-cli')
+                self.assertEqual(labels['host_name'], HOST)
+                self.assertEqual(labels['agent'], 'grok')
+
+    def test_overlapping_equal_and_delayed_timestamps_keep_every_increment(self):
+        with AlloyHarness('grok') as h:
+            now = time.time_ns()
+            grok_observe(h, [
+                grok_point(10, now, now + 5_000_000, session='ov-a'),
+                grok_point(20, now, now + 1_000_000, session='ov-b'),
+            ], 'grok-4.7', 'input', 30, 'out-of-order timelines in one batch')
+            grok_observe(h, [
+                grok_point(4, now, now + 8_000_000, session='eq-a'),
+                grok_point(6, now, now + 8_000_000, session='eq-b'),
+            ], 'grok-4.7', 'input', 40, 'equal timestamps')
+            grok_observe(h, [
+                grok_point(15, now, now + 100_000, session='ov-a'),
+                grok_point(25, now, now + 200_000, session='ov-b'),
+            ], 'grok-4.7', 'input', 50, 'delayed increments older than each producer already saw')
+            grok_observe(h, [
+                grok_point(7, now, now + 50_000, session='late'),
+            ], 'grok-4.7', 'input', 57, 'delayed export older than the aggregate')
+
+    def test_producer_limit_drops_new_streams(self):
+        with AlloyHarness('grok', max_producers=2) as h:
+            now = time.time_ns()
+            grok_observe(h, [grok_point(10, now, now + 1_000_000, session='cap-a')],
+                         'grok-4.7', 'input', 10, 'first producer fills a slot')
+            grok_observe(h, [grok_point(20, now, now + 2_000_000, session='cap-b')],
+                         'grok-4.7', 'input', 30, 'second producer fills the cap')
+            held = len(grok_series(h.received, 'grok-4.7', 'input'))
+            h.send('metrics', grok_request([grok_sum([grok_point(40, now, now + 3_000_000, session='cap-c')])]))
+            grok_holds(h, 'grok-4.7', 'input', held, 'producer past the cap is dropped')
+            grok_observe(h, [grok_point(15, now, now + 4_000_000, session='cap-a')],
+                         'grok-4.7', 'input', 35, 'a tracked producer still increments')
+            held = len(grok_series(h.received, 'grok-4.7', 'input'))
+            h.send('metrics', grok_request([grok_sum([grok_point(50, now, now + 5_000_000, session='cap-c')])]))
+            grok_holds(h, 'grok-4.7', 'input', held, 'a repeated drop still leaves the total alone')
+
+    def test_metadata_changes_do_not_reset_and_repeated_deltas_count(self):
+        with AlloyHarness('grok') as h:
+            now = time.time_ns()
+            grok_observe(h, [grok_point(100, now, now + 1_000_000, session='meta')],
+                         'grok-4.7', 'input', 100, 'producer baseline')
+            point = grok_point(180, now, now + 2_000_000, session='meta')
+            point['attributes'].append(av('trace.id', MARKER))
+            metric = grok_sum([point])
+            metric['description'] = 'changed-description'
+            metric['unit'] = 'tokens'
+            before = len(grok_series(h.received, 'grok-4.7', 'input'))
+            h.send('metrics', grok_request([metric], [av('service.version', MARKER)]))
+            h.wait(lambda: len(grok_series(h.received, 'grok-4.7', 'input')) > before)
+            self.assertEqual(grok_series(h.received, 'grok-4.7', 'input')[-1], 180,
+                             'extra metadata must not start a new baseline')
+            grok_observe(h, [grok_point(3, now, now + 3_000_000, session=None)],
+                         'grok-4.7', 'input', 183, 'first repeated delta', temporality=1)
+            grok_observe(h, [grok_point(3, now, now + 4_000_000, session=None)],
+                         'grok-4.7', 'input', 186, 'second repeated delta', temporality=1)
+            held = len(grok_series(h.received, 'grok-4.7', 'input'))
+            h.send('metrics', grok_request([grok_sum([
+                grok_point(9, now, now + 5_000_000, session='meta', model='grok-CustomerAccount123')])]))
+            grok_holds(h, 'grok-4.7', 'input', held, 'a syntactically shaped unknown model is dropped')
+            self.assertFalse(any(sample['labels'].get('model') == 'grok-CustomerAccount123'
+                                 for sample in grok_outputs(h.received)))
+            self.assertNotIn(MARKER.encode(), b''.join(h.payloads))
 
 
 if __name__ == '__main__': unittest.main()
