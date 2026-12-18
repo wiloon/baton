@@ -382,11 +382,13 @@ runner host before release.
   `grok_code_token_usage_total`. Other `grok_code.*` series are dropped.
 - **Labels kept:** datapoint `type` and `model`, plus resource
   `service.name=grok-cli`, `host.name=<BATON_TELEMETRY_HOST>`, `agent=grok`.
+  The Prometheus exporter also sets `job` from `service.name`.
   `type` is `input`, `output`, `cache_read`, `reasoning` or `cache_creation`.
-  `model` matches `grok` plus one to four dot-or-alnum segments
-  (`grok-4.7`, `grok-4.6-build`). Any other value drops the point.
+  `model` is the allowlist `grok-4.7` or `grok-4.6-build`. A name that only
+  matches a family pattern, such as `grok-CustomerAccount123`, is dropped.
   Session, user, organization, team, deployment and account attributes,
-  scope metadata, descriptions, units and exemplars are removed.
+  scope metadata, descriptions, units and exemplars are removed. An empty
+  `session.id` is not an identity.
 - **Category semantics,** from the exporter source (not yet from the
   installed binary; confirm that before release):
   - `input` is `prompt_tokens`, the full prompt: uncached input, cache reads
@@ -403,25 +405,34 @@ runner host before release.
   - Consumption is `(input - cache_read) + output`. Summing the category
     series double-counts.
 - **Per producer, then one counter.** Cumulative points are converted to
-  reset-aware increments while `session.id` or resource `service.instance.id`
-  is still present (`otelcol.processor.cumulativetodelta`). Delta points pass
-  through once. Identity is stripped only after that, and
-  `otelcol.processor.deltatocumulative` then builds one cumulative per host,
-  model and type. Dropping identity before the first conversion would merge
-  independent counters; the pipeline does not do that. A cumulative point
-  with neither identity is dropped. Gauges, histograms, non-monotonic sums
-  and unspecified temporality are dropped. A decrease that keeps the same
-  start timestamp is dropped. A restarted counter (new start timestamp)
-  counts its new total. The first sample of a cumulative whose start time
-  predates the collector is only a baseline (`initial_value = auto`); the
-  next sample contributes the increment. That is the collector-restart case.
-- **State limits.** Per-producer state expires after `max_staleness` of 1 h.
-  That processor has no stream cap; cardinality is the model pattern, the
-  five types, and session or instance ids that expire. After expiry the next
-  cumulative sample is a new first sample. The combined counter keeps state
-  for 24 h and at most 1000 streams. A collector restart clears both, so the
-  combined series resets and `rate()` treats the gap as a counter reset
-  rather than backfilling the old total.
+  reset-aware increments while a non-empty `session.id`, or else resource
+  `service.instance.id`, is still present (`otelcol.processor.cumulativetodelta`).
+  Resource attributes, scope, description, unit and every datapoint attribute
+  other than producer, model and type are cleared first, so a metadata change
+  does not start a new baseline. Delta points skip that conversion and are
+  summed once each; repeating a delta counts again. The per-producer
+  increments are held on their own cumulative (`deltatocumulative`) and turned
+  back into deltas, then summed by model and type. Sample timestamps are
+  rewritten to the collector clock before that sum, so overlapping timelines,
+  equal timestamps and a delayed export all keep their increments. Dropping
+  identity before the first conversion would merge independent counters; the
+  pipeline does not do that. A cumulative point with neither identity is
+  dropped. Gauges, histograms, non-monotonic sums and unspecified temporality
+  are dropped. A decrease that keeps the same start timestamp is dropped. A
+  restarted counter (new start timestamp) counts its new total. The first
+  sample of a cumulative whose start time predates the collector is only a
+  baseline (`initial_value = auto`); the next sample contributes the
+  increment. That is the collector-restart case.
+- **State limits.** The per-producer cumulative keeps at most `max_producers`
+  streams (default 1000; one stream is one producer, model and type) and
+  forgets an idle stream after 1 h. A producer past the cap is dropped and
+  does not change the exported total. The cumulative-to-delta tracker in
+  front of that cap has no stream limit in Alloy 1.20; it only expires after
+  1 h, including for a producer the cap already dropped. After expiry the
+  next cumulative sample is a new first sample. The combined host counter
+  keeps state for 24 h and at most 1000 streams. A collector restart clears
+  both, so the combined series resets and `rate()` treats the gap as a
+  counter reset rather than backfilling the old total.
 - **Deployment check.** On the runner host, confirm the authenticated Grok
   binary's kind, temporality, identity, labels and category semantics against
   this section, with captures kept local. See the issue's before-release note.
@@ -444,9 +455,10 @@ crosses the native rollout still has history. `Token rate by vendor` uses native
 Grok consumption and ledger counters for other vendors. `Token rate by type` does
 the same and keeps the Agent filter. Neither adds Grok's ledger series next to
 native Grok. Native consumption is `(input - cache_read) + output`; the category
-series overlap, so they are not a sum. A missing native Grok sample is a gap: the
-vendor chart shows `native unavailable`, and a type chart whose Agent filter
-includes Grok becomes unavailable instead of a partial total. `Grok token rate by
+series overlap, so they are not a sum. Native input or output has to be
+present. Reasoning-only or cache-read-only samples are a gap: the vendor chart
+shows `native unavailable`, and a type chart whose Agent filter includes Grok
+becomes unavailable instead of a partial total. `Grok token rate by
 model` is that consumption per model. `Grok token rate by type` shows the
 categories, with cache reads on the right axis.
 

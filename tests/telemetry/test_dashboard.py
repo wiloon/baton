@@ -2,6 +2,9 @@
 
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 
 import pytest
 
@@ -128,10 +131,17 @@ def type_rate_expr():
         f'agent=~"${{agent:regex}}"}}{_RATE}))'
     )
     combined = f'(({ledger} or on(type) {native} * 0) + ({native} or on(type) {ledger} * 0))'
+    # The vendor chart treats Grok as present when input or output exists. Reasoning-only
+    # or cache-read-only samples are not enough for either live panel.
+    present = (
+        'count(rate(grok_code_token_usage_total{host_name="$host",agent="grok",'
+        f'agent=~"${{agent:regex}}",type="input"}}{_RATE})) or '
+        'count(rate(grok_code_token_usage_total{host_name="$host",agent="grok",'
+        f'agent=~"${{agent:regex}}",type="output"}}{_RATE}))'
+    )
     incomplete = (
         'count(baton_vendor_info{hostname="$host",agent="grok",agent=~"${agent:regex}"}) unless on() '
-        'count(rate(grok_code_token_usage_total{host_name="$host",agent="grok",'
-        f'agent=~"${{agent:regex}}"}}{_RATE}))'
+        f'({present})'
     )
     gate = f'((vector(1) unless on() ({incomplete})) or on() vector(0/0))'
     return f'{combined} * on() group_left() {gate} * 60'
@@ -156,6 +166,7 @@ def test_dashboard_token_rate_by_type_follows_agent_filter_with_cache_read_on_ri
     panel, expression = _token_rate_panel('Token rate by type', '{{type}}')
     assert expression == type_rate_expr()
     assert 'reasoning is already included in output' in panel['description']
+    assert 'input and output are both missing' in panel['description']
     assert 'agent!="grok"' in expression and 'grok_code_token_usage_total' in expression
     assert 'vector(0/0)' in expression and '${agent:regex}' in expression
     (override,) = [
@@ -319,3 +330,132 @@ def test_native_series_exclude_duplicate_consumption_and_overlapping_categories(
     assert 'type="reasoning"' in vendor and vendor.count('type="reasoning"') == 1
     kind = type_rate_expr()
     assert 'agent!="grok"' in kind and 'vector(0/0)' in kind
+    assert kind.count('type="input"') == 1 and kind.count('type="output"') == 1
+
+
+def _dashboard_expr(title):
+    return _top_level_panels()[title]['targets'][0]['expr']
+
+
+def _promql(expr, agent='.*'):
+    """Grafana fills these when the dashboard runs. The rate window is five minutes here."""
+    return expr.replace('$__rate_interval', '5m').replace('${agent:regex}', agent).replace('$host', 'testhost')
+
+
+def _series(name, labels, values):
+    body = ','.join(f'{key}="{value}"' for key, value in labels.items())
+    return f"      - series: '{name}{{{body}}}'\n        values: '{values}'"
+
+
+def _expect(expr, samples, eval_time='5m'):
+    lines = ['      - expr: |', *[f'          {expr}']]
+    lines.append(f'        eval_time: {eval_time}')
+    if not samples:
+        lines.append('        exp_samples: []')
+        return '\n'.join(lines)
+    lines.append('        exp_samples:')
+    for labels, value in samples:
+        lines.append(f"          - labels: '{labels}'")
+        lines.append(f'            value: {value}')
+    return '\n'.join(lines)
+
+
+def _rule(series, checks):
+    return '  - interval: 1m\n    input_series:\n' + '\n'.join(series) + '\n    promql_expr_test:\n' + '\n'.join(checks)
+
+
+def test_dashboard_expressions_evaluate_representative_series():
+    """Prometheus evaluates the dashboard text. The Python helpers are not the oracle."""
+    promtool = shutil.which('promtool')
+    assert promtool, 'promtool is required to evaluate the dashboard expressions'
+    vendor = _promql(_dashboard_expr('Token rate by vendor'))
+    kind = _promql(_dashboard_expr('Token rate by type'))
+    assert _dashboard_expr('Token rate by vendor') == vendor_rate_expr()
+    assert _dashboard_expr('Token rate by type') == type_rate_expr()
+    native = {'host_name': 'testhost', 'agent': 'grok', 'model': 'grok-4.7'}
+    info = {'hostname': 'testhost'}
+    # One token per second, so rate()*60 is 60 tokens per minute.
+    step = '0+60x10'
+    rules = [
+        _rule([
+            _series('grok_code_token_usage_total', {**native, 'type': 'input'}, step),
+            _series('grok_code_token_usage_total', {**native, 'type': 'output'}, step),
+            _series('grok_code_token_usage_total', {**native, 'type': 'cache_read'}, step),
+            _series('grok_code_token_usage_total', {**native, 'type': 'reasoning'}, step),
+            _series('grok_code_token_usage_total', {**native, 'type': 'cache_creation'}, step),
+            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'grok', 'type': 'input'}, '0+600x10'),
+            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'claude', 'type': 'input'}, step),
+            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
+            _series('baton_vendor_info', {**info, 'agent': 'claude', 'display_name': 'Claude'}, '1+0x10'),
+        ], [
+            _expect(vendor, [
+                ('{agent="claude",display_name="Claude"}', 60),
+                ('{agent="grok",display_name="Grok"}', 60),
+            ]),
+            _expect(kind, [
+                ('{type="cache_creation"}', 60),
+                ('{type="cache_read"}', 60),
+                ('{type="input"}', 120),
+                ('{type="output"}', 60),
+                ('{type="reasoning"}', 60),
+            ]),
+        ]),
+        _rule([
+            _series('grok_code_token_usage_total', {**native, 'type': 'input'}, step),
+            _series('grok_code_token_usage_total', {**native, 'type': 'output'}, step),
+            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
+        ], [
+            _expect(vendor, [('{agent="grok",display_name="Grok"}', 120)]),
+            _expect(kind, [('{type="input"}', 60), ('{type="output"}', 60)]),
+        ]),
+        _rule([
+            _series('grok_code_token_usage_total', {**native, 'type': 'reasoning'}, step),
+            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'claude', 'type': 'input'}, step),
+            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
+            _series('baton_vendor_info', {**info, 'agent': 'claude', 'display_name': 'Claude'}, '1+0x10'),
+        ], [
+            _expect(f'count by (agent, display_name) ({vendor})', [
+                ('{agent="claude",display_name="Claude"}', 1),
+                ('{agent="grok",display_name="Grok native unavailable"}', 1),
+            ]),
+            _expect(f'({vendor}) and on(agent) (baton_vendor_info{{hostname="testhost",agent="claude"}})',
+                    [('{agent="claude",display_name="Claude"}', 60)]),
+            _expect('count(((' + vendor + ') and on(agent) (baton_vendor_info{hostname="testhost",agent="grok"}))'
+                    ' == ((' + vendor + ') and on(agent) (baton_vendor_info{hostname="testhost",agent="grok"})))', []),
+            _expect(f'count(({kind}) == ({kind}))', []),
+        ]),
+        _rule([
+            _series('grok_code_token_usage_total', {**native, 'type': 'cache_read'}, step),
+            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
+        ], [
+            _expect(f'count by (display_name) ({vendor})', [('{display_name="Grok native unavailable"}', 1)]),
+            _expect(f'count(({kind}) == ({kind}))', []),
+        ]),
+        _rule([
+            _series('grok_code_token_usage_total', {**native, 'type': 'input'}, '0+60x2'),
+            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'claude', 'type': 'input'}, '0+60x40'),
+            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x40'),
+            _series('baton_vendor_info', {**info, 'agent': 'claude', 'display_name': 'Claude'}, '1+0x40'),
+        ], [
+            _expect(f'({vendor}) and on(agent) (baton_vendor_info{{hostname="testhost",agent="claude"}})',
+                    [('{agent="claude",display_name="Claude"}', 60)], eval_time='30m'),
+            _expect(f'count by (display_name) (({vendor}) and on(agent) (baton_vendor_info{{hostname="testhost",agent="grok"}}))',
+                    [('{display_name="Grok native unavailable"}', 1)], eval_time='30m'),
+            _expect(f'count(({kind}) == ({kind}))', [], eval_time='30m'),
+        ]),
+        _rule([
+            _series('baton_tokens_total', {'hostname': 'testhost', 'agent': 'claude', 'type': 'output'}, step),
+            _series('grok_code_token_usage_total', {**native, 'type': 'reasoning'}, step),
+            _series('baton_vendor_info', {**info, 'agent': 'grok', 'display_name': 'Grok'}, '1+0x10'),
+            _series('baton_vendor_info', {**info, 'agent': 'claude', 'display_name': 'Claude'}, '1+0x10'),
+        ], [
+            _expect(_promql(_dashboard_expr('Token rate by type'), agent='claude'),
+                    [('{type="output"}', 60)]),
+        ]),
+    ]
+    document = 'evaluation_interval: 1m\ntests:\n' + '\n'.join(rules) + '\n'
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'dashboard.yml'
+        path.write_text(document)
+        result = subprocess.run([promtool, 'test', 'rules', str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
