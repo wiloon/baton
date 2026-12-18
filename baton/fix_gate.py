@@ -79,7 +79,7 @@ def evaluate(numbers, reply, *, paths, description, task, checks, unchanged=Fals
             unanswered.append((number, "answered more than once"))
         elif lines[0][0] == "rejected" or unchanged:
             kind, reason = lines[0]
-            if not reason.strip("*`_ \t"):
+            if not reason.strip("*`_ \t—–:-"):
                 unanswered.append((number, f"{kind} with no reason"))
         else:
             adopted = True

@@ -53,7 +53,13 @@ def test_quoted_locations_preserve_literal_characters(location, path):
 
 @pytest.mark.parametrize("wrapper", ["*{}*", "**{}**", "_{}_", "__{}__", "`{}`"])
 @pytest.mark.parametrize("reason, unanswered", [("reason", []), ("", [(2, "rejected with no reason")]),
-                                                ("**", [(2, "rejected with no reason")])])
+                                                ("**", [(2, "rejected with no reason")]),
+                                                ("* —", [(2, "rejected with no reason")]),
+                                                ("** —", [(2, "rejected with no reason")]),
+                                                ("_ —", [(2, "rejected with no reason")]),
+                                                ("**:", [(2, "rejected with no reason")]),
+                                                ("** -", [(2, "rejected with no reason")]),
+                                                ("** –", [(2, "rejected with no reason")])])
 def test_emphasized_keywords_and_locations(wrapper, reason, unanswered):
     reply = (f"## Must fix\n1. {wrapper.format('adopted')} — **`a_b.py`** — changed\n"
              f"2. {wrapper.format('rejected')} — {reason}\n")
@@ -82,8 +88,10 @@ def test_in_a_run_that_changed_nothing_an_adopted_line_with_text_is_an_already_r
     assert evaluate(reply, unchanged=True) == ([], False)
 
 
-def test_in_a_run_that_changed_nothing_a_bare_adopted_line_is_unanswered():
-    assert evaluate("## Must fix\n1. adopted\n2. rejected — r\n", unchanged=True)[0] == [(1, "adopted with no reason")]
+@pytest.mark.parametrize("rest", ["", " — ** —"])
+def test_in_a_run_that_changed_nothing_an_adopted_line_without_reason_is_unanswered(rest):
+    reply = f"## Must fix\n1. adopted{rest}\n2. rejected — r\n"
+    assert evaluate(reply, unchanged=True) == ([(1, "adopted with no reason")], False)
 
 
 def test_in_a_run_with_changes_an_adopted_line_naming_no_changed_place_stays_unanswered():
