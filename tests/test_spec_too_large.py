@@ -98,11 +98,13 @@ def _assert_handed_off_once(loop, spec_handoffs):
     spec_handoffs("spec_too_large", removed=("agent-wip", "ready-for-agent"))
 
 
-def interrupt_handoff_labels(loop, monkeypatch):
+def interrupt_handoff_labels(loop, monkeypatch, *, landed=False):
     call = spec.pr_helpers.call
 
     def stop_at_label_swap(*args, **kwargs):
         if args[:2] == ("issue", "edit") and ("--add-label", "ready-for-human") in zip(args, args[1:]):
+            if landed:
+                call(*args, **kwargs)
             raise InterruptedError("runner stopped during the handoff")
         return call(*args, **kwargs)
 
@@ -397,11 +399,16 @@ def test_cumulative_growth_after_revisions(loop, monkeypatch, spec_handoffs, def
     clock = _spec_clock(monkeypatch)
     seed(loop)
     loop.gh.body = "a" * 100
-    loop.script = [CHANGES, reviser(body="b" * 149), CHANGES, reviser(body="c" * 200), ACCEPT]
+    def second_revision(vendor, output, cwd):
+        if deferred_write:
+            loop.gh.flaky["issue edit --body-file"] = [("HTTP 502: Bad Gateway", False)] * 4
+        return reviser(body="c" * 200)(vendor, output, cwd)
+
+    loop.script = [CHANGES, reviser(body="b" * 149), CHANGES, second_revision, ACCEPT]
     if deferred_write:
-        loop.gh.flaky["issue edit --body-file"] = [("HTTP 502: Bad Gateway", False)] * 4
         with pytest.raises(Deferred, match="spec_body_edit_failed"):
             loop.run()
+        assert len(loop.runs) == 4
         clock["now"] += handoff.DELAYS[0]
     assert loop.run() is False
     assert len(loop.runs) == 4
@@ -430,10 +437,11 @@ def test_missing_owner_baseline_stops_resumed_review(loop, spec_handoffs):
     spec_handoffs("spec_comments_read_failed")
 
 
-def test_growth_handoff_replays_label_swap_without_a_second_review(loop, monkeypatch):
+@pytest.mark.parametrize("landed", [False, True])
+def test_growth_handoff_replays_label_swap_without_a_second_review(loop, monkeypatch, landed):
     seed(loop)
     loop.script = [CHANGES, reviser(body="expanded " * 100), ACCEPT]
-    interrupt_handoff_labels(loop, monkeypatch)
+    interrupt_handoff_labels(loop, monkeypatch, landed=landed)
     assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REPLY_POST)["confirmed"]
     assert loop.run() is False
     assert len(loop.runs) == 2 and len(loop.gh.posted(handoff.marker_line("spec_growth"))) == 1
