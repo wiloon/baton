@@ -4,6 +4,7 @@ Requires `alloy` or `grafana-alloy` on PATH (or ALLOY_BIN). Opens only ephemeral
 """
 import copy
 import ctypes
+from ctypes.util import find_library
 import gzip
 import http.server
 import json
@@ -26,7 +27,7 @@ TRACE = '1234567890abcdef1234567890abcdef'
 RUN = '12345678-1234-1234-1234-123456789abc'
 HOST = 'example-host'  # the modules take the host name as an argument
 
-_SNAPPY = ctypes.CDLL('libsnappy.so.1')
+_SNAPPY = ctypes.CDLL(find_library('snappy') or 'libsnappy.so.1')
 _SNAPPY.snappy_uncompressed_length.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
 _SNAPPY.snappy_uncompressed_length.restype = ctypes.c_int
 _SNAPPY.snappy_uncompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)]

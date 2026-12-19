@@ -374,9 +374,7 @@ telemetry off, and a Grok process started outside Baton, does not set these:
 - `OTEL_METRICS_INCLUDE_SESSION_ID=1`, so the collector can tell producers
   apart. The attribute is removed before remote write.
 
-Temporality is not forced. The collector accepts delta and cumulative
-monotonic sums. The installed binary's actual temporality is checked on the
-runner host before release.
+The [Grok external OpenTelemetry guide](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/24-monitoring-usage.md) documents delta as the default temporality and an explicit preference setting. On SER8, Grok 1.0.116 (`d45bc0d81417`) exported monotonic delta token sums in two overlapping authenticated one-turn runs, using a temporary loopback receiver with no remote forwarding. Both producers were distinct.
 
 - **Series kept:** `grok_code.token.usage` only. Prometheus names it
   `grok_code_token_usage_total`. Other `grok_code.*` series are dropped.
@@ -389,8 +387,12 @@ runner host before release.
   Session, user, organization, team, deployment and account attributes,
   scope metadata, descriptions, units and exemplars are removed. An empty
   `session.id` is not an identity.
-- **Category semantics,** from the exporter source (not yet from the
-  installed binary; confirm that before release):
+- **Category semantics,** from the exporter source and the SER8 fixture:
+  both runs exported 19,097 `input` and 10,112 `cache_read`; their final
+  result reported 8,985 uncached input and 10,112 cache-read tokens. Native
+  `output` matched final result output (24 and 30), and native `reasoning`
+  was 23 and 29 respectively. The zero cache-write category was omitted.
+  These counts establish the following mapping:
   - `input` is `prompt_tokens`, the full prompt: uncached input, cache reads
     and cache writes
     (`TokenUsage` in `xai-grok-sampling-types` `conversation.rs`).
