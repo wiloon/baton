@@ -24,7 +24,7 @@ from uuid import uuid4
 from . import advisor, agents, names, notify, pr_contract, recovery, recovery_step, statefile
 from . import episode as episode_block   # `episode` is a perform() parameter
 from . import pr as pr_helpers
-from .common import MODEL_FIELD, parse_role_header
+from .common import MODEL_FIELD, bot_login_of, parse_role_header, runner_authored
 from .quota import atomic_json
 
 HANDOFF = advisor.HANDOFF
@@ -1035,11 +1035,15 @@ def post_body(env, number, body, *, kind="pr", anywhere=False):
     if history is None:
         notify.log(f"#{number}: could not read the comments, so no hand-off comment was posted{pr_helpers.why(result)}")
         return False
-    expected = (env.repo.owner, body)
+    bot = bot_login_of(env)
+
+    def matches(fields):
+        return fields is not None and runner_authored(fields[0], env.repo.owner, bot) and fields[1] == body
+
     if anywhere:
-        if any(_comment_author_body(comment) == expected for comment in history):
+        if any(matches(_comment_author_body(comment)) for comment in history):
             return True
-    elif history and _comment_author_body(history[-1]) == expected:
+    elif history and matches(_comment_author_body(history[-1])):
         return True
 
     def reconcile():
@@ -1061,7 +1065,7 @@ def post_body(env, number, body, *, kind="pr", anywhere=False):
             fields = _comment_author_body(comment)
             if fields is None:
                 return "failed"
-            if fields == expected:
+            if matches(fields):
                 return "landed"
         return "absent"
 

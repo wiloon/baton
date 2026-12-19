@@ -1,12 +1,13 @@
 """`SPEC: too-large` (ADR 0043, #678): the spec loop hands a too-large issue to the owner."""
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from baton import codex_cli, handoff, session, spec, stub_cli
 from baton.common import Deferred, Request
-from test_spec import sized, _spec_clock, ACCEPT, CHANGES, N, loop, reviser, spec_handoffs, gated  # noqa: F401  (the fixtures)
+from test_spec import sized, _spec_clock, ACCEPT, CHANGES, N, loop, reviser, spec_handoffs, gated, post_as  # noqa: F401  (the fixtures)
 
 SECTION = "### Too large\nThe issue touches 5 modules; cut the parser out first.\n\n"
 REPLY = f"**Verdict:** too-large: five modules\n\n{SECTION}SPEC: too-large"
@@ -365,6 +366,16 @@ def test_growth_guard(loop, spec_handoffs, monkeypatch, factor, oversized, fourt
         loop.gh.body = 'Cut scope'
         loop.gh.labels.discard('ready-for-human')
         loop.gh.labels.add('ready-for-agent')
+        if oversized:
+            keep = spec.Spec.keep_owner_body
+            def stop_after_cut(self, body, replace=False):
+                keep(self, body, replace=replace)
+                raise RuntimeError("stopped while recording the owner cut")
+            with monkeypatch.context() as patch:
+                patch.setattr(spec.Spec, "keep_owner_body", stop_after_cut)
+                with pytest.raises(RuntimeError):
+                    loop.run()
+            loop.gh.body = "Cut scope with owner clarification"
         loop.script = [{"rc": 75, "defer": "quota"}, ACCEPT]
         with pytest.raises(Deferred):
             loop.run()
@@ -428,3 +439,30 @@ def test_growth_handoff_replays_label_swap_without_a_second_review(loop, monkeyp
     assert len(loop.runs) == 2 and len(loop.gh.posted(handoff.marker_line("spec_growth"))) == 1
     assert "ready-for-human" in loop.gh.labels and not LABELS & loop.gh.labels
     assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REPLY_POST) is None
+
+
+def test_growth_bot_comment_that_landed_is_not_duplicated(loop, monkeypatch):
+    post_as(loop, monkeypatch, "app/baton")
+    monkeypatch.setattr(handoff, "bot_login_of", lambda env: "baton[bot]")
+    seed(loop)
+    loop.script = [CHANGES, reviser(body="expanded " * 100), ACCEPT]
+    call = spec.pr_helpers.call
+
+    def response_lost(*args, **kwargs):
+        result = call(*args, **kwargs)
+        if args[:2] == ("issue", "comment") and args[-1].startswith(handoff.marker_line("spec_growth")):
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 502: Bad Gateway")
+        return result
+
+    monkeypatch.setattr(spec.pr_helpers, "call", response_lost)
+    assert loop.run() is False
+    assert len(loop.gh.posted(handoff.marker_line("spec_growth"))) == 1
+
+
+def test_inline_comments_do_not_hide_visible_growth(loop, spec_handoffs):
+    seed(loop)
+    loop.gh.body = "a" * 100
+    loop.script = [CHANGES, reviser(body="<!-- a -->" + "b" * 200 + "<!-- c -->"), ACCEPT]
+    assert loop.run() is False
+    assert len(loop.runs) == 2
+    spec_handoffs("spec_growth", removed=("agent-wip", "ready-for-agent"))

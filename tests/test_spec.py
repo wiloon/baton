@@ -249,7 +249,8 @@ class FakeGH:
             else:
                 out = json.dumps({k: data[k] for k in fields.split(",") if k in data})
         elif head == f"api repos/owner/app/issues/{N}/comments":
-            out = json.dumps([[{"body": c["body"], "user": c.get("author")} for c in self.comments]])
+            self._ensure_comment_ids()
+            out = json.dumps([[{"id": c["id"], "body": c["body"], "user": c["user"]} for c in self.comments]])
         elif head == "pr update-branch":
             if self.update_heads:
                 self.head_oid = self.update_heads.pop(0)

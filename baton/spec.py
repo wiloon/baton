@@ -368,7 +368,7 @@ def scope_requeued(listed, owner, bot=""):
 
 def scope_text(body):
     return "\n".join(line for line in body.split("\n")
-                     if not re.fullmatch(r"\s*<!--.*?-->\s*", line))
+                     if not re.fullmatch(r"\s*(?:<!--(?:(?!-->).)*-->\s*)+", line))
 
 
 def scope_growth(baseline, current, factor):
@@ -1702,6 +1702,25 @@ class Spec:
             return
         statefile.replace(self.path("spec-owner-body"), body)
 
+    def keep_growth_cut(self, body, round):
+        """Bind the cut body before replacing the baseline, so a replay uses the same owner cut."""
+        path = self.path("spec-growth-cut")
+        try:
+            saved = json.loads(path.read_text()) if path.exists() else None
+            if saved is not None and (type(saved["round"]) is not int or not isinstance(saved["body"], str)
+                                      or type(saved["applied"]) is not bool):
+                raise ValueError("invalid growth cut")
+            if saved is None or saved["round"] != round:
+                saved = {"round": round, "body": body, "applied": False}
+                atomic_json(path, saved)
+            if not saved["applied"]:
+                self.keep_owner_body(saved["body"], replace=True)
+                atomic_json(path, {**saved, "applied": True})
+        except (OSError, ValueError, KeyError, TypeError):
+            self.handoff("Could not save the owner scope cut.", "spec_comments_read_failed")
+            return False
+        return True
+
     def accept_problems(self):
         """What the issue body as revised breaks, one point per line; empty when an accept may
         stand (#25): the E2E gate must still parse, and the owner's manual checks stay."""
@@ -1940,7 +1959,7 @@ class Spec:
         listed, issue_body = inputs["comments"], inputs["body"]
         requeued = scope_requeued(listed, env.owner, bot_login_of(env))
         factor = env.config.scheduling.max_spec_growth
-        if round > 1 and factor:
+        if round > 1 and factor and not self.moved:
             try:
                 baseline = self.path("spec-owner-body").read_text()
             except (OSError, UnicodeError):
@@ -3376,11 +3395,11 @@ class Spec:
                     return False
                 if scope_requeued(listed, env.owner, bot_login_of(env)):
                     step, round = "review", round + 1   # the owner cut a too-large issue
-                    cut = self.path("spec-growth-cut")
-                    if not growth or not cut.is_file() or cut.read_text() != str(round):
+                    if growth:
+                        if not self.keep_growth_cut(issue_payload["body"], round):
+                            return False
+                    else:
                         self.keep_owner_body(issue_payload["body"], replace=True)
-                        if growth:
-                            statefile.replace(cut, str(round))
                 elif pending_role(kind) == "reviser":
                     step = "revise"   # the reviewer asked for changes, or the owner answered
                 elif kind == "reply":
