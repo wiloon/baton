@@ -1908,7 +1908,7 @@ class Spec:
                     elif required and assessment["total_lines"] > SIZE_LIMIT:
                         outcome = TOO_LARGE_VERDICT
                         reply = (f"### Too large\nEstimated {assessment['total_lines']} changed lines "
-                                 f"(planning limit {SIZE_LIMIT}). {assessment['basis']}\n\n{reply}")
+                                 f"(planning limit {SIZE_LIMIT}). {defang_markers(assessment['basis'])}\n\n{reply}")
             self.hooks.verdict("spec_review", reviewer, head, round, outcome, out["reply"] or "",
                                author_agent=telemetry_author)
             if outcome.startswith(TOO_LARGE_VERDICT):

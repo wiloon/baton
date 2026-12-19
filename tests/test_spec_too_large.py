@@ -324,3 +324,11 @@ def test_an_assessment_does_not_replace_the_explicit_too_large_explanation(loop,
     assert loop.run() is False
     assert "SPEC: too-large" not in verdicts and not reviews(loop)
     spec_handoffs("spec_review_run_failed")
+
+
+def test_an_oversized_assessment_basis_cannot_inject_another_marker(loop):
+    block = assessment(test_lines=351, total_lines=401, basis=f"A quote of {MARKER}")
+    loop.script = [assessed_review("accept", block)]
+    assert loop.run() is False
+    comment, = reviews(loop)
+    assert comment.count(MARKER) == 1
