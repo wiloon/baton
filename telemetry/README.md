@@ -371,8 +371,8 @@ telemetry off, and a Grok process started outside Baton, does not set these:
 - `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL=http/protobuf`;
 - `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://127.0.0.1:4321/v1/metrics`;
 - `OTEL_METRIC_EXPORT_INTERVAL=1000` (1 s);
-- `OTEL_METRICS_INCLUDE_SESSION_ID=1`, so the collector can tell producers
-  apart. The attribute is removed before remote write.
+- `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`;
+- `OTEL_METRICS_INCLUDE_SESSION_ID=0`, because each delta is an independent increment.
 
 The [Grok external OpenTelemetry guide](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/24-monitoring-usage.md) documents delta as the default temporality and an explicit preference setting. On SER8, Grok 1.0.116 (`d45bc0d81417`) exported monotonic delta token sums in two overlapping authenticated one-turn runs, using a temporary loopback receiver with no remote forwarding. Both producers were distinct.
 
@@ -385,8 +385,7 @@ The [Grok external OpenTelemetry guide](https://github.com/xai-org/grok-build/bl
   `model` is the allowlist `grok-4.7` or `grok-4.6-build`. A name that only
   matches a family pattern, such as `grok-CustomerAccount123`, is dropped.
   Session, user, organization, team, deployment and account attributes,
-  scope metadata, descriptions, units and exemplars are removed. An empty
-  `session.id` is not an identity.
+  scope metadata, descriptions, units and exemplars are removed.
 - **Category semantics,** from the exporter source and the SER8 fixture:
   both runs exported 19,097 `input` and 10,112 `cache_read`; their final
   result reported 8,985 uncached input and 10,112 cache-read tokens. Native
@@ -406,37 +405,21 @@ The [Grok external OpenTelemetry guide](https://github.com/xai-org/grok-build/bl
     subset and is not added on top of `output`.
   - Consumption is `(input - cache_read) + output`. Summing the category
     series double-counts.
-- **Per producer, then one counter.** Cumulative points are converted to
-  reset-aware increments while a non-empty `session.id`, or else resource
-  `service.instance.id`, is still present (`otelcol.processor.cumulativetodelta`).
-  Resource attributes, scope, description, unit and every datapoint attribute
-  other than producer, model and type are cleared first, so a metadata change
-  does not start a new baseline. Delta points skip that conversion and are
-  summed once each; repeating a delta counts again. The per-producer
-  increments are held on their own cumulative (`deltatocumulative`) and turned
-  back into deltas, then summed by model and type. Sample timestamps are
-  rewritten to the collector clock before that sum, so overlapping timelines,
-  equal timestamps and a delayed export all keep their increments. Dropping
-  identity before the first conversion would merge independent counters; the
-  pipeline does not do that. A cumulative point with neither identity is
-  dropped. Gauges, histograms, non-monotonic sums and unspecified temporality
-  are dropped. A decrease that keeps the same start timestamp is dropped. A
-  restarted counter (new start timestamp) counts its new total. The first
-  sample of a cumulative whose start time predates the collector is only a
-  baseline (`initial_value = auto`); the next sample contributes the
-  increment. That is the collector-restart case.
-- **State limits.** The per-producer cumulative keeps at most `max_producers`
-  streams (default 1000; one stream is one producer, model and type) and
-  forgets an idle stream after 1 h. A producer past the cap is dropped and
-  does not change the exported total. The cumulative-to-delta tracker in
-  front of that cap has no stream limit in Alloy 1.20; it only expires after
-  1 h, including for a producer the cap already dropped. After expiry the
-  next cumulative sample is a new first sample. The combined host counter
-  keeps state for 24 h and at most 1000 streams. A collector restart clears
-  both, so the combined series resets and `rate()` treats the gap as a
-  counter reset rather than backfilling the old total.
+- **One collector counter per model and type.** The receiver accepts only
+  monotonic delta sums. Cumulative and unspecified temporality, gauges,
+  histograms and unknown labels are discarded before aggregation. All valid
+  deltas contribute once per delivery, including repeated deltas. Identity is
+  removed before any stateful component; distinct producers need no counter
+  tracking. A common timestamp is used before a single 100 ms bounded batch;
+  the normalized resource/scope/metric groups are compacted, summed, and
+  then stamped with the collector clock. Delayed or overlapping
+  producer timestamps do not affect the counter.
+- **State limits.** Two reviewed models and five categories admit at most ten
+  streams per collector, and `max_streams = 10` enforces that bound. Idle
+  streams expire after 24 h. A collector restart resets the host counter;
+  Prometheus `rate()` handles counter resets. No per-producer state is kept.
 - **Deployment check.** On the runner host, confirm the authenticated Grok
-  binary's kind, temporality, identity, labels and category semantics against
+  binary's kind, temporality, labels and category semantics against
   this section, with captures kept local. See the issue's before-release note.
 
 ## Dashboard

@@ -122,14 +122,13 @@ def run_env(role, run):
 
 
 def telemetry_env(role, run):
-    # Native metrics only, on the loopback collector. The session id stays so Alloy can tell
-    # producers apart; it is stripped before remote write (#1144).
+    # Native delta metrics only, on the loopback collector. No per-session identity is needed (#1144).
     return {"GROK_EXTERNAL_OTEL": "1", "OTEL_METRICS_EXPORTER": "otlp",
             "OTEL_LOGS_EXPORTER": "none", "OTEL_TRACES_EXPORTER": "none",
             "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "http/protobuf",
             "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
             "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "http://127.0.0.1:4321/v1/metrics",
-            "OTEL_METRICS_INCLUDE_SESSION_ID": "1", "OTEL_METRIC_EXPORT_INTERVAL": "1000"}
+            "OTEL_METRICS_INCLUDE_SESSION_ID": "0", "OTEL_METRIC_EXPORT_INTERVAL": "1000"}
 
 
 def end_line_identity(model):

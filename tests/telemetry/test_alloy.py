@@ -3,6 +3,7 @@
 Requires `alloy` or `grafana-alloy` on PATH (or ALLOY_BIN). Opens only ephemeral loopback ports.
 """
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from ctypes.util import find_library
 import gzip
@@ -126,9 +127,8 @@ def free_port():
 
 
 class AlloyHarness:
-    def __init__(self, kind='codex', max_producers=None):
+    def __init__(self, kind='codex'):
         self.kind = kind
-        self.max_producers = max_producers
 
     def __enter__(self):
         self.received = []
@@ -179,18 +179,15 @@ otelcol.exporter.otlphttp "sink" {
         if self.kind == 'runner':
             content = content.replace('codex.alloy', 'runner.alloy').replace('codex.baton_codex_ingest', 'codex.baton_runner_ingest')
             content = content.replace('  metrics_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
-        if self.kind == 'claude':
-            content = content.replace('codex.alloy', 'claude.alloy').replace('codex.baton_codex_ingest', 'codex.baton_claude_ingest')
+        if self.kind in ('claude', 'grok'):
+            content = content.replace('codex.alloy', f'{self.kind}.alloy').replace(
+                'codex.baton_codex_ingest', f'codex.baton_{self.kind}_ingest')
             content = content.replace('  logs_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
             content = content.replace('  traces_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
         if self.kind == 'grok':
-            content = content.replace('codex.alloy', 'grok.alloy').replace('codex.baton_codex_ingest', 'codex.baton_grok_ingest')
-            content = content.replace('  logs_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
-            content = content.replace('  traces_output = [otelcol.exporter.otlphttp.sink.input]\n', '')
-            producers = '' if self.max_producers is None else f'  max_producers = {int(self.max_producers)}\n'
             content = content.replace(
                 '  metrics_output = [otelcol.exporter.otlphttp.sink.input]\n',
-                '  metrics_output = [otelcol.exporter.prometheus.native.input]\n' + producers,
+                '  metrics_output = [otelcol.exporter.prometheus.native.input]\n',
             )
             # The production path is the prometheus exporter plus remote write, not the OTLP sink.
             content = content.replace(
@@ -446,7 +443,7 @@ def grok_point(value, start, end, *, typ='input', model='grok-4.7', session='ses
             'exemplars': [{'filteredAttributes': [av('leak', MARKER)], 'timeUnixNano': str(end), 'asDouble': value}]}
 
 
-def grok_sum(points, *, name='grok_code.token.usage', temporality=2, monotonic=True):
+def grok_sum(points, *, name='grok_code.token.usage', temporality=1, monotonic=True):
     return {'name': name, 'description': MARKER, 'unit': MARKER,
             'sum': {'aggregationTemporality': temporality, 'isMonotonic': monotonic, 'dataPoints': points}}
 
@@ -506,39 +503,25 @@ class GrokMetricsTest(RequiresAlloy, unittest.TestCase):
                 clock += 1_000_000
                 return clock
 
-            def send(points, *, resource_attrs=None, **kw):
-                h.send('metrics', grok_request([grok_sum(points, **kw)], resource_attrs))
-
             def observe(points, model, typ, value, label, **kw):
                 grok_observe(h, points, model, typ, value, label, **kw)
 
             recent = now
             observe([grok_point(100, recent, nxt(), session='sess-a')],
-                    'grok-4.7', 'input', 100, 'first cumulative producer')
+                    'grok-4.7', 'input', 100, 'first delta producer')
             observe([grok_point(40, recent, nxt(), session='sess-b')],
                     'grok-4.7', 'input', 140, 'interleaved producer')
-            observe([grok_point(150, recent, nxt(), session='sess-a')],
+            observe([grok_point(50, recent, nxt(), session='sess-a')],
                     'grok-4.7', 'input', 190, 'first producer increment')
-            observe([grok_point(70, recent, nxt(), session='sess-b')],
+            observe([grok_point(30, recent, nxt(), session='sess-b')],
                     'grok-4.7', 'input', 220, 'second producer increment')
-            observe([grok_point(150, recent, nxt(), session='sess-a')],
-                    'grok-4.7', 'input', 220, 'repeated cumulative export')
-            # A restarted counter has a new start timestamp. The same start with a lower value is invalid.
-            observe([grok_point(20, recent + 1, nxt(), session='sess-a')],
-                    'grok-4.7', 'input', 240, 'reset')
-            observe([grok_point(30, recent, nxt(), session='sess-c')],
-                    'grok-4.7', 'input', 270, 'successive run')
+            observe([grok_point(20, recent, nxt(), session='sess-c')],
+                    'grok-4.7', 'input', 240, 'successive run')
             observe([grok_point(7, recent, nxt(), session=None)],
-                    'grok-4.7', 'input', 277, 'delta contributes once', temporality=1)
-
-            old = now - 3_600_000_000_000
-            before = len(grok_outputs(h.received))
-            held = len(grok_series(h.received, 'grok-4.7', 'input'))
-            send([grok_point(1000, old, nxt(), session='sess-d')])
-            grok_holds(h, 'grok-4.7', 'input', held, 'cumulative that predates the collector is a baseline')
-            self.assertEqual(len(grok_outputs(h.received)), before, 'cumulative that predates the collector is a baseline')
-            observe([grok_point(1050, old, nxt(), session='sess-d')],
-                    'grok-4.7', 'input', 327, 'increment after the restart baseline')
+                    'grok-4.7', 'input', 247, 'delta without identity')
+            observe([grok_point(11, recent, nxt(), session=None)],
+                    'grok-4.7', 'input', 258, 'resource identity is stripped',
+                    resource_attrs=[av('service.instance.id', 'inst-9')])
 
             before = len(grok_outputs(h.received))
             held = len(grok_series(h.received, 'grok-4.7', 'input'))
@@ -546,38 +529,33 @@ class GrokMetricsTest(RequiresAlloy, unittest.TestCase):
                 grok_sum([grok_point(999, recent, nxt(), model=MARKER)]),
                 grok_sum([grok_point(999, recent, nxt(), model='grok-CustomerAccount123')]),
                 grok_sum([grok_point(999, recent, nxt(), typ='prompt')]),
-                grok_sum([grok_point(999, recent, nxt(), session=None)]),
-                grok_sum([grok_point(999, recent, nxt(), session='')]),
-                grok_sum([grok_point(10, recent + 1, nxt(), session='sess-a')]),
                 grok_sum([grok_point(999, recent, nxt())], monotonic=False),
                 grok_sum([grok_point(999, recent, nxt())], temporality=0),
+                grok_sum([grok_point(999, recent, nxt())], temporality=2),
+                grok_sum([grok_point(1000, recent, nxt(), session=None)], temporality=2),
                 grok_sum([grok_point(999, recent, nxt())], name='grok_code.cost.usage'),
                 {'name': 'grok_code.token.usage', 'description': MARKER, 'gauge': {'dataPoints': [{
                     'asDouble': 999, 'timeUnixNano': str(nxt()),
                     'attributes': [av('type', 'input'), av('model', 'grok-4.7'), av('session.id', 'sess-z')]}]}},
-                {'name': 'grok_code.token.usage', 'histogram': {'aggregationTemporality': 2, 'dataPoints': [{
+                {'name': 'grok_code.token.usage', 'histogram': {'aggregationTemporality': 1, 'dataPoints': [{
                     'startTimeUnixNano': str(recent), 'timeUnixNano': str(nxt()), 'count': '1', 'sum': 999,
                     'bucketCounts': ['1'], 'explicitBounds': [],
                     'attributes': [av('type', 'input'), av('model', 'grok-4.7'), av('session.id', 'sess-z')]}]}},
             ]
             h.send('metrics', grok_request(rejected))
-            grok_holds(h, 'grok-4.7', 'input', held, 'unsupported kinds, labels and identity are dropped')
-            self.assertEqual(len(grok_outputs(h.received)), before, 'unsupported kinds, labels and identity are dropped')
-            observe([grok_point(1, recent, nxt(), session=None)],
-                    'grok-4.7', 'input', 328, 'later delta still counts', temporality=1)
-
-            observe([grok_point(11, recent, nxt(), session=None)],
-                    'grok-4.7', 'input', 339, 'service.instance.id distinguishes a cumulative producer',
-                    resource_attrs=[av('service.instance.id', 'inst-9')])
+            grok_holds(h, 'grok-4.7', 'input', held, 'unsupported kinds, labels and cumulative samples are dropped')
+            self.assertEqual(len(grok_outputs(h.received)), before)
+            observe([grok_point(1, recent, nxt(), session='')],
+                    'grok-4.7', 'input', 259, 'later delta with empty identity still counts')
             observe([grok_point(9, recent, nxt(), model='grok-4.6-build', session='sess-m')],
                     'grok-4.6-build', 'input', 9, 'another model is its own counter')
-            self.assertEqual(grok_series(h.received, 'grok-4.7', 'input')[-1], 339)
+            self.assertEqual(grok_series(h.received, 'grok-4.7', 'input')[-1], 259)
             observe([grok_point(4, recent, nxt(), typ='cache_creation', session=None)],
-                    'grok-4.7', 'cache_creation', 4, 'cache_creation stays a separate category', temporality=1)
+                    'grok-4.7', 'cache_creation', 4, 'cache_creation stays a separate category')
             observe([grok_point(8, recent, nxt(), typ='output', session=None)],
-                    'grok-4.7', 'output', 8, 'output', temporality=1)
+                    'grok-4.7', 'output', 8, 'output')
             observe([grok_point(5, recent, nxt(), typ='reasoning', session=None)],
-                    'grok-4.7', 'reasoning', 5, 'reasoning is not added to output', temporality=1)
+                    'grok-4.7', 'reasoning', 5, 'reasoning is not added to output')
 
             blob = b''.join(h.payloads)
             self.assertNotIn(MARKER.encode(), blob)
@@ -608,35 +586,46 @@ class GrokMetricsTest(RequiresAlloy, unittest.TestCase):
                 grok_point(6, now, now + 8_000_000, session='eq-b'),
             ], 'grok-4.7', 'input', 40, 'equal timestamps')
             grok_observe(h, [
-                grok_point(15, now, now + 100_000, session='ov-a'),
-                grok_point(25, now, now + 200_000, session='ov-b'),
+                grok_point(5, now, now + 100_000, session='ov-a'),
+                grok_point(5, now, now + 200_000, session='ov-b'),
             ], 'grok-4.7', 'input', 50, 'delayed increments older than each producer already saw')
             grok_observe(h, [
                 grok_point(7, now, now + 50_000, session='late'),
             ], 'grok-4.7', 'input', 57, 'delayed export older than the aggregate')
 
-    def test_producer_limit_drops_new_streams(self):
-        with AlloyHarness('grok', max_producers=2) as h:
+    def test_concurrent_exports_share_one_counter(self):
+        with AlloyHarness('grok') as h:
             now = time.time_ns()
-            grok_observe(h, [grok_point(10, now, now + 1_000_000, session='cap-a')],
-                         'grok-4.7', 'input', 10, 'first producer fills a slot')
-            grok_observe(h, [grok_point(20, now, now + 2_000_000, session='cap-b')],
-                         'grok-4.7', 'input', 30, 'second producer fills the cap')
-            held = len(grok_series(h.received, 'grok-4.7', 'input'))
-            h.send('metrics', grok_request([grok_sum([grok_point(40, now, now + 3_000_000, session='cap-c')])]))
-            grok_holds(h, 'grok-4.7', 'input', held, 'producer past the cap is dropped')
-            grok_observe(h, [grok_point(15, now, now + 4_000_000, session='cap-a')],
-                         'grok-4.7', 'input', 35, 'a tracked producer still increments')
-            held = len(grok_series(h.received, 'grok-4.7', 'input'))
-            h.send('metrics', grok_request([grok_sum([grok_point(50, now, now + 5_000_000, session='cap-c')])]))
-            grok_holds(h, 'grok-4.7', 'input', held, 'a repeated drop still leaves the total alone')
+            def send(i):
+                point = grok_point(1, now, now + 1, session=f'concurrent-{i}')
+                h.send('metrics', grok_request([grok_sum([point])],
+                                               [av('service.instance.id', f'instance-{i}')]))
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(send, range(40)))
+            h.wait(lambda: grok_series(h.received, 'grok-4.7', 'input')[-1:] == [40])
+
+    def test_many_producers_share_the_ten_reviewed_series(self):
+        with AlloyHarness('grok') as h:
+            now = time.time_ns()
+            points = [grok_point(1, now, now + i + 1, session=f'producer-{i}') for i in range(1002)]
+            grok_observe(h, points, 'grok-4.7', 'input', 1002, 'many producers share one counter')
+            models = ('grok-4.7', 'grok-4.6-build')
+            types = ('input', 'output', 'cache_read', 'reasoning', 'cache_creation')
+            for model in models:
+                for typ in types:
+                    prior = 1002 if (model, typ) == ('grok-4.7', 'input') else 0
+                    grok_observe(h, [grok_point(1, now, now + 2000, model=model, typ=typ)],
+                                 model, typ, prior + 1, 'all reviewed model/type pairs fit the cap')
+            series = {(sample['labels']['model'], sample['labels']['type']) for sample in grok_outputs(h.received)}
+            self.assertEqual(series, {(model, typ) for model in models for typ in types})
+            self.assertNotIn(b'producer-1001', b''.join(h.payloads))
 
     def test_metadata_changes_do_not_reset_and_repeated_deltas_count(self):
         with AlloyHarness('grok') as h:
             now = time.time_ns()
             grok_observe(h, [grok_point(100, now, now + 1_000_000, session='meta')],
-                         'grok-4.7', 'input', 100, 'producer baseline')
-            point = grok_point(180, now, now + 2_000_000, session='meta')
+                         'grok-4.7', 'input', 100, 'first increment')
+            point = grok_point(80, now, now + 2_000_000, session='meta')
             point['attributes'].append(av('trace.id', MARKER))
             metric = grok_sum([point])
             metric['description'] = 'changed-description'
