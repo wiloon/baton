@@ -1,6 +1,7 @@
 """Check how Grafana wires vendor discovery and display labels."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -390,7 +391,10 @@ def _vendor_info(*agents, span):
 def test_dashboard_expressions_evaluate_representative_series():
     """Prometheus evaluates the dashboard text. The Python helpers are not the oracle."""
     promtool = shutil.which('promtool')
-    assert promtool, 'promtool is required to evaluate the dashboard expressions'
+    if not promtool:
+        if os.environ.get('CI'):
+            pytest.fail('promtool is required to evaluate the dashboard expressions in CI')
+        pytest.skip('promtool is required to evaluate the dashboard expressions')
     vendor = _promql(_dashboard_expr('Token rate by vendor'))
     kind = _promql(_dashboard_expr('Token rate by type'))
     assert _dashboard_expr('Token rate by vendor') == vendor_rate_expr()

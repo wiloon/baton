@@ -6,9 +6,11 @@ import copy
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from ctypes.util import find_library
+from functools import cache
 import gzip
 import http.server
 import json
+import os
 from pathlib import Path
 import socket
 import struct
@@ -28,23 +30,27 @@ TRACE = '1234567890abcdef1234567890abcdef'
 RUN = '12345678-1234-1234-1234-123456789abc'
 HOST = 'example-host'  # the modules take the host name as an argument
 
-_SNAPPY = ctypes.CDLL(find_library('snappy') or 'libsnappy.so.1')
-_SNAPPY.snappy_uncompressed_length.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
-_SNAPPY.snappy_uncompressed_length.restype = ctypes.c_int
-_SNAPPY.snappy_uncompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)]
-_SNAPPY.snappy_uncompress.restype = ctypes.c_int
+@cache
+def snappy_library():
+    library = ctypes.CDLL(find_library('snappy') or 'libsnappy.so.1')
+    library.snappy_uncompressed_length.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    library.snappy_uncompressed_length.restype = ctypes.c_int
+    library.snappy_uncompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)]
+    library.snappy_uncompress.restype = ctypes.c_int
+    return library
 
 
 def snappy_decompress(data):
     # Remote write is one raw snappy block. Compressed bytes may contain NUL, so the
     # buffer is passed by address rather than as a C string.
+    library = snappy_library()
     src = ctypes.create_string_buffer(data)
     length = ctypes.c_size_t()
-    status = _SNAPPY.snappy_uncompressed_length(ctypes.cast(src, ctypes.c_void_p), len(data), ctypes.byref(length))
+    status = library.snappy_uncompressed_length(ctypes.cast(src, ctypes.c_void_p), len(data), ctypes.byref(length))
     if status != 0:
         raise ValueError(f'snappy_uncompressed_length returned {status}')
     dst = ctypes.create_string_buffer(length.value)
-    status = _SNAPPY.snappy_uncompress(ctypes.cast(src, ctypes.c_void_p), len(data),
+    status = library.snappy_uncompress(ctypes.cast(src, ctypes.c_void_p), len(data),
                                       ctypes.cast(dst, ctypes.c_void_p), ctypes.byref(length))
     if status != 0:
         raise ValueError(f'snappy_uncompress returned {status}')
@@ -494,6 +500,16 @@ class GrokConfigTest(unittest.TestCase):
 
 
 class GrokMetricsTest(RequiresAlloy, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        try:
+            snappy_library()
+        except OSError as exc:
+            if os.environ.get('CI'):
+                raise AssertionError('libsnappy required for Grok remote-write tests in CI') from exc
+            raise unittest.SkipTest('libsnappy required for Grok remote-write tests') from exc
+
     def test_independent_producers_combine_without_leaking_identity(self):
         with AlloyHarness('grok') as h:
             now, clock = time.time_ns(), time.time_ns()
@@ -598,11 +614,18 @@ class GrokMetricsTest(RequiresAlloy, unittest.TestCase):
             now = time.time_ns()
             def send(i):
                 point = grok_point(1, now, now + 1, session=f'concurrent-{i}')
-                h.send('metrics', grok_request([grok_sum([point])],
-                                               [av('service.instance.id', f'instance-{i}')]))
+                payload = grok_request([grok_sum([point])], [av('service.instance.id', f'instance-{i}')])
+                resource = payload['resourceMetrics'][0]
+                resource['schemaUrl'] = f'https://example.invalid/{MARKER}/{i}'
+                resource['resource']['droppedAttributesCount'] = i
+                scope_metrics = resource['scopeMetrics'][0]
+                scope_metrics['schemaUrl'] = f'https://example.invalid/{MARKER}/scope/{i}'
+                scope_metrics['scope']['droppedAttributesCount'] = i
+                h.send('metrics', payload)
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(send, range(40)))
             h.wait(lambda: grok_series(h.received, 'grok-4.7', 'input')[-1:] == [40])
+            self.assertNotIn(MARKER.encode(), b''.join(h.payloads))
 
     def test_many_producers_share_the_ten_reviewed_series(self):
         with AlloyHarness('grok') as h:

@@ -65,6 +65,8 @@ declare "baton_grok_ingest" {
 			context    = "resource"
 			statements = [
 				`keep_keys(attributes, [])`,
+				`set(schema_url, "")`,
+				`set(dropped_attributes_count, 0)`,
 				`set(attributes["service.name"], "grok-cli")`,
 				`set(attributes["host.name"], "` + argument.host_name.value + `")`,
 				`set(attributes["agent"], "grok")`,
@@ -75,6 +77,8 @@ declare "baton_grok_ingest" {
 			context    = "scope"
 			statements = [
 				`keep_keys(attributes, [])`,
+				`set(schema_url, "")`,
+				`set(dropped_attributes_count, 0)`,
 				`set(name, "baton.grok.metadata")`,
 				`set(version, "1")`,
 			]
