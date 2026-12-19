@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from baton import codex_cli, handoff, session, spec, stub_cli
-from baton.common import Request
+from baton.common import Deferred, Request
 from test_spec import sized, _spec_clock, ACCEPT, CHANGES, N, loop, reviser, spec_handoffs, gated  # noqa: F401  (the fixtures)
 
 SECTION = "### Too large\nThe issue touches 5 modules; cut the parser out first.\n\n"
@@ -97,21 +97,25 @@ def _assert_handed_off_once(loop, spec_handoffs):
     spec_handoffs("spec_too_large", removed=("agent-wip", "ready-for-agent"))
 
 
-def test_a_stop_during_the_too_large_handoff_resumes_without_a_second_review(loop, spec_handoffs, monkeypatch):
-    clock = _spec_clock(monkeypatch)
-    seed(loop)
-    loop.script = [too_large()]
+def interrupt_handoff_labels(loop, monkeypatch):
     call = spec.pr_helpers.call
 
     def stop_at_label_swap(*args, **kwargs):
         if args[:2] == ("issue", "edit") and ("--add-label", "ready-for-human") in zip(args, args[1:]):
-            raise InterruptedError("runner stopped during the too-large handoff")
+            raise InterruptedError("runner stopped during the handoff")
         return call(*args, **kwargs)
 
-    monkeypatch.setattr(spec.pr_helpers, "call", stop_at_label_swap)
-    with pytest.raises(InterruptedError):
-        loop.run()
-    monkeypatch.setattr(spec.pr_helpers, "call", call)
+    with monkeypatch.context() as patch:
+        patch.setattr(spec.pr_helpers, "call", stop_at_label_swap)
+        with pytest.raises(InterruptedError):
+            loop.run()
+
+
+def test_a_stop_during_the_too_large_handoff_resumes_without_a_second_review(loop, spec_handoffs, monkeypatch):
+    clock = _spec_clock(monkeypatch)
+    seed(loop)
+    loop.script = [too_large()]
+    interrupt_handoff_labels(loop, monkeypatch)
     assert LABELS <= loop.gh.labels and len(reviews(loop)) == 1
     clock["now"] += handoff.DELAYS[0]
     runs = len(loop.runs)
@@ -332,3 +336,95 @@ def test_an_oversized_assessment_basis_cannot_inject_another_marker(loop):
     assert loop.run() is False
     comment, = reviews(loop)
     assert comment.count(MARKER) == 1
+
+
+@pytest.mark.parametrize("factor, oversized, fourth, blocked", [
+    (2, True, False, True), (2, False, True, True), (2, False, False, False), (0, True, True, False),
+])
+def test_growth_guard(loop, spec_handoffs, monkeypatch, factor, oversized, fourth, blocked):
+    import conftest
+    source = session.resolve(loop.env).config.source.read_text()
+    path = Path(loop.env["CTX"], "growth.toml")
+    path.write_text(source.replace("max_spec_growth = 2.0", f"max_spec_growth = {factor}"))
+    monkeypatch.setattr(conftest, "FULL", path)
+    loop.gh.body = '<!-- ' + 'metadata' * 80 + ' -->\n' + 'é' * 100
+    body = '## Touches\n- a\n  - detail\n- b\n- c\n'
+    if fourth:
+        body += '- d\n'
+    body += 'é' * (199 + oversized - len(body))
+    body = '<!-- revision metadata -->\n' + body
+    seed(loop)
+    loop.script = [CHANGES, reviser(body=body), ACCEPT]
+    assert loop.run() is not blocked
+    if blocked:
+        spec_handoffs('spec_growth', removed=('agent-wip', 'ready-for-agent'))
+        assert len(loop.runs) == 2
+        record, = loop.gh.posted(handoff.marker_line('spec_growth'))
+        assert '100' in record and str(200 + oversized) in record and 'Touches' in record
+        assert spec.role_from(loop.gh.comments, loop.env) == 'spec_reviewer'
+        loop.gh.body = 'Cut scope'
+        loop.gh.labels.discard('ready-for-human')
+        loop.gh.labels.add('ready-for-agent')
+        loop.script = [{"rc": 75, "defer": "quota"}, ACCEPT]
+        with pytest.raises(Deferred):
+            loop.run()
+        assert loop.path("spec-owner-body").read_text() == "Cut scope"
+        loop.gh.body = "Cut scope with owner clarification"
+        def accepted(vendor, output, cwd):
+            assert loop.path("spec-owner-body").read_text() == "Cut scope"
+            return ACCEPT
+        loop.script = [accepted]
+        assert loop.run() is True
+        assert not loop.runs[-1]['followup']
+        assert 'fresh review of the full reduced scope' in loop.runs[-1]['prompt']
+    else:
+        assert len(loop.runs) == 3
+
+
+@pytest.mark.parametrize("deferred_write", [False, True])
+def test_cumulative_growth_after_revisions(loop, monkeypatch, spec_handoffs, deferred_write):
+    clock = _spec_clock(monkeypatch)
+    seed(loop)
+    loop.gh.body = "a" * 100
+    loop.script = [CHANGES, reviser(body="b" * 149), CHANGES, reviser(body="c" * 200), ACCEPT]
+    if deferred_write:
+        loop.gh.flaky["issue edit --body-file"] = [("HTTP 502: Bad Gateway", False)] * 4
+        with pytest.raises(Deferred, match="spec_body_edit_failed"):
+            loop.run()
+        clock["now"] += handoff.DELAYS[0]
+    assert loop.run() is False
+    assert len(loop.runs) == 4
+    assert loop.path("spec-owner-body").read_text() == "a" * 100
+    spec_handoffs("spec_growth", removed=("agent-wip", "ready-for-agent"))
+
+
+@pytest.mark.parametrize("variant", ["untrusted", "quoted", "wrong-round", "superseded", "valid", "bot"])
+def test_growth_requeue_record_is_bound_to_latest_trusted_reply(loop, variant):
+    reply = "<!-- baton-spec-reply round=1 by=codex -->"
+    marker = handoff.marker_line("spec_growth") + "\n<!-- baton-spec-growth round=1 -->"
+    loop.gh._comment(reply)
+    loop.gh._comment(marker.replace("round=1", "round=2") if variant == "wrong-round" else
+                     "> " + marker if variant == "quoted" else marker,
+                     author={"untrusted": "stranger", "bot": "app/baton"}.get(variant, "owner"))
+    if variant == "superseded":
+        loop.gh._comment("<!-- baton-spec-review round=2 by=codex -->")
+    assert bool(spec.growth_record(loop.gh.comments, "owner", "baton[bot]")) == (variant in ("valid", "bot"))
+
+
+def test_missing_owner_baseline_stops_resumed_review(loop, spec_handoffs):
+    loop.gh._comment("<!-- baton-spec-reply round=1 by=codex -->")
+    loop.script = [ACCEPT]
+    assert loop.run() is False
+    assert not loop.runs and not loop.path("spec-owner-body").exists()
+    spec_handoffs("spec_comments_read_failed")
+
+
+def test_growth_handoff_replays_label_swap_without_a_second_review(loop, monkeypatch):
+    seed(loop)
+    loop.script = [CHANGES, reviser(body="expanded " * 100), ACCEPT]
+    interrupt_handoff_labels(loop, monkeypatch)
+    assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REPLY_POST)["confirmed"]
+    assert loop.run() is False
+    assert len(loop.runs) == 2 and len(loop.gh.posted(handoff.marker_line("spec_growth"))) == 1
+    assert "ready-for-human" in loop.gh.labels and not LABELS & loop.gh.labels
+    assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REPLY_POST) is None

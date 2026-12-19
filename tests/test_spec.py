@@ -662,6 +662,7 @@ def test_a_spec_past_the_limit_gets_one_more_round_instead_of_an_immediate_hando
     loop.gh.comments = [
         {"author": {"login": "owner"}, "body": "<!-- baton-spec-review round=5 by=codex -->\nx"},
         {"author": {"login": "owner"}, "body": "<!-- baton-spec-reply round=5 by=claude -->\ny"}]
+    loop.path("spec-owner-body").write_text(loop.gh.body)
     loop.script = [CHANGES, reviser(), CHANGES]
     assert loop.run() is False
     assert loop.gh.posted("<!-- baton-spec-review round=6") and loop.gh.posted("<!-- baton-spec-review round=7")
