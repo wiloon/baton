@@ -680,8 +680,35 @@ def call_deepseek(cfg, key, snapshot, actions, *, category=None, system=None, lo
         if finish not in ("stop", "missing"):
             raise BackendError(f"incomplete reply (finish_reason={finish})", usage)
         return json.loads(choice["message"]["content"]), usage
+    except json.JSONDecodeError as error:
+        raise BackendError(json_decode_failure(error, finish), usage) from error
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
         raise BackendError(f"malformed reply: {type(error).__name__} (finish_reason={finish})", usage) from error
+
+
+def json_decode_failure(error, finish):
+    """Describe malformed content with fixed categories and counts, never response text."""
+    content = error.doc.strip()
+    if not content:
+        shape = "blank"
+    elif content.startswith("```"):
+        shape = "fenced"
+    elif not content.startswith("{"):
+        shape = "non_object"
+    elif error.pos >= len(error.doc.rstrip()) or error.msg == "Unterminated string starting at":
+        shape = "incomplete"
+    else:
+        shape = "object"
+    category = {
+        "Expecting value": "expected_value",
+        "Expecting ',' delimiter": "expected_comma",
+        "Expecting ':' delimiter": "expected_colon",
+        "Expecting property name enclosed in double quotes": "expected_property",
+        "Unterminated string starting at": "unterminated_string",
+        "Extra data": "extra_data",
+    }.get(error.msg, "other")
+    return (f"malformed reply: JSONDecodeError (finish_reason={finish}; shape={shape}; "
+            f"error={category}; offset={error.pos}; chars={len(error.doc)})")
 
 
 class BackendError(RuntimeError):
