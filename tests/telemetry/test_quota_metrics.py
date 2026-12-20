@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from baton import quota as q
+from baton import codex_cli, quota as q
 
 BIN = Path(__file__).resolve().parents[2] / 'bin'
 def module(name):
@@ -81,6 +81,36 @@ class QuotaMetricsTests(unittest.TestCase):
         values=self.metrics()
         self.assertEqual(self.value(values,'quota_window_state',window='five_hour'),3)
         self.assertTrue(math.isnan(self.value(values,'quota_remaining_ratio',window='five_hour')))
+
+    def test_codex_weekly_only_rollout_preserves_expired_five_hour_until_recovery(self):
+        week = {"used_percent": 19, "window_minutes": 10080, "resets_at": NOW + 200000}
+        five = {"used_percent": 80, "window_minutes": 300, "resets_at": NOW - 1}
+
+        def observe(primary, secondary, observed_at):
+            line = json.dumps({"type": "event_msg", "payload": {"type": "token_count",
+                "rate_limits": {"limit_id": "codex", "primary": primary, "secondary": secondary}}})
+            windows = codex_cli.parse_quota_in([line], self.state)
+            q.record(self.state, "codex", windows, observed_at)
+            return windows
+
+        observe(five, dict(week, used_percent=18), NOW - 100)
+        self.assertEqual(observe(week, None, NOW), {
+            "seven_day": {"used": .19, "resets_at": week["resets_at"]}})
+        self.assertEqual(observe(None, None, NOW + 1), {})
+        values = self.metrics()
+        self.assertEqual(self.value(values, "quota_window_state", "codex", "five_hour"), 3)
+        self.assertTrue(math.isnan(self.value(values, "quota_remaining_ratio", "codex", "five_hour")))
+        self.assertEqual(self.value(values, "quota_observed_at_seconds", "codex", "five_hour"), NOW - 100)
+        self.assertEqual(self.value(values, "quota_window_state", "codex", "seven_day"), 1)
+        self.assertAlmostEqual(self.value(values, "quota_remaining_ratio", "codex", "seven_day"), .81)
+        self.assertEqual(self.value(values, "quota_observed_at_seconds", "codex", "seven_day"), NOW)
+        self.assertEqual(q.reading(self.state, "codex", NOW, 30).status, "stale")
+
+        observe(dict(five, used_percent=2, resets_at=NOW + 18000), None, NOW)
+        values = self.metrics()
+        self.assertEqual(self.value(values, "quota_window_state", "codex", "five_hour"), 1)
+        self.assertAlmostEqual(self.value(values, "quota_remaining_ratio", "codex", "five_hour"), .98)
+        self.assertEqual(q.reading(self.state, "codex", NOW, 30).status, "fresh")
 
     def test_unknown_unsupported_and_legacy_are_not_fresh(self):
         values=self.metrics()
