@@ -58,6 +58,7 @@ class FakeGH:
         self.body, self.comments, self.labels = "Goal\nOld step\n", [], {"needs-triage", "ready-for-human"}
         self.issue_state = "OPEN"
         self.parent, self.parent_unreadable = None, False
+        self.sub_issue_pages = {}    # native endpoint path -> pages (None for a failed read)
         self.parents = {}            # issue number (str) -> its /parent answer, for the ancestors of the task
         self.ancestors = {}          # issue number (str) -> {title, body, state, lastEditedAt, comments}
         self.parent_unreadable_for = set()   # issue numbers whose /parent read fails
@@ -130,6 +131,9 @@ class FakeGH:
         if args[0] == "api" and args[1].endswith(f"/issues/{N}/events?per_page=100") and "ready-for-agent" in self.labels:   # the owner applied the label
             event = {"id": 1, "event": "labeled", "actor": {"login": self.owner}, "label": {"name": "ready-for-agent"}}
             return subprocess.CompletedProcess(args, 0, json.dumps([[event]]), "")
+        if args[1] in self.sub_issue_pages:
+            pages = self.sub_issue_pages[args[1]]
+            return subprocess.CompletedProcess(args, 1 if pages is None else 0, json.dumps(pages), "")
         if empty := empty_issue_pages(args):
             return empty
         if args[0] == "api" and args[1].endswith("/parent"):   # no parent (404) unless a test sets one

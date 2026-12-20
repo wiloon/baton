@@ -24,6 +24,7 @@ from . import git_retry, session
 import argparse
 from datetime import datetime
 import difflib
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -158,8 +159,9 @@ RUNNER_BODY_MARKERS = ("<!-- baton-spec-body", "<!-- baton-author")
 
 
 def has_parent_context(text):
-    """Whether a spec context file shows (or cannot show) the issue's ancestors: adoption evidence then lacks them."""
-    return "<parent-issue " in text or PARENT_UNREAD in text or PARENT_RESUMED in text
+    """Whether adoption evidence lacks the parent or sibling context used by the reviewer."""
+    return any(marker in text for marker in ("<parent-issue ", PARENT_UNREAD, PARENT_RESUMED,
+                                             "<sibling-issues>", SIBLINGS_INCOMPLETE))
 
 
 def parent_block(number, login, data, owner, limit):
@@ -202,6 +204,69 @@ def read_ancestors(env, issue):
         blocks.append(parent_block(number, login, data, env.owner, limit))
         current = number
     return "".join(blocks), first
+
+
+SIBLINGS_INCOMPLETE = "Sibling inventory incomplete: native issue context could not be read.\n"
+
+
+def sibling_identity(row):
+    """Repository-qualified identity from the native issue response."""
+    if not isinstance(row, dict) or type(row.get("number")) is not int:
+        return None
+    url = row.get("repository_url")
+    match = re.fullmatch(r"https?://[^/]+/repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", url) if isinstance(url, str) else None
+    return (match[1], row["number"]) if match else None
+
+
+def sibling_excerpt(row):
+    body = row.get("body")
+    body = body if isinstance(body, str) else ""
+    scope = "".join(f"## {heading}\n{review.cut(section, 700)}\n"
+                    for heading in ("Problem", "Change", "Acceptance") if (section := md.section(heading, body)))
+    return scope or review.cut(body, 1000)
+
+
+def read_siblings(env, issue):
+    """Inventory of the immediate parent's other sub-issues, independent of the ancestor walk."""
+    repo = env.repo.gh_repo
+    parent = eligibility.native_parent(repo, issue)
+    if parent is eligibility.NO_PARENT:
+        return ""
+    identity = sibling_identity(parent)
+    if identity is None:
+        return SIBLINGS_INCOMPLETE
+    rows = eligibility.native_sub_issues(eligibility.default_gh_json, *identity)
+    if rows is None:
+        return SIBLINGS_INCOMPLETE
+    lines = []
+    incomplete = False
+    for row in rows:
+        sibling = sibling_identity(row)
+        if sibling is None:
+            incomplete = True
+            continue
+        where, number = sibling
+        if where.casefold() == repo.casefold() and number == int(issue):
+            continue
+        state = row["state"]
+        if state == "closed":
+            state += f" ({row.get('state_reason') or 'unknown'})"
+        title = row.get("title")
+        if not isinstance(title, str) or (row.get("body") is not None and not isinstance(row["body"], str)):
+            incomplete = True
+        title = review.cut(title if isinstance(title, str) else "", 200)
+        entry = f"- {where}#{number} [{state}] {title}\n{sibling_excerpt(row)}\n"
+        lines.append(escape(entry, quote=False))
+    if incomplete:
+        lines.insert(0, SIBLINGS_INCOMPLETE)
+    limit = int(env.config.scheduling.review_context_max_chars or 20000)
+    opening, closing = "<sibling-issues>\n", "</sibling-issues>\n"
+    inventory = "".join(lines)
+    budget = limit - len(opening) - len(closing)
+    if len(inventory) > budget:
+        marker = "\n[Sibling inventory truncated]\n"
+        inventory = inventory[:max(0, budget - len(marker))] + marker
+    return opening + inventory + closing
 
 
 def read_issue(env, issue, *, once=False, recovery=False):
@@ -3461,7 +3526,8 @@ class Spec:
             if tracking is None:
                 return False
             ancestors, _ = read_ancestors(env, n)
-            context.write_text(review.issue_context(env, n, data=issue_payload) + ancestors + decisions + tracking)
+            siblings = read_siblings(env, n)
+            context.write_text(review.issue_context(env, n, data=issue_payload) + ancestors + siblings + decisions + tracking)
             if step == "review":
                 result = self.review_round(round, max_rounds, context, issue_payload)
                 self.moved = None
