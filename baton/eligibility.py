@@ -197,17 +197,26 @@ class SubIssues(NamedTuple):
     nested: set     # the open ones GitHub reports sub-issues of their own for; only wording a log line
 
 
-def read_sub_issues(gh_json, repo, parent):
-    """PARENT's native sub-issues from one paginated read, or None when they cannot be read. An open
-    sub-issue in another repository is a None entry of `open`: it holds the parent but is never walked."""
+def native_sub_issues(gh_json, repo, parent):
+    """All native sub-issue rows, or None for an unreadable paginated response."""
     pages = gh_json("api", f"repos/{repo}/issues/{parent}/sub_issues?per_page=100", "--paginate", "--slurp")
     if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
         return None
+    rows = [item for page in pages for item in page]
+    if any(not isinstance(item, dict) or type(item.get("number")) is not int
+           or item.get("state") not in ("open", "closed") for item in rows):
+        return None
+    return rows
+
+
+def read_sub_issues(gh_json, repo, parent):
+    """PARENT's native sub-issues from one paginated read, or None when they cannot be read. An open
+    sub-issue in another repository is a None entry of `open`: it holds the parent but is never walked."""
+    rows = native_sub_issues(gh_json, repo, parent)
+    if rows is None:
+        return None
     found = SubIssues([], [], set())
-    for item in (item for page in pages for item in page):
-        if not isinstance(item, dict) or type(item.get("number")) is not int \
-                or item.get("state") not in ("open", "closed"):
-            return None
+    for item in rows:
         url = item.get("repository_url")
         here = url is None or (isinstance(url, str) and url.casefold().endswith(f"/{repo.casefold()}"))
         if item["state"] == "open":
@@ -387,10 +396,14 @@ def parent_request(args):
     return len(args) == 2 and args[0] == "api" and args[1].endswith("/parent")
 
 
+def native_parent(repo, issue, *, gh_json=None):
+    path = f"repos/{repo}/issues/{issue}/parent"
+    return default_gh_json("api", path, limit=None) if gh_json is None else gh_json("api", path)
+
+
 def parent_link(repo, issue, *, gh_json=None):
     """The state, number and author login of ISSUE's parent using the caller's GitHub reader."""
-    path = f"repos/{repo}/issues/{issue}/parent"
-    data = default_gh_json("api", path, limit=None) if gh_json is None else gh_json("api", path)
+    data = native_parent(repo, issue, gh_json=gh_json)
     if data is NO_PARENT:
         return "none", None, ""
     if not isinstance(data, dict) or type(data.get("number")) is not int:
