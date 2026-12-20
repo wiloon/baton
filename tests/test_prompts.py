@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import full_text
-from baton import agents, checks, config, initialization, prompts, session
+from baton import agents, checks, config, initialization, prompts, rules_sync, session
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "spec-reviser"
@@ -777,22 +777,35 @@ def test_a_repository_template_replaces_the_shipped_review_with_or_without_the_p
 
 # --- #574: reviews compare new code against the repository's existing implementations ----------
 
-EXISTING_CODE_SENTENCE = "search the repository (outside the diff) for an existing implementation of the same job"
-WITHIN_DIFF_SENTENCE = "blocks added together in the diff that repeat the same logic or test setup"
+CANONICAL_REUSE = rules_sync.load_rules(["reuse"])["reuse"].strip()
+REUSE_SENTENCE = "Compare the diff with existing code and with itself for literal and semantic duplication"
+
+
+def assert_canonical_reuse_once(prompt):
+    normalized = "\n".join(line.lstrip() for line in prompt.splitlines())
+    assert normalized.count(CANONICAL_REUSE) == 1
+    assert "{{>" not in prompt
+
+
+@pytest.mark.parametrize("target", [BIN.parent / "AGENTS.md", BIN / "partials" / "canonical-reuse.md"])
+def test_generated_reuse_block_matches_source(target):
+    content = target.read_text()
+    assert content.count(rules_sync.begin_marker("reuse")) == 1
+    assert rules_sync.sync_text(content, {"reuse": CANONICAL_REUSE}) == content
 
 
 @pytest.mark.parametrize("name", REVIEW_TEMPLATES)
 def test_every_review_template_renders_the_existing_code_check_once(tmp_path, name):
     prompt = prompts.render(BIN / name, [], env=other_repo(tmp_path), adapter=agents.ADAPTERS["claude"])
-    assert prompt.count(EXISTING_CODE_SENTENCE) == 1
-    assert prompt.count(WITHIN_DIFF_SENTENCE) == 1
-    assert "Must fix of class `other`" in prompt and "{{>" not in prompt
+    assert_canonical_reuse_once(prompt)
+    assert "Must fix of class `other`" in prompt
+    assert "`path:line`" in prompt and "intentional copies documented by the repository" in prompt
 
 
 @pytest.mark.parametrize("name", REVIEW_TEMPLATES)
 def test_review_templates_include_the_existing_code_partial_without_its_text(name):
     assert includes(name, "existing-code-review")
-    assert EXISTING_CODE_SENTENCE not in (BIN / name).read_text()
+    assert REUSE_SENTENCE not in (BIN / name).read_text()
 
 
 # --- #915: reviews flag a changed rule whose docs/modules/ doc is stale or wrong ----------------
@@ -856,7 +869,6 @@ def test_the_quoted_command_check_lives_in_one_partial():
 
 # --- #641, #951: writers are told the reuse and duplicate-check rules -------------------------
 
-REUSE_SENTENCE = "including blocks the change itself writes twice"
 DUP_REMOVE_RULE = "When the duplicate check fails, remove the clone: call or extend the existing code."
 DUP_MARKER_RULE = (
     "never spans imports, mock declarations (`jest.mock`, `vi.mock`, `unittest.mock.patch` decorators), "
@@ -875,7 +887,7 @@ REUSE_TEMPLATES = [
 def test_dev_and_fix_templates_render_the_reuse_rules_once(tmp_path, name):
     prompt = render_for(name, "claude", tmp_path)
     source = (BIN / name).read_text()
-    assert prompt.count(REUSE_SENTENCE) == 1 and "{{>" not in prompt
+    assert_canonical_reuse_once(prompt)
     assert includes(name, "reuse-rules") and REUSE_SENTENCE not in source
     for rule in DUP_RULES:
         assert prompt.count(rule) == 1
@@ -888,6 +900,8 @@ def test_dev_and_fix_templates_render_the_reuse_rules_once(tmp_path, name):
 
 
 def test_the_reuse_rules_live_in_one_partial():
-    for snippet in (REUSE_SENTENCE, *DUP_RULES):
+    holders = [p.relative_to(BIN).as_posix() for p in BIN.rglob("*.md") if REUSE_SENTENCE in p.read_text()]
+    assert holders == ["partials/canonical-reuse.md"]
+    for snippet in DUP_RULES:
         holders = [p.relative_to(BIN).as_posix() for p in BIN.rglob("*.md") if snippet in p.read_text()]
         assert holders == ["partials/reuse-rules.md"], snippet
