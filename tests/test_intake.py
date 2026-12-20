@@ -658,6 +658,7 @@ def intake_requests(sent):
 
 
 HANDOFF_ENVELOPE = envelope(json.dumps({"action": "handoff", "reason": "r", "evidence": []}))
+MISSING_OUTER_BRACE = json.dumps(profile_reply())[:-1]
 
 
 @pytest.fixture
@@ -674,9 +675,13 @@ def test_http_valid_intake_has_a_valid_json_prompt_example(http_intake, monkeypa
     assert len(intake_requests(sent)) == 2
     for request, record in zip(intake_requests(sent), state.records(), strict=True):
         assert request["response_format"] == {"type": "json_object"}
+        assert "Keep each reason to ten words or fewer" in request["messages"][0]["content"]
         example = request["messages"][0]["content"].split("Answer with one JSON object only:\n")[1]
         sample, _ = json.JSONDecoder().raw_decode(example)
         assert set(sample["profile"]["tiers"]) == set(TIERED_ROUTES)
+        assert list(sample)[-1] == "action"
+        assert "Emit the action field last" in request["messages"][0]["content"]
+        assert record["prompt_version"] == "intake-3"
         assert record["failure"] == "" and record["usage"] == HTTP_USAGE
         assert record["profile"]["tiers"]["review"]["tier"] == "standard"
     assert len(state.posted()) == 2
@@ -685,12 +690,24 @@ def test_http_valid_intake_has_a_valid_json_prompt_example(http_intake, monkeypa
 
 
 @pytest.mark.parametrize("reply, failure", [
-    (envelope('{"private response text": 1 "x": 2}'), "malformed reply: JSONDecodeError (finish_reason=stop)"),
+    (envelope('{"private response text": 1 "x": 2}'),
+     "malformed reply: JSONDecodeError (finish_reason=stop; shape=object; error=expected_comma; offset=28; chars=35)"),
+    (envelope(MISSING_OUTER_BRACE),
+     f"malformed reply: JSONDecodeError (finish_reason=stop; shape=incomplete; error=expected_comma; "
+     f"offset={len(MISSING_OUTER_BRACE)}; chars={len(MISSING_OUTER_BRACE)})"),
+    (envelope("   "),
+     "malformed reply: JSONDecodeError (finish_reason=stop; shape=blank; error=expected_value; offset=3; chars=3)"),
+    (envelope('{"private response text": 1'),
+     "malformed reply: JSONDecodeError (finish_reason=stop; shape=incomplete; error=expected_comma; offset=27; chars=27)"),
+    (envelope('text {"private response text": 1}'),
+     "malformed reply: JSONDecodeError (finish_reason=stop; shape=non_object; error=expected_value; offset=0; chars=33)"),
+    (envelope('```json\n{"private response text": 1}\n```'),
+     "malformed reply: JSONDecodeError (finish_reason=stop; shape=fenced; error=expected_value; offset=0; chars=40)"),
     (envelope('{"private response text":', "length"), "truncated reply (finish_reason=length)"),
     (envelope(json.dumps(profile_reply()), "private response text"), "incomplete reply (finish_reason=unknown)"),
     (envelope(json.dumps(broken(lambda p: p["size"].update(value="private response text")))),
      "malformed reply: profile schema validation: profile size: value outside its enum"),
-], ids=["malformed", "truncated", "unknown-finish", "schema"])
+], ids=["malformed", "missing-outer-brace", "blank", "incomplete", "prose", "fenced", "truncated", "unknown-finish", "schema"])
 @pytest.mark.parametrize("prior", [False, True], ids=["no-profile", "pickup-profile"])
 def test_http_intake_failure_keeps_the_rule_or_pickup(http_intake, monkeypatch, reply, failure, prior):
     state = http_intake
