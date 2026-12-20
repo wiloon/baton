@@ -971,12 +971,14 @@ def _comment_author_body(comment):
 
 
 MARKER_PREFIX = "<!-- baton-handoff reason="
-_MARKER_LINE = re.compile(re.escape(MARKER_PREFIX) + r"(?P<reason>[a-z_]+)(?: head=(?P<head>[0-9a-f]{40}))? -->")
+_MARKER_LINE = re.compile(re.escape(MARKER_PREFIX) + r"(?P<reason>[a-z_]+)(?: head=(?P<head>[0-9a-f]{40}))?"
+                          r"(?: decision=(?P<decision>[0-9a-f]+))? -->")
 
 
-def marker_line(reason, head=""):
-    """The first line of a hand-off comment; HEAD is the 40-hex head the PR was handed off at, if any."""
-    return f"{MARKER_PREFIX}{reason}{f' head={head}' if head else ''} -->"
+def marker_line(reason, head="", decision=""):
+    """The first line of a hand-off comment; HEAD is the 40-hex head the PR was handed off at, if any,
+    and DECISION is the advisor decision id that gives a replayed hand-off comment a stable identity."""
+    return f"{MARKER_PREFIX}{reason}{f' head={head}' if head else ''}{f' decision={decision}' if decision else ''} -->"
 
 
 @dataclass(frozen=True)
@@ -1013,8 +1015,10 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision, head="", un
     if decision:
         parts.append(_sanitize(env, advisor.handoff_note(decision)))
     parts.append(f"Next: {_owner_action(env, reason, kind, number)}")
-    body = "\n\n".join([f"{marker_line(reason, head)}\n{parts[0]}", *filter(None, parts[1:])])
-    posted = post_body(env, number, body, kind=kind)
+    decision_id = decision.decision_id if decision and decision.one_way_door else ""
+    marker = marker_line(reason, head, decision_id)
+    body = "\n\n".join([f"{marker}\n{parts[0]}", *filter(None, parts[1:])])
+    posted = post_body(env, number, body, kind=kind, identity=marker if decision_id else "")
     if not posted and unposted is not None:
         unposted.append(body)
     return posted
@@ -1027,10 +1031,12 @@ def post_spec_growth(env, number, revision, detail):
     return post_body(env, number, body, kind="issue", anywhere=True)
 
 
-def post_body(env, number, body, *, kind="pr", anywhere=False):
+def post_body(env, number, body, *, kind="pr", anywhere=False, identity=""):
     """Post BODY as the runner's comment on NUMBER and confirm it landed. True when it is up (already
     the last comment, or with ANYWHERE any comment of the runner's, counts), False when the history
-    could not be read or the post could not be confirmed."""
+    could not be read or the post could not be confirmed. IDENTITY is the stable marker line of a
+    replayed hand-off: a comment of the runner's that starts with it is the same comment, even when
+    the explanation around it changed on replay."""
     history, result = _comment_history(env, number)
     if history is None:
         notify.log(f"#{number}: could not read the comments, so no hand-off comment was posted{pr_helpers.why(result)}")
@@ -1038,9 +1044,11 @@ def post_body(env, number, body, *, kind="pr", anywhere=False):
     bot = bot_login_of(env)
 
     def matches(fields):
-        return fields is not None and runner_authored(fields[0], env.repo.owner, bot) and fields[1] == body
+        if fields is None or not runner_authored(fields[0], env.repo.owner, bot):
+            return False
+        return fields[1].split("\n", 1)[0] == identity if identity else fields[1] == body
 
-    if anywhere:
+    if anywhere or identity:
         if any(matches(_comment_author_body(comment)) for comment in history):
             return True
     elif history and matches(_comment_author_body(history[-1])):

@@ -130,7 +130,7 @@ class Decision:
     backend: str = ""      # "claude" or "deepseek"; "" when no record names one
     model: str = ""        # the model the backend reported (Attempt.actual_model), "" when it reported none (#751)
     profile: dict = field(default_factory=dict)   # a ReplyTask's parsed reply, else {}
-    decision_id: str = ""  # set only by the call that created the record
+    decision_id: str = ""  # identity of the recorded decision, including a replayed one-way door
     cap: int = -1          # max_extra_rounds, when reaching it meant no advisor call
     grants: int = 0        # the extra rounds spent by then
     facts: str = ""        # the runner-facts line of a backend call (#725), "" on every earlier return
@@ -515,7 +515,9 @@ def saved_decision(record, rule=HANDOFF, **extra):
     """The Decision a saved RECORD stands for, repeated without a new advisor call."""
     return Decision(rule, record.get("reason", ""), tuple(record.get("evidence") or ()), record.get("advised", ""),
                     record.get("failure") or "", previous=True, backend=record.get("backend") or "deepseek",
-                    model=record.get("actual_model", ""), facts=record.get("facts", ""), **extra)
+                    model=record.get("actual_model", ""),
+                    decision_id=record.get("decision_id", "") if record.get("one_way_door") else "",
+                    facts=record.get("facts", ""), **extra)
 
 
 def pending_door(env, point, item, task_kind):
@@ -941,7 +943,9 @@ def door_hit(env, point, item, task_kind, mode, rule, actions, one_way, pending,
     refusal = f"one-way door: {one_way}"
     live = mode == "live"
     failure = f"{prior.failure}; {refusal}" if live and prior.failure else refusal if live else prior.failure
-    if not any(r["point"] == point and r.get("one_way_door") == one_way and r.get("mode") == mode for r in pending):
+    matching = [r for r in pending if r["point"] == point and r.get("one_way_door") == one_way and r.get("mode") == mode]
+    decision_id = matching[-1].get("decision_id", "") if matching else ""
+    if not matching:
         decision_id = uuid4().hex
         try:
             append(env, {"kind": "decision", "ts": int(time.time()), "point": point, "repo": env.repo.gh_repo,
@@ -955,7 +959,7 @@ def door_hit(env, point, item, task_kind, mode, rule, actions, one_way, pending,
     if not live:
         return prior
     return Decision(rule, prior.reason, prior.evidence, prior.advised, failure, previous=True, backend=prior.backend,
-                    model=prior.model, cap=prior.cap, grants=prior.grants, one_way_door=one_way)
+                    model=prior.model, cap=prior.cap, grants=prior.grants, decision_id=decision_id, one_way_door=one_way)
 
 
 def advise(env, point, item, snapshot, actions, *, task_kind=None, revalidate=None, rule=HANDOFF, mode=None,
