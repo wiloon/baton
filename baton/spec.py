@@ -415,14 +415,16 @@ GROWTH_MARKER = owner_handoff.marker_line("spec_growth")
 
 
 def growth_record(listed, owner, bot=""):
-    """A handoff bound to the latest trusted revision reply."""
+    """A published growth handoff bound to a reply, or an unpublished one to a review."""
     revision, found = None, None
     for body in runner_bodies_from(listed, owner, bot):
         if match := STATE_RE.match(body):
-            revision = int(match["r"]) if match["k"] == "reply" and not match["h"] else None
+            revision = int(match["r"]) if not match["h"] else None
+            kind = match["k"]
             found = None
         elif revision is not None and body.splitlines()[:2] == [
-                GROWTH_MARKER, f"<!-- baton-spec-growth round={revision} -->"]:
+                GROWTH_MARKER, f"<!-- baton-spec-growth round={revision}"
+                + (" unpublished" if kind == "review" else "") + " -->"]:
             found = body
     return found
 
@@ -1967,22 +1969,32 @@ class Spec:
             notify.log(f"#{n}: could not post the advisor adoption comment{pr_helpers.why(posted)}")
         self.fresh_payload = None   # a resumed post's cached read predates the comment
 
-    def stop_growth(self, detail, revision, inputs):
+    def stop_growth(self, detail, revision, inputs, *, saved=None):
         """Persist intent before posting; the pending record survives a failed label swap."""
         pending = self.path("spec-growth-pending")
-        atomic_json(pending, {"round": revision, "detail": detail, "body": self.body_key(inputs["body"])})
+        if saved is None:
+            saved = {"round": revision, "detail": detail, "body": self.body_key(inputs["body"])}
+        atomic_json(pending, saved)
+        unpublished = "candidate" in saved
+        if unpublished:
+            owner_handoff.clear_retry(self.env, self.issue, owner_handoff.SPEC_BODY_EDIT)
+            recovery.clear(self.env, self.issue, self.issue)
         env = self.env
 
         def explain():
             if growth_record(inputs["comments"], env.owner, bot_login_of(env)):
                 return
-            if not owner_handoff.post_spec_growth(env, self.issue, revision, defang_markers(detail)):
+            if not owner_handoff.post_spec_growth(env, self.issue, revision, defang_markers(detail),
+                                                  unpublished=unpublished):
                 raise Deferred("handoff-retry", "spec_growth", lends_slot=False)
 
         def finish(swapped):
             if swapped.returncode != 0:
                 raise Deferred("handoff-retry", "spec_growth", lends_slot=False)
-            pending.unlink(missing_ok=True)
+            if unpublished:
+                atomic_json(pending, {**saved, "handed_off": True})
+            else:
+                pending.unlink(missing_ok=True)
 
         self.handoff(detail, "spec_growth", remove=("agent-wip", "ready-for-agent"),
                      before_labels=explain, on_labels=finish)
@@ -2001,18 +2013,29 @@ class Spec:
             return False
         listed, env = inputs["comments"], self.env
         kind, round = state_from(listed, env.owner, bot_login_of(env))
-        if saved["round"] == round and kind == "reply":
+        unpublished = "candidate" in saved
+        if saved["round"] == round and kind == ("review" if unpublished else "reply"):
             growth = growth_record(listed, env.owner, bot_login_of(env))
             labels = {label["name"] for label in inputs["labels"]}
             paused = "ready-for-human" in labels and not {"agent-wip", "ready-for-agent"} & labels
             cut = ("ready-for-agent" in labels and "agent-wip" not in labels
-                   and self.body_key(inputs["body"]) != saved["body"])
+                   and (unpublished or self.body_key(inputs["body"]) != saved["body"]))
+            if unpublished and saved.get("handed_off"):
+                if saved.get("published"):
+                    owner_handoff.clear_retry(env, self.issue, owner_handoff.SPEC_ADR_PUSH)
+                    owner_handoff.clear_retry(env, self.issue, owner_handoff.SPEC_ADR_OPEN)
+                    self.push_flag().unlink(missing_ok=True)
+                return "ready-for-human" not in labels and (
+                    self.ready_marked(labels) or "agent-wip" in labels)
             if not growth or not (paused or cut):
-                self.stop_growth(saved["detail"], round, inputs)
+                self.stop_growth(saved["detail"], round, inputs, saved=saved)
                 return False
             owner_handoff.clear_episode(env, self.issue)
             recovery.clear_episode(env, self.issue)
-            pending.unlink(missing_ok=True)
+            if unpublished:
+                atomic_json(pending, {**saved, "handed_off": True})
+            else:
+                pending.unlink(missing_ok=True)
             return not paused
         pending.unlink(missing_ok=True)
         return True
@@ -2717,6 +2740,18 @@ class Spec:
         if status in ("absent", "landed") and not claim():
             return "stop"
         if status == "absent":
+            factor = self.env.config.scheduling.max_spec_growth
+            if factor:
+                try:
+                    baseline = self.path("spec-owner-body").read_text()
+                except (OSError, UnicodeError):
+                    return stop("Could not read the saved owner scope baseline.")
+                detail = scope_growth(baseline, binding["intended"], factor)
+                if detail:
+                    detail += "\n\nRevision summary:\n" + binding["reply"]
+                    saved = {"round": binding["round"], "detail": detail,
+                             "body": binding["original"], "candidate": binding}
+                    return self.stop_growth(detail, binding["round"], self.adr_read, saved=saved)
             body_file = Path(self.ctx, f"issue-{n}-body-edit.md")
             body_file.write_text(binding["intended"])
             edited = pr_helpers.gh("issue", "edit", n, "-R", self.repo, "--body-file", str(body_file),
@@ -2767,6 +2802,7 @@ class Spec:
             "base": "main", "wt": push_binding["wt"],
             "applied": applied if applied is not None else "",
             "author_edit": bool(push_binding.get("author_edit", False)),
+            "growth": push_binding.get("growth", False),
         }
 
     def check_adr_open(self, binding):
@@ -2810,6 +2846,8 @@ class Spec:
             # Only once the reply operation is saved: a crash before this still resumes from the landed open.
             owner_handoff.clear_retry(self.env, n, owner_handoff.SPEC_ADR_OPEN)
 
+        if binding.get("growth"):
+            return self.finish_growth_publication(after_save)
         return self.finish_revision_reply(
             binding["reviser"], binding["model"], binding["round"], binding["human"],
             binding["reply"], binding["mode_note"], binding["max_rounds"], inputs, applied,
@@ -2961,10 +2999,37 @@ class Spec:
             owner_handoff.clear_retry(self.env, n, owner_handoff.SPEC_ADR_PUSH)
             self.push_flag().unlink(missing_ok=True)
 
+        if binding.get("growth"):
+            return self.finish_growth_publication(after_save)
         return self.finish_revision_reply(
             binding["reviser"], binding["model"], binding["round"], binding["human"],
             binding["reply"], binding["mode_note"], binding["max_rounds"], inputs, applied,
             after_save=after_save, author_edit=binding.get("author_edit", False))
+
+    def finish_growth_publication(self, clear):
+        path = self.path("spec-growth-pending")
+        saved = json.loads(path.read_text())
+        atomic_json(path, {**saved, "published": True})
+        clear()
+        return "revised"
+
+    def publish_growth_adr(self, inputs, max_rounds):
+        path = self.path("spec-growth-pending")
+        if not path.exists():
+            return "revised"
+        saved = json.loads(path.read_text())
+        candidate = saved.get("candidate")
+        if not candidate or not candidate["has_commits"] or saved.get("published"):
+            return "revised"
+        adr = self.adr_discovery()
+        if adr is None:
+            return "stop"
+        self.pr = str(adr["number"]) if adr else ""
+        binding = self.adr_push_binding(
+            candidate["reviser"], candidate["model"], candidate["round"], "",
+            candidate["reply"], candidate["mode_note"], max_rounds, inputs, None)
+        binding["growth"] = True
+        return self.push_adr(binding, initial=True)
 
     def push_adr(self, binding, *, initial, pending=None, after_save=None):
         """Save before pushing ADR commits, or consume a due attempt before reconciling (#151)."""
@@ -3055,6 +3120,12 @@ class Spec:
                     return stop("could not observe the remote ref.")
 
         binding = pending["continuation"] if initial else binding
+        if initial and binding.get("growth"):
+            disposition = self.check_adr_push(binding)
+            if disposition == "retry":
+                raise Deferred("handoff-retry", reason, lends_slot=False)
+            if disposition != "ok":
+                return stop(f"Retained ADR inputs: {disposition}.")
         if not initial:
             if git(self.repo_dir, "rev-parse", "-q", "--verify", f"origin/{binding['branch']}") is not None:
                 self.base = f"origin/{binding['branch']}"
@@ -3487,6 +3558,13 @@ class Spec:
                 return False
             if not recovering_worker and answer_intent is None:
                 self.gh("issue", "edit", n, "--remove-label", "ready-for-human", "--add-label", "agent-wip")
+        if step == "review" and not (resume_write or resume_push or resume_post):
+            if self.publish_growth_adr(issue_payload, max_rounds) != "revised":
+                return False
+            if self.path("spec-growth-pending").exists():
+                issue_payload = self.issue_payload()
+                if issue_payload is None:
+                    return False
         return self.run_steps(issue_payload, step, round, max_rounds, answer_intent=answer_intent, adr=adr)
 
     def run_steps(self, issue_payload, step, round, max_rounds, *, answer_intent=None, adr=None):

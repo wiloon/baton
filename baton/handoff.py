@@ -1024,9 +1024,10 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision, head="", un
     return posted
 
 
-def post_spec_growth(env, number, revision, detail):
+def post_spec_growth(env, number, revision, detail, *, unpublished=False):
     """The scope handoff binds its explanation to the revision that exceeded the limit."""
-    body = (f"{marker_line('spec_growth')}\n<!-- baton-spec-growth round={revision} -->\n\n"
+    suffix = " unpublished" if unpublished else ""
+    body = (f"{marker_line('spec_growth')}\n<!-- baton-spec-growth round={revision}{suffix} -->\n\n"
             f"{_sanitize(env, detail)}")
     return post_body(env, number, body, kind="issue", anywhere=True)
 

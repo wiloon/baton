@@ -597,6 +597,7 @@ def test_claude_reviewed_revision_goes_to_agy_when_pool_is_blocked(loop, monkeyp
     context.write_text("issue")
     loop.script = [reviser(body="Goal\nNew step\n", commit=True, model="gemini-4-neon-medium")]
     s = spec.Spec(sess, spec.telemetry.from_env(sess, issue=N), N)
+    s.keep_owner_body(loop.gh.body)
     assert s.worktree()
     base = spec.git(s.wt, "rev-parse", "HEAD")
     assert s.revise_round(1, context, s.issue_payload()) == "revised"

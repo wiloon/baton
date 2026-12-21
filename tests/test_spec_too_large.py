@@ -7,7 +7,7 @@ import pytest
 
 from baton import codex_cli, handoff, session, spec, stub_cli
 from baton.common import Deferred, Request
-from test_spec import sized, _spec_clock, ACCEPT, CHANGES, N, loop, reviser, spec_handoffs, gated, post_as  # noqa: F401  (the fixtures)
+from test_spec import sized, _spec_clock, ACCEPT, CHANGES, N, loop, reviser, spec_handoffs, gated, post_as, _flaky_calls  # noqa: F401  (the fixtures)
 
 SECTION = "### Too large\nThe issue touches 5 modules; cut the parser out first.\n\n"
 REPLY = f"**Verdict:** too-large: five modules\n\n{SECTION}SPEC: too-large"
@@ -356,10 +356,13 @@ def test_growth_guard(loop, spec_handoffs, monkeypatch, factor, oversized, fourt
         body += '- d\n'
     body += 'é' * (199 + oversized - len(body))
     body = '<!-- revision metadata -->\n' + body
+    original = loop.gh.body
     seed(loop)
     loop.script = [CHANGES, reviser(body=body), ACCEPT]
     assert loop.run() is not blocked
     if blocked:
+        assert loop.gh.body == original
+        assert not loop.gh.posted("<!-- baton-spec-reply")
         spec_handoffs('spec_growth', removed=('agent-wip', 'ready-for-agent'))
         assert len(loop.runs) == 2
         record, = loop.gh.posted(handoff.marker_line('spec_growth'))
@@ -406,12 +409,16 @@ def test_cumulative_growth_after_revisions(loop, monkeypatch, spec_handoffs, def
 
     loop.script = [CHANGES, reviser(body="b" * 149), CHANGES, second_revision, ACCEPT]
     if deferred_write:
-        with pytest.raises(Deferred, match="spec_body_edit_failed"):
-            loop.run()
+        # A retry saved by a runner predating the pre-publication check.
+        with monkeypatch.context() as patch:
+            patch.setattr(spec, "scope_growth", lambda *args: "")
+            with pytest.raises(Deferred, match="spec_body_edit_failed"):
+                loop.run()
         assert len(loop.runs) == 4
         clock["now"] += handoff.DELAYS[0]
     assert loop.run() is False
     assert len(loop.runs) == 4
+    assert spec.scope_text(loop.gh.body) == "b" * 149 + "\n"
     assert loop.path("spec-owner-body").read_text() == "a" * 100
     spec_handoffs("spec_growth", removed=("agent-wip", "ready-for-agent"))
 
@@ -442,7 +449,7 @@ def test_growth_handoff_replays_label_swap_without_a_second_review(loop, monkeyp
     seed(loop)
     loop.script = [CHANGES, reviser(body="expanded " * 100), ACCEPT]
     interrupt_handoff_labels(loop, monkeypatch, landed=landed)
-    assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_REPLY_POST)["confirmed"]
+    assert handoff.load_retry(session.resolve(loop.env), N, handoff.SPEC_BODY_EDIT) is None
     assert loop.run() is False
     assert len(loop.runs) == 2 and len(loop.gh.posted(handoff.marker_line("spec_growth"))) == 1
     assert "ready-for-human" in loop.gh.labels and not LABELS & loop.gh.labels
@@ -474,3 +481,105 @@ def test_inline_comments_do_not_hide_visible_growth(loop, spec_handoffs):
     assert loop.run() is False
     assert len(loop.runs) == 2
     spec_handoffs("spec_growth", removed=("agent-wip", "ready-for-agent"))
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+@pytest.mark.parametrize("deferred_open", [False, True])
+def test_unpublished_growth_retains_adr_for_fresh_review(loop, monkeypatch, corrected, deferred_open):
+    seed(loop)
+    original = loop.gh.body
+    loop.script = [CHANGES, reviser(body="expanded " * 100, commit=True)]
+    assert loop.run() is False
+    assert loop.gh.body == original and not loop.gh.adr_pr
+    if corrected:
+        loop.gh.body = "Owner cut"
+    loop.gh.labels.discard("ready-for-human")
+    loop.gh.labels.add("ready-for-agent")
+
+    def accept_published(vendor, output, cwd):
+        assert loop.gh.adr_pr
+        assert not loop.gh.posted("<!-- baton-spec-reply")
+        return ACCEPT
+
+    loop.script = [accept_published]
+    if deferred_open:
+        clock = _spec_clock(monkeypatch)
+        _flaky_calls(monkeypatch, clock, [], ("pr", "create"))
+        with pytest.raises(Deferred, match=handoff.SPEC_ADR_OPEN):
+            loop.run()
+        assert len(loop.runs) == 2
+        clock["now"] += handoff.DELAYS[0]
+    assert loop.run() is True
+    assert not loop.runs[-1]["followup"]
+    assert loop.gh.pr_state == "MERGED"
+
+
+def test_legacy_published_growth_handoff(loop):
+    seed(loop)
+    loop.path("spec-owner-body").write_text("a" * 100)
+    loop.gh.body = "b" * 201
+    loop.gh._comment("<!-- baton-spec-reply round=1 by=codex -->")
+    loop.script = []
+    assert loop.run() is False
+    assert loop.gh.body == "b" * 201
+    record, = loop.gh.posted(handoff.marker_line("spec_growth"))
+    assert "<!-- baton-spec-growth round=1 -->" in record
+    assert not loop.runs
+
+
+def test_unpublished_intent_precedes_retiring_body_write(loop, monkeypatch):
+    seed(loop)
+    original = loop.gh.body
+    loop.script = [CHANGES, reviser(comment="quoted <!-- baton-spec-reply round=9 -->",
+                                   body="expanded " * 100)]
+    clear = handoff.clear_retry
+
+    def crash(env, episode, reason, *args, **kwargs):
+        if reason == handoff.SPEC_BODY_EDIT:
+            raise InterruptedError
+        return clear(env, episode, reason, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(handoff, "clear_retry", crash)
+        with pytest.raises(InterruptedError):
+            loop.run()
+    assert loop.path("spec-growth-pending").exists()
+    assert loop.gh.body == original
+    loop.gh.body = "Owner clarification"
+    assert loop.run() is False
+    assert loop.gh.body == "Owner clarification"
+    record, = loop.gh.posted(handoff.marker_line("spec_growth"))
+    assert "quoted" in record and "<!-- baton-spec-reply round=9 -->" not in record
+    assert len(loop.runs) == 2
+
+
+@pytest.mark.parametrize("changed", ["body", "feedback", "landed"])
+def test_legacy_deferred_growth_reconciles_before_checking_candidate(loop, monkeypatch, changed):
+    clock = _spec_clock(monkeypatch)
+    seed(loop)
+    loop.gh.body = "a" * 100
+    loop.script = [CHANGES, reviser(body="b" * 201)]
+    call = spec.pr_helpers.call
+
+    def interrupt(*args, **kwargs):
+        if args[:2] == ("issue", "edit") and "--body-file" in args:
+            if changed == "landed":
+                call(*args, **kwargs)
+            raise InterruptedError
+        return call(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(spec, "scope_growth", lambda *args: "")
+        patch.setattr(spec.pr_helpers, "call", interrupt)
+        with pytest.raises(InterruptedError):
+            loop.run()
+    if changed == "body":
+        loop.gh.body = "Owner edit"
+    elif changed == "feedback":
+        loop.gh._comment("Owner feedback")
+    retained = loop.gh.body
+    clock["now"] += handoff.DELAYS[0]
+    assert loop.run() is False
+    assert loop.gh.body == retained and len(loop.runs) == 2
+    assert bool(loop.gh.posted(handoff.marker_line("spec_growth"))) == (changed == "landed")
+    assert bool(loop.gh.posted("<!-- baton-spec-reply")) == (changed == "landed")
