@@ -26,6 +26,7 @@ from datetime import datetime
 import difflib
 from html import escape
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -438,16 +439,24 @@ def scope_text(body):
                      if not re.fullmatch(r"\s*(?:<!--(?:(?!-->).)*-->\s*)+", line))
 
 
+SCOPE_TOUCHES_LIMIT = 3
+
+
+def scope_budget(baseline, factor):
+    size = len(scope_text(baseline))
+    return size, size * factor
+
+
 def scope_growth(baseline, current, factor):
-    baseline, current = scope_text(baseline), scope_text(current)
+    original_size, limit = scope_budget(baseline, factor)
+    current = scope_text(current)
     touches = len(md.items(md.section("Touches", current)))
-    limit = len(baseline) * factor
-    if len(current) <= limit and touches <= 3:
+    if len(current) <= limit and touches <= SCOPE_TOUCHES_LIMIT:
         return ""
     headings = lambda body: set(re.findall(r"^#{1,6} +(.+)$", body, re.M))
-    added = ", ".join(sorted(headings(current) - headings(baseline))) or "none"
-    return (f"Scope grew from {len(baseline)} to {len(current)} characters (limit {limit:g}, "
-            f"{factor:g}x); Touches has {touches} entries (limit 3). Added headings: {added}. "
+    added = ", ".join(sorted(headings(current) - headings(scope_text(baseline)))) or "none"
+    return (f"Scope grew from {original_size} to {len(current)} characters (limit {limit:g}, "
+            f"{factor:g}x); Touches has {touches} entries (limit {SCOPE_TOUCHES_LIMIT}). Added headings: {added}. "
             "Cut the scope and label it again.")
 
 
@@ -3174,6 +3183,28 @@ class Spec:
         return stop(f"{detail}.")
 
     # --- the reviser's round ---
+    def revision_budget_note(self, issue_body):
+        """Give the reviser the same cumulative scope budget the growth guard uses."""
+        factor = self.env.config.scheduling.max_spec_growth
+        if not factor:
+            return ""
+        try:
+            baseline = self.path("spec-owner-body").read_text()
+        except (OSError, UnicodeError):
+            return ""  # a legacy missing baseline is handled by the existing growth guard
+        size, limit = scope_budget(baseline, factor)
+        maximum = str(math.floor(limit)) if math.isfinite(limit) else "unbounded"
+        return (f"\n\n## Revision scope budget\n\n"
+                f"Owner baseline: {size} characters. Current body: {len(scope_text(issue_body))} characters. "
+                f"Maximum revised body: {maximum} characters; Touches: at most {SCOPE_TOUCHES_LIMIT} entries. "
+                "Count the complete normalized body including headings, whitespace and required sections, "
+                "excluding standalone HTML comment lines. The budget is cumulative across rounds. "
+                "Edit existing text in place, merge verification into the acceptance criteria, and avoid "
+                "repeating review evidence or implementation plans; put supporting rationale in the reply. "
+                "Keep necessary correctness and safety requirements, owner checks verbatim, required release "
+                "checks and follow-ups. Compact before writing the body; if required behavior cannot fit, "
+                "preserve it and explain why in the reply so the existing growth guard can handle it.")
+
     def revise_round(self, round, context, inputs, max_rounds=None, *, answer_intent=None):
         """"revised", "answered" (advisor posted grounded answers) or "stop"."""
         self.env = tiers.carry(self.env, "spec", self.issue)
@@ -3214,6 +3245,7 @@ class Spec:
                 ("VENDOR", reviser), ("ISSUE", n), ("GH_REPO", self.repo), ("WORKTREE", str(wt)),
                 ("BRANCH", self.branch), ("ROUND", str(round)), ("CONTEXT_FILE", str(context)), ("OUT", out_base),
                 ("AUTHOR_NOTE", prompt_author)], env=self.env)
+            prompt += self.revision_budget_note(issue_body)
             followup = bool(alternating) and reviser == alternating and alt_followup
             for suffix in (".body", ".comment"):
                 Path(f"{out_base}{suffix}").unlink(missing_ok=True)
