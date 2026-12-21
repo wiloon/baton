@@ -2846,12 +2846,7 @@ class Spec:
             # Only once the reply operation is saved: a crash before this still resumes from the landed open.
             owner_handoff.clear_retry(self.env, n, owner_handoff.SPEC_ADR_OPEN)
 
-        if binding.get("growth"):
-            return self.finish_growth_publication(after_save)
-        return self.finish_revision_reply(
-            binding["reviser"], binding["model"], binding["round"], binding["human"],
-            binding["reply"], binding["mode_note"], binding["max_rounds"], inputs, applied,
-            after_save=after_save, author_edit=binding.get("author_edit", False))
+        return self.finish_adr_publication(binding, inputs, applied, after_save)
 
     def open_adr(self, binding, *, initial, pending=None):
         """Save before opening the ADR docs PR, or consume a due attempt (#151)."""
@@ -2999,19 +2994,19 @@ class Spec:
             owner_handoff.clear_retry(self.env, n, owner_handoff.SPEC_ADR_PUSH)
             self.push_flag().unlink(missing_ok=True)
 
+        return self.finish_adr_publication(binding, inputs, applied, after_save)
+
+    def finish_adr_publication(self, binding, inputs, applied, after_save):
         if binding.get("growth"):
-            return self.finish_growth_publication(after_save)
+            path = self.path("spec-growth-pending")
+            saved = json.loads(path.read_text())
+            atomic_json(path, {**saved, "published": True})
+            after_save()
+            return "revised"
         return self.finish_revision_reply(
             binding["reviser"], binding["model"], binding["round"], binding["human"],
             binding["reply"], binding["mode_note"], binding["max_rounds"], inputs, applied,
             after_save=after_save, author_edit=binding.get("author_edit", False))
-
-    def finish_growth_publication(self, clear):
-        path = self.path("spec-growth-pending")
-        saved = json.loads(path.read_text())
-        atomic_json(path, {**saved, "published": True})
-        clear()
-        return "revised"
 
     def publish_growth_adr(self, inputs, max_rounds):
         path = self.path("spec-growth-pending")
