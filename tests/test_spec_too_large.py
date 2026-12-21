@@ -583,3 +583,43 @@ def test_legacy_deferred_growth_reconciles_before_checking_candidate(loop, monke
     assert loop.gh.body == retained and len(loop.runs) == 2
     assert bool(loop.gh.posted(handoff.marker_line("spec_growth"))) == (changed == "landed")
     assert bool(loop.gh.posted("<!-- baton-spec-reply")) == (changed == "landed")
+
+
+def test_retained_adr_updates_existing_pr_after_push_retry(loop, monkeypatch):
+    from baton import common
+    clock = _spec_clock(monkeypatch)
+    seed(loop)
+
+    def expanded(vendor, output, cwd):
+        assert loop.gh.adr_pr
+        Path(cwd, "second-adr.md").write_text("another ADR edit")
+        return reviser(body="expanded " * 100, commit=True)(vendor, output, cwd)
+
+    loop.script = [CHANGES, reviser(commit=True), CHANGES, expanded]
+    assert loop.run() is False
+    remote_ref = f"origin/docs/spec-issue-{N}"
+    prior_head = spec.git(loop.repo, "rev-parse", remote_ref)
+    loop.gh.labels.discard("ready-for-human")
+    loop.gh.labels.add("ready-for-agent")
+    loop.gh.body = "Owner corrected scope"
+    loop.gh._comment("Owner clarified the ADR")
+    def flaky(wt, ref, **kwargs):
+        if clock["now"] < 1_060:
+            return common.PushResult(False, transient=True, detail="connection refused")
+        return common.push(wt, ref, **kwargs)
+
+    monkeypatch.setattr(spec, "push", flaky)
+    with pytest.raises(Deferred, match=handoff.SPEC_ADR_PUSH):
+        loop.run()
+    clock["now"] += handoff.DELAYS[0]
+    def accept_updated(vendor, output, cwd):
+        assert spec.git(loop.repo, "rev-parse", remote_ref) != prior_head
+        assert spec.git(loop.repo, "rev-parse", remote_ref) == loop.gh.head_oid
+        assert Path(cwd, "second-adr.md").exists()
+        return ACCEPT
+
+    loop.script = [accept_updated]
+    assert loop.run() is True
+    assert loop.gh.body == "Owner corrected scope"
+    assert len(loop.gh.posted("<!-- baton-spec-reply")) == 1
+    assert sum(call[:2] == ["pr", "create"] for call in loop.gh.calls) == 1
