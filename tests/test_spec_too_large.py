@@ -623,3 +623,12 @@ def test_retained_adr_updates_existing_pr_after_push_retry(loop, monkeypatch):
     assert loop.gh.body == "Owner corrected scope"
     assert len(loop.gh.posted("<!-- baton-spec-reply")) == 1
     assert sum(call[:2] == ["pr", "create"] for call in loop.gh.calls) == 1
+
+
+def test_inherited_reauthorization_after_landed_growth_handoff(loop, monkeypatch):
+    monkeypatch.setattr(spec.Spec, "inherited", lambda self: True)
+    loop.script = [CHANGES, reviser(body="expanded " * 100), ACCEPT]
+    interrupt_handoff_labels(loop, monkeypatch, landed=True)
+    loop.gh.labels.discard("ready-for-human")
+    assert loop.run() is True
+    assert len(loop.runs) == 3 and not loop.runs[-1]["followup"]

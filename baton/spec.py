@@ -2018,7 +2018,8 @@ class Spec:
             growth = growth_record(listed, env.owner, bot_login_of(env))
             labels = {label["name"] for label in inputs["labels"]}
             paused = "ready-for-human" in labels and not {"agent-wip", "ready-for-agent"} & labels
-            cut = ("ready-for-agent" in labels and "agent-wip" not in labels
+            cut = ("agent-wip" not in labels and "ready-for-human" not in labels
+                   and ("ready-for-agent" in labels or (unpublished and self.ready_marked(labels)))
                    and (unpublished or self.body_key(inputs["body"]) != saved["body"]))
             if unpublished and saved.get("handed_off"):
                 if saved.get("published"):
@@ -2737,8 +2738,6 @@ class Spec:
         edited = None
         if resumed_landed and status not in ("landed", "superseded", "paused"):
             return stop(f"Reconciliation: {status}.")
-        if status in ("absent", "landed") and not claim():
-            return "stop"
         if status == "absent":
             factor = self.env.config.scheduling.max_spec_growth
             if factor:
@@ -2752,6 +2751,9 @@ class Spec:
                     saved = {"round": binding["round"], "detail": detail,
                              "body": binding["original"], "candidate": binding}
                     return self.stop_growth(detail, binding["round"], self.adr_read, saved=saved)
+        if status in ("absent", "landed") and not claim():
+            return "stop"
+        if status == "absent":
             body_file = Path(self.ctx, f"issue-{n}-body-edit.md")
             body_file.write_text(binding["intended"])
             edited = pr_helpers.gh("issue", "edit", n, "-R", self.repo, "--body-file", str(body_file),
