@@ -342,7 +342,8 @@ def test_an_oversized_assessment_basis_cannot_inject_another_marker(loop):
 
 
 @pytest.mark.parametrize("factor, oversized, fourth, blocked", [
-    (2, True, False, True), (2, False, True, True), (2, False, False, False), (0, True, True, False),
+    (2, True, False, True), (2, False, True, True), (2, False, False, False),
+    (2.005, False, False, False), (0, True, True, False),
 ])
 def test_growth_guard(loop, spec_handoffs, monkeypatch, factor, oversized, fourth, blocked):
     import conftest
@@ -359,6 +360,14 @@ def test_growth_guard(loop, spec_handoffs, monkeypatch, factor, oversized, fourt
     seed(loop)
     loop.script = [CHANGES, reviser(body=body), ACCEPT]
     assert loop.run() is not blocked
+    prompt = loop.runs[1]["prompt"]
+    if factor:
+        assert "Owner baseline: 100 characters. Current body: 100 characters." in prompt
+        assert "Maximum revised body: 200 characters; Touches: at most 3 entries." in prompt
+        assert "merge verification into the acceptance criteria" in prompt
+        assert "owner checks verbatim" in prompt
+    else:
+        assert "Revision scope budget" not in prompt
     if blocked:
         spec_handoffs('spec_growth', removed=('agent-wip', 'ready-for-agent'))
         assert len(loop.runs) == 2
@@ -413,7 +422,21 @@ def test_cumulative_growth_after_revisions(loop, monkeypatch, spec_handoffs, def
     assert loop.run() is False
     assert len(loop.runs) == 4
     assert loop.path("spec-owner-body").read_text() == "a" * 100
+    second_prompt = loop.runs[3]["prompt"]
+    assert "Owner baseline: 100 characters. Current body: 150 characters." in second_prompt
+    assert "Maximum revised body: 200 characters" in second_prompt
     spec_handoffs("spec_growth", removed=("agent-wip", "ready-for-agent"))
+
+
+def test_revision_budget_uses_reauthorized_baseline_and_never_invents_one(loop):
+    state = spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N)
+    assert state.revision_budget_note("current") == ""
+    state.keep_owner_body("a" * 100)
+    assert "Maximum revised body: 200 characters" in state.revision_budget_note("current")
+    assert state.keep_growth_cut("é" * 70, 2)
+    note = state.revision_budget_note("é" * 80)
+    assert "Owner baseline: 70 characters. Current body: 80 characters." in note
+    assert "Maximum revised body: 140 characters" in note
 
 
 @pytest.mark.parametrize("variant", ["untrusted", "quoted", "wrong-round", "superseded", "valid", "bot"])
