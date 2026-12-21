@@ -1688,6 +1688,9 @@ class Spec:
 
     def worktree(self):
         self.refresh_main()
+        if self.unpublished_growth_adr():
+            # The growth handoff ends the tick, clearing spec-paused before reauthorization.
+            return self.wt.is_dir()
         if self.path("spec-paused").is_file() and self.wt.is_dir():
             return True   # Retain partial edits/commits from an interrupted revision.
         if self.wt.is_dir():
@@ -3010,13 +3013,19 @@ class Spec:
             binding["reply"], binding["mode_note"], binding["max_rounds"], inputs, applied,
             after_save=after_save, author_edit=binding.get("author_edit", False))
 
-    def publish_growth_adr(self, inputs, max_rounds):
+    def unpublished_growth_adr(self):
         path = self.path("spec-growth-pending")
         if not path.exists():
-            return "revised"
+            return None
         saved = json.loads(path.read_text())
         candidate = saved.get("candidate")
         if not candidate or not candidate["has_commits"] or saved.get("published"):
+            return None
+        return candidate
+
+    def publish_growth_adr(self, inputs, max_rounds):
+        candidate = self.unpublished_growth_adr()
+        if candidate is None:
             return "revised"
         adr = self.adr_discovery()
         if adr is None:

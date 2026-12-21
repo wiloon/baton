@@ -491,6 +491,8 @@ def test_unpublished_growth_retains_adr_for_fresh_review(loop, monkeypatch, corr
     loop.script = [CHANGES, reviser(body="expanded " * 100, commit=True)]
     assert loop.run() is False
     assert loop.gh.body == original and not loop.gh.adr_pr
+    retained_head = spec.git(loop.repo, "rev-parse", f"docs/spec-issue-{N}")
+    loop.path("spec-paused").unlink()
     if corrected:
         loop.gh.body = "Owner cut"
     loop.gh.labels.discard("ready-for-human")
@@ -498,6 +500,9 @@ def test_unpublished_growth_retains_adr_for_fresh_review(loop, monkeypatch, corr
 
     def accept_published(vendor, output, cwd):
         assert loop.gh.adr_pr
+        remote_ref = f"origin/docs/spec-issue-{N}"
+        assert spec.git(loop.repo, "rev-parse", remote_ref) == retained_head
+        assert spec.git(loop.repo, "show", f"{remote_ref}:adr.md") == "adr"
         assert not loop.gh.posted("<!-- baton-spec-reply")
         return ACCEPT
 
@@ -599,6 +604,9 @@ def test_retained_adr_updates_existing_pr_after_push_retry(loop, monkeypatch):
     assert loop.run() is False
     remote_ref = f"origin/docs/spec-issue-{N}"
     prior_head = spec.git(loop.repo, "rev-parse", remote_ref)
+    retained_head = spec.git(loop.repo, "rev-parse", f"docs/spec-issue-{N}")
+    assert retained_head != prior_head
+    loop.path("spec-paused").unlink()
     loop.gh.labels.discard("ready-for-human")
     loop.gh.labels.add("ready-for-agent")
     loop.gh.body = "Owner corrected scope"
@@ -613,9 +621,9 @@ def test_retained_adr_updates_existing_pr_after_push_retry(loop, monkeypatch):
         loop.run()
     clock["now"] += handoff.DELAYS[0]
     def accept_updated(vendor, output, cwd):
-        assert spec.git(loop.repo, "rev-parse", remote_ref) != prior_head
+        assert spec.git(loop.repo, "rev-parse", remote_ref) == retained_head
         assert spec.git(loop.repo, "rev-parse", remote_ref) == loop.gh.head_oid
-        assert Path(cwd, "second-adr.md").exists()
+        assert spec.git(loop.repo, "show", f"{remote_ref}:second-adr.md") == "another ADR edit"
         return ACCEPT
 
     loop.script = [accept_updated]
