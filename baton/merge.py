@@ -678,11 +678,30 @@ class Merger:
             self.update_count += 1
         return head
 
+    def race_state(self):
+        """Refresh eligibility after GitHub's concurrent base-update refusal (ADR 0059)."""
+        try:
+            data = pr_helpers.view(self.pr, "state,mergeStateStatus,headRefOid",
+                                   backoff=pr_helpers.MERGE_BACKOFF)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            data = {}
+        self.merge_head = data.get("headRefOid") or ""
+        if not self.approved_head or self.merge_head != self.approved_head:
+            return data, {"ok": False, "reason": "head_changed", "detail": " The approved head is unavailable or changed."}
+        if data.get("state") == "MERGED":
+            return data, {"ok": True}
+        if data.get("state") != "OPEN" or data.get("mergeStateStatus") not in (
+                "CLEAN", "BEHIND", "DIRTY", "BLOCKED", "UNSTABLE", "HAS_HOOKS", "DRAFT"):
+            return data, {"ok": False, "reason": "merge_failed", "detail": " Live merge eligibility could not be confirmed."}
+        return data, None
+
     def merge_with_updates(self, minutes, *, before_merge=None, pinned=None):
         """Merge the PR, updating a behind branch at most three times (#122).
 
         BEFORE_MERGE: optional callable() -> gate-style dict. Called after a confirmed
-        update and its CI wait, before each merge attempt. A result whose action is not
+        update and its CI wait, before each merge attempt during recovery (including ADR 0059 retries). A result whose action is not
         "merge" stops further attempts.
 
         PINNED: the originally accepted head for an ADR PR (#151, section 6). The update is then the conditional,
@@ -699,11 +718,15 @@ class Merger:
                 return {"ok": False, "reason": "sha_unavailable", "detail": " the accepted head is unavailable"}
             match_sha = validated
         data = self.pr_merge_state()
+        race_retries, race_error = 0, None
         while True:
             self.merge_head = (data or {}).get("headRefOid") or ""
             if self.approved_head and self.merge_head != self.approved_head:
                 return {"ok": False, "reason": "head_changed", "detail": " The approved head changed."}
             status = (data or {}).get("mergeStateStatus")
+            if race_error is not None and race_retries >= 3:
+                return {"ok": False, "reason": "merge_failed",
+                        "detail": f"{pr_helpers.why(race_error)} ({race_retries + 1} attempts including the original refusal)"}
             if status == "DIRTY":
                 return {"ok": False, "reason": "dirty", "detail": " The branch conflicts with its base branch."}
             if status == "BEHIND":
@@ -735,12 +758,21 @@ class Merger:
                 if self.approved_head:
                     self.approved_head = new_sha
                 self.merge_head = new_sha
+            if status == "BEHIND" or race_error is not None:
                 if not self.ci_green(minutes):
                     return {"ok": False, "reason": "ci_after_update_not_green", "detail": ""}
                 if before_merge is not None:
                     gate = before_merge()
                     if gate is not None and gate.get("action") != "merge":
                         return {"ok": False, "reason": "gate", "detail": "", "gate": gate}
+            if race_error is not None:
+                data, stop = self.race_state()
+                if stop is not None:
+                    return stop
+                if data["mergeStateStatus"] in {"BEHIND", "DIRTY"}:
+                    continue
+                match_sha = self.approved_head
+                race_retries += 1
             args = ["pr", "merge", pr, "-R", repo, "--squash"]
             if match_sha:
                 args.extend(["--match-head-commit", match_sha])
@@ -752,7 +784,18 @@ class Merger:
             if pinned is not None and pr_helpers.transient(merged):
                 # a lost answer on the pinned ADR path goes to the saved retry budget, not a re-poll
                 return {"ok": False, "reason": "merge_failed", "detail": pr_helpers.why(merged), "transient": True}
-            data = self.pr_merge_state()   # carried into the next iteration, never re-read
+            race = pinned is None and "Base branch was modified. Review and try the merge again." in (
+                (merged.stderr or "") + (merged.stdout or ""))
+            if race:
+                race_error = merged
+            if race_error is not None:
+                data, stop = self.race_state()
+                if stop is not None:
+                    return stop
+                if race:
+                    continue
+            else:
+                data = self.pr_merge_state()   # carried into the next iteration
             if ((data or {}).get("mergeStateStatus") == "DIRTY"
                     or "the merge commit cannot be cleanly created" in f"{merged.stderr}{merged.stdout}"):
                 self.merge_head = (data or {}).get("headRefOid") or self.merge_head
