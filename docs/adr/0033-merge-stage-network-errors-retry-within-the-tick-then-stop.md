@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR-0059)
 ---
 
 # Merge-stage network errors retry within the tick, then stop as any other failure
