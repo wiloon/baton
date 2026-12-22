@@ -1489,16 +1489,21 @@ GRAPHQL = ("gh: GraphQL: Something went wrong while executing your query on 2026
            "Please include `ED6C:19235B:CCC3FE:DABFAB:6B070372` when reporting this issue.")
 
 
-def github_errors(run, monkeypatch, errors, landed=False):
+def github_errors(run, monkeypatch, errors, landed=False, on_failure=None):
     """The first len(ERRORS) `gh pr merge` tries fail with these stderr texts; LANDED: the failed try merged."""
     import subprocess
     queue, real_call = list(errors), pr_helpers.call
     run.tries = 0
+    run.merge_args = []
     monkeypatch.setattr(pr_helpers, "sleep", lambda s: None)
 
     def call(*args, **kw):
         run.tries += args[:2] == ("pr", "merge")
+        if args[:2] == ("pr", "merge"):
+            run.merge_args.append(args)
         if args[:2] == ("pr", "merge") and queue:
+            if on_failure:
+                on_failure(run.tries)
             if landed:
                 run.gh.set(state="MERGED")
             return subprocess.CompletedProcess(["gh", *args], 1, "", queue.pop(0))
@@ -1528,6 +1533,98 @@ def test_a_merge_the_github_error_hid_is_recorded_as_merged(run, monkeypatch):
     run.go()
     assert not run.labelled("ready-for-human") and "after_merge" in run.events
     assert run.tries == 1
+
+
+BASE_RACE = "gh: GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)"
+
+
+@pytest.mark.parametrize("scenario, attempts, success", [
+    ("clean", 2, True),
+    ("repeated", 4, False),
+    ("behind", 2, True),
+    ("behind_repeated", 4, False),
+    ("dirty", 1, False),
+    ("dirty_last", 4, False),
+    ("behind_last", 4, False),
+    ("changed", 1, False),
+    ("missing_head", 1, False),
+    ("missing_approval", 1, False),
+    ("closed", 1, False),
+    ("unknown", 1, False),
+    ("missing_state", 1, False),
+    ("unreadable", 1, False),
+    ("ci", 1, False),
+    ("gate", 1, False),
+    ("merged", 1, True),
+    ("merged_changed", 1, False),
+    ("closed_after_update", 1, False),
+])
+def test_concurrent_base_update_recovery(run, monkeypatch, scenario, attempts, success):
+    run.gh.set(mergeStateStatus="CLEAN", headRefOid=OLD, update_heads=[NEW],
+               after_update_status="CLEAN")
+    merger = run.merger()
+    merger.approved_head = "" if scenario == "missing_approval" else OLD
+    changes = {
+        "behind": {"mergeStateStatus": "BEHIND"},
+        "dirty": {"mergeStateStatus": "DIRTY"},
+        "changed": {"headRefOid": NEW},
+        "missing_head": {"headRefOid": None},
+        "closed": {"state": "CLOSED"},
+        "unknown": {"state": "UNKNOWN"},
+        "missing_state": {"state": None},
+        "merged": {"state": "MERGED"},
+        "merged_changed": {"state": "MERGED", "headRefOid": NEW},
+        "closed_after_update": {"mergeStateStatus": "BEHIND"},
+        "gate": {"body": CLEAN.replace("none", "- Check layout")},
+    }
+    conflicts = []
+    monkeypatch.setattr(merge.conflict_fix, "run", lambda m, wt: conflicts.append(m.merge_head))
+
+    def reject(n):
+        if n == 1:
+            run.gh.set(**changes.get(scenario, {}))
+            if scenario == "unreadable":
+                run.gh.fail("view")
+        if n == 2 and scenario == "behind_repeated":
+            run.gh.set(mergeStateStatus="BEHIND")
+        if n == 4 and scenario in {"dirty_last", "behind_last"}:
+            run.gh.set(mergeStateStatus=scenario.split("_")[0].upper())
+
+    github_errors(run, monkeypatch, [BASE_RACE] * (5 if "repeated" in scenario or scenario.endswith("_last") else 1),
+                  on_failure=reject)
+    if scenario == "ci":
+        run.greens = [True, False]
+    if scenario == "closed_after_update":
+        def green(self, minutes):
+            if any(c[:2] == ["pr", "update-branch"] for c in run.gh.calls()):
+                run.gh.set(state="CLOSED")
+            return True
+        monkeypatch.setattr(merge.Merger, "ci_green", green)
+
+    merger.merge_or_handoff(str(run.wt))
+    assert run.tries == attempts
+    assert ("after_merge" in run.events) == success
+    assert any(c[:2] == ["pr", "view"] and "state" in c[c.index("--json") + 1].split(",")
+               and "mergeStateStatus" in c[c.index("--json") + 1].split(",")
+               for c in run.gh.calls() if "--json" in c)
+    assert conflicts == ([OLD] if scenario in {"dirty", "dirty_last"} else [])
+    expected_heads = {"behind": [NEW], "behind_repeated": [OLD, NEW, NEW]}
+    assert [args[-2:] for args in run.merge_args[1:]] == [
+        ("--match-head-commit", head) for head in expected_heads.get(scenario, [OLD] * (attempts - 1))]
+    if not success and scenario not in {"dirty", "dirty_last"}:
+        assert run.labelled("ready-for-human")
+    if scenario == "ci":
+        assert "notify PR #335: CI not green" in run.events
+    if scenario == "gate":
+        assert "notify PR #335 needs a manual check" in run.events
+    if "repeated" in scenario or scenario == "behind_last":
+        detail = run.texts["PR #335 merge failed"]
+        assert "Base branch was modified" in detail and "4 attempts" in detail
+    if scenario == "behind_last":
+        assert not any(c[:2] == ["pr", "update-branch"] for c in run.gh.calls())
+    if scenario in {"clean", "behind"}:
+        assert run.events.count("ci") == 2
+        assert not run.labelled("ready-for-human")
 
 
 def label_outage(run):
