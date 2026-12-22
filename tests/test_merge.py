@@ -1544,6 +1544,8 @@ BASE_RACE = "gh: GraphQL: Base branch was modified. Review and try the merge aga
     ("behind", 2, True),
     ("behind_repeated", 4, False),
     ("dirty", 1, False),
+    ("dirty_last", 4, False),
+    ("behind_last", 4, False),
     ("changed", 1, False),
     ("missing_head", 1, False),
     ("missing_approval", 1, False),
@@ -1585,8 +1587,10 @@ def test_concurrent_base_update_recovery(run, monkeypatch, scenario, attempts, s
                 run.gh.fail("view")
         if n == 2 and scenario == "behind_repeated":
             run.gh.set(mergeStateStatus="BEHIND")
+        if n == 4 and scenario in {"dirty_last", "behind_last"}:
+            run.gh.set(mergeStateStatus=scenario.split("_")[0].upper())
 
-    github_errors(run, monkeypatch, [BASE_RACE] * (5 if "repeated" in scenario else 1),
+    github_errors(run, monkeypatch, [BASE_RACE] * (5 if "repeated" in scenario or scenario.endswith("_last") else 1),
                   on_failure=reject)
     if scenario == "ci":
         run.greens = [True, False]
@@ -1603,19 +1607,21 @@ def test_concurrent_base_update_recovery(run, monkeypatch, scenario, attempts, s
     assert any(c[:2] == ["pr", "view"] and "state" in c[c.index("--json") + 1].split(",")
                and "mergeStateStatus" in c[c.index("--json") + 1].split(",")
                for c in run.gh.calls() if "--json" in c)
-    assert conflicts == ([OLD] if scenario == "dirty" else [])
+    assert conflicts == ([OLD] if scenario in {"dirty", "dirty_last"} else [])
     expected_heads = {"behind": [NEW], "behind_repeated": [OLD, NEW, NEW]}
     assert [args[-2:] for args in run.merge_args[1:]] == [
         ("--match-head-commit", head) for head in expected_heads.get(scenario, [OLD] * (attempts - 1))]
-    if not success and scenario != "dirty":
+    if not success and scenario not in {"dirty", "dirty_last"}:
         assert run.labelled("ready-for-human")
     if scenario == "ci":
         assert "notify PR #335: CI not green" in run.events
     if scenario == "gate":
         assert "notify PR #335 needs a manual check" in run.events
-    if "repeated" in scenario:
+    if "repeated" in scenario or scenario == "behind_last":
         detail = run.texts["PR #335 merge failed"]
         assert "Base branch was modified" in detail and "4 attempts" in detail
+    if scenario == "behind_last":
+        assert not any(c[:2] == ["pr", "update-branch"] for c in run.gh.calls())
     if scenario in {"clean", "behind"}:
         assert run.events.count("ci") == 2
         assert not run.labelled("ready-for-human")

@@ -724,11 +724,11 @@ class Merger:
             if self.approved_head and self.merge_head != self.approved_head:
                 return {"ok": False, "reason": "head_changed", "detail": " The approved head changed."}
             status = (data or {}).get("mergeStateStatus")
+            if status == "DIRTY":
+                return {"ok": False, "reason": "dirty", "detail": " The branch conflicts with its base branch."}
             if race_error is not None and race_retries >= 3:
                 return {"ok": False, "reason": "merge_failed",
                         "detail": f"{pr_helpers.why(race_error)} ({race_retries + 1} attempts including the original refusal)"}
-            if status == "DIRTY":
-                return {"ok": False, "reason": "dirty", "detail": " The branch conflicts with its base branch."}
             if status == "BEHIND":
                 if updates >= 3:
                     return {"ok": False, "reason": "behind_exhausted", "detail": ""}
