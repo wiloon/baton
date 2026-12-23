@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from baton import codex_cli, handoff, session, spec, stub_cli
+from baton import agents, codex_cli, handoff, session, spec, stub_cli
 from baton.common import Deferred, Request
 from test_spec import sized, _spec_clock, ACCEPT, CHANGES, N, loop, reviser, spec_handoffs, gated, post_as, _flaky_calls  # noqa: F401  (the fixtures)
 
@@ -227,6 +227,7 @@ def test_a_requeued_too_large_issue_gets_a_fresh_review_at_the_next_round(loop):
     assert [r["role"] for r in loop.runs] == ["spec_review", "spec_review"]
     assert [r["followup"] for r in loop.runs] == [False, False]
     prompt = " ".join(loop.runs[1]["prompt"].split())
+    assert_feasibility_guidance(prompt)
     assert "spec review round 2 " in prompt
     assert "a fresh review of the full reduced scope, not a follow-up" in prompt
     assert "then `AGENTS.md` and the owner's principles" in prompt
@@ -299,6 +300,72 @@ def test_size_assessment_controls_fresh_review(loop, spec_handoffs, verdicts, ve
         spec_handoffs("spec_rejected")
     if effective in ("reject", "too-large"):
         assert len(loop.runs) == 1 and not loop.gh.posted("<!-- baton-verdict")
+
+
+def assert_feasibility_guidance(prompt):
+    assert "Trace the affected normal production path" in prompt
+    assert "dependency, authorization and state boundaries" in prompt
+    assert "current contracts and the sibling/blocker evidence" in prompt
+    assert "cite concrete code or ADR evidence" in prompt
+    assert "smallest working slice" in prompt
+    assert "existing seams and fixtures" in prompt
+    assert "A total above 400 requires `SPEC: too-large`" in prompt
+    assert "without reopening settled scope" in prompt
+    assert "No new issue heading is required" in prompt
+
+
+# Illustrative code evidence and scripted reviews, not live model accuracy tests.
+@pytest.mark.parametrize("vendor", sorted(agents.ADAPTERS))
+@pytest.mark.parametrize("scenario, evidence, verdict, implementation, tests", [
+    pytest.param("Publish across contexts",
+                 "publish.py:42 calls access.py:18, whose contract lacks a cross-context grant; "
+                 "the open sibling owns that grant. Publication, grant support and regression tests "
+                 "require separate slices (260 production + 160 test lines).",
+                 "too-large", 260, 160, id="cross-context-publication"),
+    pytest.param("Authorize queued content writes",
+                 "worker.py:30 reloads pending writes after restart; content.py:51 commits them "
+                 "without an atomic authorization check. ADR 0002 leaves the security trade-off open.",
+                 "changes", 100, 80, id="restart-authorization"),
+    pytest.param("Trim a parser input",
+                 "handler.py:12 calls parser.py:8; the parser already owns whitespace handling "
+                 "and its existing fixture exercises that production path.",
+                 "accept", 8, 12, id="small-self-contained"),
+])
+def test_feasibility_review_scenarios(loop, monkeypatch, verdicts, vendor, scenario, evidence,
+                                     verdict, implementation, tests):
+    monkeypatch.setattr(spec.Spec, "pick", lambda self, role, *args, **kwargs:
+                        vendor if role == "spec_reviewer" else "claude")
+    loop.gh.body = f"Goal: {scenario}\nIllustrative repository evidence: {evidence}\n"
+    block = assessment(implementation_lines=implementation, test_lines=tests,
+                       total_lines=implementation + tests, basis=evidence)
+    details = {"too-large": f"### Too large\n{evidence}\nCut publication scope.",
+               "changes": f"### Points\n1. [owner] {evidence}",
+               "accept": f"### Points\nNone. {evidence}"}[verdict]
+    loop.script = [too_large(f"{block}{details}\nSPEC: {verdict}", f"SPEC: {verdict}")]
+    if verdict == "changes":
+        loop.script.append(reviser("### Decisions for the owner\n- Choose the atomic authorization contract.",
+                                   outcome="SPEC: human"))
+    assert loop.run() is (verdict == "accept")
+    review = loop.runs[0]
+    assert review["vendor"] == vendor
+    prompt = " ".join(review["prompt"].split())
+    assert_feasibility_guidance(prompt)
+    assert verdicts[0] == f"SPEC: {verdict}"
+    if verdict == "accept":
+        assert evidence in loop.gh.posted("<!-- baton-verdict: accept")[0]
+    else:
+        assert evidence in reviews(loop)[0]
+        assert "ready-for-human" in loop.gh.labels
+    assert [run["role"] for run in loop.runs] == (["spec_review", "spec"] if verdict == "changes" else ["spec_review"])
+
+
+def test_feasibility_guidance_respects_followup_reading(loop):
+    loop.script = [CHANGES, reviser(), ACCEPT]
+    assert loop.run() is True
+    prompt = " ".join(loop.runs[-1]["prompt"].split())
+    assert_feasibility_guidance(prompt)
+    assert "Then review only the text the reviser changed" in prompt
+    assert "only where the revision or an earlier point touches them" in prompt
 
 
 INVALID_ASSESSMENTS = [assessment() * 2, "```baton-size\nnot json\n```\n",
