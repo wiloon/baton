@@ -19,7 +19,8 @@ from baton.fix import fix_pr as fix_pr_run
 from baton.common import Deferred, MARKER_PREFIX
 import conftest
 from conftest import grok_stream, full_text, sh, watch_retirement
-from test_agy import SCREENSHOT_MODEL, fake_screenshot_probe, stream as agy_stream, with_agy, with_agy_screenshot
+from test_agy import (SCREENSHOT_MODEL, fake_screenshot_probe, fake_screenshot_settings_ack,
+                      stream as agy_stream, with_agy, with_agy_screenshot)
 from test_review_design import DESIGN_ITEM
 from test_review_design_rounds import D11
 from test_review import (  # noqa: F401  (fixtures)
@@ -1253,6 +1254,7 @@ def through_screenshot_cli(monkeypatch, cli_module, cli):
             return cli(args, log, minutes, env, cwd=cwd)
         if log.name == "permission-probe.jsonl":
             return fake_screenshot_probe(args, log, cwd)
+        fake_screenshot_settings_ack(args)
         rc = cli(args, log, minutes, env, cwd=cwd)
         log.write_text(log.read_text().replace('"cwd": "/w"', '"cwd": ' + json.dumps(str(cwd))))
         return rc

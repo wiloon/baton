@@ -645,30 +645,31 @@ def tool_permission_error(step, info):
     error = info.get("error")
     if step["state"] == "ERROR" and isinstance(error, dict) and error.get("type") == "TOOL_ERROR":
         message = error.get("message")
-        if isinstance(message, str) and message.startswith("permission check failed for "):
+        if (isinstance(message, str) and message.startswith("permission check failed for ")
+                and ": Permission denied for " in message):
             return message
     return ""
 
 
-def has_tool_permission_denial(text, tool, *, target=None, action=None):
+def has_tool_permission_denial(text, tool, *, target=None, path_parameter="Path", action=None):
     """Match a native tool permission error or attribute a headless result denial to one tool call."""
     candidates = []
     for step, info in tool_steps(text):
         if info["name"] != tool:
             continue
         params = info.get("parameters")
-        matches = target is None or (isinstance(params, dict) and target in params.values())
+        matches = target is None or (isinstance(params, dict) and params.get(path_parameter) == target)
         if matches and tool_permission_error(step, info):
             return True
         if step["state"] == "DONE" and not info.get("output") and not info.get("error"):
             candidates.append(matches)
     denied = result_event(text).get("denied_actions")
     return (candidates == [True] and isinstance(denied, list)
-            and any(isinstance(item, dict) and item.get("action") == (action or tool) for item in denied))
+            and sum(isinstance(item, dict) and item.get("action") == (action or tool) for item in denied) == 1)
 
 
 def verify_screenshot_permissions(command, project, settings, req, env):
-    """Probe the exact command and settings before giving agy any PR inputs."""
+    """Probe the headless command and settings before sending the PR review prompt."""
     allowed = project / "policy-probe.txt"
     refused = project / "policy-probe.txt.other"
     allowed.write_text("Allowed canary.\n")
@@ -717,9 +718,11 @@ def denial_items(result, text):
     return items
 
 
-def screenshot_trace_problem(text, project, settings):
+def screenshot_trace_problem(text, project, settings, loaded_settings):
     if init_cwd(init_event(text)) != str(project):
         return "Agy did not confirm the disposable screenshot project"
+    if not loaded_settings:
+        return "Agy did not confirm the session allowlist"
     allowed = set(settings["permissions"]["allow"])
     for _, info in tool_steps(text):
         params = info.get("parameters")
@@ -770,6 +773,7 @@ def run(req):
         prompt = req.prompt + screenshot_rules_note()
         with screenshot_project(req.project_root, "agy-screenshot-") as project:
             settings_file = project / "session-settings.json"
+            cli_log = project / "review-cli.log"
             settings = json.loads(settings_json)
             command = ["agy", "--no-server", "--disable-slash-commands", "--output-format", "stream-json",
                        "--model", req.model, "--mode", mode, "--sandbox", "--settings", str(settings_file),
@@ -778,8 +782,15 @@ def run(req):
             if problem:
                 req.log.write_text(f"{CANNOT_START} agy: {problem}\n")
                 return Run(127, f"RESULT: failed {problem}", "", "", f"cannot start: {problem}", no_result_line=True)
+            # The isolated 1.6.4 process reports its session settings before processing the prompt.
+            rules = " ".join(json.loads(settings_file.read_text())["permissions"]["allow"])
+            expected = (f"permissions=&{{Allow:[{rules}] Deny:[] Ask:[] V2Migrated:false}}, "
+                        "toolPermission=request-review")
             # -p takes the prompt and must be last.
-            rc = run_cli([*command, "-p", prompt], req.log, req.minutes, env, cwd=project)
+            rc = run_cli([*command, "--log-file", str(cli_log), "-p", prompt], req.log, req.minutes, env, cwd=project)
+            applied = [line.partition("CLI settings initialized: ")[2] for line in read(cli_log).splitlines()
+                       if "cli_setting_manager.go:" in line and "CLI settings initialized: " in line]
+            loaded_settings = applied == [expected]
     else:
         from . import session
         repo = session.resolve().repo
@@ -812,7 +823,7 @@ def run(req):
     why = failure(req, result, model, denials, init=init) if rc == 0 else ""
     if req.role == "screenshot_review":
         if rc == 0 and not why:
-            why = screenshot_trace_problem(text, project, settings)
+            why = screenshot_trace_problem(text, project, settings, loaded_settings)
         no_verdict = False
         if rc != 0:
             outcome = f"RESULT: failed rc={rc} (log {req.log})"
