@@ -1724,10 +1724,25 @@ def test_screenshot_review_retains_readonly_reset_safeguard_when_worktree_is_dir
     assert not Path(cwd).exists()
 
 
-def test_screenshot_review_removes_stale_artifact_on_rejection(agy_runner):
-    out_file = agy_runner.root / "artifacts" / "screenshot-review.md"
+def _stale_artifact(root):
+    out_file = root / "artifacts" / "screenshot-review.md"
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text("stale review\n")
+    return out_file
+
+
+def _assert_screenshot_refused(agy_runner):
+    out_file = _stale_artifact(agy_runner.root)
+    agy_runner.plan(stream=stream("## Must fix\nnone\nREVIEW: pass",
+                                  model=SCREENSHOT_MODEL, permission_mode="request-review"))
+    out = agy_runner.run("screenshot_review", output=str(out_file))
+    assert out["status"] == "failure"
+    assert agy_runner.calls() == []
+    assert not out_file.exists()
+
+
+def test_screenshot_review_removes_stale_artifact_on_rejection(agy_runner):
+    out_file = _stale_artifact(agy_runner.root)
     agy_runner.plan(stream=stream("## Must fix\nnone\nREVIEW: pass\nextra",
                                   model=SCREENSHOT_MODEL, permission_mode="request-review"))
     out = agy_runner.run("screenshot_review", output=str(out_file))
@@ -1744,15 +1759,7 @@ def test_screenshot_review_removes_stale_artifact_on_rejection(agy_runner):
 ], ids=["below-min", "empty", "unparseable", "nonzero-exit"])
 def test_screenshot_review_refuses_to_launch_on_unverified_cli_version(agy_runner, stdout, rc):
     agy_runner.set_version(stdout=stdout, rc=rc)
-    out_file = agy_runner.root / "artifacts" / "screenshot-review.md"
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    out_file.write_text("stale review\n")
-    agy_runner.plan(stream=stream("## Must fix\nnone\nREVIEW: pass",
-                                  model=SCREENSHOT_MODEL, permission_mode="request-review"))
-    out = agy_runner.run("screenshot_review", output=str(out_file))
-    assert out["status"] == "failure"
-    assert agy_runner.calls() == []
-    assert not out_file.exists()
+    _assert_screenshot_refused(agy_runner)
 
 
 @pytest.mark.parametrize("content", [
@@ -1766,15 +1773,7 @@ def test_screenshot_review_refuses_to_launch_when_user_settings_relax_policy(agy
     user_settings = Path(os.environ["HOME"]) / ".gemini" / "settings.json"
     user_settings.parent.mkdir(parents=True, exist_ok=True)
     user_settings.write_text(content)
-    out_file = agy_runner.root / "artifacts" / "screenshot-review.md"
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    out_file.write_text("stale review\n")
-    agy_runner.plan(stream=stream("## Must fix\nnone\nREVIEW: pass",
-                                  model=SCREENSHOT_MODEL, permission_mode="request-review"))
-    out = agy_runner.run("screenshot_review", output=str(out_file))
-    assert out["status"] == "failure"
-    assert agy_runner.calls() == []
-    assert not out_file.exists()
+    _assert_screenshot_refused(agy_runner)
 
 
 def test_screenshot_review_allows_benign_user_settings(agy_runner):
@@ -1793,9 +1792,7 @@ def test_screenshot_review_allows_benign_user_settings(agy_runner):
     ("request-review", True),
 ], ids=["missing-mode", "plan-mode", "accept-edits-mode", "worktree-cwd"])
 def test_screenshot_review_rejects_unconfirmed_enforcement_in_init(agy_runner, permission_mode, use_wt_cwd):
-    out_file = agy_runner.root / "artifacts" / "screenshot-review.md"
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    out_file.write_text("stale review\n")
+    out_file = _stale_artifact(agy_runner.root)
     cwd = str(agy_runner.worktree) if use_wt_cwd else "/w"
     agy_runner.plan(stream=stream("## Must fix\nnone\n## Screenshots\n- ok\nREVIEW: pass",
                                   model=SCREENSHOT_MODEL, permission_mode=permission_mode, cwd=cwd))
@@ -1806,9 +1803,7 @@ def test_screenshot_review_rejects_unconfirmed_enforcement_in_init(agy_runner, p
 
 def test_screenshot_review_clears_stale_artifact_when_project_setup_fails(agy_runner, monkeypatch):
     from baton import common
-    out_file = agy_runner.root / "artifacts" / "screenshot-review.md"
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    out_file.write_text("stale review\n")
+    out_file = _stale_artifact(agy_runner.root)
     real_git_result = common.git_result
     monkeypatch.setattr(common, "git_result",
                         lambda cwd, *a: subprocess.CompletedProcess(["git", *a], 1, "", "init boom")
