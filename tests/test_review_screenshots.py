@@ -1333,7 +1333,7 @@ def test_a_screenshot_review_keeps_a_finding_that_quotes_a_marker_defanged(loop,
                 Path(args[args.index("--output-last-message") + 1]).write_text(text)
                 log.write_text("")
             elif vendor == "agy":
-                log.write_text(agy_stream(text, model=SCREENSHOT_MODEL))
+                log.write_text(agy_stream(text, model=SCREENSHOT_MODEL, permission_mode="request-review"))
             else:   # the final assistant event carries the review; the result event is only the fallback
                 log.write_text(grok_stream(text, result="FALLBACK ONLY\nREVIEW: pass"))
             return 0
@@ -1376,7 +1376,10 @@ def declare_agy_screenshot(loop, monkeypatch, screenshot=SCREENSHOT_MODEL):
 
 def agy_reviews_screenshots(loop, monkeypatch, screenshot=SCREENSHOT_MODEL):
     """Declare agy with screenshot_reviewer and rest the other screenshot vendors so selection falls to agy."""
+    from baton import agy_cli
     declare_agy_screenshot(loop, monkeypatch, screenshot=screenshot)
+    monkeypatch.setattr(agy_cli, "_cli_version", lambda env, cwd=None: (agy_cli.SCREENSHOT_MIN_VERSION, "agy 1.5.16"))
+    monkeypatch.setattr(agy_cli, "_user_settings_problem", lambda env: "")
     loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
     Path(loop.env["STATE"], f"pr-{PR}-authors").write_text("claude\n")
     loop.after["review"] = lambda: [rest(loop, v, 86400) for v in ("claude", "codex", "grok")]
@@ -1385,7 +1388,8 @@ def agy_reviews_screenshots(loop, monkeypatch, screenshot=SCREENSHOT_MODEL):
 def agy_step_denial_stream(response, *, model=SCREENSHOT_MODEL):
     """An agy stream with SUCCESS and no denied_actions, but a step_update permission auto-denial."""
     return "\n".join(json.dumps(obj) for obj in (
-        {"event": "init", "conversation_id": "c-step", "init": {"model": model}},
+        {"event": "init", "conversation_id": "c-step",
+         "init": {"model": model, "permission_mode": "request-review"}},
         {"event": "step_update", "step": {"message": "tool read_file was auto-denied by policy"}},
         {"event": "result", "result": {"status": "SUCCESS", "response": response, "conversation_id": "c-step",
                                        "usage": {"inputTokens": 100, "outputTokens": 7}}},
@@ -1434,8 +1438,10 @@ def test_an_agy_screenshot_review_posts_its_final_message(loop, monkeypatch, bod
     calls = []
 
     def cli(args, log, minutes, child, cwd=None):
-        calls.append((args, cwd))
-        log.write_text(agy_stream(f"{body}\n{verdict}{suffix}", model=SCREENSHOT_MODEL))
+        settings = json.loads((Path(cwd) / ".gemini" / "settings.json").read_text())
+        calls.append((args, cwd, settings))
+        log.write_text(agy_stream(f"{body}\n{verdict}{suffix}", model=SCREENSHOT_MODEL,
+                                  permission_mode="request-review"))
         return 0
 
     through_screenshot_cli(monkeypatch, agy_cli, cli)
@@ -1449,12 +1455,12 @@ def test_an_agy_screenshot_review_posts_its_final_message(loop, monkeypatch, bod
     outcome = run_agy_screenshot(loop)
     assert outcome == verdict
     assert len(calls) == 1
-    args, cwd = calls[0]
+    args, cwd, settings = calls[0]
     assert args[args.index("--model") + 1] == SCREENSHOT_MODEL
     assert args[args.index("--mode") + 1] == "request-review"
-    assert "--sandbox" in args and "--add-dir" not in args
+    assert "--sandbox" in args and "--add-dir" not in args and "--settings" not in args
     assert Path(cwd).name.startswith("agy-screenshot-") and not Path(cwd).exists()
-    allow = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
+    allow = settings["permissions"]["allow"]
     assert all(rule.startswith("read_file(") for rule in allow)
     assert f"read_file({(shots / '01-a.png').resolve()})" in allow
     ctx_files = list(ctx.glob(f"pr-{PR}-screenshot-review-1-*.md"))
@@ -1477,22 +1483,30 @@ GOOD_SHOT_REPLY = "## Must fix\nnone\n## Screenshots\n- 01-a.png — ok\nREVIEW:
 
 
 @pytest.mark.parametrize("rc, payload", [
-    (1, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL)),
-    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, status="FAILED")),
-    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, status="")),
-    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, denied=[{"tool": "read_file", "path": "/outside/x"}])),
+    (1, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, permission_mode="request-review")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, status="FAILED", permission_mode="request-review")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, status="", permission_mode="request-review")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, denied=[{"tool": "read_file", "path": "/outside/x"}],
+                   permission_mode="request-review")),
     (0, agy_step_denial_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL)),
-    (0, agy_stream("REVIEW: pass", model=SCREENSHOT_MODEL)),
-    (0, agy_stream("\n   \nREVIEW: pass\n", model=SCREENSHOT_MODEL)),
-    (0, agy_stream("", model=SCREENSHOT_MODEL)),
-    (0, agy_stream("## Must fix\nnone\n## Screenshots\n- 01-a.png — ok", model=SCREENSHOT_MODEL)),
-    (0, agy_stream("## Must fix\nnone\nREVIEW: pass\nTrailing note", model=SCREENSHOT_MODEL)),
-    (0, agy_stream("## Must fix\nnone\nREVIEW: pass (looks good)", model=SCREENSHOT_MODEL)),
-    (0, agy_stream("## Must fix\nnone\nREVIEW: changes — see above", model=SCREENSHOT_MODEL)),
-    (0, agy_stream(GOOD_SHOT_REPLY, model="")),
-    (0, agy_stream(GOOD_SHOT_REPLY, model="claude-opus-5-5-high")),
-    (0, agy_stream(GOOD_SHOT_REPLY, model="gemini-4-neon-medium")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, permission_mode="plan")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL)),
+    (0, agy_stream("REVIEW: pass", model=SCREENSHOT_MODEL, permission_mode="request-review")),
+    (0, agy_stream("\n   \nREVIEW: pass\n", model=SCREENSHOT_MODEL, permission_mode="request-review")),
+    (0, agy_stream("", model=SCREENSHOT_MODEL, permission_mode="request-review")),
+    (0, agy_stream("## Must fix\nnone\n## Screenshots\n- 01-a.png — ok", model=SCREENSHOT_MODEL,
+                   permission_mode="request-review")),
+    (0, agy_stream("## Must fix\nnone\nREVIEW: pass\nTrailing note", model=SCREENSHOT_MODEL,
+                   permission_mode="request-review")),
+    (0, agy_stream("## Must fix\nnone\nREVIEW: pass (looks good)", model=SCREENSHOT_MODEL,
+                   permission_mode="request-review")),
+    (0, agy_stream("## Must fix\nnone\nREVIEW: changes — see above", model=SCREENSHOT_MODEL,
+                   permission_mode="request-review")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model="", permission_mode="request-review")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model="claude-opus-5-5-high", permission_mode="request-review")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model="gemini-4-neon-medium", permission_mode="request-review")),
 ], ids=["nonzero-exit", "failed-status", "missing-status", "denied-actions", "step-update-denial",
+        "wrong-permission-mode", "missing-permission-mode",
         "blank-body", "whitespace-body", "empty-reply", "missing-verdict", "nonterminal-verdict",
         "qualified-pass", "qualified-changes", "missing-model", "non-gemini-model", "mismatched-model"])
 def test_an_agy_screenshot_review_rejects_unvalidated_runs_without_posting(loop, monkeypatch, rc, payload):
@@ -1526,10 +1540,12 @@ def test_an_agy_screenshot_review_retries_on_denial_and_publishes_only_clean_att
     first_body = "## Must fix\nnone\n## Screenshots\n- 01-a.png — from denied attempt"
     clean_body = "## Must fix\nnone\n## Screenshots\n- 01-a.png — verified after retry"
     first_payload = (agy_stream(f"{first_body}\nREVIEW: pass", model=SCREENSHOT_MODEL,
-                                denied=[{"tool": "read_file", "path": "/outside/secret"}])
+                                denied=[{"tool": "read_file", "path": "/outside/secret"}],
+                                permission_mode="request-review")
                      if denial_source == "denied_actions"
                      else agy_step_denial_stream(f"{first_body}\nREVIEW: pass", model=SCREENSHOT_MODEL))
-    second_payload = agy_stream(f"{clean_body}\nREVIEW: pass", model=SCREENSHOT_MODEL)
+    second_payload = agy_stream(f"{clean_body}\nREVIEW: pass", model=SCREENSHOT_MODEL,
+                                permission_mode="request-review")
     calls = []
     artifact_before_retry = []
 

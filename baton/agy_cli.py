@@ -7,21 +7,19 @@ a tool: it exits 0 with an empty response, so denied actions, an empty response 
 evidence all make a failed run here, and a failed write run is reset to its start commit.
 Like Grok it gets no GitHub access: the runner pushes and posts for it.
 """
-import contextlib
 import json
 import math
 import os
 import re
 import shlex
-import shutil
 import stat
 import subprocess
 import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from .common import (Run, child_env, events, git, has_result_line, log_objects, outcome_line, read, resumable,
-                     run_cli, usage_total)
+from .common import (CANNOT_START, Run, child_env, events, git, has_result_line, log_objects, outcome_line, read,
+                     resumable, run_cli, screenshot_project, usage_total)
 
 ID = "agy"
 DISPLAY_NAME = "Antigravity"
@@ -91,6 +89,9 @@ SPEC_TEXT = {
 SPEC_UNMARKED_REVIEWER = False
 
 CLI_LOG = ".gemini/antigravity-cli/cli.log"
+# Minimum agy CLI version verified to emit nested init.permission_mode and enforce request-review (#233, #1179).
+SCREENSHOT_MIN_VERSION = (1, 5, 16)
+USER_SETTINGS_FILES = (".gemini/settings.json", ".gemini/antigravity-cli/settings.json")
 # Read-only commands every role needs, and what dev/fix add on top. The repository's CI command
 # and verify hook are appended per run (permissions_settings).
 # Read-only inspection commands. A headless agy run stops with an empty reply at the first denied
@@ -323,7 +324,8 @@ def permissions_settings(role, ci_command, verify_hook=None, e2e_hook=None):
 
 
 def _canonical_tree_files(directory, *, skip_git=False):
-    """Canonical paths of regular files contained within DIRECTORY; escaping or broken symlinks are excluded."""
+    """Canonical paths of regular files contained within DIRECTORY; escaping, broken, or excluded
+    canonical targets (such as symlinks into .git) are excluded."""
     if not directory:
         return []
     try:
@@ -343,13 +345,17 @@ def _canonical_tree_files(directory, *, skip_git=False):
                 st = os.stat(resolved)
             except OSError:
                 continue
-            if stat.S_ISREG(st.st_mode) and resolved.is_relative_to(root):
-                found.append(str(resolved))
+            if not (stat.S_ISREG(st.st_mode) and resolved.is_relative_to(root)):
+                continue
+            if skip_git and ".git" in resolved.relative_to(root).parts:
+                continue
+            found.append(str(resolved))
     return found
 
 
 def _canonical_context_file(path):
-    """Canonical path of the single runner-created context file, or "" if missing, non-regular or a symlink."""
+    """Canonical path of the single runner-created context file, or "" if missing, non-regular,
+    a symlink, or inside .git."""
     if not path:
         return ""
     candidate = Path(path)
@@ -360,7 +366,9 @@ def _canonical_context_file(path):
         st = os.stat(resolved)
     except OSError:
         return ""
-    return str(resolved) if stat.S_ISREG(st.st_mode) else ""
+    if not stat.S_ISREG(st.st_mode) or ".git" in resolved.parts:
+        return ""
+    return str(resolved)
 
 
 def screenshot_read_paths(worktree, shots_dir="", context_file=""):
@@ -373,10 +381,97 @@ def screenshot_read_paths(worktree, shots_dir="", context_file=""):
 
 
 def screenshot_permissions_settings(worktree, shots_dir="", context_file=""):
-    """Session --settings JSON for screenshot_review: exact canonical read_file allow rules only.
-    Combined with --mode request-review, every other tool or path is denied by default."""
+    """Project settings JSON for screenshot_review: exact canonical read_file allow rules only.
+    Combined with --mode request-review in a disposable project, every other tool or path is denied."""
     rules = [f"read_file({path})" for path in screenshot_read_paths(worktree, shots_dir, context_file)]
     return json.dumps({"permissions": {"allow": rules}}, separators=(",", ":"))
+
+
+def write_screenshot_settings(project, settings_json):
+    """Write the exact read_file allowlist to PROJECT/.gemini/settings.json so large checkouts never
+    exceed Linux's per-argument limit (MAX_ARG_STRLEN)."""
+    settings_dir = Path(project) / ".gemini"
+    settings_dir.mkdir(parents=True, exist_ok=True)
+    path = settings_dir / "settings.json"
+    path.write_text(settings_json)
+    return path
+
+
+def parse_cli_version(text):
+    """Parse major.minor.patch from `agy --version` output, or None."""
+    m = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", text or "")
+    return tuple(int(part) for part in m.groups()) if m else None
+
+
+def _cli_version(env, cwd=None):
+    """(version tuple or None, raw output) from `agy --version`."""
+    try:
+        done = subprocess.run(["agy", "--version"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+    raw = (done.stdout or done.stderr or "").strip()
+    if done.returncode != 0:
+        return None, raw or f"rc={done.returncode}"
+    return parse_cli_version(raw), raw
+
+
+def _user_settings_problem(env):
+    """Fail closed if ambient user agy settings are unreadable or grant permissions that could relax
+    screenshot_review's default-deny boundary."""
+    home = Path(env.get("HOME") or Path.home())
+    for rel in USER_SETTINGS_FILES:
+        path = home / rel
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return f"cannot read effective agy user settings {path}"
+        if not isinstance(data, dict):
+            return f"invalid effective agy user settings {path}"
+        perms = data.get("permissions")
+        if perms is not None:
+            if not isinstance(perms, dict):
+                return f"invalid permissions in effective agy user settings {path}"
+            if perms.get("allow"):
+                return f"effective agy user settings {path} grant permissions.allow"
+            mode = perms.get("defaultMode") or perms.get("default_mode")
+            if mode and mode != "request-review":
+                return f"effective agy user settings {path} set permissions defaultMode={mode}"
+        for key in ("permissionMode", "permission_mode"):
+            if data.get(key) and data[key] != "request-review":
+                return f"effective agy user settings {path} set {key}={data[key]}"
+        for key in ("autoApprove", "auto_approve", "yolo"):
+            if data.get(key):
+                return f"effective agy user settings {path} enable {key}"
+    return ""
+
+
+def screenshot_launch_problem(req, env):
+    """(settings_json, problem): why a screenshot_review run must refuse to launch, or "" when
+    the verified boundary holds."""
+    version, raw = _cli_version(env)
+    if version is None:
+        return "", f"agy CLI version could not be verified for screenshot_review ({raw or 'empty'})"
+    if version < SCREENSHOT_MIN_VERSION:
+        need = ".".join(str(part) for part in SCREENSHOT_MIN_VERSION)
+        return "", f"agy CLI version {raw} is below minimum {need} required for screenshot_review"
+    if problem := _user_settings_problem(env):
+        return "", problem
+    if req.context_file and not _canonical_context_file(req.context_file):
+        return "", "screenshot_review context_file is missing, non-regular, or a symlink"
+    if req.shots_dir and not _canonical_tree_files(req.shots_dir):
+        return "", "screenshot_review shots_dir has no readable canonical files"
+    settings_json = screenshot_permissions_settings(req.cwd, req.shots_dir, req.context_file)
+    rules = json.loads(settings_json)["permissions"]["allow"]
+    for rule in rules:
+        if not (rule.startswith("read_file(") and rule.endswith(")")):
+            return "", f"unexpected screenshot_review rule {rule!r}"
+        inner = rule[len("read_file("):-1]
+        if not os.path.isabs(inner) or any(ch in inner for ch in "*?["):
+            return "", f"non-exact screenshot_review rule {rule!r}"
+    return settings_json, ""
 
 
 def screenshot_rules_note():
@@ -388,20 +483,6 @@ def screenshot_rules_note():
         "above, and the exact context file.\n"
         "- Shell commands, file writes, web tools, and MCP tools are not allowed.\n"
     )
-
-
-@contextlib.contextmanager
-def _screenshot_project(project_root):
-    """A disposable runner-owned empty git project outside the PR worktree (ADR 0005), so PR-local
-    settings cannot relax the session policy; removed after the run."""
-    if project_root:
-        Path(project_root).mkdir(parents=True, exist_ok=True)
-    project = Path(tempfile.mkdtemp(prefix="agy-screenshot-", dir=project_root or None))
-    try:
-        git(project, "init", "-q")
-        yield project
-    finally:
-        shutil.rmtree(project, ignore_errors=True)
 
 
 def result_event(text):
@@ -430,14 +511,28 @@ def init_event(text):
     return {}
 
 
+def _init_field(row, key):
+    nested = row.get("init")
+    value = nested.get(key) if isinstance(nested, dict) else None
+    if not (isinstance(value, str) and value):
+        value = row.get(key)
+    return value if isinstance(value, str) and value else ""
+
+
 def init_model(row):
     """The model of an init event: the real CLI nests it (`{"event":"init","init":{"model":...}}`,
     #233); a top-level `model` is still accepted for older recorded logs."""
-    nested = row.get("init")
-    model = nested.get("model") if isinstance(nested, dict) else None
-    if not (isinstance(model, str) and model):
-        model = row.get("model")
-    return model if isinstance(model, str) and model else ""
+    return _init_field(row, "model")
+
+
+def init_permission_mode(row):
+    """The permission_mode reported by an init event."""
+    return _init_field(row, "permission_mode")
+
+
+def init_cwd(row):
+    """The working directory reported by an init event."""
+    return _init_field(row, "cwd")
 
 
 def _snake_keys(raw):
@@ -501,13 +596,13 @@ def reported(text, log_path=None):
     return cli_log_model(conversation, log_path), "cli.log"
 
 
-def failure(req, result, model, denials=()):
+def failure(req, result, model, denials=(), *, init=None):
     """Why this run cannot count, or "". Denied tools and an empty reply still exit 0."""
     if result.get("status") != "SUCCESS":
         return f"Agy status {result.get('status') or 'missing'}"
-    if denials or result.get("denied_actions"):
-        count = len(denials or result["denied_actions"])
-        return f"Agy actions denied by the allowlist ({count})"
+    denied = denials if req.role == "screenshot_review" else (result.get("denied_actions") or ())
+    if denied:
+        return f"Agy actions denied by the allowlist ({len(denied)})"
     if not (result.get("response") or "").strip():
         return "Agy returned an empty response"
     if not model:
@@ -516,6 +611,11 @@ def failure(req, result, model, denials=()):
         return f"Agy reported a non-Gemini model {model}"
     if model != req.model:
         return f"Agy reported model {model}, requested {req.model}"
+    if req.role == "screenshot_review":
+        if init_permission_mode(init or {}) != "request-review":
+            return "Agy did not confirm request-review permission_mode"
+        if (cwd := init_cwd(init or {})) and Path(cwd).resolve() == Path(req.cwd).resolve():
+            return "Agy ran inside the PR worktree instead of the disposable screenshot project"
     return ""
 
 
@@ -590,15 +690,25 @@ def reconnect_row(row):
 
 
 def run(req):
+    if req.role == "screenshot_review" and req.output:
+        Path(req.output).unlink(missing_ok=True)
     seconds = max(req.minutes * 60 - 60, 60)
     env = child_env(**req.env, GH_TOKEN="no-github-for-agy", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
                     GIT_TERMINAL_PROMPT="0")
     if req.role == "screenshot_review":
+        settings_json, problem = screenshot_launch_problem(req, env)
+        if problem:
+            req.log.write_text(f"{CANNOT_START} agy: {problem}\n")
+            return Run(127, f"RESULT: failed {problem}", "", "", f"cannot start: {problem}",
+                       no_result_line=True)
         mode = "request-review"
-        settings = screenshot_permissions_settings(req.cwd, req.shots_dir, req.context_file)
         prompt = req.prompt + screenshot_rules_note()
-        extra = []
-        run_in = _screenshot_project(req.project_root)
+        # -p takes the prompt and must be last; allowlist lives in <project>/.gemini/settings.json.
+        command = ["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
+                   "--print-timeout", f"{seconds}s", "-p", prompt]
+        with screenshot_project(req.project_root, "agy-screenshot-") as project:
+            write_screenshot_settings(project, settings_json)
+            rc = run_cli(command, req.log, req.minutes, env, cwd=project)
     else:
         from . import session
         repo = session.resolve().repo
@@ -613,13 +723,12 @@ def run(req):
         prompt = req.prompt + path_commands_note(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
         resume = ["--conversation", req.resume.session_id] if req.resume else []
         extra = [*[arg for d in dirs for arg in ("--add-dir", d)], *resume]
-        run_in = contextlib.nullcontext(req.cwd)
-    # -p takes the prompt and must be last.
-    command = ["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
-               "--settings", settings, "--print-timeout", f"{seconds}s", *extra, "-p", prompt]
-    with run_in as cwd:
-        rc = run_cli(command, req.log, req.minutes, env, cwd=cwd)
+        # -p takes the prompt and must be last.
+        command = ["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
+                   "--settings", settings, "--print-timeout", f"{seconds}s", *extra, "-p", prompt]
+        rc = run_cli(command, req.log, req.minutes, env, cwd=req.cwd)
     text = read(req.log)
+    init = init_event(text)
     result = result_event(text)
     reply = result.get("response") if isinstance(result.get("response"), str) else ""
     model, _ = reported(text)
@@ -627,10 +736,8 @@ def run(req):
     denials = denial_items(result, text)
     denial = None
     discard = False
-    why = failure(req, result, model, denials) if rc == 0 else ""
+    why = failure(req, result, model, denials, init=init) if rc == 0 else ""
     if req.role == "screenshot_review":
-        if req.output:
-            Path(req.output).unlink(missing_ok=True)
         no_verdict = False
         if rc != 0:
             outcome = f"RESULT: failed rc={rc} (log {req.log})"
@@ -653,7 +760,7 @@ def run(req):
         no_verdict = rc == 0 and not why and not outcome   # the CLI finished and proved its model, but ended with no verdict
         if why:
             outcome = f"RESULT: failed {why}"
-            if result.get("status") == "SUCCESS" and denials:
+            if result.get("status") == "SUCCESS" and result.get("denied_actions"):
                 denial = denials
             if not req.readonly:
                 discard = True   # dispatch restores the recorded state once the git controls are verified (#454)
@@ -663,6 +770,6 @@ def run(req):
     no_result = not has_result_line(reply)
     resume_data = None
     if req.recover_interrupt and not req.resume and no_result and valid_model(model):
-        resume_data = resumable(init_event(text).get("conversation_id") or result.get("conversation_id"), model)
+        resume_data = resumable(init.get("conversation_id") or result.get("conversation_id"), model)
     return Run(rc, outcome, reply, used, f"{outcome} {used} model={verified or req.model}", model=verified,
                denial=denial, no_result_line=no_result, resume=resume_data, discard=discard, no_verdict=no_verdict)
