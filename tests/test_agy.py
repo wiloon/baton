@@ -84,6 +84,7 @@ sys.exit(plan.get("rc", 0))
 
 MODEL = "gemini-4-neon-medium"
 REVIEW_MODEL = "gemini-3.8-flash-high"
+SCREENSHOT_MODEL = "gemini-4-carbon-medium"
 
 
 def stream(response="done\nRESULT: ready", *, model=MODEL, status="SUCCESS", denied=None, conversation="c1"):
@@ -119,6 +120,19 @@ def with_agy_reviser(text, review=REVIEW_MODEL, dev=MODEL, spec_alias="agy_dev")
         1)
     return text.replace("[models.routes.spec]\n",
                         f"[models.routes.spec]\nagy = {{ model = \"{spec_alias}\" }}\n")
+
+
+def with_agy_screenshot(text, review=REVIEW_MODEL, dev=MODEL, screenshot=SCREENSHOT_MODEL):
+    """agy holds screenshot_reviewer and a base `screenshot_review` route (#1179)."""
+    text = with_agy(text, review=review, dev=dev)
+    text = text.replace(f'agy_review = "{review}"\n',
+                        f'agy_review = "{review}"\nagy_screenshot = "{screenshot}"\n', 1)
+    text = text.replace(
+        'roles = ["dev", "fixer", "reviewer", "spec_reviewer"]\nquota = "extra"',
+        'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer"]\nquota = "extra"',
+        1)
+    return text.replace("[models.routes.screenshot_review]\n",
+                        '[models.routes.screenshot_review]\nagy = { model = "agy_screenshot" }\n')
 
 
 def write(tmp_path, text):
@@ -221,7 +235,10 @@ def test_agy_is_registered_with_gemini_only_review_policy():
     assert agy.COMMIT_MARKERS == ()
     assert agy.QUOTA_SOURCE == "api"
     assert agy.QUOTA_WINDOWS == {"five_hour", "seven_day"}
-    assert agy.SUPPORTED_ROLES == {"dev", "fixer", "reviewer", "spec_reviewer", "reviser"}
+    assert agy.SUPPORTED_ROLES == {"dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser"}
+    assert agy.IMAGES is True
+    assert agy.SCREENSHOT_DELIVERY == "final_message"
+    assert agy.SCREENSHOT_TOOL == "read_file"
     assert agy.SPEC_TEMPLATE == "agy-spec-prompt.md"
     assert agy.SPEC_STAGE == "spec-reply"
     assert agy.valid_model("gemini-4-neon-medium")
@@ -255,6 +272,27 @@ def test_agy_reviser_without_a_spec_route_fails_naming_the_route(tmp_path):
         1)
     with pytest.raises(config.ConfigError, match=r"models\.routes\.spec\.agy"):
         write(tmp_path, text)
+
+
+def test_agy_screenshot_reviewer_with_a_gemini_route_validates(tmp_path):
+    cfg = write(tmp_path, with_agy_screenshot(full_text()))
+    assert cfg.allows("agy", "screenshot_reviewer")
+    assert cfg.models.route("screenshot_review", "agy").model == SCREENSHOT_MODEL
+
+
+def test_agy_screenshot_reviewer_without_a_route_fails_naming_the_route(tmp_path):
+    text = with_agy(full_text()).replace(
+        'roles = ["dev", "fixer", "reviewer", "spec_reviewer"]\nquota = "extra"',
+        'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer"]\nquota = "extra"',
+        1)
+    with pytest.raises(config.ConfigError, match=r"models\.routes\.screenshot_review\.agy"):
+        write(tmp_path, text)
+
+
+@pytest.mark.parametrize("bad", ["claude-opus-5-5-high", "gpt-oss-120b-medium", "gemini-pro-orchestrator-neon", "auto"])
+def test_agy_screenshot_reviewer_rejects_invalid_route_model(tmp_path, bad):
+    with pytest.raises(config.ConfigError, match=r"models\.routes\.screenshot_review\.agy"):
+        write(tmp_path, with_agy_screenshot(full_text(), screenshot=bad))
 
 
 def test_coverage_passes_when_only_an_extra_vendor_holds_reviser(tmp_path):

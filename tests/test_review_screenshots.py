@@ -19,7 +19,7 @@ from baton.fix import fix_pr as fix_pr_run
 from baton.common import Deferred, MARKER_PREFIX
 import conftest
 from conftest import grok_stream, full_text, sh, watch_retirement
-from test_agy import with_agy
+from test_agy import SCREENSHOT_MODEL, with_agy, with_agy_screenshot
 from test_review_design import DESIGN_ITEM
 from test_review_design_rounds import D11
 from test_review import (  # noqa: F401  (fixtures)
@@ -1357,3 +1357,46 @@ def test_the_fixer_gets_the_defanged_screenshot_finding_with_both_runner_headers
     feedback = loop.fixes[0]["feedback"]
     assert_defanged_finding(feedback)
     assert "<!-- baton-review round=1" in feedback and "<!-- baton-screenshot-review round=1" in feedback
+
+
+# --- Antigravity (agy) as screenshot reviewer (#1179) -----------------------------------------
+
+def declare_agy_screenshot(loop, monkeypatch, screenshot=SCREENSHOT_MODEL):
+    declared = Path(loop.env["CTX"], "agy-screenshot.toml")
+    declared.write_text(with_agy_screenshot(full_text(), screenshot=screenshot))
+    monkeypatch.setattr(conftest, "FULL", declared)
+
+
+@pytest.mark.parametrize("writer, models, down, fixed_by, expected", [
+    ("claude", (), ("claude", "codex", "grok"), "", "agy"),
+    ("claude", (), ("claude", "codex", "grok", "agy"), "", "deferred"),
+    ("agy", ("gemini-4-neon-medium",), ("claude", "codex", "grok"), "", "agy"),
+    ("agy", ("gemini-4-carbon-low",), ("claude", "codex", "grok"), "", "deferred"),
+    ("agy", ("unknown",), ("claude", "codex", "grok"), "", "deferred"),
+    ("agy", ("gemini-4-carbon-low",), (), "", "not agy"),
+    ("agy", ("unknown",), (), "", "not agy"),
+    ("claude", (), ("claude", "codex", "grok"), "agy", "deferred"),
+], ids=["fallback-pool", "agy-quota-blocked", "same-vendor-distinct-model", "effort-only-blocked",
+        "unknown-writer-blocked", "effort-only-prefers-other", "unknown-prefers-other", "fixer-excluded"])
+def test_agy_joins_the_screenshot_pool_by_the_existing_rules(
+        loop, monkeypatch, writer, models, down, fixed_by, expected):
+    declare_agy_screenshot(loop, monkeypatch)
+    wrote(loop, writer, *models)
+    if fixed_by == "agy":
+        Path(loop.env["STATE"], f"pr-{PR}-author-models").write_text("agy gemini-4-carbon-high\n")
+    for vendor in down:
+        Path(loop.env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
+    sess = session.resolve(loop.env)
+
+    def choose():
+        return review.pick.choose(
+            sess, "screenshot_reviewer", "", "review", ["claude", "codex", "grok", "agy"],
+            pr=str(PR), issue="297", fixed_by=fixed_by)
+
+    if expected == "deferred":
+        with pytest.raises(Deferred):
+            choose()
+    elif expected == "not agy":
+        assert choose() in ("claude", "codex", "grok")
+    else:
+        assert choose() == expected

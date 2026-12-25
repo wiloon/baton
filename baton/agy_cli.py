@@ -31,13 +31,13 @@ ANALYST_BUDGET = "deadline_and_call_caps"
 ANALYST_ENV_KEEP = ()
 ANALYST_ENV_STRIP = ()
 ANALYST_ENV_SET = {}
-SUPPORTED_ROLES = frozenset({"dev", "fixer", "reviewer", "spec_reviewer", "reviser"})
+SUPPORTED_ROLES = frozenset({"dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser"})
 QUOTA_SOURCE = "api"
 QUOTA_WINDOWS = frozenset({"five_hour", "seven_day"})
 # A run's output carries no quota data (refresh_quota asks `agy -p /quota`); a limit a run hits
 # shows as a failed result (RESOURCE_EXHAUSTED / 429).
 QUOTA_ERROR = r"RESOURCE_EXHAUSTED|\b429\b"
-IMAGES = False
+IMAGES = True
 ROUTE_FIELDS = frozenset({"model"})
 EMPTY_MODEL_OK = False
 RECORDS_AUTHOR_MODEL = True
@@ -63,8 +63,8 @@ READONLY_RESET = True
 REVIEW_TEMPLATE = "agy-review-prompt.md"
 REVIEW_DELIVERY = "reply"
 REVIEW_SKILL_POLICY = "none"
-SCREENSHOT_DELIVERY = ""
-SCREENSHOT_TOOL = ""
+SCREENSHOT_DELIVERY = "final_message"
+SCREENSHOT_TOOL = "read_file"
 CONTINUITY_PIN = True
 FIX_SCOPE_POLICY = "must_fix_nits_optional"
 FIVE_MINUTE_CACHE_ROLES = ()
