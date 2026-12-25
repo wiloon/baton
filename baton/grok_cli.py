@@ -7,16 +7,15 @@ import json
 import os
 import re
 import selectors
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
 
-from .common import (TOOL_SPEC_TEXT, Run, analyst_output, child_env, events, final_message, git, has_result_line,
-                     init_log_model, last_result, log_objects, outcome_line, read, resumable, run_cli, usage_total)
+from .common import (TOOL_SPEC_TEXT, Run, analyst_output, child_env, events, final_message, has_result_line,
+                     init_log_model, last_result, log_objects, outcome_line, read, resumable, run_cli,
+                     screenshot_project, usage_total)
 
 ID = "grok"
 DISPLAY_NAME = "Grok"
@@ -369,14 +368,9 @@ def _invocation(req):
         resume = ["-r", req.resume.session_id] if req.resume else []
         yield [*head, "--always-approve", *write, *resume], req.cwd
         return
-    Path(req.project_root).mkdir(parents=True, exist_ok=True)
-    project = Path(tempfile.mkdtemp(prefix="grok-screenshot-", dir=req.project_root))
-    try:
-        git(project, "init", "-q")
+    with screenshot_project(req.project_root, "grok-screenshot-") as project:
         write_screenshot_hook(project, str(req.cwd), req.shots_dir, req.context_file)
         yield [*head, *_screenshot_command(req, project)], project
-    finally:
-        shutil.rmtree(project, ignore_errors=True)
 
 
 def run(req):

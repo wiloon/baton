@@ -1,9 +1,12 @@
 """What every vendor adapter shares: the CLI process, its stream-json log, git."""
+import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -481,6 +484,23 @@ def git(cwd, *args):
     """Run git -C CWD ARGS; return stdout without the trailing newline, None on failure."""
     r = git_result(cwd, *args)
     return r.stdout.rstrip("\n") if r.returncode == 0 else None
+
+
+@contextlib.contextmanager
+def screenshot_project(project_root, prefix):
+    """A disposable runner-owned empty git repository outside the PR worktree (ADR 0005),
+    removed after the run. Raises RuntimeError if git initialization fails."""
+    if project_root:
+        Path(project_root).mkdir(parents=True, exist_ok=True)
+    project = Path(tempfile.mkdtemp(prefix=prefix, dir=project_root or None))
+    try:
+        init = git_result(project, "init", "-q")
+        if init.returncode != 0:
+            detail = (init.stderr or init.stdout or "").strip()
+            raise RuntimeError(f"git init failed in {project} (rc={init.returncode}): {detail}")
+        yield project
+    finally:
+        shutil.rmtree(project, ignore_errors=True)
 
 
 def fetch_pull_head(cwd, number, sha):
