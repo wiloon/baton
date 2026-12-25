@@ -451,15 +451,17 @@ def denial_items(result, text):
 
 
 def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None):
-    """Appended to every agy prompt: relative reads, named absolute paths only, and this role's
-    allowlist (same rules as permissions_settings). Not shared templates (#315)."""
+    """Describe reads separately from the shell allowlist for this AGY role (#315, #1193)."""
     allow = json.loads(permissions_settings(role, ci_command, verify_hook, e2e_hook))["permissions"]["allow"]
     return (
-        "\n\nPath and command rules for this run (any other command or an outside path is denied "
-        "and ends the run):\n"
-        "- Read repository files by paths relative to the working directory.\n"
-        "- The only absolute paths to use are the files and directories this prompt names, copied "
-        "verbatim (and files under those directories).\n"
+        "\n\nPath and command rules for this run (a denied operation can end the run):\n"
+        "- Read repository files by paths relative to the working directory. Use the repository's "
+        "AGENTS.md and test documentation for test guidance.\n"
+        "- Outside the worktree, read only files explicitly supplied for reading or files under "
+        "directories explicitly supplied for reading. Copy their paths verbatim.\n"
+        "- Configured verify and E2E hooks listed as shell commands are invocation paths only. "
+        "Do not open those hooks with read_file or shell readers. When asked to validate, run the "
+        "validation command given in the task instructions and use its output.\n"
         f"- Allowed shell commands: {', '.join(allow)}.\n"
     )
 
