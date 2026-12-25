@@ -965,15 +965,28 @@ def test_a_failed_pre_run_probe_launches_no_read_only_run(agy_runner, monkeypatc
     ("review", REVIEW_MODEL, "ok\nREVIEW: pass"), ("spec_review", REVIEW_MODEL, "ok\nSPEC: accept"),
     ("spec", MODEL, "done\nSPEC: revised")])
 def test_every_agy_role_prompt_carries_the_path_rule_and_allowed_commands(agy_runner, role, model, reply):
+    repo = agy_runner.env.repo
+    verify_hook = agy_runner.root / "host-hooks/verify.sh"
+    e2e_hook = agy_runner.root / "host-hooks/e2e.sh"
+    agy_runner.env.repo = replace(repo, verify_hook=verify_hook, e2e_hook=e2e_hook)
     agy_runner.plan(stream=stream(reply, model=model))
     assert agy_runner.run(role)["status"] == "success"
     prompt = agy_runner.prompts()[0]
     assert "relative to the working directory" in prompt
-    assert "absolute paths" in prompt.lower() or "The only absolute paths" in prompt
-    allow = json.loads(agy_cli.permissions_settings(
-        role, agy_runner.env.repo.ci_command, agy_runner.env.repo.verify_hook))["permissions"]["allow"]
-    for rule in allow:
-        assert rule in prompt
+    assert "explicitly supplied for reading" in prompt
+    assert "invocation paths only" in prompt
+    assert "Do not open those hooks with read_file or shell readers" in prompt
+    assert "validation command given in the task instructions" in prompt
+    args = agy_runner.args()
+    settings = json.loads(args[args.index("--settings") + 1])
+    base = json.loads(agy_cli.permissions_settings(role, repo.ci_command))
+    hook_rules = [f"command({hook})" for hook in (verify_hook, e2e_hook)] if role in ("dev", "fix") else []
+    assert settings == {"permissions": {"allow": [*base["permissions"]["allow"], *hook_rules]}}
+    rules = ", ".join(settings["permissions"]["allow"])
+    assert f"Allowed shell commands: {rules}." in prompt
+    for hook in (verify_hook, e2e_hook):
+        assert str(hook) not in prompt.removesuffix(f"Allowed shell commands: {rules}.\n")
+        assert str(hook.parent) not in args[:-1]
 
 
 @pytest.mark.parametrize("role,allowed", [("dev", True), ("fix", True), ("review", False), ("spec", False)])
