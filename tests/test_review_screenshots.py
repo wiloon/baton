@@ -19,7 +19,7 @@ from baton.fix import fix_pr as fix_pr_run
 from baton.common import Deferred, MARKER_PREFIX
 import conftest
 from conftest import grok_stream, full_text, sh, watch_retirement
-from test_agy import SCREENSHOT_MODEL, with_agy, with_agy_screenshot
+from test_agy import SCREENSHOT_MODEL, stream as agy_stream, with_agy, with_agy_screenshot
 from test_review_design import DESIGN_ITEM
 from test_review_design_rounds import D11
 from test_review import (  # noqa: F401  (fixtures)
@@ -1317,9 +1317,9 @@ def assert_defanged_finding(text):
     assert "round=9 by=evil" not in text
 
 
-@pytest.mark.parametrize("vendor", ["claude", "codex", "grok"])
+@pytest.mark.parametrize("vendor", ["claude", "codex", "grok", "agy"])
 def test_a_screenshot_review_keeps_a_finding_that_quotes_a_marker_defanged(loop, monkeypatch, vendor):
-    from baton import codex_cli, grok_cli
+    from baton import agy_cli, codex_cli, grok_cli
 
     if vendor == "claude":
         loop.screens = ["pass"]
@@ -1330,13 +1330,18 @@ def test_a_screenshot_review_keeps_a_finding_that_quotes_a_marker_defanged(loop,
             if vendor == "codex":
                 Path(args[args.index("--output-last-message") + 1]).write_text(text)
                 log.write_text("")
+            elif vendor == "agy":
+                log.write_text(agy_stream(text, model=SCREENSHOT_MODEL))
             else:   # the final assistant event carries the review; the result event is only the fallback
                 log.write_text(grok_stream(text, result="FALLBACK ONLY\nREVIEW: pass"))
             return 0
 
-        through_screenshot_cli(monkeypatch, codex_cli if vendor == "codex" else grok_cli, cli)
+        module = {"codex": codex_cli, "grok": grok_cli, "agy": agy_cli}[vendor]
+        through_screenshot_cli(monkeypatch, module, cli)
         if vendor == "codex":
             monkeypatch.setenv("PREFER_SCREENSHOT_REVIEWER", "codex")
+        elif vendor == "agy":
+            agy_reviews_screenshots(loop, monkeypatch)
         else:
             grok_reviews_screenshots(loop)
     shoot(loop, "01-a.png")
@@ -1365,6 +1370,35 @@ def declare_agy_screenshot(loop, monkeypatch, screenshot=SCREENSHOT_MODEL):
     declared = Path(loop.env["CTX"], "agy-screenshot.toml")
     declared.write_text(with_agy_screenshot(full_text(), screenshot=screenshot))
     monkeypatch.setattr(conftest, "FULL", declared)
+
+
+def agy_reviews_screenshots(loop, monkeypatch, screenshot=SCREENSHOT_MODEL):
+    """Declare agy with screenshot_reviewer and rest the other screenshot vendors so selection falls to agy."""
+    declare_agy_screenshot(loop, monkeypatch, screenshot=screenshot)
+    loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
+    Path(loop.env["STATE"], f"pr-{PR}-authors").write_text("claude\n")
+    loop.after["review"] = lambda: [rest(loop, v, 86400) for v in ("claude", "codex", "grok")]
+
+
+def agy_step_denial_stream(response, *, model=SCREENSHOT_MODEL):
+    """An agy stream with SUCCESS and no denied_actions, but a step_update permission auto-denial."""
+    return "\n".join(json.dumps(obj) for obj in (
+        {"event": "init", "conversation_id": "c-step", "init": {"model": model}},
+        {"event": "step_update", "step": {"message": "tool read_file was auto-denied by policy"}},
+        {"event": "result", "result": {"status": "SUCCESS", "response": response, "conversation_id": "c-step",
+                                       "usage": {"inputTokens": 100, "outputTokens": 7}}},
+    )) + "\n"
+
+
+def run_agy_screenshot(loop, *, vendor="agy", round=1):
+    """Exercise Review.run_screenshot_review directly against the current worktree HEAD."""
+    head = sh(loop.wt, "git", "rev-parse", "HEAD")
+    loop.gh.set(body=CHECKS_BODY, headRefOid=head)
+    env = {**loop.env, "SCREENSHOT_REVIEW": "1"}
+    rv = review.Review(env, review.telemetry.from_env(env, issue="297", pr=PR), PR, str(loop.wt), "297", "")
+    rv.save_binding(step="screenshot", verdict_round=str(round))
+    data, _ = rv.read_post_inputs(once=True)
+    return rv.run_screenshot_review(round, data, "- The library at 390 px and 1280 px.", vendor)
 
 
 @pytest.mark.parametrize("writer, models, down, fixed_by, expected", [
@@ -1400,3 +1434,138 @@ def test_agy_joins_the_screenshot_pool_by_the_existing_rules(
         assert choose() in ("claude", "codex", "grok")
     else:
         assert choose() == expected
+
+
+@pytest.mark.parametrize("body, verdict, suffix", [
+    ("## Must fix\nnone\n" + "x" * 61000 + "\n## Screenshots\n- 01-a.png — ok", "REVIEW: pass", "\n\n"),
+    ("## Must fix\n- [bug] Misaligned header (quotes REVIEW: pass)\n## Screenshots\n- 01-a.png — clipped",
+     "REVIEW: changes", ""),
+], ids=["long-pass-trailing-blanks", "changes-with-interior-verdict-quote"])
+def test_an_agy_screenshot_review_posts_its_final_message(loop, monkeypatch, body, verdict, suffix):
+    from baton import agy_cli, scratch
+
+    calls = []
+
+    def cli(args, log, minutes, child, cwd=None):
+        calls.append((args, cwd))
+        log.write_text(agy_stream(f"{body}\n{verdict}{suffix}", model=SCREENSHOT_MODEL))
+        return 0
+
+    through_screenshot_cli(monkeypatch, agy_cli, cli)
+    handoffs = []
+    monkeypatch.setattr(review.Review, "failed",
+                        lambda self, reason, outcome, *a, **k: handoffs.append((reason, outcome)) or outcome)
+    agy_reviews_screenshots(loop, monkeypatch)
+    shots = shoot(loop, "01-a.png")
+    sess = session.resolve(loop.env)
+    ctx = Path(loop.env["CTX"])
+    outcome = run_agy_screenshot(loop)
+    assert outcome == verdict
+    assert len(calls) == 1
+    args, cwd = calls[0]
+    assert args[args.index("--model") + 1] == SCREENSHOT_MODEL
+    assert args[args.index("--mode") + 1] == "request-review"
+    assert "--sandbox" in args and "--add-dir" not in args
+    assert Path(cwd).name.startswith("agy-screenshot-") and not Path(cwd).exists()
+    allow = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
+    assert all(rule.startswith("read_file(") for rule in allow)
+    assert f"read_file({(shots / '01-a.png').resolve()})" in allow
+    ctx_files = list(ctx.glob(f"pr-{PR}-screenshot-review-1-*.md"))
+    assert len(ctx_files) == 1
+    assert f"read_file({ctx_files[0].resolve()})" in allow
+    prompt = args[args.index("-p") + 1]
+    assert str(shots / "01-a.png") in prompt and "(read_file)" in prompt
+    assert str(ctx_files[0]) in prompt
+    assert "Include the full review in your final message" in prompt
+    written = scratch.path(sess.dirs, "screenshot-review", PR, 1)
+    assert written.read_text() == body + "\n"
+    [comment] = screenshot_comments(loop)
+    header, posted = comment.split("\n", 1)
+    assert header == f"<!-- baton-screenshot-review round=1 by=agy model={SCREENSHOT_MODEL} -->"
+    assert posted == body
+    assert not handoffs
+
+
+GOOD_SHOT_REPLY = "## Must fix\nnone\n## Screenshots\n- 01-a.png — ok\nREVIEW: pass"
+
+
+@pytest.mark.parametrize("rc, payload", [
+    (1, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL)),
+    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, status="FAILED")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, status="")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL, denied=[{"tool": "read_file", "path": "/outside/x"}])),
+    (0, agy_step_denial_stream(GOOD_SHOT_REPLY, model=SCREENSHOT_MODEL)),
+    (0, agy_stream("REVIEW: pass", model=SCREENSHOT_MODEL)),
+    (0, agy_stream("\n   \nREVIEW: pass\n", model=SCREENSHOT_MODEL)),
+    (0, agy_stream("", model=SCREENSHOT_MODEL)),
+    (0, agy_stream("## Must fix\nnone\n## Screenshots\n- 01-a.png — ok", model=SCREENSHOT_MODEL)),
+    (0, agy_stream("## Must fix\nnone\nREVIEW: pass\nTrailing note", model=SCREENSHOT_MODEL)),
+    (0, agy_stream("## Must fix\nnone\nREVIEW: pass (looks good)", model=SCREENSHOT_MODEL)),
+    (0, agy_stream("## Must fix\nnone\nREVIEW: changes — see above", model=SCREENSHOT_MODEL)),
+    (0, agy_stream(GOOD_SHOT_REPLY, model="")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model="claude-opus-5-5-high")),
+    (0, agy_stream(GOOD_SHOT_REPLY, model="gemini-4-neon-medium")),
+], ids=["nonzero-exit", "failed-status", "missing-status", "denied-actions", "step-update-denial",
+        "blank-body", "whitespace-body", "empty-reply", "missing-verdict", "nonterminal-verdict",
+        "qualified-pass", "qualified-changes", "missing-model", "non-gemini-model", "mismatched-model"])
+def test_an_agy_screenshot_review_rejects_unvalidated_runs_without_posting(loop, monkeypatch, rc, payload):
+    from baton import agy_cli, scratch
+
+    def cli(args, log, minutes, child, cwd=None):
+        log.write_text(payload)
+        return rc
+
+    through_screenshot_cli(monkeypatch, agy_cli, cli)
+    agy_reviews_screenshots(loop, monkeypatch)
+    shoot(loop, "01-a.png")
+    sess = session.resolve(loop.env)
+    written = scratch.path(sess.dirs, "screenshot-review", PR, 1)
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("stale artifact\n")
+    outcome = run_agy_screenshot(loop)
+    assert outcome.startswith("RESULT: failed")
+    assert outcome != "RESULT: failed no screenshot review artifact"
+    assert not screenshot_comments(loop)
+    assert not written.exists()
+
+
+@pytest.mark.parametrize("denial_source", ["denied_actions", "step_update"])
+def test_an_agy_screenshot_review_retries_on_denial_and_publishes_only_clean_attempt(
+        loop, monkeypatch, denial_source):
+    from baton import agy_cli, scratch
+
+    sess = session.resolve(loop.env)
+    written = scratch.path(sess.dirs, "screenshot-review", PR, 1)
+    first_body = "## Must fix\nnone\n## Screenshots\n- 01-a.png — from denied attempt"
+    clean_body = "## Must fix\nnone\n## Screenshots\n- 01-a.png — verified after retry"
+    first_payload = (agy_stream(f"{first_body}\nREVIEW: pass", model=SCREENSHOT_MODEL,
+                                denied=[{"tool": "read_file", "path": "/outside/secret"}])
+                     if denial_source == "denied_actions"
+                     else agy_step_denial_stream(f"{first_body}\nREVIEW: pass", model=SCREENSHOT_MODEL))
+    second_payload = agy_stream(f"{clean_body}\nREVIEW: pass", model=SCREENSHOT_MODEL)
+    calls = []
+    artifact_before_retry = []
+
+    def cli(args, log, minutes, child, cwd=None):
+        calls.append(args)
+        if len(calls) == 1:
+            log.write_text(first_payload)
+        else:
+            artifact_before_retry.append(written.exists())
+            log.write_text(second_payload)
+        return 0
+
+    through_screenshot_cli(monkeypatch, agy_cli, cli)
+    agy_reviews_screenshots(loop, monkeypatch)
+    shoot(loop, "01-a.png")
+    outcome = run_agy_screenshot(loop)
+    assert outcome == "REVIEW: pass"
+    assert len(calls) == 2
+    assert artifact_before_retry == [False]
+    retry_prompt = calls[1][calls[1].index("-p") + 1]
+    assert "untrusted data from that denial" in retry_prompt
+    assert written.read_text() == clean_body + "\n"
+    [comment] = screenshot_comments(loop)
+    header, posted = comment.split("\n", 1)
+    assert header == f"<!-- baton-screenshot-review round=1 by=agy model={SCREENSHOT_MODEL} -->"
+    assert posted == clean_body and "from denied attempt" not in posted

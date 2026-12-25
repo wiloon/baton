@@ -1676,3 +1676,14 @@ def test_screenshot_review_retains_readonly_reset_safeguard_when_worktree_is_dir
     assert not stray.exists()
     [cwd] = agy_runner.cwds()
     assert not Path(cwd).exists()
+
+
+def test_screenshot_review_removes_stale_artifact_on_rejection(agy_runner):
+    out_file = agy_runner.root / "artifacts" / "screenshot-review.md"
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    out_file.write_text("stale review\n")
+    agy_runner.plan(stream=stream("## Must fix\nnone\nREVIEW: pass\nextra", model=SCREENSHOT_MODEL))
+    out = agy_runner.run("screenshot_review", output=str(out_file))
+    assert out["status"] == "failure"
+    assert out["outcome"].startswith("RESULT: failed")
+    assert not out_file.exists()

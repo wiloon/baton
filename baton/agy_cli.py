@@ -501,12 +501,13 @@ def reported(text, log_path=None):
     return cli_log_model(conversation, log_path), "cli.log"
 
 
-def failure(req, result, model):
+def failure(req, result, model, denials=()):
     """Why this run cannot count, or "". Denied tools and an empty reply still exit 0."""
     if result.get("status") != "SUCCESS":
         return f"Agy status {result.get('status') or 'missing'}"
-    if result.get("denied_actions"):
-        return f"Agy actions denied by the allowlist ({len(result['denied_actions'])})"
+    if denials or result.get("denied_actions"):
+        count = len(denials or result["denied_actions"])
+        return f"Agy actions denied by the allowlist ({count})"
     if not (result.get("response") or "").strip():
         return "Agy returned an empty response"
     if not model:
@@ -516,6 +517,26 @@ def failure(req, result, model):
     if model != req.model:
         return f"Agy reported model {model}, requested {req.model}"
     return ""
+
+
+SCREENSHOT_VERDICTS = frozenset({"REVIEW: pass", "REVIEW: changes"})
+
+
+def parse_screenshot_reply(reply):
+    """(verdict, body, error) for screenshot_review. The last nonblank line must equal `REVIEW: pass`
+    or `REVIEW: changes`, with a nonblank body above it."""
+    raw_lines = reply.splitlines()
+    while raw_lines and not raw_lines[-1].strip():
+        raw_lines.pop()
+    if not raw_lines:
+        return "", "", "Agy returned an empty response"
+    verdict = raw_lines[-1]
+    if verdict not in SCREENSHOT_VERDICTS:
+        return "", "", "Agy screenshot review ended without a valid terminal REVIEW verdict"
+    body = "\n".join(raw_lines[:-1]).strip("\n")
+    if not body.strip():
+        return "", "", "Agy screenshot review returned a blank body"
+    return verdict, body, ""
 
 
 # step_update strings that report a headless permission auto-denial (issue #315); shape unknown.
@@ -603,19 +624,41 @@ def run(req):
     reply = result.get("response") if isinstance(result.get("response"), str) else ""
     model, _ = reported(text)
     used = usage(result) if result else ""
-    outcome = outcome_line(reply, KINDS)
+    denials = denial_items(result, text)
     denial = None
     discard = False
-    why = failure(req, result, model) if rc == 0 else ""
-    no_verdict = rc == 0 and not why and not outcome   # the CLI finished and proved its model, but ended with no verdict
-    if why:
-        outcome = f"RESULT: failed {why}"
-        if result.get("status") == "SUCCESS" and result.get("denied_actions"):
-            denial = denial_items(result, text)
-        if not req.readonly:
-            discard = True   # dispatch restores the recorded state once the git controls are verified (#454)
+    why = failure(req, result, model, denials) if rc == 0 else ""
+    if req.role == "screenshot_review":
+        if req.output:
+            Path(req.output).unlink(missing_ok=True)
+        no_verdict = False
+        if rc != 0:
+            outcome = f"RESULT: failed rc={rc} (log {req.log})"
+        elif why:
+            outcome = f"RESULT: failed {why}"
+            if result.get("status") == "SUCCESS" and denials:
+                denial = denials
+        else:
+            verdict, body, parse_error = parse_screenshot_reply(reply)
+            if parse_error:
+                outcome = f"RESULT: failed {parse_error}"
+                no_verdict = True
+            else:
+                outcome = verdict
+                if req.output:
+                    Path(req.output).parent.mkdir(parents=True, exist_ok=True)
+                    Path(req.output).write_text(f"{body}\n")
     else:
-        outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
+        outcome = outcome_line(reply, KINDS)
+        no_verdict = rc == 0 and not why and not outcome   # the CLI finished and proved its model, but ended with no verdict
+        if why:
+            outcome = f"RESULT: failed {why}"
+            if result.get("status") == "SUCCESS" and denials:
+                denial = denials
+            if not req.readonly:
+                discard = True   # dispatch restores the recorded state once the git controls are verified (#454)
+        else:
+            outcome = outcome or f"RESULT: failed rc={rc} (log {req.log})"
     verified = model if rc == 0 and not why and result else ""
     no_result = not has_result_line(reply)
     resume_data = None
