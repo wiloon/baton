@@ -52,6 +52,7 @@ if args[:2] == ["-p", "/quota"]:
     sys.stderr.write(answer.get("stderr", ""))
     sys.exit(answer.get("rc", 0))
 (fake / "calls").open("a").write("agy\\n")
+(fake / "cwds.jsonl").open("a").write(json.dumps(os.getcwd()) + "\\n")
 (fake / "args.json").write_text(json.dumps(args))
 prompt = args[args.index("-p") + 1] if "-p" in args else ""
 (fake / "prompts.jsonl").open("a").write(json.dumps(prompt) + "\\n")
@@ -124,13 +125,16 @@ def with_agy_reviser(text, review=REVIEW_MODEL, dev=MODEL, spec_alias="agy_dev")
 
 def with_agy_screenshot(text, review=REVIEW_MODEL, dev=MODEL, screenshot=SCREENSHOT_MODEL):
     """agy holds screenshot_reviewer and a base `screenshot_review` route (#1179)."""
-    text = with_agy(text, review=review, dev=dev)
-    text = text.replace(f'agy_review = "{review}"\n',
-                        f'agy_review = "{review}"\nagy_screenshot = "{screenshot}"\n', 1)
-    text = text.replace(
-        'roles = ["dev", "fixer", "reviewer", "spec_reviewer"]\nquota = "extra"',
-        'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer"]\nquota = "extra"',
-        1)
+    if 'adapter = "agy"' not in text:
+        text = with_agy(text, review=review, dev=dev)
+    if 'agy_screenshot =' not in text:
+        text = text.replace(f'agy_review = "{review}"\n',
+                            f'agy_review = "{review}"\nagy_screenshot = "{screenshot}"\n', 1)
+    if '"screenshot_reviewer"' not in text.split('[vendors.agy]', 1)[1].split('\n[', 1)[0]:
+        text = text.replace(
+            'roles = ["dev", "fixer", "reviewer", "spec_reviewer"',
+            'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer"',
+            1)
     return text.replace("[models.routes.screenshot_review]\n",
                         '[models.routes.screenshot_review]\nagy = { model = "agy_screenshot" }\n')
 
@@ -154,7 +158,7 @@ def agy_runner(tmp_path, monkeypatch):
     for name, value in (("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}"), ("FAKE_DIR", str(fake)),
                         ("HOME", str(home))):
         monkeypatch.setenv(name, value)
-    cfg = write(tmp_path, with_agy_reviser(full_text()))
+    cfg = write(tmp_path, with_agy_screenshot(with_agy_reviser(full_text())))
     cfg = replace(cfg, paths=replace(cfg.paths, state=state, logs=logs, self_dir=tmp_path / "bin"))
     sess = session.create(cfg, repo=cfg.repos[0])
     sess.dirs.logs.mkdir(parents=True, exist_ok=True)
@@ -181,10 +185,15 @@ def agy_runner(tmp_path, monkeypatch):
 
         def run(self, role="dev", **options):
             """The result dict; a RestoreFailed (dispatch's terminal stop) is returned as its dict."""
+            env = options.pop("env", sess)
             try:
-                return dispatch.dispatch("agy", role, "p", "t", str(self.worktree), env=sess, **options)
+                return dispatch.dispatch("agy", role, "p", "t", str(self.worktree), env=env, **options)
             except RestoreFailed as stop:
                 return stop.result
+
+        def cwds(self):
+            path = fake / "cwds.jsonl"
+            return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
         def after_shell(self):
             """What the fake agent's setup commands left: the operation markers and whether HEAD is detached."""
@@ -260,7 +269,7 @@ def test_config_admits_agy_and_the_example_still_loads_without_it(tmp_path):
 
 
 def test_agy_reviser_with_a_spec_route_validates(tmp_path):
-    cfg = write(tmp_path, with_agy_reviser(full_text()))
+    cfg = write(tmp_path, with_agy_screenshot(with_agy_reviser(full_text())))
     assert cfg.allows("agy", "reviser")
     assert cfg.models.route("spec", "agy").model == MODEL
 
@@ -1567,3 +1576,103 @@ def test_an_interrupted_agy_denial_retry_cannot_offer_a_resume(agy_runner):
     assert not out.get("resume")
     assert not (agy_runner.worktree / "stray.txt").exists()
     assert agy_runner.calls() == ["agy", "agy"]
+
+
+# --- screenshot_review scoped invocation and permissions (#1179) -------------------------------
+
+def test_screenshot_permissions_allow_only_canonical_regular_files_and_exclude_escapes(tmp_path):
+    wt, shots, ctx = tmp_path / "wt", tmp_path / "shots", tmp_path / "ctx"
+    outside, outside_dir, artifacts = tmp_path / "outside.txt", tmp_path / "outside_dir", tmp_path / "artifacts"
+    for directory in (wt / "sub", wt / ".git", shots, ctx, outside_dir, artifacts):
+        directory.mkdir(parents=True)
+    app = wt / "app.py"
+    view = wt / "sub" / "view.tsx"
+    shot = shots / "01-a.png"
+    ctx_file = ctx / "pr-1-screenshot-review-1.md"
+    neighbor = ctx / "neighbor.md"
+    for path, content in ((app, "x"), (view, "y"), (wt / ".git" / "config", "g"),
+                          (shot, "png"), (ctx_file, "issue"), (neighbor, "other"),
+                          (outside, "secret"), (outside_dir / "leak.txt", "leak"),
+                          (artifacts / "review.md", "stale")):
+        path.write_text(content)
+    (wt / "alias.tsx").symlink_to(view)
+    (wt / "escape.txt").symlink_to(outside)
+    (wt / "escape_dir").symlink_to(outside_dir)
+    (wt / "broken.txt").symlink_to(tmp_path / "missing")
+    (shots / "escape.png").symlink_to(outside)
+
+    parsed = json.loads(agy_cli.screenshot_permissions_settings(str(wt), str(shots), str(ctx_file)))
+    allow = parsed["permissions"]["allow"]
+    assert all(rule.startswith("read_file(") and rule.endswith(")") for rule in allow)
+    assert not any("*" in rule for rule in allow)
+    expected = {
+        f"read_file({p.resolve()})" for p in (app, view, shot, ctx_file)
+    }
+    assert set(allow) == expected
+    assert len(allow) == len(expected)
+
+    # A symlinked context_file is excluded as well.
+    sym_ctx = ctx / "sym-ctx.md"
+    sym_ctx.symlink_to(outside)
+    allow_sym = json.loads(agy_cli.screenshot_permissions_settings(str(wt), str(shots), str(sym_ctx)))["permissions"]["allow"]
+    assert f"read_file({outside.resolve()})" not in allow_sym
+    assert f"read_file({sym_ctx})" not in allow_sym
+
+
+def test_screenshot_review_runs_in_disposable_project_with_scoped_settings_and_no_add_dir(agy_runner):
+    wt = agy_runner.worktree
+    (wt / "ui.tsx").write_text("export const x = 1;\n")
+    (wt / ".gemini").mkdir()
+    (wt / ".gemini" / "settings.json").write_text(json.dumps({"permissions": {"allow": ["command(bash)", "write_file(*)"]}}))
+    subprocess.run(["git", "-C", str(wt), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "commit", "-qm", "pr"], check=True)
+    shots = agy_runner.root / "shots"
+    shots.mkdir()
+    shot = shots / "01-page.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+    ctx_dir = agy_runner.env.dirs.ctx
+    ctx_dir.mkdir(parents=True, exist_ok=True)
+    ctx_file = ctx_dir / "pr-1-screenshot-review-1.md"
+    ctx_file.write_text("issue context")
+    neighbor = ctx_dir / "pr-2-screenshot-review-1.md"
+    neighbor.write_text("other issue")
+    out_file = agy_runner.root / "artifacts" / "screenshot-review.md"
+
+    agy_runner.plan(stream=stream("## Must fix\nnone\n## Screenshots\n- 01-page.png — ok\nREVIEW: pass",
+                                  model=SCREENSHOT_MODEL))
+    env = agy_runner.env.with_runtime(shots_dir=str(shots), context_file=str(ctx_file))
+    out = agy_runner.run("screenshot_review", output=str(out_file), env=env)
+    assert out["status"] == "success"
+    args = agy_runner.args()
+    assert args[args.index("--model") + 1] == SCREENSHOT_MODEL
+    assert args[args.index("--mode") + 1] == "request-review"
+    assert "--sandbox" in args
+    assert "--add-dir" not in args
+    allow = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
+    assert all(rule.startswith("read_file(") for rule in allow)
+    assert f"read_file({(wt / 'ui.tsx').resolve()})" in allow
+    assert f"read_file({shot.resolve()})" in allow
+    assert f"read_file({ctx_file.resolve()})" in allow
+    assert f"read_file({neighbor.resolve()})" not in allow
+    assert not any(".git" in rule or str(out_file.parent) in rule for rule in allow)
+    [cwd] = agy_runner.cwds()
+    assert Path(cwd).parent == agy_runner.env.dirs.state.resolve()
+    assert Path(cwd).name.startswith("agy-screenshot-")
+    assert Path(cwd) != wt.resolve()
+    assert not Path(cwd).exists()
+    prompt = agy_runner.prompts()[0]
+    assert "command(git)" not in prompt and "read_file" in prompt
+
+
+def test_screenshot_review_retains_readonly_reset_safeguard_when_worktree_is_dirtied(agy_runner):
+    stray = agy_runner.worktree / "stray.txt"
+    agy_runner.plan(
+        stream=stream("## Must fix\nnone\nREVIEW: pass", model=SCREENSHOT_MODEL),
+        write_files=[str(stray)],
+    )
+    out = agy_runner.run("screenshot_review")
+    assert out["status"] == "failure"
+    assert not stray.exists()
+    [cwd] = agy_runner.cwds()
+    assert not Path(cwd).exists()

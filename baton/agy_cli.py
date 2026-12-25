@@ -7,11 +7,14 @@ a tool: it exits 0 with an empty response, so denied actions, an empty response 
 evidence all make a failed run here, and a failed write run is reset to its start commit.
 Like Grok it gets no GitHub access: the runner pushes and posts for it.
 """
+import contextlib
 import json
 import math
 import os
 import re
 import shlex
+import shutil
+import stat
 import subprocess
 import tempfile
 from datetime import datetime
@@ -111,6 +114,14 @@ def distinct_models(first, second):
 
 def configure(role, route, settings, env):
     # The ctx directory holds the prompts' context files; the artifact's directory is added with the output.
+    # A screenshot review gets only its single context file and a disposable runner-owned project (ADR 0005).
+    if role == "screenshot_review":
+        return route.model, settings.max_minutes, LOG_SUFFIX, {
+            "fallback_models": " ".join(settings.fallback_models),
+            "shots_dir": env.runtime.shots_dir,
+            "context_file": env.runtime.context_file,
+            "project_root": str(env.dirs.state),
+        }
     return route.model, settings.max_minutes, LOG_SUFFIX, {
         "fallback_models": " ".join(settings.fallback_models),
         "add_dirs": [str(env.dirs.ctx)], "shots_dir": env.runtime.shots_dir,
@@ -311,6 +322,88 @@ def permissions_settings(role, ci_command, verify_hook=None, e2e_hook=None):
     return json.dumps({"permissions": {"allow": list(dict.fromkeys(rules))}}, separators=(",", ":"))
 
 
+def _canonical_tree_files(directory, *, skip_git=False):
+    """Canonical paths of regular files contained within DIRECTORY; escaping or broken symlinks are excluded."""
+    if not directory:
+        return []
+    try:
+        root = Path(directory).resolve(strict=True)
+    except OSError:
+        return []
+    if not root.is_dir():
+        return []
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(name for name in dirnames if not (skip_git and name == ".git"))
+        for name in sorted(filenames):
+            if skip_git and name == ".git":
+                continue
+            try:
+                resolved = Path(dirpath, name).resolve(strict=True)
+                st = os.stat(resolved)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and resolved.is_relative_to(root):
+                found.append(str(resolved))
+    return found
+
+
+def _canonical_context_file(path):
+    """Canonical path of the single runner-created context file, or "" if missing, non-regular or a symlink."""
+    if not path:
+        return ""
+    candidate = Path(path)
+    if candidate.is_symlink():
+        return ""
+    try:
+        resolved = candidate.resolve(strict=True)
+        st = os.stat(resolved)
+    except OSError:
+        return ""
+    return str(resolved) if stat.S_ISREG(st.st_mode) else ""
+
+
+def screenshot_read_paths(worktree, shots_dir="", context_file=""):
+    """Canonical regular files readable by a screenshot_review run."""
+    paths = _canonical_tree_files(worktree, skip_git=True)
+    paths += _canonical_tree_files(shots_dir, skip_git=False)
+    if context := _canonical_context_file(context_file):
+        paths.append(context)
+    return list(dict.fromkeys(paths))
+
+
+def screenshot_permissions_settings(worktree, shots_dir="", context_file=""):
+    """Session --settings JSON for screenshot_review: exact canonical read_file allow rules only.
+    Combined with --mode request-review, every other tool or path is denied by default."""
+    rules = [f"read_file({path})" for path in screenshot_read_paths(worktree, shots_dir, context_file)]
+    return json.dumps({"permissions": {"allow": rules}}, separators=(",", ":"))
+
+
+def screenshot_rules_note():
+    """Appended to screenshot_review prompts instead of shell-command allowlists."""
+    return (
+        "\n\nPath and tool rules for this run (any other tool or outside path is denied "
+        "and ends the run):\n"
+        "- Use only `read_file` on canonical paths inside the worktree, the screenshots listed "
+        "above, and the exact context file.\n"
+        "- Shell commands, file writes, web tools, and MCP tools are not allowed.\n"
+    )
+
+
+@contextlib.contextmanager
+def _screenshot_project(project_root):
+    """A disposable runner-owned empty git project outside the PR worktree (ADR 0005), so PR-local
+    settings cannot relax the session policy; removed after the run."""
+    if project_root:
+        Path(project_root).mkdir(parents=True, exist_ok=True)
+    project = Path(tempfile.mkdtemp(prefix="agy-screenshot-", dir=project_root or None))
+    try:
+        git(project, "init", "-q")
+        yield project
+    finally:
+        shutil.rmtree(project, ignore_errors=True)
+
+
 def result_event(text):
     """The last `{"event":"result","result":{...}}` of a log: its inner object, or {}."""
     found = {}
@@ -476,26 +569,35 @@ def reconnect_row(row):
 
 
 def run(req):
-    from . import session
-    repo = session.resolve().repo
-    settings = permissions_settings(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
-    mode = "plan" if req.readonly else "accept-edits"
     seconds = max(req.minutes * 60 - 60, 60)
-    # A linked worktree keeps its objects and refs outside the checkout: commits need both, and so do
-    # reads of .git and git commands in a read-only run (#259). baton.readonly and gitcontrol guard the writes.
-    dirs = [git(req.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
-            git(req.cwd, "rev-parse", "--absolute-git-dir"),
-            req.shots_dir, os.path.dirname(req.output) if req.output else ""]
-    dirs = [d for d in dict.fromkeys([*req.add_dirs, *dirs]) if d]
     env = child_env(**req.env, GH_TOKEN="no-github-for-agy", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
                     GIT_TERMINAL_PROMPT="0")
-    prompt = req.prompt + path_commands_note(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
-    resume = ["--conversation", req.resume.session_id] if req.resume else []
-    # -p takes the prompt and must be last.
-    rc = run_cli(["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
-                  "--settings", settings, "--print-timeout", f"{seconds}s",
-                  *[arg for d in dirs for arg in ("--add-dir", d)], *resume, "-p", prompt],
-                 req.log, req.minutes, env, cwd=req.cwd)
+    if req.role == "screenshot_review":
+        settings = screenshot_permissions_settings(req.cwd, req.shots_dir, req.context_file)
+        prompt = req.prompt + screenshot_rules_note()
+        command = ["agy", "--output-format", "stream-json", "--model", req.model,
+                   "--mode", "request-review", "--sandbox", "--settings", settings,
+                   "--print-timeout", f"{seconds}s", "-p", prompt]
+        with _screenshot_project(req.project_root) as project:
+            rc = run_cli(command, req.log, req.minutes, env, cwd=project)
+    else:
+        from . import session
+        repo = session.resolve().repo
+        settings = permissions_settings(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
+        mode = "plan" if req.readonly else "accept-edits"
+        # A linked worktree keeps its objects and refs outside the checkout: commits need both, and so do
+        # reads of .git and git commands in a read-only run (#259). baton.readonly and gitcontrol guard the writes.
+        dirs = [git(req.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                git(req.cwd, "rev-parse", "--absolute-git-dir"),
+                req.shots_dir, os.path.dirname(req.output) if req.output else ""]
+        dirs = [d for d in dict.fromkeys([*req.add_dirs, *dirs]) if d]
+        prompt = req.prompt + path_commands_note(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
+        resume = ["--conversation", req.resume.session_id] if req.resume else []
+        # -p takes the prompt and must be last.
+        rc = run_cli(["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
+                      "--settings", settings, "--print-timeout", f"{seconds}s",
+                      *[arg for d in dirs for arg in ("--add-dir", d)], *resume, "-p", prompt],
+                     req.log, req.minutes, env, cwd=req.cwd)
     text = read(req.log)
     result = result_event(text)
     reply = result.get("response") if isinstance(result.get("response"), str) else ""
