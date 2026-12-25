@@ -5,7 +5,7 @@ events keyed by `event` (init, step_update, result), a denied tool still exits 0
 response, and the model appears in `cli.log` as a display label when `init` has none. The
 `cli.log` line shape and the usage keys are modelled on those notes, not copied from a real file.
 """
-from conftest import fake_agent_run, runner_log_files, runs_counter
+from conftest import activate_test_session, fake_agent_run, init_empty_repo, runner_log_files, runs_counter
 import json
 import math
 import os
@@ -192,6 +192,9 @@ def write(tmp_path, text):
 
 @pytest.fixture
 def agy_runner(tmp_path, monkeypatch):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    init_empty_repo(wt)
     fake, state, logs, home = tmp_path / "fake", tmp_path / "state", tmp_path / "logs", tmp_path / "home"
     for directory in (fake, state, logs, home):
         directory.mkdir()
@@ -205,15 +208,7 @@ def agy_runner(tmp_path, monkeypatch):
         monkeypatch.setenv(name, value)
     cfg = write(tmp_path, with_agy_screenshot(with_agy_reviser(full_text())))
     cfg = replace(cfg, paths=replace(cfg.paths, state=state, logs=logs, self_dir=tmp_path / "bin"))
-    sess = session.create(cfg, repo=cfg.repos[0])
-    sess.dirs.logs.mkdir(parents=True, exist_ok=True)
-    sess.dirs.state.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(session, "resolve", lambda value=None: sess if value is None else value)
-    wt = tmp_path / "wt"
-    wt.mkdir()
-    git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run([*git[:3], "init", "-q"], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    sess = activate_test_session(cfg, monkeypatch)
     real_run_cli = agy_cli.run_cli
     probes = []
 

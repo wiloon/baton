@@ -16,7 +16,7 @@ import pytest
 
 from baton import agents, claude_cli, config, grok_cli, prompts, readonly, scratch, session
 from baton.common import MARKER_PREFIX, Request, defang_markers
-from conftest import FULL as FULL_CONFIG, grok_stream, lines
+from conftest import FULL as FULL_CONFIG, grok_stream, init_empty_repo, lines
 
 REVIEW_SETTINGS = str(Path(agents.__file__).resolve().parents[1] / "bin" / "review-settings.json")
 
@@ -91,9 +91,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("VIRTUAL_ENV", "/runner/.venv")
     wt = tmp_path / "wt"
     wt.mkdir()
-    git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run([*git[:3], "init", "-q"], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    init_empty_repo(wt)
     (tmp_path / "logs").mkdir()
 
     class Env:

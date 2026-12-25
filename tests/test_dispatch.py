@@ -1,11 +1,10 @@
 """baton.dispatch and baton.hooks: one run from start to settled, with the telemetry
 record around it, against fake CLIs and a fake bin/telemetry.py. Ported from the telemetry
 and dispatch sections of tests/roles.sh and tests/cooldown.sh."""
-from conftest import fake_agent_run, grok_stream, runner_log, runs_counter
+from conftest import fake_agent_run, grok_stream, init_empty_repo, runner_log, runs_counter
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 
 import pytest
@@ -56,9 +55,7 @@ def runner(tmp_path, monkeypatch):
         monkeypatch.setenv(name, value)
     wt = tmp_path / "wt"
     wt.mkdir()
-    git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run([*git[:3], "init", "-q"], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    init_empty_repo(wt)
 
     class Runner:
         env = {"STATE": str(state), "LOGS": str(logs), "SELF_DIR": str(bin_dir), "GH_REPO": "owner/app",

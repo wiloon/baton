@@ -511,6 +511,16 @@ def init_empty_repo(wt):
     return git_with_identity(wt, "rev-parse", "HEAD")
 
 
+def activate_test_session(cfg, monkeypatch):
+    from baton import session
+
+    sess = session.create(cfg, repo=cfg.repos[0])
+    sess.dirs.logs.mkdir(parents=True, exist_ok=True)
+    sess.dirs.state.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(session, "resolve", lambda value=None: sess if value is None else value)
+    return sess
+
+
 def read_verify_records(path):
     """The lines of a verify-records.jsonl, each parsed strictly (a fragment fails the test)."""
     path = Path(path)

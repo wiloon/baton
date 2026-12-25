@@ -14,7 +14,7 @@ import pytest
 from baton import (advisor, agents, claude_cli, config, credentials, dispatch, pick, quota, quota_worker,
                    retrospective_analyst, session, settle)
 from baton.config import ROUTE_ROLES
-from conftest import full_text, with_github_app
+from conftest import full_text, init_empty_repo, with_github_app
 from test_adapter_capabilities import STUB_STREAM, with_stub
 from test_agents import CODEX_STREAM, FAKE_CLI, claude_stream, install_fake_clis
 
@@ -50,9 +50,7 @@ def host(tmp_path, monkeypatch):
     env_file = private(tmp_path / "claude.env", f"{KEY}={TOKEN}\n")
     wt = tmp_path / "wt"
     wt.mkdir()
-    git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run([*git[:3], "init", "-q"], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    init_empty_repo(wt)
 
     class Host:
         def __init__(self):

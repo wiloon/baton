@@ -2,7 +2,6 @@
 import json
 import os
 import re
-import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -11,7 +10,7 @@ import pytest
 
 from baton import agents, config, grok_cli, dispatch, pick, quota, session, settle
 from baton.common import Deferred
-from conftest import full_text
+from conftest import activate_test_session, full_text, init_empty_repo
 from test_agents import install_fake_clis, lines
 
 
@@ -66,15 +65,10 @@ def stub_runner(tmp_path, monkeypatch):
         monkeypatch.setenv(name, value)
     cfg = config.load(cfg_path, home=home)
     cfg = replace(cfg, paths=replace(cfg.paths, state=state, logs=logs, self_dir=bin_dir))
-    sess = session.create(cfg, repo=cfg.repos[0])
-    sess.dirs.logs.mkdir(parents=True, exist_ok=True)
-    sess.dirs.state.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(session, "resolve", lambda value=None: sess if value is None else value)
+    sess = activate_test_session(cfg, monkeypatch)
     wt = tmp_path / "wt"
     wt.mkdir()
-    git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run([*git[:3], "init", "-q"], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    init_empty_repo(wt)
 
     class Runner:
         def __init__(self):
