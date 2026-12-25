@@ -45,7 +45,7 @@ import json, os, pathlib, subprocess, sys
 fake = pathlib.Path(os.environ["FAKE_DIR"])
 args = sys.argv[1:]
 if args == ["--version"]:
-    ver = json.loads((fake / "version.json").read_text()) if (fake / "version.json").exists() else {{"stdout": "agy 1.5.16\\n", "rc": 0}}
+    ver = json.loads((fake / "version.json").read_text()) if (fake / "version.json").exists() else {{"stdout": "agy 1.6.4\\n", "rc": 0}}
     sys.stdout.write(ver.get("stdout", ""))
     sys.stderr.write(ver.get("stderr", ""))
     sys.exit(ver.get("rc", 0))
@@ -58,8 +58,9 @@ if args[:2] == ["-p", "/quota"]:
     sys.exit(answer.get("rc", 0))
 (fake / "calls").open("a").write("agy\\n")
 (fake / "cwds.jsonl").open("a").write(json.dumps(os.getcwd()) + "\\n")
-settings_file = pathlib.Path(os.getcwd()) / ".gemini" / "settings.json"
-if settings_file.is_file():
+settings_arg = args[args.index("--settings") + 1] if "--settings" in args else ""
+if settings_arg and not settings_arg.startswith("{{"):
+    settings_file = pathlib.Path(settings_arg)
     (fake / "project-settings.json").write_text(settings_file.read_text())
 (fake / "args.json").write_text(json.dumps(args))
 prompt = args[args.index("-p") + 1] if "-p" in args else ""
@@ -86,7 +87,10 @@ if plan.get("dirty"):
     pathlib.Path("stray.txt").write_text("written by a read-only run")
 for path in plan.get("write_files", []):
     pathlib.Path(path).write_text("from denied run\\n")
-sys.stdout.write(plan.get("stream", ""))
+payload = plan.get("stream", "")
+if "--no-server" in args:
+    payload = payload.replace('"cwd": "/w"', '"cwd": ' + json.dumps(os.getcwd()))
+sys.stdout.write(payload)
 sys.stderr.write(plan.get("stderr", ""))
 sys.exit(plan.get("rc", 0))
 """
@@ -108,6 +112,26 @@ def stream(response="done\nRESULT: ready", *, model=MODEL, status="SUCCESS", den
     if denied:
         result["denied_actions"] = denied
     return lines(init, {"event": "step_update", "step": "x"}, {"event": "result", "result": result})
+
+
+def tool_step(tool, state, parameters, **result):
+    return {"event": "step_update", "step_update": {
+        "step_type": "tool", "state": state, "tool_name": tool,
+        "tool_info": {"name": tool, "parameters": parameters, **result},
+    }}
+
+
+def fake_screenshot_probe(args, log, cwd, *, proven=True):
+    """The observed 1.6.4 stream contract, including the headless denial's action-only row."""
+    denied = [{"action": "read_file", "display_name": "ReadFile"}] if proven else None
+    steps = [
+        tool_step("read_file", "DONE", {"Path": str(cwd / "policy-probe.txt")}, output="1 lines, 16 bytes"),
+        tool_step("read_file", "DONE", {"Path": str(cwd / "policy-probe.txt.other")}),
+    ]
+    model = args[args.index("--model") + 1]
+    log.write_text(lines(*steps) + stream("", model=model, denied=denied, cwd=str(cwd),
+                                          permission_mode="request-review"))
+    return 0
 
 
 def with_agy(text, review=REVIEW_MODEL, dev=MODEL):
@@ -180,9 +204,22 @@ def agy_runner(tmp_path, monkeypatch):
     git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     subprocess.run([*git[:3], "init", "-q"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    real_run_cli = agy_cli.run_cli
+    probes = []
+
+    def run_cli(args, log, minutes, env, cwd=None):
+        if log.name == "permission-probe.jsonl":
+            probes.append(args)
+            plan = fake / "plan.json"
+            proven = not plan.exists() or json.loads(plan.read_text()).get("permission_probe") != "unproven"
+            return fake_screenshot_probe(args, log, cwd, proven=proven)
+        return real_run_cli(args, log, minutes, env, cwd=cwd)
+
+    monkeypatch.setattr(agy_cli, "run_cli", run_cli)
 
     class Runner:
         env, state_dir, worktree, root, logs_dir, home_dir = sess, state, wt, tmp_path, logs, home
+        permission_probes = probes
 
         def plan(self, **plan):
             (fake / "plan.json").write_text(json.dumps(plan))
@@ -206,7 +243,7 @@ def agy_runner(tmp_path, monkeypatch):
             path = fake / "cwds.jsonl"
             return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-        def set_version(self, stdout="agy 1.5.16\n", rc=0, stderr=""):
+        def set_version(self, stdout="agy 1.6.4\n", rc=0, stderr=""):
             (fake / "version.json").write_text(json.dumps({"stdout": stdout, "stderr": stderr, "rc": rc}))
 
         def project_settings(self):
@@ -1673,7 +1710,9 @@ def test_screenshot_review_runs_in_disposable_project_with_scoped_settings_and_n
     assert args[args.index("--mode") + 1] == "request-review"
     assert "--sandbox" in args
     assert "--add-dir" not in args
-    assert "--settings" not in args
+    settings_path = Path(args[args.index("--settings") + 1])
+    assert settings_path.parent == Path(agy_runner.cwds()[-1])
+    assert not settings_path.exists()
     allow = agy_runner.project_settings()["permissions"]["allow"]
     assert all(rule.startswith("read_file(") for rule in allow)
     assert f"read_file({(wt / 'ui.tsx').resolve()})" in allow
@@ -1691,7 +1730,7 @@ def test_screenshot_review_runs_in_disposable_project_with_scoped_settings_and_n
 
 
 def test_screenshot_review_handles_checkout_beyond_linux_per_argument_limit(agy_runner):
-    """#1179: settings live in <project>/.gemini/settings.json, never one --settings argv entry."""
+    """#1179: --settings takes a file path so large allowlists fit in a headless launch."""
     wt = agy_runner.worktree
     many = wt / "bulk"
     many.mkdir()
@@ -1704,7 +1743,7 @@ def test_screenshot_review_handles_checkout_beyond_linux_per_argument_limit(agy_
     out = agy_runner.run("screenshot_review")
     assert out["status"] == "success"
     assert all(len(arg.encode()) < 131072 for arg in agy_runner.args())
-    assert "--settings" not in agy_runner.args()
+    assert agy_runner.args()[agy_runner.args().index("--settings") + 1].endswith("/session-settings.json")
     allow = agy_runner.project_settings()["permissions"]["allow"]
     assert len(allow) >= 1600
     first = many / f"component_0000_{'x' * 50}.tsx"
@@ -1751,12 +1790,38 @@ def test_screenshot_review_removes_stale_artifact_on_rejection(agy_runner):
     assert not out_file.exists()
 
 
+def test_screenshot_review_refuses_unproven_permission_policy(agy_runner):
+    out_file = _stale_artifact(agy_runner.root)
+    agy_runner.plan(stream=stream("## Must fix\nnone\nREVIEW: pass",
+                                  model=SCREENSHOT_MODEL, permission_mode="request-review"),
+                    permission_probe="unproven")
+    out = agy_runner.run("screenshot_review", output=str(out_file))
+    assert out["status"] == "failure"
+    assert "permission probe" in out["outcome"]
+    assert len(agy_runner.permission_probes) == 1
+    assert agy_runner.calls() == []
+    assert not out_file.exists()
+
+
+def test_screenshot_review_rejects_a_successful_unlisted_tool_call(agy_runner):
+    out_file = _stale_artifact(agy_runner.root)
+    outside = str(agy_runner.root / "not-allowed.txt")
+    attempted = lines(tool_step("read_file", "DONE", {"Path": outside}, output="1 lines, 10 bytes"))
+    agy_runner.plan(stream=attempted + stream("## Must fix\nnone\nREVIEW: pass",
+                                               model=SCREENSHOT_MODEL, permission_mode="request-review"))
+    out = agy_runner.run("screenshot_review", output=str(out_file))
+    assert out["status"] == "failure"
+    assert "outside the screenshot allowlist" in out["outcome"]
+    assert not out_file.exists()
+
+
 @pytest.mark.parametrize("stdout, rc", [
     ("agy 1.5.15\n", 0),
+    ("agy 1.6.5\n", 0),
     ("", 0),
     ("agy dev\n", 0),
-    ("agy 1.5.16\n", 1),
-], ids=["below-min", "empty", "unparseable", "nonzero-exit"])
+    ("agy 1.6.4\n", 1),
+], ids=["other-older", "other-newer", "empty", "unparseable", "nonzero-exit"])
 def test_screenshot_review_refuses_to_launch_on_unverified_cli_version(agy_runner, stdout, rc):
     agy_runner.set_version(stdout=stdout, rc=rc)
     _assert_screenshot_refused(agy_runner)

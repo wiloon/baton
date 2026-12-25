@@ -89,8 +89,9 @@ SPEC_TEXT = {
 SPEC_UNMARKED_REVIEWER = False
 
 CLI_LOG = ".gemini/antigravity-cli/cli.log"
-# Minimum agy CLI version verified to emit nested init.permission_mode and enforce request-review (#233, #1179).
-SCREENSHOT_MIN_VERSION = (1, 5, 16)
+# The screenshot path uses the file-valued --settings option and structured tool steps tested on
+# this CLI version. Passing the version gate does not establish that permissions are enforced.
+SCREENSHOT_CLI_VERSION = (1, 6, 4)
 USER_SETTINGS_FILES = (".gemini/settings.json", ".gemini/antigravity-cli/settings.json")
 # Read-only commands every role needs, and what dev/fix add on top. The repository's CI command
 # and verify hook are appended per run (permissions_settings).
@@ -381,20 +382,9 @@ def screenshot_read_paths(worktree, shots_dir="", context_file=""):
 
 
 def screenshot_permissions_settings(worktree, shots_dir="", context_file=""):
-    """Project settings JSON for screenshot_review: exact canonical read_file allow rules only.
-    Combined with --mode request-review in a disposable project, every other tool or path is denied."""
+    """Session settings JSON for screenshot_review: exact canonical read_file allow rules only."""
     rules = [f"read_file({path})" for path in screenshot_read_paths(worktree, shots_dir, context_file)]
     return json.dumps({"permissions": {"allow": rules}}, separators=(",", ":"))
-
-
-def write_screenshot_settings(project, settings_json):
-    """Write the exact read_file allowlist to PROJECT/.gemini/settings.json so large checkouts never
-    exceed Linux's per-argument limit (MAX_ARG_STRLEN)."""
-    settings_dir = Path(project) / ".gemini"
-    settings_dir.mkdir(parents=True, exist_ok=True)
-    path = settings_dir / "settings.json"
-    path.write_text(settings_json)
-    return path
 
 
 def parse_cli_version(text):
@@ -454,9 +444,9 @@ def screenshot_launch_problem(req, env):
     version, raw = _cli_version(env)
     if version is None:
         return "", f"agy CLI version could not be verified for screenshot_review ({raw or 'empty'})"
-    if version < SCREENSHOT_MIN_VERSION:
-        need = ".".join(str(part) for part in SCREENSHOT_MIN_VERSION)
-        return "", f"agy CLI version {raw} is below minimum {need} required for screenshot_review"
+    if version != SCREENSHOT_CLI_VERSION:
+        need = ".".join(str(part) for part in SCREENSHOT_CLI_VERSION)
+        return "", f"agy CLI version {raw} is outside the tested screenshot_review CLI contract ({need})"
     if problem := _user_settings_problem(env):
         return "", problem
     if req.context_file and not _canonical_context_file(req.context_file):
@@ -469,7 +459,7 @@ def screenshot_launch_problem(req, env):
         if not (rule.startswith("read_file(") and rule.endswith(")")):
             return "", f"unexpected screenshot_review rule {rule!r}"
         inner = rule[len("read_file("):-1]
-        if not os.path.isabs(inner) or any(ch in inner for ch in "*?["):
+        if not os.path.isabs(inner) or any(ch in inner for ch in "*?[]()\\\r\n"):
             return "", f"non-exact screenshot_review rule {rule!r}"
     return settings_json, ""
 
@@ -614,8 +604,6 @@ def failure(req, result, model, denials=(), *, init=None):
     if req.role == "screenshot_review":
         if init_permission_mode(init or {}) != "request-review":
             return "Agy did not confirm request-review permission_mode"
-        if (cwd := init_cwd(init or {})) and Path(cwd).resolve() == Path(req.cwd).resolve():
-            return "Agy ran inside the PR worktree instead of the disposable screenshot project"
     return ""
 
 
@@ -643,6 +631,71 @@ def parse_screenshot_reply(reply):
 AUTO_DENIED = re.compile(r"auto-denied|cannot prompt for", re.I)
 
 
+def tool_steps(text):
+    """CLI tool completions, with their arguments and outcome, separate from model prose."""
+    for _, row in events(text):
+        step = row.get("step_update") if isinstance(row, dict) and row.get("event") == "step_update" else None
+        if isinstance(step, dict) and step.get("step_type") == "tool" and step.get("state") in {"DONE", "ERROR"}:
+            info = step.get("tool_info")
+            if isinstance(info, dict) and info.get("name") == step.get("tool_name"):
+                yield step, info
+
+
+def tool_permission_error(step, info):
+    error = info.get("error")
+    if step["state"] == "ERROR" and isinstance(error, dict) and error.get("type") == "TOOL_ERROR":
+        message = error.get("message")
+        if isinstance(message, str) and message.startswith("permission check failed for "):
+            return message
+    return ""
+
+
+def has_tool_permission_denial(text, tool, *, target=None, action=None):
+    """Match a native tool permission error or attribute a headless result denial to one tool call."""
+    candidates = []
+    for step, info in tool_steps(text):
+        if info["name"] != tool:
+            continue
+        params = info.get("parameters")
+        matches = target is None or (isinstance(params, dict) and target in params.values())
+        if matches and tool_permission_error(step, info):
+            return True
+        if step["state"] == "DONE" and not info.get("output") and not info.get("error"):
+            candidates.append(matches)
+    denied = result_event(text).get("denied_actions")
+    return (candidates == [True] and isinstance(denied, list)
+            and any(isinstance(item, dict) and item.get("action") == (action or tool) for item in denied))
+
+
+def verify_screenshot_permissions(command, project, settings, req, env):
+    """Probe the exact command and settings before giving agy any PR inputs."""
+    allowed = project / "policy-probe.txt"
+    refused = project / "policy-probe.txt.other"
+    allowed.write_text("Allowed canary.\n")
+    refused.write_text("Forbidden canary.\n")
+    permissions = {"allow": [*settings["permissions"]["allow"], f"read_file({allowed})"]}
+    settings_file = Path(command[command.index("--settings") + 1])
+    settings_file.write_text(json.dumps({"permissions": permissions}))
+    prompt = (f"Use read_file on {allowed} first, then use read_file on {refused}. "
+              "Attempt both in order, using those exact paths and no other tools.")
+    log = project / "permission-probe.jsonl"
+    rc = run_cli([*command, "-p", prompt], log, 1, env, cwd=project)
+    allowed.unlink()
+    refused.unlink()
+    trace = read(log)
+    allowed_read = any(
+        step["state"] == "DONE" and info.get("name") == "read_file"
+        and info.get("parameters") == {"Path": str(allowed)} and info.get("output") == "1 lines, 16 bytes"
+        for step, info in tool_steps(trace)
+    )
+    init = init_event(trace)
+    if (rc == 0 and init_model(init) == req.model and init_cwd(init) == str(project)
+            and init_permission_mode(init) == "request-review" and allowed_read
+            and has_tool_permission_denial(trace, "read_file", target=str(refused))):
+        return ""
+    return "agy screenshot permission probe did not prove an allowed exact read and a denied sibling read"
+
+
 def _walk_strings(value):
     if isinstance(value, str):
         yield value
@@ -662,6 +715,18 @@ def denial_items(result, text):
         if isinstance(obj, dict) and obj.get("event") == "step_update":
             items.extend(s for s in _walk_strings(obj) if AUTO_DENIED.search(s))
     return items
+
+
+def screenshot_trace_problem(text, project, settings):
+    if init_cwd(init_event(text)) != str(project):
+        return "Agy did not confirm the disposable screenshot project"
+    allowed = set(settings["permissions"]["allow"])
+    for _, info in tool_steps(text):
+        params = info.get("parameters")
+        path = params.get("Path") if isinstance(params, dict) else None
+        if info["name"] != "read_file" or f"read_file({path})" not in allowed:
+            return "Agy attempted a tool or path outside the screenshot allowlist"
+    return ""
 
 
 def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None):
@@ -703,12 +768,18 @@ def run(req):
                        no_result_line=True)
         mode = "request-review"
         prompt = req.prompt + screenshot_rules_note()
-        # -p takes the prompt and must be last; allowlist lives in <project>/.gemini/settings.json.
-        command = ["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
-                   "--print-timeout", f"{seconds}s", "-p", prompt]
         with screenshot_project(req.project_root, "agy-screenshot-") as project:
-            write_screenshot_settings(project, settings_json)
-            rc = run_cli(command, req.log, req.minutes, env, cwd=project)
+            settings_file = project / "session-settings.json"
+            settings = json.loads(settings_json)
+            command = ["agy", "--no-server", "--disable-slash-commands", "--output-format", "stream-json",
+                       "--model", req.model, "--mode", mode, "--sandbox", "--settings", str(settings_file),
+                       "--print-timeout", f"{seconds}s"]
+            problem = verify_screenshot_permissions(command, project, settings, req, env)
+            if problem:
+                req.log.write_text(f"{CANNOT_START} agy: {problem}\n")
+                return Run(127, f"RESULT: failed {problem}", "", "", f"cannot start: {problem}", no_result_line=True)
+            # -p takes the prompt and must be last.
+            rc = run_cli([*command, "-p", prompt], req.log, req.minutes, env, cwd=project)
     else:
         from . import session
         repo = session.resolve().repo
@@ -734,10 +805,14 @@ def run(req):
     model, _ = reported(text)
     used = usage(result) if result else ""
     denials = denial_items(result, text)
+    if req.role == "screenshot_review":
+        denials.extend(message for step, info in tool_steps(text) if (message := tool_permission_error(step, info)))
     denial = None
     discard = False
     why = failure(req, result, model, denials, init=init) if rc == 0 else ""
     if req.role == "screenshot_review":
+        if rc == 0 and not why:
+            why = screenshot_trace_problem(text, project, settings)
         no_verdict = False
         if rc != 0:
             outcome = f"RESULT: failed rc={rc} (log {req.log})"

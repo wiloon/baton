@@ -19,7 +19,7 @@ from baton.fix import fix_pr as fix_pr_run
 from baton.common import Deferred, MARKER_PREFIX
 import conftest
 from conftest import grok_stream, full_text, sh, watch_retirement
-from test_agy import SCREENSHOT_MODEL, stream as agy_stream, with_agy, with_agy_screenshot
+from test_agy import SCREENSHOT_MODEL, fake_screenshot_probe, stream as agy_stream, with_agy, with_agy_screenshot
 from test_review_design import DESIGN_ITEM
 from test_review_design_rounds import D11
 from test_review import (  # noqa: F401  (fixtures)
@@ -1248,7 +1248,16 @@ def through_screenshot_cli(monkeypatch, cli_module, cli):
     """Run the screenshot review through the real dispatch, replacing only the vendor CLI boundary."""
     from baton import dispatch
 
-    monkeypatch.setattr(cli_module, "run_cli", cli)
+    def run_cli(args, log, minutes, env, cwd=None):
+        if cli_module.ID != "agy":
+            return cli(args, log, minutes, env, cwd=cwd)
+        if log.name == "permission-probe.jsonl":
+            return fake_screenshot_probe(args, log, cwd)
+        rc = cli(args, log, minutes, env, cwd=cwd)
+        log.write_text(log.read_text().replace('"cwd": "/w"', '"cwd": ' + json.dumps(str(cwd))))
+        return rc
+
+    monkeypatch.setattr(cli_module, "run_cli", run_cli)
     monkeypatch.setattr(dispatch.agents, "preflight", lambda *_: "")
     agent = review.dispatch.dispatch
     monkeypatch.setattr(review.dispatch, "dispatch", lambda v, role, *a, **k:
@@ -1378,7 +1387,7 @@ def agy_reviews_screenshots(loop, monkeypatch, screenshot=SCREENSHOT_MODEL):
     """Declare agy with screenshot_reviewer and rest the other screenshot vendors so selection falls to agy."""
     from baton import agy_cli
     declare_agy_screenshot(loop, monkeypatch, screenshot=screenshot)
-    monkeypatch.setattr(agy_cli, "_cli_version", lambda env, cwd=None: (agy_cli.SCREENSHOT_MIN_VERSION, "agy 1.5.16"))
+    monkeypatch.setattr(agy_cli, "_cli_version", lambda env, cwd=None: (agy_cli.SCREENSHOT_CLI_VERSION, "1.6.4"))
     monkeypatch.setattr(agy_cli, "_user_settings_problem", lambda env: "")
     loop.gh.set(headRefName="agent/issue-297", author={"login": "owner"})
     Path(loop.env["STATE"], f"pr-{PR}-authors").write_text("claude\n")
@@ -1438,7 +1447,7 @@ def test_an_agy_screenshot_review_posts_its_final_message(loop, monkeypatch, bod
     calls = []
 
     def cli(args, log, minutes, child, cwd=None):
-        settings = json.loads((Path(cwd) / ".gemini" / "settings.json").read_text())
+        settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
         calls.append((args, cwd, settings))
         log.write_text(agy_stream(f"{body}\n{verdict}{suffix}", model=SCREENSHOT_MODEL,
                                   permission_mode="request-review"))
@@ -1458,7 +1467,7 @@ def test_an_agy_screenshot_review_posts_its_final_message(loop, monkeypatch, bod
     args, cwd, settings = calls[0]
     assert args[args.index("--model") + 1] == SCREENSHOT_MODEL
     assert args[args.index("--mode") + 1] == "request-review"
-    assert "--sandbox" in args and "--add-dir" not in args and "--settings" not in args
+    assert "--sandbox" in args and "--no-server" in args and "--add-dir" not in args
     assert Path(cwd).name.startswith("agy-screenshot-") and not Path(cwd).exists()
     allow = settings["permissions"]["allow"]
     assert all(rule.startswith("read_file(") for rule in allow)
