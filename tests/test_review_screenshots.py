@@ -1217,6 +1217,23 @@ def test_a_landed_ci_repair_advances_the_approved_head_across_restart(loop, monk
 
 # --- Grok as screenshot reviewer (#383) ---------------------------------------------------
 
+def _assert_screenshot_pool_pick(loop, writer, models, down, pool, expected, *, fixed_by=""):
+    wrote(loop, writer, *models)
+    for vendor in down:
+        Path(loop.env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
+    sess = session.resolve(loop.env)
+    choose = lambda: review.pick.choose(
+        sess, "screenshot_reviewer", "", "review", pool, pr=str(PR), issue="297", fixed_by=fixed_by)
+    if expected == "deferred":
+        with pytest.raises(Deferred):
+            choose()
+    elif expected.startswith("not "):
+        blocked = expected.removeprefix("not ")
+        assert choose() in [v for v in pool if v != blocked]
+    else:
+        assert choose() == expected
+
+
 @pytest.mark.parametrize("writer, models, down, expected", [
     ("claude", (), ("claude", "codex"), "grok"),
     ("grok", ("unknown",), (), "not grok"),
@@ -1224,22 +1241,7 @@ def test_a_landed_ci_repair_advances_the_approved_head_across_restart(loop, monk
     ("grok", ("composer-9",), ("claude", "codex"), "grok"),
 ])
 def test_grok_joins_the_screenshot_pool_by_the_existing_rules(loop, writer, models, down, expected):
-    wrote(loop, writer, *models)
-    for vendor in down:
-        Path(loop.env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
-    sess = session.resolve(loop.env)
-
-    def choose():
-        return review.pick.choose(sess, "screenshot_reviewer", "", "review", ["claude", "codex", "grok"],
-                                  pr=str(PR), issue="297")
-
-    if expected == "deferred":
-        with pytest.raises(Deferred):
-            choose()
-    elif expected == "not grok":
-        assert choose() in ("claude", "codex")
-    else:
-        assert choose() == expected
+    _assert_screenshot_pool_pick(loop, writer, models, down, ["claude", "codex", "grok"], expected)
 
 
 def through_screenshot_cli(monkeypatch, cli_module, cli):
@@ -1415,25 +1417,10 @@ def run_agy_screenshot(loop, *, vendor="agy", round=1):
 def test_agy_joins_the_screenshot_pool_by_the_existing_rules(
         loop, monkeypatch, writer, models, down, fixed_by, expected):
     declare_agy_screenshot(loop, monkeypatch)
-    wrote(loop, writer, *models)
     if fixed_by == "agy":
         Path(loop.env["STATE"], f"pr-{PR}-author-models").write_text("agy gemini-4-carbon-high\n")
-    for vendor in down:
-        Path(loop.env["STATE"], f"{vendor}-cooldown-until").write_text("1999999999\n")
-    sess = session.resolve(loop.env)
-
-    def choose():
-        return review.pick.choose(
-            sess, "screenshot_reviewer", "", "review", ["claude", "codex", "grok", "agy"],
-            pr=str(PR), issue="297", fixed_by=fixed_by)
-
-    if expected == "deferred":
-        with pytest.raises(Deferred):
-            choose()
-    elif expected == "not agy":
-        assert choose() in ("claude", "codex", "grok")
-    else:
-        assert choose() == expected
+    _assert_screenshot_pool_pick(
+        loop, writer, models, down, ["claude", "codex", "grok", "agy"], expected, fixed_by=fixed_by)
 
 
 @pytest.mark.parametrize("body, verdict, suffix", [

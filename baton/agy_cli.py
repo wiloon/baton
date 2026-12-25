@@ -594,18 +594,16 @@ def run(req):
     env = child_env(**req.env, GH_TOKEN="no-github-for-agy", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
                     GIT_TERMINAL_PROMPT="0")
     if req.role == "screenshot_review":
+        mode = "request-review"
         settings = screenshot_permissions_settings(req.cwd, req.shots_dir, req.context_file)
         prompt = req.prompt + screenshot_rules_note()
-        command = ["agy", "--output-format", "stream-json", "--model", req.model,
-                   "--mode", "request-review", "--sandbox", "--settings", settings,
-                   "--print-timeout", f"{seconds}s", "-p", prompt]
-        with _screenshot_project(req.project_root) as project:
-            rc = run_cli(command, req.log, req.minutes, env, cwd=project)
+        extra = []
+        run_in = _screenshot_project(req.project_root)
     else:
         from . import session
         repo = session.resolve().repo
-        settings = permissions_settings(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
         mode = "plan" if req.readonly else "accept-edits"
+        settings = permissions_settings(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
         # A linked worktree keeps its objects and refs outside the checkout: commits need both, and so do
         # reads of .git and git commands in a read-only run (#259). baton.readonly and gitcontrol guard the writes.
         dirs = [git(req.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
@@ -614,11 +612,13 @@ def run(req):
         dirs = [d for d in dict.fromkeys([*req.add_dirs, *dirs]) if d]
         prompt = req.prompt + path_commands_note(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
         resume = ["--conversation", req.resume.session_id] if req.resume else []
-        # -p takes the prompt and must be last.
-        rc = run_cli(["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
-                      "--settings", settings, "--print-timeout", f"{seconds}s",
-                      *[arg for d in dirs for arg in ("--add-dir", d)], *resume, "-p", prompt],
-                     req.log, req.minutes, env, cwd=req.cwd)
+        extra = [*[arg for d in dirs for arg in ("--add-dir", d)], *resume]
+        run_in = contextlib.nullcontext(req.cwd)
+    # -p takes the prompt and must be last.
+    command = ["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
+               "--settings", settings, "--print-timeout", f"{seconds}s", *extra, "-p", prompt]
+    with run_in as cwd:
+        rc = run_cli(command, req.log, req.minutes, env, cwd=cwd)
     text = read(req.log)
     result = result_event(text)
     reply = result.get("response") if isinstance(result.get("response"), str) else ""

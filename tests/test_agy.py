@@ -276,12 +276,13 @@ def test_agy_reviser_with_a_spec_route_validates(tmp_path):
     assert cfg.models.route("spec", "agy").model == MODEL
 
 
-def test_agy_reviser_without_a_spec_route_fails_naming_the_route(tmp_path):
+@pytest.mark.parametrize("role, route", [("reviser", "spec"), ("screenshot_reviewer", "screenshot_review")])
+def test_agy_role_without_its_route_fails_naming_the_route(tmp_path, role, route):
     text = with_agy(full_text()).replace(
         'roles = ["dev", "fixer", "reviewer", "spec_reviewer"]\nquota = "extra"',
-        'roles = ["dev", "fixer", "reviewer", "spec_reviewer", "reviser"]\nquota = "extra"',
+        f'roles = ["dev", "fixer", "reviewer", "spec_reviewer", "{role}"]\nquota = "extra"',
         1)
-    with pytest.raises(config.ConfigError, match=r"models\.routes\.spec\.agy"):
+    with pytest.raises(config.ConfigError, match=rf"models\.routes\.{route}\.agy"):
         write(tmp_path, text)
 
 
@@ -289,15 +290,6 @@ def test_agy_screenshot_reviewer_with_a_gemini_route_validates(tmp_path):
     cfg = write(tmp_path, with_agy_screenshot(full_text()))
     assert cfg.allows("agy", "screenshot_reviewer")
     assert cfg.models.route("screenshot_review", "agy").model == SCREENSHOT_MODEL
-
-
-def test_agy_screenshot_reviewer_without_a_route_fails_naming_the_route(tmp_path):
-    text = with_agy(full_text()).replace(
-        'roles = ["dev", "fixer", "reviewer", "spec_reviewer"]\nquota = "extra"',
-        'roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer"]\nquota = "extra"',
-        1)
-    with pytest.raises(config.ConfigError, match=r"models\.routes\.screenshot_review\.agy"):
-        write(tmp_path, text)
 
 
 @pytest.mark.parametrize("bad", ["claude-opus-5-5-high", "gpt-oss-120b-medium", "gemini-pro-orchestrator-neon", "auto"])
