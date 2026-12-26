@@ -1,4 +1,5 @@
 """Unattended runs cannot answer a skill's confirmation step; the prompts say who does."""
+from dataclasses import replace
 from pathlib import Path
 import re
 import shutil
@@ -188,6 +189,23 @@ def test_render_fills_the_repository_owner_repo_and_ci_command(tmp_path):
     assert "(`alice`)" in spec and "{{OWNER}}" not in spec and "acme/shop" in spec
     assert "`make check BASE=abc123`" in fix
     assert "{{REPO_NOTES}}" not in spec and "\n\n\n" not in spec
+
+
+@pytest.mark.parametrize("template", ["dev", "agy-fix", "verify-fix", "conflict-fix"])
+def test_focused_verification_is_only_for_opted_in_agy(tmp_path, template):
+    env = other_repo(tmp_path)
+    path = BIN / f"{template}-prompt.md"
+    agy = agents.ADAPTERS["agy"]
+    original = prompts.render(path, [], env=env, adapter=agy)
+    assert "make check BASE=origin/main" in original
+    hook = tmp_path / "focused-jest"
+    env.repo = replace(env.repo, agy_focused_test_hook=hook)
+    prompt = prompts.render(path, [], env=env, adapter=agy)
+    assert f"`{hook} run REPO_RELATIVE_TEST_PATH`" in prompt
+    assert "configured Playwright gate on the candidate commit" in prompt
+    assert "environment blocker" in prompt
+    assert "make check BASE=origin/main" not in prompt
+    assert str(hook) not in prompts.render(path, [], env=env, adapter=agents.ADAPTERS["codex"])
 
 
 def test_notes_reach_only_their_template_and_data_is_never_expanded(tmp_path):

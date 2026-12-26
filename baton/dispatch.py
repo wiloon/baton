@@ -427,6 +427,9 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                                            ran.outcome, credential=True)
         if dev_denied:
             outcome = "RESULT: blocked tool permission denied. Worktree preserved."
+        elif (vendor == "agy" and role == "dev" and env.repo.agy_focused_test_hook and ran.status == "failure"
+              and ran.outcome.startswith(f"RESULT: blocked {adapter.FOCUSED_TEST_ENVIRONMENT}:")):
+            outcome = ran.outcome
         # Account denials use the existing auth status on the telemetry wire.
         hooks.end(run, "auth" if ran.status == "auth_denied" else ran.status, str(run_log))
         out = result(rc, ran.status, outcome, ran.reply, ran.model, defer, str(run_log), interrupted)

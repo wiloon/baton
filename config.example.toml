@@ -130,6 +130,10 @@ prompt_dir = ""
 #   verify hook, `BATON-CHECKS complete` once every ordinary check ran. Write it from the hook
 #   itself and keep the variable out of the branch's own checks.
 verify_hook = ""
+# Optional owner-installed AGY launcher for dev/fix only. The runner calls it with `prepare`
+# in the worktree. The sandbox can invoke `run REPO_RELATIVE_TEST_PATH` for one focused test.
+# The launcher validates that argument. Runner CI and the Playwright gate still run before push.
+# agy_focused_test_hook = "/opt/baton/hooks/focused-test"
 # e2e WORKTREE [args]: how agents run e2e themselves, {{E2E_HOOK}} in prompt_notes.
 e2e_hook = ""
 # gate WORKTREE ARGS: the issue's `## E2E gate` line, after green checks; its last output line is

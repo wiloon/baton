@@ -1,6 +1,6 @@
    {{> no-github}}
    {{> milestone-commits}}
-   Commit locally on this branch, run `{{CI_COMMAND}}`, fix reported failures, and leave no untracked files. The runner repeats CI checks before pushing; skipping them only costs a repair round. The runner pushes and posts your reply. Never touch `main`.
+   {{FIX_VERIFY}} Commit locally on this branch and leave no untracked files. The runner pushes and posts your reply. Never touch `main`.
 5. The runner posts your final message on the PR. Put the checks section above the `TASK:`/`RESULT:` lines.
    {{> fix-reply}}
    {{> checks-rules}}

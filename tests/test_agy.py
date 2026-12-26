@@ -999,6 +999,51 @@ def test_agy_allows_the_e2e_hook_for_dev_and_fix_only(role, allowed):
     assert (rule in agy_cli.path_commands_note(role, "task ci", "/x/verify.sh", hook)) is allowed
 
 
+@pytest.mark.parametrize("role,reply,model", [
+    ("dev", "RESULT: ready", MODEL), ("fix", "RESULT: fixed", MODEL),
+    ("review", "REVIEW: pass", REVIEW_MODEL),
+])
+def test_focused_hook_prepares_and_mounts_only_for_writers(agy_runner, role, reply, model):
+    hook = agy_runner.root / "focused-jest"
+    marker = agy_runner.root / "prepared"
+    hook.write_text(f'#!/bin/sh\n[ "$1" = prepare ] && pwd > "{marker}"\n')
+    hook.chmod(0o755)
+    repo = agy_runner.env.repo
+    agy_runner.env.repo = replace(repo, agy_focused_test_hook=hook, verify_hook=Path("/host/verify"))
+    agy_runner.plan(stream=stream(reply, model=model))
+    assert agy_runner.run(role)["status"] == "success"
+    args = agy_runner.args()
+    allow = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
+    if role == "review":
+        assert not marker.exists()
+        assert allow == [f"command({item})" for item in agy_cli.READ_COMMANDS]
+        return
+    assert marker.read_text().strip() == str(agy_runner.worktree)
+    assert allow == [*[f"command({item})" for item in agy_cli.WRITE_COMMANDS],
+                     f"read_file({hook})", f"command({hook} run)", f"command({repo.e2e_hook})"]
+    assert str(hook.parent) not in args[:-1]
+
+
+@pytest.mark.parametrize("phase", ["prepare", "run"])
+def test_focused_runtime_failure_overrides_ready_and_denial(agy_runner, phase):
+    hook = agy_runner.root / "focused-jest"
+    hook.write_text(f'#!/bin/sh\nexit {127 if phase == "prepare" else 0}\n')
+    hook.chmod(0o755)
+    agy_runner.env.repo = replace(agy_runner.env.repo, agy_focused_test_hook=hook)
+    events = [json.loads(line) for line in stream().splitlines()]
+    events[-1]["result"]["denied_actions"] = ["command(which node)"]
+    events.insert(-1, {"event": "step_update", "step_update": {
+        "tool_name": "run_command", "state": "DONE",
+        "tool_info": {"parameters": {"CommandLine": f"{hook} run ui/a.test.ts"},
+                      "output": "Command exited with code 127.\n\nNo such file or directory"}}})
+    agy_runner.plan(stream=lines(*events))
+    outcome = agy_runner.run()
+    assert outcome["status"] == "failure"
+    assert outcome["outcome"].startswith("RESULT: blocked focused test environment unavailable")
+    assert f"`{hook} {phase}` exited 127" in outcome["outcome"]
+    assert bool(agy_runner.calls()) == (phase == "run")
+
+
 def test_no_token_file_still_runs(agy_runner):
     """The SSH-session token file is not the login: agy runs from the keyring without it."""
     assert not (agy_runner.home_dir / ".gemini/antigravity-cli/antigravity-oauth-token").exists()
