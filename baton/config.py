@@ -117,6 +117,8 @@ class Repo:
     advisor_max_extra_rounds: int | None = None   # overrides [advisor] max_extra_rounds (ADR 0014)
     # false: the nightly takes no repository lock and runs alongside this repository's ticks (ADR 0029).
     nightly_exclusive: bool = True
+    # Owner-installed launcher: prepare the sandbox's runtime, then run one repository test.
+    agy_focused_test_hook: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -517,7 +519,7 @@ def _section(name, cls, data, directory, home):
             if value is not None and (type(value) is not int or value <= 0):
                 raise ConfigError(f"{label}: expected a positive integer")
         elif typ == Path | None:
-            if type(value) is not str:
+            if value is not None and type(value) is not str:
                 raise ConfigError(f"{label}: expected a path or an empty string")
             value = _path(value, directory, home) if value else None
         elif typ == Pairs:
@@ -956,6 +958,8 @@ def _check_repo(repo):
             raise ConfigError('repos.env: expected UPPER_CASE names the runner does not set itself')
     if not repo.ci_command.strip():
         raise ConfigError('repos.ci_command: expected the command agents run before they finish')
+    if repo.agy_focused_test_hook and not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(repo.agy_focused_test_hook)):
+        raise ConfigError('repos.agy_focused_test_hook: expected an absolute literal command path')
     if any(not re.fullmatch(r'[a-z]+(-[a-z]+)*', key) for key, _ in repo.prompt_notes):
         raise ConfigError('repos.prompt_notes: expected template names such as dev or spec-review')
     for key in ('gate_target', 'gate_option'):

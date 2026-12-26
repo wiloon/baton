@@ -296,14 +296,18 @@ def command_rule(simple):
     return f"command({' '.join(rule)})"
 
 
-def permissions_settings(role, ci_command, verify_hook=None, e2e_hook=None):
+def permissions_settings(role, ci_command, verify_hook=None, e2e_hook=None, focused_hook=None):
     """The --settings JSON: an exact allowlist, never --dangerously-skip-permissions. Read roles get
     the read commands; dev and fix add what they need and the repository's own checks."""
     write = role in ("dev", "fix")
     rules = [f"command({name})" for name in (WRITE_COMMANDS if write else READ_COMMANDS)]
     if write:
-        simples = simple_commands(ci_command or "")
-        if verify_hook:
+        simples = [f"{focused_hook} run"] if focused_hook else simple_commands(ci_command or "")
+        if focused_hook:
+            # AGY binds the launcher read-only in the terminal sandbox. The launcher checks
+            # the path and argument count; AGY's command rules only check a whole-word prefix.
+            rules.append(f"read_file({focused_hook})")
+        elif verify_hook:
             simples.append(str(verify_hook))
         if e2e_hook:
             simples.append(str(e2e_hook))
@@ -450,9 +454,9 @@ def denial_items(result, text):
     return items
 
 
-def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None):
+def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None, focused_hook=None):
     """Describe reads separately from the shell allowlist for this AGY role (#315, #1193)."""
-    allow = json.loads(permissions_settings(role, ci_command, verify_hook, e2e_hook))["permissions"]["allow"]
+    allow = json.loads(permissions_settings(role, ci_command, verify_hook, e2e_hook, focused_hook))["permissions"]["allow"]
     return (
         "\n\nPath and command rules for this run (a denied operation can end the run):\n"
         "- Read repository files by paths relative to the working directory. Use the repository's "
@@ -464,6 +468,40 @@ def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None):
         "validation command given in the task instructions and use its output.\n"
         f"- Allowed shell commands: {', '.join(allow)}.\n"
     )
+
+
+def focused_test_guidance(hook):
+    return (
+        f"For focused red/green feedback, run `{hook} run REPO_RELATIVE_TEST_PATH` for one test file at a time. "
+        "The runner runs full CI and the configured Playwright gate on the candidate commit before pushing. "
+        "If the focused command cannot start or its test runtime is unavailable, stop and report the command "
+        "and error as an environment blocker. Do not try other launchers or diagnostic commands."
+    )
+
+
+FOCUSED_TEST_ENVIRONMENT = "focused test environment unavailable"
+
+
+def focused_runtime_exit(text, hook):
+    """Read AGY 1.6.4's completed shell step, before any later denied diagnostic."""
+    for _, row in events(text):
+        if not isinstance(row, dict) or row.get("event") != "step_update":
+            continue
+        step = row.get("step_update") or {}
+        if step.get("tool_name") != "run_command" or step.get("state") != "DONE":
+            continue
+        info = step.get("tool_info") or {}
+        command = (info.get("parameters") or {}).get("CommandLine", "")
+        if command.startswith(f"{hook} run ") and (match := re.search(
+                r"^Command exited with code (126|127)\.", info.get("output") or "", re.M)):
+            return int(match[1])
+    return 0
+
+
+def focused_failure(role, detail, reply="", usage=""):
+    verdict = "blocked" if role == "dev" else "failed"
+    outcome = f"RESULT: {verdict} {FOCUSED_TEST_ENVIRONMENT}: {detail}"
+    return Run(1, outcome, reply, usage, outcome)
 
 
 def log_model(row, codex_home=None):
@@ -480,7 +518,19 @@ def reconnect_row(row):
 def run(req):
     from . import session
     repo = session.resolve().repo
-    settings = permissions_settings(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
+    focused = repo.agy_focused_test_hook if req.role in ("dev", "fix") and not req.readonly else None
+    if focused:
+        if focused.resolve().is_relative_to(Path(req.cwd).resolve()):
+            return focused_failure(req.role, f"{focused} must be installed outside the worktree")
+        setup = Path(req.log).with_suffix(".focused-setup.log")
+        host = child_env()
+        setup_env = {name: host[name] for name in ("PATH", "HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+                                                   "MISE_DATA_DIR", "FNM_DIR", "COREPACK_HOME") if name in host}
+        rc = run_cli([str(focused), "prepare"], setup, 3, setup_env, cwd=req.cwd)
+        if rc:
+            Path(req.log).write_text(f"{focused} prepare exited {rc}; see {setup}\n")
+            return focused_failure(req.role, f"`{focused} prepare` exited {rc} (log {setup})")
+    settings = permissions_settings(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook, focused)
     mode = "plan" if req.readonly else "accept-edits"
     seconds = max(req.minutes * 60 - 60, 60)
     # A linked worktree keeps its objects and refs outside the checkout: commits need both, and so do
@@ -491,7 +541,7 @@ def run(req):
     dirs = [d for d in dict.fromkeys([*req.add_dirs, *dirs]) if d]
     env = child_env(**req.env, GH_TOKEN="no-github-for-agy", GITHUB_TOKEN="", GIT_SSH_COMMAND="/bin/false",
                     GIT_TERMINAL_PROMPT="0")
-    prompt = req.prompt + path_commands_note(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook)
+    prompt = req.prompt + path_commands_note(req.role, repo.ci_command, repo.verify_hook, repo.e2e_hook, focused)
     resume = ["--conversation", req.resume.session_id] if req.resume else []
     # -p takes the prompt and must be last.
     rc = run_cli(["agy", "--output-format", "stream-json", "--model", req.model, "--mode", mode, "--sandbox",
@@ -503,6 +553,8 @@ def run(req):
     reply = result.get("response") if isinstance(result.get("response"), str) else ""
     model, _ = reported(text)
     used = usage(result) if result else ""
+    if focused and (runtime_rc := focused_runtime_exit(text, focused)):
+        return focused_failure(req.role, f"`{focused} run` exited {runtime_rc}", reply, used)
     outcome = outcome_line(reply, KINDS)
     denial = None
     discard = False

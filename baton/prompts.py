@@ -41,6 +41,20 @@ NARROW_READING_GUIDANCE = (
 READING_GUIDANCE = (NARROW_READING_GUIDANCE + " In follow-up rounds, start with the changed points and diff; "
                     "reuse facts in the supplied context after checking they still hold.")
 
+VERIFY_GUIDANCE = {
+    "DEV_VERIFY": "Done means: after committing, run `{{VERIFY_COMMAND}}` (it runs `{{CI_COMMAND}}`) and fix every "
+                  "reported code-check failure. The runner repeats this before pushing; skipping it only costs a repair round.",
+    "FIX_VERIFY": "Run `{{CI_COMMAND}}` and fix reported failures. The runner repeats CI checks before pushing; "
+                  "skipping them only costs a repair round.",
+    "CONFLICT_VERIFY": "The runner runs `{{CI_COMMAND}}` after you; run `{{VERIFY_COMMAND}}` first and fix what the merge broke.",
+    "REPAIR_VERIFY": "Run `{{VERIFY_COMMAND}}` (it runs `{{CI_COMMAND}}`) after your commit; the runner will repeat it "
+                     "before pushing. A fix outside the repository, such as installing a missing tool, needs no commit: "
+                     "report it the same way and the runner repeats the checks.",
+    "REPAIR_TEST_COMMAND": "Run `{{VERIFY_COMMAND}}` or a single e2e spec as one command (when `{{E2E_HOOK}}` is not empty, "
+                           "run an e2e spec with exactly `{{E2E_HOOK}} {{WORKTREE}} [playwright arguments]` and no other launcher; "
+                           "the repository's agent docs, which AGENTS.md points to, name any arguments).",
+}
+
 
 def name_of(template):
     """dev-prompt.md -> dev, codex-spec-prompt.md -> codex-spec."""
@@ -114,6 +128,11 @@ def render(template, pairs, env=None, shipped_name=None, adapter=None):
         text += "\n\n" + expand_partials("{{> base-note}}", shipped, repo)
     notes = dict(repo.prompt_notes).get(name_of(template), "").strip()
     text = text.replace("{{REPO_NOTES}}", notes) if notes else NOTES_LINE.sub("", text)
+    focused = getattr(adapter, "focused_test_guidance", None)
+    focused_note = focused(repo.agy_focused_test_hook) if focused and repo.agy_focused_test_hook else ""
+    for key, default in VERIFY_GUIDANCE.items():
+        text = text.replace("{{" + key + "}}", ("" if key == "REPAIR_TEST_COMMAND" else focused_note)
+                            if focused_note else default)
     base = given.get("BASE", "origin/main")
     ci_command = repo.ci_command.replace("{base}", base)
     launcher = getattr(adapter, "VERIFY_LAUNCHER", False)

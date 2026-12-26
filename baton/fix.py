@@ -918,6 +918,8 @@ class Runner:
                 self.verification_progress(total_rounds + local_repairs, budget - local_repairs, current_head)
             if not out["outcome"].startswith("RESULT: fixed") or dirty():
                 notify.log(f"{kind} #{number}: {vendor} verification fix failed or left the tree dirty")
+                if vendor == "agy" and self.env.repo.agy_focused_test_hook:
+                    failure = f"{out['outcome']}\n\n{failure}"
                 return 1, failure, total_rounds + local_repairs
             if current_head == head:   # fixed outside the repo: verify.sh still judges it
                 notify.log(f"{kind} #{number}: {vendor} verification fix made no commit; checking again")
