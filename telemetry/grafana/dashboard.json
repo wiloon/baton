@@ -1452,14 +1452,14 @@
       }
     },
     {
-      "id": 142,
+      "id": 143,
       "type": "timeseries",
-      "title": "Token rate by vendor",
-      "description": "Tokens per minute. Grok uses native grok_code.token.usage: consumption is input minus cache reads plus output, because native input includes cached input and cache writes, and native output includes reasoning. Other vendors use baton_tokens_total, which the collector raises about once a minute during a run and reconciles once at end-of-run reconciliation. Grok's ledger series is not included alongside native Grok. Totals exclude cache reads and the separate Codex reasoning series because Codex output already includes reasoning. When native Grok samples are missing the Grok series is native unavailable, a gap rather than zero or a ledger fallback. Follows Host and shows all vendors and roles regardless of the Agent or Role filter. Earlier run history is not backfilled after rollout or a baseline reset. Insufficient samples leave gaps.",
+      "title": "Token rate by vendor and type",
+      "description": "Tokens per minute for each vendor and token type. Follows Host and Agent. Grok uses native telemetry and other vendors use the live ledger. Missing Grok samples leave gaps in the affected series. Grok input includes cache reads and cache creation. Grok and Codex output includes reasoning. Overlapping series should not be added together. Cache reads use the right axis.",
       "gridPos": {
         "x": 0,
         "y": 20,
-        "w": 12,
+        "w": 24,
         "h": 8
       },
       "datasource": {
@@ -1473,8 +1473,8 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "(sum by (agent) (rate(baton_tokens_total{hostname=\"$host\",agent!=\"grok\",type!=\"cache_read\"}[$__rate_interval]) unless rate(baton_tokens_total{hostname=\"$host\",agent=\"codex\",type=\"reasoning\"}[$__rate_interval])) or on(agent) ((sum by (agent) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",type=\"input\"}[$__rate_interval])) or on(agent) sum by (agent) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",type=\"output\"}[$__rate_interval])) * 0) + (sum by (agent) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",type=\"output\"}[$__rate_interval])) or on(agent) sum by (agent) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",type=\"input\"}[$__rate_interval])) * 0) - (sum by (agent) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",type=\"cache_read\"}[$__rate_interval])) or on(agent) (sum by (agent) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",type=\"input\"}[$__rate_interval])) or on(agent) sum by (agent) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",type=\"output\"}[$__rate_interval]))) * 0))) * 60 * on(agent) group_left(display_name) (max by (agent, display_name) (baton_vendor_info{hostname=\"$host\"}) or on() max by (agent, display_name) (last_over_time(baton_vendor_info{hostname=\"$host\"}[5m]))) or label_replace((max by (agent, display_name) (baton_vendor_info{hostname=\"$host\",agent=\"grok\"}) unless on(agent) (sum by (agent) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",type=\"input\"}[$__rate_interval])) or on(agent) sum by (agent) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",type=\"output\"}[$__rate_interval])))) * 0 + (0/0), \"display_name\", \"$1 native unavailable\", \"display_name\", \"(.*)\")",
-          "legendFormat": "{{display_name}}",
+          "expr": "(sum by (agent, type) (rate(baton_tokens_total{hostname=\"$host\",agent=~\"${agent:regex}\",agent!=\"grok\"}[$__rate_interval])) or sum by (agent, type) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",agent=~\"${agent:regex}\"}[$__rate_interval]))) * 60",
+          "legendFormat": "{{agent}} {{type}}",
           "instant": false,
           "range": true,
           "editorMode": "code"
@@ -1493,74 +1493,7 @@
             "drawStyle": "line",
             "lineInterpolation": "stepAfter",
             "lineWidth": 1,
-            "fillOpacity": 20,
-            "showPoints": "never",
-            "spanNulls": false,
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "pointSize": 4
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "mean",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      }
-    },
-    {
-      "id": 143,
-      "type": "timeseries",
-      "title": "Token rate by type",
-      "description": "Tokens per minute by type. Non-Grok vendors use the ledger counter. Grok uses native categories and its ledger counters are not included. Native input includes cache reads and cache writes, and native output includes reasoning, so those category series overlap and must not be summed. For Codex, reasoning is already included in output, so those two series overlap and must not be summed. cache_read is drawn on the right axis so it does not flatten the other series. When the Agent filter includes Grok and native input and output are both missing, including when only reasoning or cache reads were exported, the panel is unavailable instead of showing a partial total. Follows the Agent filter, unlike the busy fraction.",
-      "gridPos": {
-        "x": 12,
-        "y": 20,
-        "w": 12,
-        "h": 8
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${prometheus}"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${prometheus}"
-          },
-          "expr": "((sum by (type) (rate(baton_tokens_total{hostname=\"$host\",agent=~\"${agent:regex}\",agent!=\"grok\"}[$__rate_interval])) or on(type) sum by (type) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",agent=~\"${agent:regex}\"}[$__rate_interval])) * 0) + (sum by (type) (rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",agent=~\"${agent:regex}\"}[$__rate_interval])) or on(type) sum by (type) (rate(baton_tokens_total{hostname=\"$host\",agent=~\"${agent:regex}\",agent!=\"grok\"}[$__rate_interval])) * 0)) * on() group_left() ((vector(1) unless on() (count(baton_vendor_info{hostname=\"$host\",agent=\"grok\",agent=~\"${agent:regex}\"}) unless on() (count(rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",agent=~\"${agent:regex}\",type=\"input\"}[$__rate_interval])) or count(rate(grok_code_token_usage_total{host_name=\"$host\",agent=\"grok\",agent=~\"${agent:regex}\",type=\"output\"}[$__rate_interval]))))) or on() vector(0/0)) * 60",
-          "legendFormat": "{{type}}",
-          "instant": false,
-          "range": true,
-          "editorMode": "code"
-        }
-      ],
-      "interval": "1m",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "noValue": "N/A",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "stepAfter",
-            "lineWidth": 1,
-            "fillOpacity": 20,
+            "fillOpacity": 0,
             "showPoints": "never",
             "spanNulls": false,
             "axisCenteredZero": false,
@@ -1571,8 +1504,8 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "cache_read"
+              "id": "byRegexp",
+              "options": "/ cache_read$/"
             },
             "properties": [
               {
@@ -1586,7 +1519,7 @@
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom",
+          "placement": "right",
           "calcs": [
             "mean",
             "max"
