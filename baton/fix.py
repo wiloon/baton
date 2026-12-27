@@ -239,6 +239,7 @@ class Runner:
     def recover(self, pr, reason, title, detail, vendor, *, wt, repairs_used=0, head="",
                 validation_error="", pushed=False, before_labels=None):
         from . import advisor
+        from .handoff import decision_point
         episode = self.env.runtime.issue or str(pr)
         budget = {"verify_repairs": max(0, self.max_verify - repairs_used),
                   "repairs_used": repairs_used, "authors": self.attempt_authors, "head": head,
@@ -272,7 +273,7 @@ class Runner:
                                          + ", ".join(unavailable or ("no saved fingerprint to compare with",)))
 
         result = recovery.request(
-            self.env, episode, pr, reason, "fixer", vendor, detail, saved, binding,
+            self.env, episode, pr, decision_point(reason), "fixer", vendor, detail, saved, binding,
             lambda text=detail, **kw: self.handoff(
                 pr, reason, title, text, **({"before_labels": before_labels} if before_labels else {}), **kw),
             revalidate=revalidate, budget=budget, local=reason == "fix_verify_failed",
@@ -1793,7 +1794,7 @@ class Runner:
 
     def gate_conclude(self, pr, wt, fixer, source, feedback, head, url, *, snapshot=None, checks=None):
         """None when every Must fix is answered; else the return code of the recovery the unanswered ones go through
-        (a no-commit fix's: a retry dispatches the next fixer, a hand-off stops). Nothing is pushed by then."""
+        (shared with a no-commit fix). Nothing is pushed by then."""
         snap = snapshot or self.gate_snapshot
         if snap is None:
             return None
@@ -1811,7 +1812,7 @@ class Runner:
         self.gate_unanswered = unanswered
         name = agents.ADAPTERS[fixer].DISPLAY_NAME
         who = f"{name} " if agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY else ""
-        action, alt, _ = self.recover(pr, "fix_no_commit", f"{who}PR #{pr} needs you",
+        action, alt, _ = self.recover(pr, "fix_unanswered", f"{who}PR #{pr} needs you",
                                       f"The fix left Must fix items unanswered; nothing was pushed. {url}\n"
                                       f"{fix_gate.detail(unanswered)}", fixer, wt=wt, head=head)
         reply_protocol = agents.ADAPTERS[fixer].FIX_RESUMABLE_VIA_REPLY

@@ -97,7 +97,7 @@ class RetryUnreadable(Exception):
     """A retry record exists but cannot be read or parsed; callers must fail closed."""
 
 
-# Every identifier is a distinct reason. Modes follow the #125 table; global advisor mode caps them.
+# Modes follow the #125 table; global advisor mode caps them.
 REASONS = {
     RUN_RESTORE_FAILED: Reason(1, "rule"),
     "review_limit": Reason(2, "live", ("extra_round",)),
@@ -1085,7 +1085,12 @@ def post_body(env, number, body, *, kind="pr", anywhere=False, identity=""):
     return result.returncode == 0
 
 
-def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, item, episode,
+def decision_point(reason):
+    """An unanswered fix spends the existing no-commit grant, including on replay."""
+    return "fix_no_commit" if reason == "fix_unanswered" else reason
+
+
+def _finish(env, reason, entry, *, point, kind, number, title, text, hooks, remove, item, episode,
             after_labels, decision=None, before_labels=None, required=False, head="", door=None, evidence=None):
     """The one terminal handoff: outcomes, labels, telemetry, notify, log. REQUIRED posts the
     one-way-door comment, after a caller's before_labels callback has explained the stop. DOOR is the
@@ -1136,9 +1141,9 @@ def _finish(env, reason, entry, *, kind, number, title, text, hooks, remove, ite
     result = label_ready(env, kind, number, remove=remove)
     if getattr(result, "returncode", 0) != 0:   # a later tick repeats the write, and publishes this record again
         if decision:
-            advisor.save_published(env, reason, item or number, decision, door)
+            advisor.save_published(env, point, item or number, decision, door)
     else:
-        advisor.clear_published(env, reason, item or number)
+        advisor.clear_published(env, point, item or number)
     if finishing_spec_review and result.returncode == 0:
         clear_handoff_episode()
     if kind == "pr" and result.returncode == 0 and not unposted:
@@ -1358,9 +1363,11 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     with the failed run's fitted evidence and adds the log tail to the notification (#920).
     Raises UnknownReason before any side effect when REASON is not in the table.
     """
+    reported_reason = reason
+    reason = decision_point(reason)
     entry = REASONS.get(reason)
     if entry is None:
-        raise UnknownReason(f"unlisted handoff reason: {reason!r}")
+        raise UnknownReason(f"unlisted handoff reason: {reported_reason!r}")
     episode = str(episode or item or number)
     if evidence:
         text = fit_why(env, evidence)
@@ -1377,8 +1384,8 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
             asked = lambda: (f"{_sanitize(env, text() if callable(text) else text, QUESTION_CAP)}\n\n"
                              f"One-way door: {_sanitize(env, door[0], DOOR_CAP)}.\n"
                              f"Options: {', '.join(options)}.")
-        return _finish(env, reason, entry, kind=kind, number=number, title=title, text=asked, hooks=hooks,
-                       remove=remove, item=item, episode=episode, after_labels=after_labels,
+        return _finish(env, reported_reason, entry, point=reason, kind=kind, number=number, title=title, text=asked,
+                       hooks=hooks, remove=remove, item=item, episode=episode, after_labels=after_labels,
                        decision=decision, before_labels=before_labels, required=bool(door), head=head, door=door,
                        evidence=evidence)
 

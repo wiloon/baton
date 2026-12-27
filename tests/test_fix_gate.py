@@ -62,14 +62,14 @@ def handoff_text(run):
                     and c[c.index("--body") + 1].startswith("<!-- baton-handoff "))
 
 
-def no_commit_handoff(run):
-    return any("fix_no_commit" in line for line in run.runner_log())
+def handoff_reasons(run):
+    return [line.split()[1] for line in run.runner_log() if line.startswith("handoff ")]
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
 def test_every_must_fix_adopted_at_a_changed_path_or_rejected_with_a_reason_pushes(run, fixer):
     assert round_fix(run, fixer, ANSWERED) == 0
-    assert run.pushed() and not run.labelled() and not no_commit_handoff(run)
+    assert run.pushed() and not run.labelled() and not handoff_reasons(run)
 
 
 UNANSWERED = {
@@ -86,33 +86,35 @@ UNANSWERED = {
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
 @pytest.mark.parametrize("reply", UNANSWERED.values(), ids=UNANSWERED.keys())
-def test_an_unanswered_must_fix_pushes_nothing_and_goes_through_no_commit_recovery(run, fixer, reply):
+def test_an_unanswered_must_fix_hands_off_without_pushing_even_after_a_commit(run, fixer, reply):
     assert round_fix(run, fixer, reply) == 1
-    assert not run.pushed() and run.labelled() and no_commit_handoff(run)
-    assert "Must fix 1" in handoff_text(run) and "Must fix 2" not in handoff_text(run)
+    assert not run.pushed() and run.labelled() and handoff_reasons(run) == ["fix_unanswered"]
+    text = handoff_text(run)
+    assert text.startswith("<!-- baton-handoff reason=fix_unanswered")
+    assert "Must fix 1" in text and "Must fix 2" not in text
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
 def test_a_relation_only_task_write_answers_adopted_task_and_no_edit_does_not(run, fixer):
     reply = "## Must fix\n1. adopted — TASK: — relation\n2. rejected — ADR 0008\n"
     assert round_fix(run, fixer, reply, task="TASK: complete\n", commit=False) == 0
-    assert "completion=complete" in run.body() and not no_commit_handoff(run)
-    assert round_fix(run, fixer, reply) == 1 and no_commit_handoff(run)
+    assert "completion=complete" in run.body() and not handoff_reasons(run)
+    assert round_fix(run, fixer, reply) == 1 and handoff_reasons(run) == ["fix_unanswered"]
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
 def test_a_checks_only_edit_answers_adopted_checks_and_no_edit_does_not(run, fixer):
     reply = "## Must fix\n1. adopted — checks — listed\n2. rejected — ADR 0008\n"
     assert round_fix(run, fixer, f"{reply}\n{CHECKS}", commit=False) == 0
-    assert section(run.body(), "Checks to verify") == "- /reader: colours" and not no_commit_handoff(run)
-    assert round_fix(run, fixer, reply) == 1 and no_commit_handoff(run)
+    assert section(run.body(), "Checks to verify") == "- /reader: colours" and not handoff_reasons(run)
+    assert round_fix(run, fixer, reply) == 1 and handoff_reasons(run) == ["fix_unanswered"]
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
 def test_a_rejection_only_round_with_no_change_advances_without_a_handoff(run, fixer):
     reply = "## Must fix\n1. rejected — the ADR\n2. rejected — the test\n"
     assert round_fix(run, fixer, reply, commit=False) == 0
-    assert not run.labelled() and not no_commit_handoff(run) and len(run.agent_calls) == 1
+    assert not run.labelled() and not handoff_reasons(run) and len(run.agent_calls) == 1
 
 
 EVIDENCE = "## Must fix\n1. adopted — already on head at 6ca8970\n2. adopted — ran stat: inode 1234\n"
@@ -122,7 +124,7 @@ EVIDENCE = "## Must fix\n1. adopted — already on head at 6ca8970\n2. adopted �
 def test_a_no_change_round_answering_adopted_with_evidence_advances_without_a_handoff(run, fixer):
     run.watch_pushes()
     assert round_fix(run, fixer, EVIDENCE, commit=False) == 0
-    assert not run.push_attempts() and not run.labelled() and not no_commit_handoff(run) and len(run.agent_calls) == 1
+    assert not run.push_attempts() and not run.labelled() and not handoff_reasons(run) and len(run.agent_calls) == 1
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
@@ -131,7 +133,7 @@ def test_a_no_change_round_answering_adopted_with_evidence_advances_without_a_ha
 def test_a_no_change_round_with_a_bare_or_missing_answer_still_goes_through_recovery(run, fixer, reply):
     run.watch_pushes()
     assert round_fix(run, fixer, reply, commit=False) == 1
-    assert not run.push_attempts() and no_commit_handoff(run) and "Must fix 2" in handoff_text(run)
+    assert not run.push_attempts() and handoff_reasons(run) == ["fix_unanswered"] and "Must fix 2" in handoff_text(run)
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
@@ -139,19 +141,19 @@ def test_a_round_with_a_commit_keeps_the_strict_rule_for_an_adopted_line_at_an_u
     reply = "## Must fix\n1. adopted — f1.txt — recoloured\n2. adopted — other.txt — already there\n"
     run.watch_pushes()
     assert round_fix(run, fixer, reply) == 1
-    assert not run.push_attempts() and no_commit_handoff(run) and "Must fix 2" in handoff_text(run)
+    assert not run.push_attempts() and handoff_reasons(run) == ["fix_unanswered"] and "Must fix 2" in handoff_text(run)
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
 def test_a_round_that_edited_the_task_keeps_the_strict_rule(run, fixer):
     reply = "## Must fix\n1. adopted — TASK: — relation\n2. adopted — already on head\n"
     assert round_fix(run, fixer, reply, task="TASK: complete\n", commit=False) == 1
-    assert no_commit_handoff(run) and "Must fix 2" in handoff_text(run)
+    assert handoff_reasons(run) == ["fix_unanswered"] and "Must fix 2" in handoff_text(run)
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
 def test_a_round_with_a_screenshot_must_fix_still_hands_off_on_adopted_evidence(run, fixer):
-    assert round_fix(run, fixer, EVIDENCE, commit=False, shots=True) == 1 and no_commit_handoff(run)
+    assert round_fix(run, fixer, EVIDENCE, commit=False, shots=True) == 1 and handoff_reasons(run) == ["fix_no_commit"]
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
@@ -163,7 +165,7 @@ def test_a_rejection_only_round_with_commits_verifies_and_pushes_them(run, fixer
 @pytest.mark.parametrize("fixer", PROTOCOLS)
 def test_a_screenshot_must_fix_keeps_the_no_commit_handling_of_a_rejection_only_round(run, fixer):
     reply = "## Must fix\n1. rejected — the ADR\n2. rejected — the test\n"
-    assert round_fix(run, fixer, reply, commit=False, shots=True) == 1 and no_commit_handoff(run)
+    assert round_fix(run, fixer, reply, commit=False, shots=True) == 1 and handoff_reasons(run) == ["fix_no_commit"]
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
@@ -172,7 +174,7 @@ def test_the_gate_skips_owner_and_screenshot_only_rounds(run, fixer):
     assert round_fix(run, fixer, unanswered, owner_triggered=True) == 0
     assert round_fix(run, fixer, unanswered, must_fix="") == 0
     assert round_fix(run, fixer, unanswered, must_fix=None) == 0
-    assert not no_commit_handoff(run)
+    assert not handoff_reasons(run)
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
@@ -182,7 +184,7 @@ def test_a_verification_repair_that_restores_the_cited_path_makes_the_number_una
         return 0, "", 1
     monkeypatch.setattr(fix.Runner, "verify", repair)
     assert round_fix(run, fixer, ANSWERED) == 1
-    assert not run.pushed() and no_commit_handoff(run) and "Must fix 1" in handoff_text(run)
+    assert not run.pushed() and handoff_reasons(run) == ["fix_unanswered"] and "Must fix 1" in handoff_text(run)
 
 
 # --- a deferred checks write (FIX_CHECKS continuation) ---------------------------------------
@@ -195,7 +197,7 @@ def test_a_deferred_checks_write_resumes_into_re_review_only_when_every_number_i
     clock["now"] = 1_060
     assert fix_round(run, fixer, must_fix=None) == 0
     assert section(run.body(), "Checks to verify") == "- /reader: colours" and len(run.agent_calls) == 1
-    assert not no_commit_handoff(run)
+    assert not handoff_reasons(run)
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
@@ -206,7 +208,7 @@ def test_a_resume_with_a_missing_answer_lands_the_checks_then_recovers_naming_th
     clock["now"] = 1_060
     assert fix_round(run, fixer, must_fix=None) == 1
     assert section(run.body(), "Checks to verify") == "- /reader: colours"
-    assert no_commit_handoff(run) and "Must fix 2" in handoff_text(run) and len(run.agent_calls) == 1
+    assert handoff_reasons(run) == ["fix_unanswered"] and "Must fix 2" in handoff_text(run) and len(run.agent_calls) == 1
 
 
 # --- a gate retry -----------------------------------------------------------------------------
@@ -225,6 +227,20 @@ def test_a_retry_prompt_lists_the_unanswered_numbers_and_the_full_section(advise
     assert SECTION in first and "Must fix 2" not in first
     assert SECTION in retry and "Must fix 2" in retry and "Must fix 1" not in retry
     assert not handoff_text(advised_fix)
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+def test_an_unanswered_retry_spends_the_no_commit_budget_for_a_remaining_screenshot_item(advised_fix, fixer):
+    grant_retry(advised_fix)
+    advised_fix.advice.append({"action": "handoff", "reason": "owner", "evidence": ["Decision point: fix_no_commit"]})
+    advised_fix.watch_pushes()
+    advised_fix.agent(plan_for(fixer, "## Must fix\n1. rejected — the ADR\n", commit=False),
+                      plan_for(fixer, "## Must fix\n1. rejected — the ADR\n2. rejected — the test\n", commit=False))
+    assert fix_round(advised_fix, fixer, shots=True) == 1
+    assert handoff_reasons(advised_fix) == ["fix_no_commit"]
+    assert len(advised_fix.agent_calls) == 2
+    assert advised_fix.advice_calls[1][1] == ("handoff",)
+    assert advised_fix.labelled() and not advised_fix.push_attempts()
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
@@ -313,4 +329,4 @@ def test_a_resume_from_a_no_change_snapshot_accepts_adopted_evidence(run, fixer,
     monkeypatch.setattr(fix.Runner, "run_meta_write", lambda *args, **kwargs: "refused")
     clock["now"] = 1_060
     assert fix_round(run, fixer, must_fix=None) == 0
-    assert not no_commit_handoff(run) and not run.push_attempts()
+    assert not handoff_reasons(run) and not run.push_attempts()

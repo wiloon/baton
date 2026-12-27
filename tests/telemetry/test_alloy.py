@@ -361,17 +361,21 @@ class AlloyIntegrationTest(RequiresAlloy, unittest.TestCase):
                 self.assertEqual({r['run_id']: rows[r['run_id']].get('agent') for r in records},
                                  {r['run_id']: r['agent'] if r['agent'] != 'gemini' else None for r in records})
 
-    def test_runner_keeps_merged_by_owner_only(self):
+    def test_runner_keeps_only_allowed_merged_by_and_handoff_reasons_in_both_pipelines(self):
         with AlloyHarness('runner') as h:
             stamp = time.time_ns()
-            def attrs(value):
-                return [av('event_kind', 'merged'), av('task_status', 'merged'), av('merged_by', value)]
-            records = [{'timeUnixNano': str(stamp), 'body': {'stringValue': 'baton.task_event'}, 'attributes': attrs(v)}
-                       for v in ('owner', MARKER)]
+            input_attrs = [
+                *([av('event_kind', 'merged'), av('task_status', 'merged'), av('merged_by', actor)]
+                  for actor in ('owner', MARKER)),
+                *([av('event_kind', 'handoff'), av('task_status', 'abnormal_handoff'), av('reason', reason)]
+                  for reason in ('fix_no_commit', 'fix_unanswered', MARKER)),
+            ]
+            records = [{'timeUnixNano': str(stamp), 'body': {'stringValue': 'baton.task_event'}, 'attributes': attrs}
+                       for attrs in input_attrs]
             h.send('logs', {'resourceLogs': [{'resource': resource(), 'scopeLogs': [{'scope': scope(), 'logRecords': records}]}]})
-            spans = [{'traceId': TRACE, 'spanId': span_id, 'name': 'baton.run', 'kind': 1,
-                      'startTimeUnixNano': str(stamp), 'endTimeUnixNano': str(stamp + 1000), 'attributes': attrs(v)}
-                     for span_id, v in (('1234567890abcdef', 'owner'), ('abcdef1234567890', MARKER))]
+            spans = [{'traceId': TRACE, 'spanId': f'{index:016x}', 'name': 'baton.run', 'kind': 1,
+                      'startTimeUnixNano': str(stamp), 'endTimeUnixNano': str(stamp + 1000), 'attributes': attrs}
+                     for index, attrs in enumerate(input_attrs, 1)]
             h.send('traces', {'resourceSpans': [{'resource': resource(), 'scopeSpans': [{'scope': scope(), 'spans': spans}]}]})
             h.wait(lambda: {path for path, _ in h.received} >= {'/v1/logs', '/v1/traces'})
             serialized = json.dumps(h.received)
@@ -381,7 +385,10 @@ class AlloyIntegrationTest(RequiresAlloy, unittest.TestCase):
             spans = [s['attributes'] for path, p in h.received if path == '/v1/traces'
                      for rs in p['resourceSpans'] for ss in rs['scopeSpans'] for s in ss['spans']]
             for rows in (logs, spans):
-                self.assertEqual(sorted(any(a == av('merged_by', 'owner') for a in row) for row in rows), [False, True])
+                self.assertEqual(len(rows), len(input_attrs))
+                self.assertEqual([a for row in rows for a in row if a['key'] == 'merged_by'], [av('merged_by', 'owner')])
+                self.assertCountEqual([a for row in rows for a in row if a['key'] == 'reason'],
+                                      [av('reason', 'fix_no_commit'), av('reason', 'fix_unanswered')])
                 self.assertTrue(all(any(a['key'] == 'event_kind' for a in row) for row in rows))
 
     def test_real_filter_and_delta_accumulation(self):
