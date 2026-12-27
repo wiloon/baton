@@ -1363,10 +1363,11 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     with the failed run's fitted evidence and adds the log tail to the notification (#920).
     Raises UnknownReason before any side effect when REASON is not in the table.
     """
-    point = decision_point(reason)
-    entry = REASONS.get(point)
+    reported_reason = reason
+    reason = decision_point(reason)
+    entry = REASONS.get(reason)
     if entry is None:
-        raise UnknownReason(f"unlisted handoff reason: {reason!r}")
+        raise UnknownReason(f"unlisted handoff reason: {reported_reason!r}")
     episode = str(episode or item or number)
     if evidence:
         text = fit_why(env, evidence)
@@ -1383,8 +1384,8 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
             asked = lambda: (f"{_sanitize(env, text() if callable(text) else text, QUESTION_CAP)}\n\n"
                              f"One-way door: {_sanitize(env, door[0], DOOR_CAP)}.\n"
                              f"Options: {', '.join(options)}.")
-        return _finish(env, reason, entry, point=point, kind=kind, number=number, title=title, text=asked, hooks=hooks,
-                       remove=remove, item=item, episode=episode, after_labels=after_labels,
+        return _finish(env, reported_reason, entry, point=reason, kind=kind, number=number, title=title, text=asked,
+                       hooks=hooks, remove=remove, item=item, episode=episode, after_labels=after_labels,
                        decision=decision, before_labels=before_labels, required=bool(door), head=head, door=door,
                        evidence=evidence)
 
@@ -1404,7 +1405,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     mode = _mode(env, entry)
     if fallback and reason in RETRY_REASONS:   # exhausted: the caller's own hand-off consults for the stop
         return finish()
-    kept = None if fallback or mode == "off" else advisor.published(env, point, key)
+    kept = None if fallback or mode == "off" else advisor.published(env, reason, key)
     if kept:   # the label write of this hand-off failed: publish the same record, consult no more
         return finish(*kept)
     standalone = entry.category in (1, 4) or not entry.actions
@@ -1418,20 +1419,20 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
         offered = ()
     if mode == "off":
         earlier = offered or (observed_actions is None and not standalone)
-        return finish(advisor.saved_attempt(env, point, number, kind) if earlier else None)
+        return finish(advisor.saved_attempt(env, reason, number, kind) if earlier else None)
     # A one-way door already decided and recorded (by a fallback call, or before an interruption) is
     # repeated before any recovery is evaluated again: its refusal is never asked or resumed twice.
-    replay = advisor.pending_door(env, point, number, kind) if mode == "live" else None
+    replay = advisor.pending_door(env, reason, number, kind) if mode == "live" else None
     if replay:
         return finish(replay[0], (replay[2], replay[1]))
     # The same stop again (a publishing call after a fallback call that already settled it) never consults twice.
-    same = advisor.same_stop(env, point, number, kind) if mode == "live" else None
+    same = advisor.same_stop(env, reason, number, kind) if mode == "live" else None
     if same:
         return finish(same)
     door = one_way_door(env, kind, number)
     typed = entry.mode == "observe" or any(action not in advisor.GRANTING for action in offered)
     focus = snapshot or _minimal_snapshot(env, reason, kind, number, title, text)
-    decision = advisor.advise(env, point, number, episode_block.build(env, kind=kind, number=number, reason=point, focus=focus),
+    decision = advisor.advise(env, reason, number, episode_block.build(env, kind=kind, number=number, reason=reason, focus=focus),
                              offered, task_kind=kind,
                              revalidate=revalidate, rule=HANDOFF, mode=mode, terminal=not offered, spent_handoff=True,
                              category=entry.category if typed else None, grant_round=grant_round, fields=fields,
