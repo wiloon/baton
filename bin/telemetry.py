@@ -287,7 +287,7 @@ EVENTS = ('started', 'run_completed', 'review', 'screenshot_review', 'spec_revie
 REASONS = ('none', 'run_restore_failed',
            'review_limit', 'spec_limit',
            'review_run_failed', 'screenshot_run_failed', 'spec_review_run_failed', 'spec_revision_run_failed',
-           'fix_run_failed', 'fix_no_commit', 'fix_task_invalid',
+           'fix_run_failed', 'fix_no_commit', 'fix_unanswered', 'fix_task_invalid',
            'dev_run_failed', 'dev_result_invalid', 'dev_task_invalid',
            'ci_before_merge_not_green', 'ci_after_update_not_green',
            'spec_adr_ci_before_merge_not_green', 'spec_adr_ci_after_update_not_green',

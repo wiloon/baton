@@ -40,6 +40,22 @@ class TaskTests(unittest.TestCase):
         self.store.event(task['pipeline_id'], 'handoff', 'paths', reason='owner_review_paths')
         self.assertEqual(t.read(self.store.path(task['pipeline_id']))['task_status'], 'planned_handoff')
 
+    def test_fix_handoff_reasons_are_stored_and_exported(self):
+        for reason in ('fix_no_commit', 'fix_unanswered'):
+            with self.subTest(reason=reason):
+                args = ['telemetry.py', '--state', str(self.state), 'task', 'handoff',
+                        '--repo', 'test/repo', '--issue', '123', '--pr', '456',
+                        '--key', reason, '--reason', reason]
+                with patch.object(sys, 'argv', args), patch('builtins.print') as printed:
+                    t.main()
+                pipeline = printed.call_args.args[0]
+                self.assertEqual(t.read(self.store.path(pipeline))['reason'], reason)
+                record = next(row for p in (self.store.root / 'events').glob('*.json')
+                              if (row := t.read(p))['task']['pipeline_id'] == pipeline
+                              and row['event_kind'] == 'handoff')
+                for payload in self.store.payloads(record):
+                    self.assertEqual(attributes(payload)['reason'], reason)
+
     def test_an_episode_without_an_issue_records_none_and_gains_one_later(self):
         task = self.store.ensure(0, 746, repo='test/repo')
         self.assertNotIn('issue', task)
