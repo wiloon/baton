@@ -2,10 +2,14 @@
 
 For every code-review Must fix the fixer changes the PR or rejects the point with a reason. The reply's
 `## Must fix` lines are `N. adopted — <where> — what you changed` or `N. rejected — why`; <where> is a
-repository path (`path` or `path:line`), `PR description`, `TASK:` or `checks`. Pure: no I/O.
+repository path (`path` or `path:line`), a Markdown file link, `PR description`, `TASK:` or `checks`.
+Pure: no I/O.
 """
 
 import re
+from os.path import normpath
+from pathlib import PurePath
+from urllib.parse import unquote, urlsplit
 
 from . import design_findings
 
@@ -16,8 +20,11 @@ LINE = re.compile(r"^\s*(?:[-*+]\s+)?(?P<number>\d+)\s*[.):]\s*"
                   r"[\s—–:-]*(?P<rest>.*)$", re.IGNORECASE)
 DESCRIPTION = re.compile(r"pr\s+description", re.IGNORECASE)
 LINE_SUFFIX = re.compile(r"(?::\d+)+(?:[-–]\d+)?$")
-# Quoted text can contain location separators, including the dash before the explanation.
-LOCATION = re.compile(r"(?P<end>\s+[—–]\s+)|(?P<token>(?:`[^`]*`|pr\s+description|[^,;\s])+)", re.IGNORECASE)
+# Match links and quoted text together so their contents cannot be mistaken for location separators.
+LOCATION = re.compile(
+    r"(?P<end>\s+[—–]\s+)"
+    r"|\[[^\]]*\]\(\s*(?P<file_uri><file://[^>]*>|file://(?:[^()<>\s]|\([^()\s]*\))+)\s*\)"
+    r"|(?P<token>(?:`[^`]*`|pr\s+description|[^,;\s])+)", re.IGNORECASE)
 QUOTED_LOCATION = re.compile(r"(\*\*?|__?|)`([^`]+)`\1((?::\d+)+(?:[-–]\d+)?)?$")
 BARE_EMPHASIS = re.compile(r"(\*\*?)(.+)\1$")
 DESIGN_SECTION = "## Open design findings"
@@ -39,12 +46,24 @@ def answers(reply):
     return found
 
 
-def places(rest):
+def places(rest, worktree=None):
     """The locations an `adopted` line names: [("path", p) | ("description",) | ("task",) | ("checks",)]."""
     found = []
     for match in LOCATION.finditer(rest):
         if match["end"]:
             break
+        if match["file_uri"]:
+            if worktree is None:
+                continue
+            try:
+                uri = urlsplit(match["file_uri"].strip("<>"))
+                if uri.netloc.lower() in ("", "localhost"):
+                    path = PurePath(normpath(unquote(uri.path)))
+                    found.append(("path", path.relative_to(worktree).as_posix()))
+            except ValueError:
+                # Invalid URIs and destinations outside the worktree name no changed path.
+                pass
+            continue
         token = match["token"]
         quoted = QUOTED_LOCATION.fullmatch(token)
         if quoted:
@@ -64,12 +83,14 @@ def places(rest):
     return found
 
 
-def evaluate(numbers, reply, *, paths, description, task, checks, unchanged=False):
+def evaluate(numbers, reply, *, paths, description, task, checks, worktree=None, unchanged=False):
     """(unanswered, adopted) of the required NUMBERS for REPLY: unanswered is [(number, why)]; adopted whether
     any line is `adopted`. PATHS are the paths this round changed; DESCRIPTION, TASK and CHECKS whether that
-    PR edit happened. UNCHANGED: the run changed nothing at all, so an `adopted` line whose places did not change
-    is the "already right" answer the prompt asks `rejected` for: it counts like `rejected` with its text as the
-    reason and does not set the adopted flag (nothing is pushed, the next review judges it)."""
+    PR edit happened. WORKTREE is the root used to interpret file links when present. UNCHANGED: the run changed
+    nothing at all, so an `adopted` line whose places did not change is the "already right" answer the prompt asks
+    `rejected` for: it counts like `rejected` with its text as the reason and does not set the adopted flag
+    (nothing is pushed, the next review judges it)."""
+    root = None if worktree is None else PurePath(normpath(worktree))
     given, unanswered, adopted = answers(reply), [], False
     for number in numbers:
         lines = given.get(number, [])
@@ -83,7 +104,7 @@ def evaluate(numbers, reply, *, paths, description, task, checks, unchanged=Fals
                 unanswered.append((number, f"{kind} with no reason"))
         else:
             adopted = True
-            named = places(lines[0][1])
+            named = places(lines[0][1], root)
             if any(place == ("description",) and description or place == ("task",) and task
                    or place[0] == "path" and place[1] in paths for place in named):
                 continue

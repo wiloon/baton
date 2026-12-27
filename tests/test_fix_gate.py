@@ -72,6 +72,36 @@ def test_every_must_fix_adopted_at_a_changed_path_or_rejected_with_a_reason_push
     assert run.pushed() and not run.labelled() and not handoff_reasons(run)
 
 
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+@pytest.mark.parametrize("filename,label,prefix", [
+    ("enx-ui/src/components/beta/__tests__/BetaJoin.test.tsx", "BetaJoin.test.tsx", ""),
+    ("beta/Beta Join #1.test.tsx", "Beta Join test", "beta/.."),
+], ids=["reported-link", "spaced-label-and-encoded-path"])
+def test_file_link_to_a_changed_path_pushes(run, fixer, filename, label, prefix):
+    destination = (run.worktree / prefix / filename).as_uri()
+    reply = f"## Must fix\n\n3. adopted — [{label}]({destination}#L423-L426) — Wait for the claimed program text.\n"
+    before = run.remote_head()
+    assert round_fix(run, fixer, reply, must_fix="## Must fix\n3. missing test", script=filename) == 0
+    assert run.pushed() and run.remote_head() != before and not handoff_reasons(run)
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+@pytest.mark.parametrize("location", ["unchanged", "outside", "sibling-prefix", "parent-segment"])
+def test_file_link_requires_a_changed_destination_inside_the_worktree(run, fixer, location):
+    destination = {
+        "unchanged": run.worktree / "a.txt",
+        "outside": run.root / "outside" / "f1.txt",
+        "sibling-prefix": run.worktree.with_name(f"{run.worktree.name}-sibling") / "f1.txt",
+        "parent-segment": run.worktree / ".." / "outside" / "f1.txt",
+    }[location]
+    reply = (f"## Must fix\n1. adopted — [See f1.txt for the edit]({destination.as_uri()}#L1) — recoloured\n"
+             "2. rejected — ADR 0008 says so\n")
+    run.watch_pushes()
+    assert round_fix(run, fixer, reply) == 1
+    assert not run.pushed() and not run.push_attempts() and handoff_reasons(run) == ["fix_unanswered"]
+    assert "Must fix 1" in handoff_text(run)
+
+
 UNANSWERED = {
     "path not changed": "## Must fix\n1. adopted — other.txt — recoloured\n2. rejected — ADR 0008\n",
     "no named place": "## Must fix\n1. adopted — fixed it\n2. rejected — ADR 0008\n",
