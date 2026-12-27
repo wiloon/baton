@@ -1800,7 +1800,7 @@ class Runner:
             return None
         self.gate_replies.append(snap["reply"])
         unanswered, adopted = fix_gate.evaluate(
-            snap["numbers"], snap["reply"], paths=set(snap["paths"]), description=snap["description"],
+            snap["numbers"], snap["reply"], worktree=wt, paths=set(snap["paths"]), description=snap["description"],
             task=snap["task"], checks=snap["checks"] if checks is None else checks,
             unchanged=snap.get("unchanged", False) and not (snap["checks"] if checks is None else checks))
         self.gate_snapshot = None
