@@ -213,6 +213,40 @@ def body_digest(body):
     return hashlib.sha256(body.encode()).hexdigest()
 
 
+def _body_digest_matches(body, digest):
+    try:
+        return body_digest(body) == digest
+    except UnicodeEncodeError:
+        return False
+
+
+def comment_boundary_valid(ids):
+    return (isinstance(ids, list) and all(type(i) is int and i > 0 for i in ids)
+            and len(set(ids)) == len(ids))
+
+
+def bound_comment(comments, binding, owner):
+    """Find the unique unchanged owner comment posted outside a trusted posting boundary."""
+    if (not isinstance(binding, dict) or not isinstance(comments, list)
+            or any(not isinstance(row, dict) for row in comments)
+            or not comment_boundary_valid([row.get("id") for row in comments])):
+        return None
+    boundary = binding.get("comment_ids")
+    digest = binding.get("digest")
+    if (binding.get("author") != owner or not owner or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest) or not comment_boundary_valid(boundary)):
+        return None
+    excluded = set(boundary)
+    matches = []
+    for row in comments:
+        if row["id"] in excluded:
+            continue
+        fields = _comment_author_body({"user": row.get("user") or row.get("author"), "body": row.get("body")})
+        if fields and fields[0] == owner and _body_digest_matches(fields[1], digest):
+            matches.append(row)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _comment_post_valid(item, binding, *, marker):
     """A trusted review or screenshot comment and the inputs it was produced from (#151)."""
     body = binding.get("body")
@@ -224,15 +258,9 @@ def _comment_post_valid(item, binding, *, marker):
     if (not header or f"baton-{header['kind']}" != marker or header["round"] != str(round)
             or header["vendor"] != reviewer):
         return False
-    try:
-        if binding.get("digest") != body_digest(body):
-            return False
-    except UnicodeEncodeError:
-        return False
-    boundary = binding.get("comment_ids")
     return (binding.get("pr") == item
-            and isinstance(boundary, list) and all(type(value) is int and value > 0 for value in boundary)
-            and len(set(boundary)) == len(boundary)
+            and _body_digest_matches(body, binding.get("digest"))
+            and comment_boundary_valid(binding.get("comment_ids"))
             and all(isinstance(binding.get(key), str) for key in
                     ("head", "base", "issue", "description", "feedback", "outcome", "author", "run_id"))
             and bool(binding["base"]) and bool(binding["author"])
@@ -241,6 +269,15 @@ def _comment_post_valid(item, binding, *, marker):
             and bool(re.fullmatch(r"[0-9a-f]{64}", binding["feedback"]))
             and binding["outcome"].startswith(("REVIEW: pass", "REVIEW: changes"))
             and (binding["issue"] == "" or binding["issue"].isascii() and binding["issue"].isdecimal()))
+
+
+def _spec_post_inputs_valid(item, binding, body):
+    return (binding.get("issue") == item
+            and _body_digest_matches(body, binding.get("digest"))
+            and comment_boundary_valid(binding.get("comment_ids"))
+            and isinstance(binding.get("author"), str) and bool(binding["author"])
+            and all(isinstance(binding.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", binding[key])
+                    for key in ("issue_body", "feedback")))
 
 
 def _spec_comment_post_valid(item, binding, *, reason):
@@ -259,20 +296,10 @@ def _spec_comment_post_valid(item, binding, *, reason):
             return False
         if binding.get("next") not in ("review", "human"):
             return False
-    try:
-        if binding.get("digest") != body_digest(body):
-            return False
-    except UnicodeEncodeError:
-        return False
-    boundary = binding.get("comment_ids")
-    return (binding.get("issue") == item
-            and isinstance(boundary, list) and all(type(value) is int and value > 0 for value in boundary)
-            and len(set(boundary)) == len(boundary)
+    return (_spec_post_inputs_valid(item, binding, body)
             and all(isinstance(binding.get(key), str) for key in
-                    ("author", "issue_body", "adr_head", "feedback", "reply", "limit_why", "pr"))
-            and bool(binding["author"]) and bool(binding["limit_why"])
-            and bool(re.fullmatch(r"[0-9a-f]{64}", binding["issue_body"]))
-            and bool(re.fullmatch(r"[0-9a-f]{64}", binding["feedback"]))
+                    ("adr_head", "reply", "limit_why", "pr"))
+            and bool(binding["limit_why"])
             and (binding["adr_head"] == "" or bool(re.fullmatch(r"[0-9a-f]{40}", binding["adr_head"])))
             and (binding["pr"] == "" or binding["pr"].isdecimal())
             and type(binding.get("max_rounds")) is int and binding["max_rounds"] > 0)
@@ -311,19 +338,7 @@ def _spec_accept_post_valid(item, binding, *, reason):
             return False
         if head and not pr:
             return False
-    try:
-        if binding.get("digest") != body_digest(body):
-            return False
-    except UnicodeEncodeError:
-        return False
-    boundary = binding.get("comment_ids")
-    return (binding.get("issue") == item
-            and isinstance(boundary, list) and all(type(value) is int and value > 0 for value in boundary)
-            and len(set(boundary)) == len(boundary)
-            and all(isinstance(binding.get(key), str) for key in ("author", "issue_body", "feedback"))
-            and bool(binding["author"])
-            and bool(re.fullmatch(r"[0-9a-f]{64}", binding["issue_body"]))
-            and bool(re.fullmatch(r"[0-9a-f]{64}", binding["feedback"])))
+    return _spec_post_inputs_valid(item, binding, body)
 
 
 def _push_core_valid(binding):
@@ -401,7 +416,6 @@ def _dev_push_binding_valid(item, binding):
 
 
 def _spec_adr_push_binding_valid(item, binding):
-    boundary = binding.get("comment_ids")
     return (binding.get("issue") == item
             and binding.get("reviser") in agents.ADAPTERS
             and type(binding.get("round")) is int and binding["round"] > 0
@@ -416,15 +430,12 @@ def _spec_adr_push_binding_valid(item, binding):
             and isinstance(binding.get("limit_why"), str) and bool(binding["limit_why"])
             and isinstance(binding.get("pr"), str)
             and (binding["pr"] == "" or binding["pr"].isdecimal())
-            and isinstance(boundary, list)
-            and all(type(value) is int and value > 0 for value in boundary)
-            and len(set(boundary)) == len(boundary)
+            and comment_boundary_valid(binding.get("comment_ids"))
             and isinstance(binding.get("author"), str) and bool(binding["author"]))
 
 
 def _spec_revision_continuation_valid(item, binding):
     """Shared fields for a body edit or ADR open that finishes the reviser's round (#151)."""
-    boundary = binding.get("comment_ids")
     return (binding.get("issue") == item
             and binding.get("reviser") in agents.ADAPTERS
             and type(binding.get("round")) is int and binding["round"] > 0
@@ -437,9 +448,7 @@ def _spec_revision_continuation_valid(item, binding):
             and isinstance(binding.get("limit_why"), str) and bool(binding["limit_why"])
             and isinstance(binding.get("feedback"), str)
             and bool(re.fullmatch(r"[0-9a-f]{64}", binding["feedback"]))
-            and isinstance(boundary, list)
-            and all(type(value) is int and value > 0 for value in boundary)
-            and len(set(boundary)) == len(boundary)
+            and comment_boundary_valid(binding.get("comment_ids"))
             and isinstance(binding.get("author"), str) and bool(binding["author"]))
 
 
@@ -1008,7 +1017,17 @@ def latest_marker(env, number):
     return None if history is None else handed_off_marker(history, env.repo.owner)
 
 
-def _post_reason(env, reason, entry, *, kind, number, why, decision, head="", unposted=None):
+def bound_notice(comments, binding, *, repo, pr, owner, reason, head):
+    """Recognize the rendered notice from separately supplied runner evidence."""
+    if not isinstance(binding, dict) or (binding.get("repo"), binding.get("number"), binding.get("kind"),
+                                        binding.get("reason"), binding.get("head")) != (repo, str(pr), "pr", reason, head):
+        return None
+    row = bound_comment(comments, binding, owner)
+    marker = handed_off_marker([row], owner) if row else None
+    return row if marker == HandedOff(reason, head) else None
+
+
+def _post_reason(env, reason, entry, *, kind, number, why, decision, head="", unposted=None, bind_notice=None):
     """Comment why NUMBER is handed to the owner (#391). Never blocks the handoff. True when the comment
     is up (or was already the last one), False when it could not be read or posted."""
     parts = [f"Handed to the owner: `{reason}` (category {entry.category}).", _sanitize(env, why)]
@@ -1018,7 +1037,13 @@ def _post_reason(env, reason, entry, *, kind, number, why, decision, head="", un
     decision_id = decision.decision_id if decision and decision.one_way_door else ""
     marker = marker_line(reason, head, decision_id)
     body = "\n\n".join([f"{marker}\n{parts[0]}", *filter(None, parts[1:])])
-    posted = post_body(env, number, body, kind=kind, identity=marker if decision_id else "")
+
+    def bind_post(comment_ids):
+        bind_notice(dict(repo=env.repo.gh_repo, number=str(number), kind=kind, reason=reason,
+                         head=head, author=env.repo.owner, digest=body_digest(body), comment_ids=comment_ids))
+
+    posted = post_body(env, number, body, kind=kind, identity=marker if decision_id else "",
+                       before_post=bind_post if bind_notice is not None else None)
     if not posted and unposted is not None:
         unposted.append(body)
     return posted
@@ -1032,7 +1057,7 @@ def post_spec_growth(env, number, revision, detail, *, unpublished=False):
     return post_body(env, number, body, kind="issue", anywhere=True)
 
 
-def post_body(env, number, body, *, kind="pr", anywhere=False, identity=""):
+def post_body(env, number, body, *, kind="pr", anywhere=False, identity="", before_post=None):
     """Post BODY as the runner's comment on NUMBER and confirm it landed. True when it is up (already
     the last comment, or with ANYWHERE any comment of the runner's, counts), False when the history
     could not be read or the post could not be confirmed. IDENTITY is the stable marker line of a
@@ -1055,21 +1080,24 @@ def post_body(env, number, body, *, kind="pr", anywhere=False, identity=""):
     elif history and matches(_comment_author_body(history[-1])):
         return True
 
+    previous_ids = [comment.get("id") for comment in history]
+    if before_post is not None and comment_boundary_valid(previous_ids):
+        before_post(previous_ids)
+
     def reconcile():
         comments, read = _comment_history(env, number)
         if comments is None:
             notify.log(f"#{number}: could not read the comments after a hand-off post failed{pr_helpers.why(read)}")
             return "failed"
-        previous_ids = [comment.get("id") for comment in history]
         if any(type(comment_id) is not int for comment_id in previous_ids):
             return "failed"
-        previous_ids = set(previous_ids)
+        previous = set(previous_ids)
         # A copy that was already present cannot confirm this attempt.
         for comment in comments:
             comment_id = comment.get("id")
             if type(comment_id) is not int:
                 return "failed"
-            if comment_id in previous_ids:
+            if comment_id in previous:
                 continue
             fields = _comment_author_body(comment)
             if fields is None:
@@ -1091,7 +1119,8 @@ def decision_point(reason):
 
 
 def _finish(env, reason, entry, *, point, kind, number, title, text, hooks, remove, item, episode,
-            after_labels, decision=None, before_labels=None, required=False, head="", door=None, evidence=None):
+            after_labels, decision=None, before_labels=None, required=False, head="", door=None, evidence=None,
+            bind_notice=None):
     """The one terminal handoff: outcomes, labels, telemetry, notify, log. REQUIRED posts the
     one-way-door comment, after a caller's before_labels callback has explained the stop. DOOR is the
     door's (why, options), kept with the decision when the label write fails. A failed post is logged and
@@ -1101,9 +1130,15 @@ def _finish(env, reason, entry, *, point, kind, number, title, text, hooks, remo
     if decision and evidence:
         decision = replace(decision, reason="")
     unposted = []   # hand-off comments that did not land: the PR's label retry posts them first
-    if required and not before_labels:
+
+    def post_reason():
         _post_reason(env, reason, entry, kind=kind, number=number,
-                     why=text() if callable(text) else text, decision=decision, head=head, unposted=unposted)
+                     why=text() if callable(text) else text, decision=decision, head=head, unposted=unposted,
+                     bind_notice=bind_notice)
+
+    if required and not before_labels:
+        post_reason()
+
     def clear_handoff_episode():
         clear_episode(env, episode, item or number)
         recovery.clear_episode(env, episode)
@@ -1126,16 +1161,14 @@ def _finish(env, reason, entry, *, point, kind, number, title, text, hooks, remo
     if before_labels:
         before_labels()
         if required:   # the caller's comment came first: the question and its options follow as the record
-            _post_reason(env, reason, entry, kind=kind, number=number,
-                         why=text() if callable(text) else text, decision=decision, head=head, unposted=unposted)
+            post_reason()
         note = _sanitize(env, advisor.handoff_note(decision)) if decision and not required else ""
         if note:   # the caller's comment stays whole; the advisor's record is its own comment
             record = f"{marker_line(reason, head)}\nAdvisor record for `{reason}`: {note}"
             if not post_body(env, number, record, kind=kind):
                 unposted.append(record)
     elif not required:
-        _post_reason(env, reason, entry, kind=kind, number=number, why=text() if callable(text) else text,
-                     decision=decision, head=head, unposted=unposted)
+        post_reason()
     if kind == "pr" and unposted:
         _write_ready_pending(env, number, comments=unposted)
     result = label_ready(env, kind, number, remove=remove)
@@ -1345,7 +1378,7 @@ def run_restore_failed(env, failure, *, kind, number, hooks, episode=""):
 def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item="", episode="",
             snapshot="", revalidate=None, after_labels=None, observed_actions=None,
             transient=False, continuation=None, resume=False, fallback=False, before_labels=None, grant_round="",
-            fields=None, loop_facts=False, facts="", head="", evidence=None):
+            fields=None, loop_facts=False, facts="", head="", evidence=None, bind_notice=None):
     """Validate REASON, apply its rule or advisor action, and on handoff run labels/telemetry/notify.
 
     KIND is "pr" or "issue". REMOVE is labels to drop before adding ready-for-human. AFTER_LABELS
@@ -1361,6 +1394,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     keeps in its decision and the handoff note repeats after its reason (#725). HEAD is the head the PR
     was approved at; the hand-off comment's marker records it (#874). EVIDENCE (an Evidence) replaces TEXT
     with the failed run's fitted evidence and adds the log tail to the notification (#920).
+    BIND_NOTICE receives the rendered notice's identity, digest and comment boundary before a new post.
     Raises UnknownReason before any side effect when REASON is not in the table.
     """
     reported_reason = reason
@@ -1387,7 +1421,7 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
         return _finish(env, reported_reason, entry, point=reason, kind=kind, number=number, title=title, text=asked,
                        hooks=hooks, remove=remove, item=item, episode=episode, after_labels=after_labels,
                        decision=decision, before_labels=before_labels, required=bool(door), head=head, door=door,
-                       evidence=evidence)
+                       evidence=evidence, bind_notice=bind_notice)
 
     if reason in RETRY_REASONS:
         # The ADR merge replays a transport failure, then hands off with its usual observation (#151).

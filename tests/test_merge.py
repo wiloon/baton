@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from baton import advisor, ci, digest, merge, notify, pick, pr as pr_helpers
+from baton import advisor, ci, digest, handoff, merge, notify, pick, pr as pr_helpers
 from baton.config import Advisor
 from conftest import push_other_commit, sh, watch_retirement
 from test_notify import PNG, Telegram
@@ -1423,12 +1423,22 @@ def test_the_owner_review_paths_handoff_records_the_approved_head(run):
     assert first_comment_line(run) == f"<!-- baton-handoff reason=owner_review_paths head={OLD} -->"
 
 
-def test_another_handoff_in_the_merge_flow_has_no_head(run):
+def test_the_ci_handoff_binds_the_full_notice_before_posting(run):
     run.greens = [False, False]
     merger = run.merger()
     merger.approved_head = OLD
-    merger.merge_or_handoff(str(run.wt), None)
-    assert first_comment_line(run) == "<!-- baton-handoff reason=ci_before_merge_not_green -->"
+    bindings = []
+
+    def bind_notice(binding):
+        assert not run.gh.pr.get("comments")
+        bindings.append(binding)
+
+    merger.merge_or_handoff(str(run.wt), bind_notice=bind_notice)
+    assert first_comment_line(run) == f"<!-- baton-handoff reason=ci_before_merge_not_green head={OLD} -->"
+    [binding] = bindings
+    [notice] = run.gh.pr["comments"]
+    assert binding["comment_ids"] == []
+    assert binding["digest"] == handoff.body_digest(notice["body"])
 
 
 def test_without_owner_review_paths_the_file_list_is_not_read(run):

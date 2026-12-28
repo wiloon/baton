@@ -275,6 +275,62 @@ def test_the_parser_reads_back_what_the_writer_wrote(gh, notes, field):
     assert (found.reason, found.head) == ("owner_review_paths", HEAD)
 
 
+@pytest.fixture
+def bound_handoff():
+    body = f"{handoff.marker_line('owner_review_paths', HEAD)}\nOriginal explanation"
+    routing = dict(repo="owner/app", pr="7", owner="owner", reason="owner_review_paths", head=HEAD)
+    binding = dict(repo=routing["repo"], number=routing["pr"], kind="pr", reason=routing["reason"],
+                   head=HEAD, author=routing["owner"], digest=handoff.body_digest(body), comment_ids=[1])
+    return body, routing, binding
+
+
+@pytest.mark.parametrize("field", ["user", "author"])
+def test_bound_notice_requires_the_unchanged_comment_outside_its_boundary(bound_handoff, field):
+    body, routing, binding = bound_handoff
+    earlier = dict(row(body, field=field), id=1)
+    posted = dict(earlier, id=2)
+    comments = [earlier, posted]
+    assert handoff.bound_comment(comments, binding, "owner") == posted
+    assert handoff.bound_notice(comments, binding, **routing) == posted
+    assert handoff.bound_notice([earlier, dict(posted, body=body + " edited")], binding, **routing) is None
+    assert handoff.bound_comment([*comments, dict(posted, id=3)], binding, "owner") is None
+
+
+@pytest.mark.parametrize("bad_rows", [None, {}, [None], [{}], [{"id": True}], [{"id": 0}], [{"id": 2}]])
+def test_bound_comment_rejects_malformed_history(bound_handoff, bad_rows):
+    body, routing, binding = bound_handoff
+    comments = [dict(row(body), id=2), *bad_rows] if isinstance(bad_rows, list) else bad_rows
+    assert handoff.bound_comment(comments, binding, "owner") is None
+    assert handoff.bound_notice(comments, binding, **routing) is None
+
+
+@pytest.mark.parametrize("bad_binding", [None, [], {}, {"comment_ids": [1, 1]}, {"digest": "bad"}])
+def test_bound_comment_rejects_malformed_binding(bound_handoff, bad_binding):
+    body, routing, binding = bound_handoff
+    if bad_binding:
+        bad_binding = {**binding, **bad_binding}
+    comments = [dict(row(body), id=2)]
+    assert handoff.bound_comment(comments, bad_binding, "owner") is None
+    assert handoff.bound_notice(comments, bad_binding, **routing) is None
+
+
+@pytest.mark.parametrize("history", ["new", "already posted", "unreadable"])
+def test_post_body_binds_only_a_new_post(gh, history):
+    body = "A handoff notice"
+    gh.set(comments=[dict(row(body if history == "already posted" else "Earlier"), id=42)])
+    if history == "unreadable":
+        gh.fail("comments")
+    bound = []
+
+    def before_post(ids):
+        assert not posted(gh)
+        bound.append(ids)
+
+    assert handoff.post_body(session.resolve(), "7", body, before_post=before_post) is (history != "unreadable")
+    assert bound == ([[42]] if history == "new" else [])
+    assert posted(gh) == ([body] if history == "new" else [])
+
+
 def test_a_marker_without_a_head_hides_an_older_one_with_a_head(gh, notes):
     older = row(written_body(gh, HEAD))
     newer = row("<!-- baton-handoff reason=fix_run_failed -->\nHanded to the owner.")

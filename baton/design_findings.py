@@ -190,9 +190,36 @@ def dump(open_items):
     return json.dumps(open_items, separators=(",", ":")) if open_items else ""
 
 
-def load(text):
+def _checkpoint_item(item):
+    if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+            or not re.fullmatch(r"D\d+\.\d+", item["id"])
+            or not isinstance(item.get("text"), str) or not item["text"].strip()
+            or not isinstance(item.get("checks"), list) or not item["checks"]
+            or not all(isinstance(check, str) and check.strip() for check in item["checks"])):
+        return False
+    if "answer" in item:
+        answer = item["answer"]
+        if (not isinstance(answer, dict) or answer.get("kind") not in ("adopted", "rejected")
+                or not isinstance(answer.get("why"), str) or type(answer.get("earlier")) is not bool):
+            return False
+    if "disagree" in item:
+        disagree = item["disagree"]
+        if not isinstance(disagree, dict) or not all(isinstance(disagree.get(key), str) and disagree[key]
+                                                     for key in ("reviewer", "fixer")):
+            return False
+    return True
+
+
+def load(text, *, strict=False):
+    """Read checkpoint findings. Strict callers distinguish invalid records from no findings."""
+    if strict and not isinstance(text, str):
+        return None
     try:
         items = json.loads(text) if text else []
     except ValueError:
-        return []
-    return items if isinstance(items, list) else []
+        items = None
+    if not isinstance(items, list):
+        return None if strict else []
+    if strict and (not all(map(_checkpoint_item, items)) or len({item["id"] for item in items}) != len(items)):
+        return None
+    return items
