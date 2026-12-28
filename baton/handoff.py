@@ -220,14 +220,23 @@ def comment_boundary_valid(ids):
 
 def bound_comment(comments, binding, owner):
     """Find the unique unchanged owner comment posted outside a trusted posting boundary."""
+    if (not isinstance(binding, dict) or not isinstance(comments, list)
+            or any(not isinstance(row, dict) for row in comments)
+            or not comment_boundary_valid([row.get("id") for row in comments])):
+        return None
     boundary = binding.get("comment_ids")
     digest = binding.get("digest")
     if (binding.get("author") != owner or not owner or not isinstance(digest, str)
             or not re.fullmatch(r"[0-9a-f]{64}", digest) or not comment_boundary_valid(boundary)):
         return None
     excluded = set(boundary)
-    matches = [row for row in comments if row["id"] not in excluded
-               and (row["author"] or {}).get("login") == owner and body_digest(row["body"]) == digest]
+    matches = []
+    for row in comments:
+        if row["id"] in excluded:
+            continue
+        fields = _comment_author_body({"user": row.get("user") or row.get("author"), "body": row.get("body")})
+        if fields and fields[0] == owner and body_digest(fields[1]) == digest:
+            matches.append(row)
     return matches[0] if len(matches) == 1 else None
 
 
