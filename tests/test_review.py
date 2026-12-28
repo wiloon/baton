@@ -978,6 +978,99 @@ def screenshot_comments(loop):
     return [c for c in loop.comments() if c.startswith("<!-- baton-screenshot-review ")]
 
 
+@pytest.mark.parametrize("screenshots", [False, True])
+def test_review_round_records_dispatches_and_posted_verdicts_across_restart(loop, monkeypatch, screenshots):
+    from hashlib import sha256
+
+    loop.gh.set(issues={"297": {"title": "Issue", "body": "Actual issue body", "comments": []}})
+    loop.reviews[:] = ["pass"]
+    loop.screens[:] = ["pass"] if screenshots else []
+    shots = shoot(loop, "01-a.png")
+    run = screen_run if screenshots else lambda loop: loop.run(fixer="grok", reviewer="claude")
+    attempts = []
+
+    def merge_step(self, wt, screenshot=None):
+        attempts.append(loop.checkpoint())
+        if len(attempts) == 1:
+            raise Deferred("handoff-retry", "fix_push_failed", lends_slot=False)
+
+    monkeypatch.setattr(merge.Merger, "merge_or_handoff", merge_step)
+    assert run(loop) == 75
+    saved = loop.checkpoint()
+    evidence = json.loads(saved["review_evidence"])
+    assert evidence["completed"] and evidence["head"] == saved["merge_head"]
+    assert (evidence["loop_id"], evidence["round"]) == (saved["loop_id"], 1)
+    assert evidence["screenshot_required"] is screenshots
+    code = evidence["review"]
+    assert code["complete"] and code["outcome"] == "REVIEW: pass"
+    assert code["verdict_digest"] == sha256(loop.comments()[0].encode()).hexdigest()
+    [context] = Path(loop.env["CTX"]).glob(f"pr-{PR}-review-1-*.md")
+    assert code["context_digest"] == sha256(context.read_bytes()).hexdigest()
+    assert "Actual issue body" not in saved["review_evidence"]
+    if screenshots:
+        shot = evidence["screenshot_review"]
+        assert shot["complete"] and shot["outcome"] == "REVIEW: pass"
+        assert [row["digest"] for row in shot["history"]["comments"]] == [code["verdict_digest"]]
+        assert shot["screenshots"] == {"01-a.png": sha256((shots / "01-a.png").read_bytes()).hexdigest()}
+        assert shot["verdict_digest"] == saved["screenshot_digest"]
+    assert run(loop) == 0
+    assert attempts[1] == saved
+    assert len(loop.agents) == 1 + screenshots
+
+
+@pytest.mark.parametrize("problem", ["failed", "malformed", "truncated", "stale base"])
+def test_incomplete_dispatch_evidence_keeps_the_review_result(loop, monkeypatch, problem):
+    loop.gh.set(issues={"297": {"title": "Issue", "body": "Plan", "comments": []}})
+    original = review.pr_helpers.gh
+    if problem == "stale base":
+        sh(loop.repo, "git", "commit", "-q", "--allow-empty", "-m", "advance remote base")
+        sh(loop.repo, "git", "push", "-q", "origin", "HEAD:main")
+        # The runner's checkout and the PR worktree share remote-tracking refs.
+        sh(loop.repo, "git", "update-ref", "refs/remotes/origin/main", "HEAD^")
+    else:
+        def gh(*args, **kwargs):
+            if args[:2] == ("api", "repos/owner/app/issues/297/comments"):
+                status, payload = {"failed": (1, ""), "malformed": (0, '[[{"id":1}]]'),
+                                   "truncated": (0, '[[{"id":1},')}[problem]
+                return subprocess.CompletedProcess(args, status, payload, "")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(review.pr_helpers, "gh", gh)
+    review_prompt(loop)
+    evidence = json.loads(loop.checkpoint()["review_evidence"])
+    assert evidence["review"]["complete"] is False
+    assert evidence["review"]["outcome"] == "REVIEW: pass"
+    assert evidence["review"]["verdict_digest"] == loop.checkpoint()["verdict_digest"]
+    if problem == "stale base":
+        assert evidence["review"]["local_base"] == sh(loop.wt, "git", "rev-parse", "origin/main")
+        assert evidence["review"]["remote_base"] == sh(loop.repo, "git", "rev-parse", "HEAD")
+
+
+def test_review_binds_edits_beyond_the_supplied_context_cutoff(loop):
+    from hashlib import sha256
+
+    issue_body = "ADR 0022\n" + "x" * 20000
+    issue_comment = "y" * 20000
+    loop.gh.set(open_issues=[{"number": 6, "title": "Tracks ADR 0022", "body": "first"}])
+
+    def run(suffix):
+        loop.gh.set(comments=[], issues={"297": {"title": "Issue", "body": issue_body + suffix, "comments": [
+            {"id": 123, "author": {"login": "owner"}, "body": issue_comment + suffix}]}})
+        review_prompt(loop)
+        return json.loads(loop.checkpoint()["review_evidence"])["review"]
+
+    before, after = run("A"), run("B")
+    assert before["complete"] and after["complete"]
+    assert before["context_digest"] == after["context_digest"]
+    for snap, suffix in ((before, "A"), (after, "B")):
+        linked = snap["issues"]["297"]
+        assert linked["body"] == sha256((issue_body + suffix).encode()).hexdigest()
+        [comment] = linked["comments"]
+        assert (comment["id"], comment["digest"]) == (123, sha256((issue_comment + suffix).encode()).hexdigest())
+    assert after["adr_tracking"] == [{"number": "6", "title": sha256(b"Tracks ADR 0022").hexdigest(),
+                                      "body": sha256(b"first").hexdigest()}]
+
+
 def resume_split_review(loop):
     runner = tick.Tick({**loop.env, "SCREENSHOT_REVIEW": "1"})
     loop.gh.set(state="OPEN")

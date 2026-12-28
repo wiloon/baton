@@ -311,9 +311,11 @@ elif args[:1] == ["api"] and any(a.endswith("/files") for a in args):
             print(f["previous_filename"])
 elif args[:1] == ["api"] and "--slurp" in args and args[1].endswith(("/comments", "/reviews")):
     field = "reviews" if args[1].endswith("/reviews") else "comments" if "/issues/" in args[1] else "inline"
-    if field == "comments" and fails("comments"):
+    number = args[1].split("/")[-2]
+    issue = pr.get("issues", {}).get(number) if field == "comments" else None
+    if field == "comments" and (fails("issue-comments") if issue is not None else fails("comments")):
         sys.exit(1)
-    rows = pr.get(field, [])
+    rows = (pr if issue is None else issue).get(field, [])
     comments = [{**row, "id": row.get("id", i + 1), "user": row.get("user", row.get("author"))}
                 for i, row in enumerate(rows)]
     pages = [comments[i:i+100] for i in range(0, len(comments), 100)] or [[]]

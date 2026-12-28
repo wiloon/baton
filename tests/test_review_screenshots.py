@@ -50,7 +50,7 @@ def test_no_eligible_checks_preserve_the_code_verdict(loop, section, resume):
         if resume == "legacy checkpoint":
             pending = Path(loop.env["STATE"], f"review-pending-{PR}")
             pending.write_text("".join(line for line in pending.read_text().splitlines(keepends=True)
-                                       if not line.startswith("screenshot_checks=")))
+                                       if not line.startswith(("screenshot_checks=", "review_evidence="))))
     loop.gh.set(body=f"Closes #297\n\n{section}")
     if resume == "fresh":
         assert loop.run(fixer="grok", SCREENSHOT_REVIEW="1") == 0
@@ -1065,6 +1065,10 @@ def test_a_restart_after_the_screenshot_post_landed_gives_one_comment_and_one_ve
     with pytest.raises(RuntimeError):
         screen_run(loop)
     assert len(screenshot_comments(loop)) == 1 and loop.checkpoint()["post_outcome"]
+    saved = loop.checkpoint()
+    evidence = json.loads(saved["review_evidence"])
+    assert not evidence["completed"]
+    assert evidence["screenshot_review"]["verdict_digest"] == saved["screenshot_digest"]
     assert _tick(loop, clock) == 0
     assert len(screenshot_comments(loop)) == 1 and roles(loop) == ["review", "screenshot_review"]
     assert verdicts.count(("screenshot_review", "REVIEW: pass")) == 1
