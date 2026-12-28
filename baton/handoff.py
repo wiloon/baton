@@ -289,10 +289,8 @@ def _spec_comment_post_valid(item, binding, *, reason):
             return False
     except UnicodeEncodeError:
         return False
-    boundary = binding.get("comment_ids")
     return (binding.get("issue") == item
-            and isinstance(boundary, list) and all(type(value) is int and value > 0 for value in boundary)
-            and len(set(boundary)) == len(boundary)
+            and comment_boundary_valid(binding.get("comment_ids"))
             and all(isinstance(binding.get(key), str) for key in
                     ("author", "issue_body", "adr_head", "feedback", "reply", "limit_why", "pr"))
             and bool(binding["author"]) and bool(binding["limit_why"])
@@ -341,10 +339,8 @@ def _spec_accept_post_valid(item, binding, *, reason):
             return False
     except UnicodeEncodeError:
         return False
-    boundary = binding.get("comment_ids")
     return (binding.get("issue") == item
-            and isinstance(boundary, list) and all(type(value) is int and value > 0 for value in boundary)
-            and len(set(boundary)) == len(boundary)
+            and comment_boundary_valid(binding.get("comment_ids"))
             and all(isinstance(binding.get(key), str) for key in ("author", "issue_body", "feedback"))
             and bool(binding["author"])
             and bool(re.fullmatch(r"[0-9a-f]{64}", binding["issue_body"]))
@@ -426,7 +422,6 @@ def _dev_push_binding_valid(item, binding):
 
 
 def _spec_adr_push_binding_valid(item, binding):
-    boundary = binding.get("comment_ids")
     return (binding.get("issue") == item
             and binding.get("reviser") in agents.ADAPTERS
             and type(binding.get("round")) is int and binding["round"] > 0
@@ -441,15 +436,12 @@ def _spec_adr_push_binding_valid(item, binding):
             and isinstance(binding.get("limit_why"), str) and bool(binding["limit_why"])
             and isinstance(binding.get("pr"), str)
             and (binding["pr"] == "" or binding["pr"].isdecimal())
-            and isinstance(boundary, list)
-            and all(type(value) is int and value > 0 for value in boundary)
-            and len(set(boundary)) == len(boundary)
+            and comment_boundary_valid(binding.get("comment_ids"))
             and isinstance(binding.get("author"), str) and bool(binding["author"]))
 
 
 def _spec_revision_continuation_valid(item, binding):
     """Shared fields for a body edit or ADR open that finishes the reviser's round (#151)."""
-    boundary = binding.get("comment_ids")
     return (binding.get("issue") == item
             and binding.get("reviser") in agents.ADAPTERS
             and type(binding.get("round")) is int and binding["round"] > 0
@@ -462,9 +454,7 @@ def _spec_revision_continuation_valid(item, binding):
             and isinstance(binding.get("limit_why"), str) and bool(binding["limit_why"])
             and isinstance(binding.get("feedback"), str)
             and bool(re.fullmatch(r"[0-9a-f]{64}", binding["feedback"]))
-            and isinstance(boundary, list)
-            and all(type(value) is int and value > 0 for value in boundary)
-            and len(set(boundary)) == len(boundary)
+            and comment_boundary_valid(binding.get("comment_ids"))
             and isinstance(binding.get("author"), str) and bool(binding["author"]))
 
 
