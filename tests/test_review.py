@@ -1045,7 +1045,7 @@ def passing_ci_handoff(loop, monkeypatch):
 
 
 @pytest.mark.parametrize("screenshots", [False, True])
-def test_validate_passing_review_after_restart(loop, monkeypatch, screenshots):
+def test_validate_passing_review_after_restart(loop, monkeypatch, subtests, screenshots):
     captures = passing_ci_handoff(loop, monkeypatch)
     earlier = {"id": 123, "author": {"login": "owner"}, "body": "Earlier feedback"}
     loop.gh.set(comments=[earlier])
@@ -1065,6 +1065,14 @@ def test_validate_passing_review_after_restart(loop, monkeypatch, screenshots):
         return review.validate_passing_evidence(env, PR, str(loop.wt), "297", record, notice=binding)
 
     assert validate()
+    for edits in ({"round": True}, {"round": " 1 "}, {"round": "+1"}, {"round": "01"},
+                  {"post_waiting": "review_post"}, {"post_outcome": "REVIEW: pass"},
+                  {"feedback_waiting": "297/42/feedback"}, {"design_only": "1"}):
+        with subtests.test(**edits):
+            assert not validate({**saved, **edits})
+    evidence = {**json.loads(saved["review_evidence"]), "loop_id": 1212}
+    assert not validate({**saved, "loop_id": 1212, "review_evidence": json.dumps(evidence)})
+    assert not validate([])
     assert not validate(binding=None)
     assert not validate({**saved, "merge_head": "b" * 40})
     assert not validate({**saved, "review_evidence": "invalid"})

@@ -84,7 +84,7 @@ def test_a_later_finding_with_the_same_number_is_not_closed_with_the_earlier_one
 
 
 @pytest.mark.parametrize("usable", [True, False])
-def test_passing_evidence_keeps_the_merge_checkpoint_design_obligations(loop, monkeypatch, usable):
+def test_passing_evidence_keeps_the_merge_checkpoint_design_obligations(loop, monkeypatch, subtests, usable):
     captures = passing_ci_handoff(loop, monkeypatch)
     second = NEW_FOUND.replace("## Design answers\n", "## Design answers\nD1.1. resolved — now 18 px\n")
     rounds(loop, [FOUND, second if usable else "No usable screenshot verdict"], code=("pass", "pass"))
@@ -97,7 +97,24 @@ def test_passing_evidence_keeps_the_merge_checkpoint_design_obligations(loop, mo
     assert review.validate_passing_evidence(env, PR, loop.wt, "297", saved, notice=notice)
     assert [item["id"] for item in design_findings.load(saved["design_open"])] == ["D2.1" if usable else "D1.1"]
     assert (saved.get("design_unusable") == "1") is not usable
+    assert not saved.get("design_only")
     assert D11 in shot_prompts(loop)[-1]
+    findings = design_findings.load(saved["design_open"])
+    for broken in ("invalid JSON", "{}", "[null]", "[{}]", json.dumps([{**findings[0], "checks": [1]}]),
+                   json.dumps([{**findings[0], "answer": {"kind": "rejected"}}]),
+                   json.dumps([{**findings[0], "disagree": {"fixer": "rejected"}}])):
+        with subtests.test(design_open=broken):
+            assert not review.validate_passing_evidence(env, PR, loop.wt, "297",
+                                                        {**saved, "design_open": broken}, notice=notice)
+    for flag in ("yes", "1" if usable else ""):
+        with subtests.test(design_unusable=flag):
+            assert not review.validate_passing_evidence(env, PR, loop.wt, "297",
+                                                        {**saved, "design_unusable": flag}, notice=notice)
+    if usable:
+        for broken in ("", design_findings.dump([{**findings[0], "checks": ["Different check"]}])):
+            with subtests.test(current_findings=broken):
+                assert not review.validate_passing_evidence(env, PR, loop.wt, "297",
+                                                            {**saved, "design_open": broken}, notice=notice)
 
 
 def test_a_round_without_screenshot_review_still_gives_its_fixer_the_open_findings(loop):

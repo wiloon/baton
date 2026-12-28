@@ -1474,11 +1474,23 @@ class Review:
         return current["complete"] and json.dumps(current, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
     def passing_evidence_matches(self, saved, notice):
-        head, round = saved["reviewed_head"], int(saved["round"])
+        if not isinstance(saved, dict):
+            return False
+        saved_round = saved.get("round")
+        if type(saved_round) not in (int, str) or not str(saved_round).isdecimal():
+            return False
+        head, round = saved["reviewed_head"], int(saved_round)
         self.loop_id = saved["loop_id"]
-        if (not self.loop_id or round <= 0 or not re.fullmatch(r"[0-9a-f]{40}", head)
+        if (not isinstance(self.loop_id, str) or not self.loop_id or round <= 0 or str(round) != str(saved_round)
+                or not re.fullmatch(r"[0-9a-f]{40}", head)
+                or any(saved.get(key, "") != "" for key in ("post_waiting", "post_outcome",
+                                                           "feedback_waiting", "design_only"))
                 or (saved["pr"], saved["wt"], saved["ISSUE"], saved["step"], saved["verdict_round"], saved["merge_head"])
                 != (str(self.pr), str(self.wt), self.issue, "merge", str(round), head)):
+            return False
+        design = design_findings.load(saved.get("design_open", ""), strict=True)
+        unusable = saved.get("design_unusable", "")
+        if design is None or unusable not in ("", "1"):
             return False
         self.binding_fields = saved
         evidence = self.round_evidence(round, head)
@@ -1519,9 +1531,16 @@ class Review:
             shot = evidence["screenshot_review"]
             shot_row = self.passing_post(shot, comments, "screenshot_review", round, saved["screenshot_digest"])
             if (not shot_row or shot_row["body"] != saved["screenshot_comment"]
-                    or shot_row["id"] not in notice["comment_ids"] or code_row["id"] not in shot["post"]["comment_ids"]
-                    or not self.dispatch_matches(shot, data, later | {shot_row["id"]}, required, local_base,
-                                                 remote_base, saved=saved, screenshot=True)):
+                    or shot_row["id"] not in notice["comment_ids"] or code_row["id"] not in shot["post"]["comment_ids"]):
+                return False
+            listed = check_verdicts.items(checks)
+            found = design_findings.parse(shot_row["body"], round, len(listed))
+            current_design = [item for item in design if item["id"].startswith(f"D{round}.")]
+            if ((unusable == "1") != (found is None)
+                    or current_design != design_findings.with_check_text(found or [], listed)):
+                return False
+            if not self.dispatch_matches(shot, data, later | {shot_row["id"]}, required, local_base,
+                                         remote_base, saved=saved, screenshot=True):
                 return False
             if code_row["id"] not in {row["id"] for row in shot["history"]["comments"]}:
                 return False
@@ -2337,6 +2356,7 @@ class Review:
                 runner.acknowledge_push(pr)
         # Keep the checkpoint through merge so a category-1 CI-repair push can resume (#151).
         step = "merge"
+        self.design_only = False  # Open findings now belong to the merge's verification plan.
         # The last round's screenshot verdicts decide which manual checks still need the owner (#92).
         comment = self.current_screenshot(round) if screenshot else ""
         self.values.update(self.design_fields(), step=step, code_verdict=code_verdict, screenshot=screenshot,
