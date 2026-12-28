@@ -816,7 +816,7 @@ class Merger:
                                       backoff=pr_helpers.MERGE_BACKOFF)
 
     # --- the review passed ---
-    def merge_or_handoff(self, wt, screenshot=None):
+    def merge_or_handoff(self, wt, screenshot=None, *, bind_notice=None):
         """Merge when auto-merge is on for the runner and for this repository, CI is green and
         the checks section is none or the screenshot review verified every check (SCREENSHOT:
         the reviewed checks and the round's screenshot review comment, #92); otherwise label it
@@ -845,6 +845,7 @@ class Merger:
                 reason = "ci_before_merge_not_green"
                 self.handoff(reason, f"PR #{pr}: CI not green",
                              f"Review passed but CI failed or timed out. {url}",
+                             head=self.approved_head, bind_notice=bind_notice,
                              **self.observation(reason, ci_failed=True))
                 return
         touched = self.owner_paths_touched()
