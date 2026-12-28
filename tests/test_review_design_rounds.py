@@ -1,5 +1,7 @@
 """The design exchange across two or three rounds of Review.loop (#321; ADR 0005 Consequences and
 ADR 0006), with the doubles of tests/test_review.py and the helpers of the other design tests."""
+import json
+
 import pytest
 
 from baton import merge, review
@@ -181,7 +183,13 @@ def test_a_resume_after_the_posted_reply_keeps_the_loop_id_and_shows_the_answer(
     loop.fix_replies = [(REJECT, None)]
     with pytest.raises(Deferred):
         screen_run(loop, MAX_REVIEW_ROUNDS="3")
-    loop_id = loop.checkpoint()["loop_id"]
+    saved = loop.checkpoint()
+    loop_id = saved["loop_id"]
+    evidence = json.loads(saved["review_evidence"])
+    assert saved["design_open"] and evidence["loop_id"] == loop_id and evidence["round"] == 2
+    assert not evidence["completed"] and evidence["review"]["outcome"] == "REVIEW: pass"
+    assert "verdict_digest" not in evidence["screenshot_review"]
+    assert len(evidence["review"]["history"]["comments"]) == 3  # code, screenshot and fix from round 1
     [posted] = [c["body"] for c in loop.gh.pr["comments"] if c["body"].startswith("<!-- baton-fix ")]
     assert loop_id and f"loop={loop_id} round=1 " in posted
     assert screen_run(loop, MAX_REVIEW_ROUNDS="3") == 0

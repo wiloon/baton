@@ -98,21 +98,6 @@ def cut(text, limit):
     return text if len(text) <= limit else f"{text[:limit]}\n[cut: {len(text) - limit} more characters]"
 
 
-def paginated(args):
-    """The JSON values `gh api --paginate` prints (one array per page), flattened."""
-    result = pr_helpers.gh(*args)
-    if result.returncode != 0:
-        return []
-    out, decoder, text, i = [], json.JSONDecoder(), result.stdout, 0
-    while i < len(text):
-        if text[i].isspace():
-            i += 1
-            continue
-        value, i = decoder.raw_decode(text, i)
-        out.extend(value if isinstance(value, list) else [value])
-    return out
-
-
 ADOPTION_MARKER = re.compile(rf"<!-- baton-advisor-adoption round=\d+ by=(claude|deepseek){MODEL_FIELD} -->")
 ANSWER_MARKER = re.compile(rf"<!-- baton-advisor-answer round=\d+ questions=[0-9a-f]+ by=(claude|deepseek){MODEL_FIELD} -->")
 
@@ -136,12 +121,30 @@ def created(value):
     return f' created="{jq_str(value)}"' if value else ""
 
 
-def issue_context_from(issue, data, owner, limit, bot=""):
+def document_entry(number, data):
+    return {"number": str(number), **{field: owner_handoff.body_digest(data[field] or "")
+                                     for field in ("title", "body")}}
+
+
+def history_entry(row):
+    metadata = {key: row[key] for key in ("created_at", "createdAt", "submitted_at", "submittedAt", "state", "path",
+                                         "line", "original_line", "commit_id", "in_reply_to_id") if key in row}
+    return {"id": row["id"], "author": (row["author"] or {}).get("login"),
+            "digest": owner_handoff.body_digest(row["body"]),
+            "metadata_digest": owner_handoff.body_digest(json.dumps(metadata, sort_keys=True))}
+
+
+def issue_context_from(issue, data, owner, limit, bot="", supplied=None):
     """Format an already-fetched issue payload; empty when DATA is missing."""
     if not data:
         return ""
-    lines = [f'<issue number="{issue}">\n# {jq_str(data.get("title"))}\n\n{cut(data.get("body"), limit)}\n</issue>']
-    for comment in data.get("comments") or ():
+    body = data.get("body")
+    lines = [f'<issue number="{issue}">\n# {jq_str(data.get("title"))}\n\n{cut(body if isinstance(body, str) else "", limit)}\n</issue>']
+    comments = data.get("comments")
+    for comment in comments if isinstance(comments, list) else ():
+        if (not isinstance(comment, dict) or not isinstance(comment.get("body"), str)
+                or not isinstance(comment.get("author") or {}, dict)):
+            continue
         login = (comment.get("author") or {}).get("login") or ""
         body = comment.get("body") or ""
         if body.startswith(PROFILE_MARKER):   # the shared rule below drops it too; keep it from the advisor branches
@@ -152,16 +155,26 @@ def issue_context_from(issue, data, owner, limit, bot=""):
             safe = cut(body, limit).replace("</advisor-answer>", "<\\/advisor-answer>")
             author = {"claude": "Claude", "deepseek": "DeepSeek"}[answer[1]]
             lines.append(f'<advisor-answer author="{author}">\n{safe}\n</advisor-answer>')
-            continue
-        adoption = ADOPTION_MARKER.match(body)
-        if runner_authored(login, owner, bot) and adoption:   # the advisor's, never the owner's words (ADR 0018)
+        elif runner_authored(login, owner, bot) and (adoption := ADOPTION_MARKER.match(body)):
             safe = cut(body, limit).replace("</advisor-adoption>", "<\\/advisor-adoption>")
             author = {"claude": "Claude", "deepseek": "DeepSeek"}[adoption[1]]
             lines.append(f'<advisor-adoption author="{author}">\n{safe}\n</advisor-adoption>')
-            continue
-        if trusted_comment(login, body, owner, bot):
+        elif trusted_comment(login, body, owner, bot):
             lines.append(f'<issue-comment author="{login}"{created(comment.get("createdAt"))}>\n{cut(body, limit)}\n</issue-comment>')
+        else:
+            continue
+        if supplied is not None:
+            supplied.append(history_entry(comment))
     return "".join(f"{line}\n" for line in lines)
+
+
+def read_issue_context(repo, issue, fields="title,body,comments"):
+    result = pr_helpers.gh("issue", "view", str(issue), "-R", repo, "--json", fields)
+    try:
+        data = json.loads(result.stdout) if result.returncode == 0 else None
+    except (ValueError, TypeError):
+        data = None
+    return data if isinstance(data, dict) else None
 
 
 @session.scoped
@@ -173,24 +186,20 @@ def issue_context(env, issue, data=None):
     env = session.resolve(env)
     owner, limit = env.owner, int(env.config.scheduling.review_context_max_chars or 20000)
     if data is None:
-        result = pr_helpers.gh("issue", "view", str(issue), "-R", env.repo.gh_repo, "--json", "title,body,comments")
-        if result.returncode != 0:
-            return ""
-        try:
-            data = json.loads(result.stdout)
-        except (ValueError, TypeError):
-            return ""
+        data = read_issue_context(env.repo.gh_repo, issue)
     return issue_context_from(issue, data, owner, limit, bot_login_of(env))
 
 
 @session.scoped
-def adr_tracking_issues(env, texts, issue):
+def adr_tracking_issues(env, texts, issue, *, evidence=None):
     """(block, transient): a `<adr-tracking-issues>` section of `#N title` lines for every open issue
     (pull requests excluded, ISSUE itself left out) whose title or body cites an ADR that TEXTS cite.
 
     "" when TEXTS cite no ADR (no read is made) or no such issue is open; block None when a read failed,
     with whether that failure is transient (the contract of `spec.read_decisions`)."""
     env = session.resolve(env)
+    if evidence is not None:
+        evidence["adr_tracking"] = []
     keys = cited_adr_keys(texts)
     if not keys:
         return "", False
@@ -200,7 +209,11 @@ def adr_tracking_issues(env, texts, issue):
         result = pr_helpers.gh(*args)
         try:
             if result.returncode == 0:
-                return json.loads(result.stdout)
+                value = json.loads(result.stdout)
+                if "--slurp" in args and (not isinstance(value, list) or any(
+                        not isinstance(page, list) or any(not isinstance(row, dict) for row in page) for page in value)):
+                    return None
+                return value
         except (ValueError, TypeError):
             pass
         failures.append(pr_helpers.transient(result) if result.returncode else False)
@@ -209,14 +222,24 @@ def adr_tracking_issues(env, texts, issue):
     listed = list_open_issues(gh_json, repo, "number,title,body")
     if listed is None:
         return None, bool(failures) and failures[-1]
-    lines = []
+    lines, seen = [], set()
     for item in listed:
         try:
             number, title, body = item["number"], item["title"] or "", item.get("body") or ""
         except (KeyError, TypeError):
             return None, False
+        if not isinstance(title, str) or not isinstance(body, str):
+            return None, False
         if str(number) != str(issue) and keys & cited_adr_keys([title, body]):
             lines.append(f"- #{number} {defang_markers(title)}")
+            if evidence is not None:
+                evidence["adr_tracking"].append(document_entry(number, {"title": title, "body": body}))
+        if evidence is not None:
+            if (type(number) is not int or number <= 0 or number in seen or not isinstance(item.get("title"), str)
+                    or not isinstance(item.get("body"), (str, type(None))) or "body" not in item):
+                evidence["complete"] = False
+            if type(number) is int:
+                seen.add(number)
     if not lines:
         return "", False
     return ("<adr-tracking-issues>\nOpen issues that implement a decision of an ADR cited here:\n"
@@ -224,7 +247,7 @@ def adr_tracking_issues(env, texts, issue):
 
 
 @session.scoped
-def review_context(env, pr, issue, data=None):
+def review_context(env, pr, issue, data=None, *, issue_text=None):
     """The issue, then the PR with its comments, reviews and inline comments. Context files
     keep only the comments that count (public repo: others dropped); each body is cut."""
     env = session.resolve(env)
@@ -232,7 +255,8 @@ def review_context(env, pr, issue, data=None):
 
     def kept(login):
         return login == owner
-    text = issue_context(env, issue) if re.fullmatch(r"\d+", str(issue or "")) else ""
+    if issue_text is None:
+        issue_text = issue_context(env, issue) if re.fullmatch(r"\d+", str(issue or "")) else ""
     if data is None:
         result = pr_helpers.gh("pr", "view", str(pr), "-R", repo, "--json", "title,body,comments,reviews")
         if result.returncode == 0:
@@ -250,13 +274,13 @@ def review_context(env, pr, issue, data=None):
             if kept(login):
                 lines.append(f'<pr-comment author="{login}"{created(comment.get("createdAt"))}>\n{cut(comment.get("body"), limit)}\n</pr-comment>')
     inline = data.get("inline") if data is not None else None
-    for comment in inline if inline is not None else paginated(["api", f"repos/{repo}/pulls/{pr}/comments", "--paginate"]):
+    for comment in inline if inline is not None else read_rows(repo, "pulls", pr, "comments") or ():
         login = (comment.get("user") or {}).get("login") or ""
         if kept(login):
             line = comment.get("line") if comment.get("line") is not None else comment.get("original_line")
             lines.append(f'<inline-comment author="{login}" at="{jq_str(comment.get("path"))}:{jq_str(line)}"{created(comment.get("created_at"))}>\n'
                          f'{cut(comment.get("body"), limit)}\n</inline-comment>')
-    return text + "".join(f"{line}\n" for line in lines)
+    return issue_text + "".join(f"{line}\n" for line in lines)
 
 
 def is_follow_up(repo, issue):
@@ -443,25 +467,29 @@ def read_feedback_history(repo, pr, request):
     data = {}
     for field, route, resource in (("comments", "issues", "comments"), ("reviews", "pulls", "reviews"),
                                    ("inline", "pulls", "comments")):
-        result = request("api", f"repos/{repo}/{route}/{pr}/{resource}", "--paginate", "--slurp")
-        if result.returncode != 0:
-            return None, pr_helpers.transient(result)
-        try:
-            pages = json.loads(result.stdout)
-            if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
-                return None, False
-            rows = [row for page in pages for row in page]
-            if any(type(row["id"]) is not int or row["id"] <= 0
-                   or (row["user"] is not None and not isinstance(row["user"]["login"], str))
-                   or (not isinstance(row["body"], str) and not (field == "reviews" and row["body"] is None))
-                   or (field == "reviews" and not isinstance(row["state"], str)) for row in rows):
-                return None, False
-            if len({row["id"] for row in rows}) != len(rows):
-                return None, False
-            data[field] = [{**row, "author": row["user"], "body": row["body"] or ""} for row in rows]
-        except (ValueError, KeyError, TypeError):
-            return None, False
+        rows, transient = read_history_rows(repo, route, pr, resource, request)
+        if rows is None:
+            return None, transient
+        data[field] = rows
     return data, False
+
+
+def read_history_rows(repo, route, number, resource, request):
+    rows, transient = read_paginated_rows(repo, route, number, resource, request)
+    if rows is None:
+        return None, transient
+    reviews = resource == "reviews"
+    try:
+        if any(type(row["id"]) is not int or row["id"] <= 0
+               or (row["user"] is not None and not isinstance(row["user"]["login"], str))
+               or (not isinstance(row["body"], str) and not (reviews and row["body"] is None))
+               or (reviews and not isinstance(row["state"], str)) for row in rows):
+            return None, False
+        if len({row["id"] for row in rows}) != len(rows):
+            return None, False
+        return [{**row, "author": row["user"], "body": row["body"] or ""} for row in rows], False
+    except (KeyError, TypeError):
+        return None, False
 
 
 def owner_feedback_digest(owner, data):
@@ -599,17 +627,21 @@ def format_fix_feedback(owner, findings):
 
 def read_rows(repo, route, pr, resource):
     """Every row of a PR's paginated REST list, or None when a page is missing or malformed."""
-    result = pr_helpers.gh("api", f"repos/{repo}/{route}/{pr}/{resource}", "--paginate", "--slurp")
+    return read_paginated_rows(repo, route, pr, resource, pr_helpers.gh)[0]
+
+
+def read_paginated_rows(repo, route, number, resource, request):
+    result = request("api", f"repos/{repo}/{route}/{number}/{resource}", "--paginate", "--slurp")
     if result.returncode != 0:
-        return None
+        return None, pr_helpers.transient(result)
     try:
         pages = json.loads(result.stdout)
     except ValueError:
-        return None
+        return None, False
     if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
-        return None
+        return None, False
     rows = [row for page in pages for row in page]
-    return rows if all(isinstance(row, dict) for row in rows) else None
+    return (rows if all(isinstance(row, dict) for row in rows) else None), False
 
 
 def human_feedback(repo, owner, pr):
@@ -806,7 +838,7 @@ class Review:
 
     BINDING_FIELDS = ("reviewed_head", "base_branch", "reviewed_issue", "verdict_digest",
                       "verdict_round", "screenshot_digest", "feedback_waiting", "post_waiting", "post_outcome",
-                      "findings_by", "findings_model")   # who wrote the round's findings, on which model
+                      "findings_by", "findings_model", "review_evidence")
     REVISION_FIELDS = "headRefOid,baseRefName,headRefName,state,body,closingIssuesReferences"
 
     def read_post_inputs(self, *, once=False):
@@ -932,6 +964,10 @@ class Review:
 
         def finish():
             fields = {"post_outcome": binding["outcome"], digest_field: binding["digest"]}
+            evidence = self.round_evidence(round, binding["head"])
+            if isinstance(evidence.get(kind), dict):
+                evidence[kind].update(outcome=binding["outcome"], verdict_digest=binding["digest"])
+                fields["review_evidence"] = json.dumps(evidence, sort_keys=True)
             self.save_binding(**fields)
             self.hooks.verdict(kind, binding["reviewer"], binding["head"], binding["round"],
                                binding["outcome"], binding["body"], run_id=binding["run_id"])
@@ -1115,14 +1151,15 @@ class Review:
         """A loop id unique per PR: the start time in seconds and a short random suffix."""
         return f"{int(time.time())}-{secrets.token_hex(3)}"
 
-    def design_answers(self, round):
+    def design_answers(self, round, comments=None):
         """The fixer's current answers to the open findings for the review of ROUND: this loop's fix
         comments since the previous screenshot review."""
-        result = pr_helpers.gh("pr", "view", str(self.pr), "-R", self.repo, "--json", "comments")
-        try:
-            comments = json.loads(result.stdout).get("comments") if result.returncode == 0 else []
-        except (AttributeError, ValueError, TypeError):
-            comments = []
+        if comments is None:
+            result = pr_helpers.gh("pr", "view", str(self.pr), "-R", self.repo, "--json", "comments")
+            try:
+                comments = json.loads(result.stdout).get("comments") if result.returncode == 0 else []
+            except (AttributeError, ValueError, TypeError):
+                comments = []
         return design_findings.current_answers(
             fix_replies(comments, self.owner, self.loop_id, self.shot_round, round))
 
@@ -1288,19 +1325,112 @@ class Review:
             self.fixed_by, config=self.env.config)
         return followup, expected, same_vendor
 
+    def context_issue(self, number, inputs):
+        """Return the issue text and full body for ADR discovery, marking incomplete evidence."""
+        if not number:
+            return "", ""
+        data = read_issue_context(self.repo, number) or {}
+        body, title = data.get("body"), data.get("title")
+        rows, _ = read_history_rows(self.repo, "issues", number, "comments", pr_helpers.gh)
+        if not isinstance(title, str) or not isinstance(body, str) or rows is None:
+            inputs["complete"] = False
+        supplied = []
+        if rows is not None and data:
+            data = {**data, "comments": [{**row, "createdAt": row.get("created_at", row.get("createdAt"))}
+                                         for row in rows]}
+        limit = int(self.env.config.scheduling.review_context_max_chars or 20000)
+        valid = isinstance(body, str) and isinstance(title, str)
+        text = issue_context_from(number, data, self.owner, limit, bot_login_of(self.env),
+                                  supplied if valid and rows is not None else None)
+        if valid:
+            inputs["issues"][str(number)] = {**document_entry(number, data), "comments": supplied}
+        return text, body if isinstance(body, str) else None
+
+    def review_inputs_context(self, data, *, screenshot=False):
+        """Render the existing contexts and capture their sources before bodies are cut."""
+        linked = data["linked_issue"]
+        inputs = {"complete": True, "issues": {}}
+        issue_text, body = self.context_issue(linked, inputs)
+        if linked:
+            # ADR discovery keeps its independent body read and its existing failure path.
+            scanned = (read_issue_context(self.repo, linked, "body") or {}).get("body")
+            if not isinstance(scanned, str) or scanned != body:
+                inputs["complete"] = False
+            body = scanned if isinstance(scanned, str) else None
+        tracking, _ = (None, False) if body is None else adr_tracking_issues(
+            self.env, [data["body"], body], linked, evidence=inputs)
+        if tracking is None:
+            inputs["complete"] = False
+        prompt_issue = str(self.issue or "")
+        inputs["prompt_issue"] = prompt_issue
+        prompt_issue_text = issue_text
+        if prompt_issue != str(linked or ""):
+            prompt_issue_text, _ = self.context_issue(prompt_issue if prompt_issue.isdecimal() else "", inputs)
+        if screenshot:
+            return prompt_issue_text, inputs
+        if tracking is None:
+            return None, inputs
+        return review_context(self.env, self.pr, linked, data, issue_text=issue_text) + tracking, inputs
+
     def review_context_text(self, data):
-        """The review's context file text: the issue, the PR and the open ADR tracking issues;
-        None when those issues cannot be listed."""
-        text = review_context(self.env, self.pr, data["linked_issue"], data=data)
-        scanned = [data["body"]]
-        if re.fullmatch(r"\d+", str(data["linked_issue"] or "")):
-            shown = pr_helpers.gh("issue", "view", str(data["linked_issue"]), "-R", self.repo, "--json", "body")
+        text, self.context_inputs = self.review_inputs_context(data)
+        return text
+
+    def round_evidence(self, round, head):
+        try:
+            evidence = json.loads(self.binding_fields.get("review_evidence") or "{}")
+        except ValueError:
+            return {}
+        if (isinstance(evidence, dict) and evidence.get("version") == 1
+                and (evidence.get("loop_id"), evidence.get("round"), evidence.get("head")) ==
+                    (getattr(self, "loop_id", ""), round, head)
+                and isinstance(evidence.get("screenshot_required"), bool)
+                and all(isinstance(evidence.get(kind, {}), dict) for kind in ("review", "screenshot_review"))):
+            return evidence
+        return {}
+
+    def capture_dispatch(self, kind, round, data, context, inputs, local_base, *, shots=None, design=""):
+        """Checkpoint observed inputs before dispatch. A missing input only invalidates evidence."""
+        head = data["headRefOid"]
+        if self.binding_fields.get("verdict_round") != str(round):
+            return  # the upkeep reviewer has no review checkpoint
+        required = kind == "screenshot_review" or (self.screenshot_enabled() and bool(check_section.items(data["body"])))
+        try:
+            remote, _ = owner_handoff.observe_remote(self.wt, data["baseRefName"])
+        except OSError:
+            remote = None
+        evidence = self.round_evidence(round, head) or {
+            "version": 1, "loop_id": getattr(self, "loop_id", ""), "round": round, "head": head,
+            "screenshot_required": required, "completed": False}
+        inputs.update(repo=self.repo, linked_issue=data["linked_issue"], head_branch=data["headRefName"],
+                      base_branch=data["baseRefName"], local_base=local_base, remote_base=remote,
+                      context_digest=owner_handoff.body_digest(context), screenshot_required=required,
+                      manual_checks_digest=owner_handoff.body_digest(check_section.read(data["body"]) or ""),
+                      owner_feedback_digest=owner_feedback_digest(self.owner, data),
+                      history={field: [history_entry(row) for row in data[field]]
+                               for field in ("comments", "reviews", "inline")})
+        if isinstance(data.get("title"), str):
+            inputs["pr"] = document_entry(self.pr, data)
+        inputs["complete"] &= ("pr" in inputs and bool(re.fullmatch(r"[0-9a-f]{40}", local_base))
+                               and local_base == remote and data["baseRefName"] == "main")
+        if shots is not None:
+            inputs["design_digest"] = owner_handoff.body_digest(design)
             try:
-                scanned.append(json.loads(shown.stdout)["body"] if shown.returncode == 0 else None)
-            except (ValueError, TypeError, KeyError):
-                scanned.append(None)
-        tracking, _ = (None, False) if None in scanned else adr_tracking_issues(self.env, scanned, data["linked_issue"])
-        return None if tracking is None else text + tracking
+                inputs["screenshots"] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in shots}
+            except OSError:
+                inputs["complete"] = False
+        evidence[kind] = inputs
+        self.save_binding(review_evidence=json.dumps(evidence, sort_keys=True))
+
+    def complete_round_evidence(self, round, verdict):
+        evidence = self.round_evidence(round, self.binding_fields.get("reviewed_head"))
+        if not evidence:
+            return
+        code, screenshot = evidence.get("review", {}), evidence.get("screenshot_review", {})
+        evidence["completed"] = (bool(code.get("verdict_digest")) and
+                                 evidence["screenshot_required"] == bool(screenshot.get("verdict_digest")))
+        evidence["combined_verdict"] = verdict
+        self.save_binding(review_evidence=json.dumps(evidence, sort_keys=True))
 
     def dispatch_reviewer(self, round, note, reviewer, head, data, text, followup, expected, same_vendor):
         """Write the context file and run REVIEWER on it; returns (the run, its review file or None).
@@ -1316,11 +1446,15 @@ class Review:
         # First, so the path is filled in before any untrusted value could carry the placeholder.
         path_field = {} if review_file is None else {"REVIEW_FILE": str(review_file)}
         record = base_note.read_record(self.env.dirs.state, data["headRefName"])
-        facts = base_note.review_facts(record, head, base_note.current(wt))
+        local_base = base_note.current(wt)
+        facts = base_note.review_facts(record, head, local_base)
         fields = {"BASE_FACTS": facts, **path_field, "PR": str(pr),"ISSUE": self.issue or "unknown", "GH_REPO": self.repo, "WORKTREE": str(wt),
                   "ROUND": str(round), "MAX_ROUNDS": str(self.max_rounds), "ROUND_NOTE": note,
                   "CONTEXT_FILE": str(context), "NIT_RULE": nit_rule(self.repo, self.issue)}
         runtime = self.env.with_runtime(review_followup=followup, review_model=expected if same_vendor else "")
+        self.capture_dispatch("review", round, data, text, {
+            **self.context_inputs, "base_facts_digest": owner_handoff.body_digest(facts),
+            "round_note_digest": owner_handoff.body_digest(note)}, local_base)
         if review_file is None:
             out = self.agent(reviewer, "review", self.render(adapter.REVIEW_TEMPLATE, **fields),
                              f"pr-{pr}-{reviewer}-review-{round}", env=runtime)
@@ -1395,7 +1529,7 @@ class Review:
             return early
         self.save_binding(reviewed_head=head, base_branch=data["baseRefName"], reviewed_issue=data["linked_issue"] or "none",
                           verdict_round=str(round), verdict_digest="", screenshot_digest="", feedback_waiting="",
-                          post_waiting="", post_outcome="", findings_by="", findings_model="")
+                          post_waiting="", post_outcome="", findings_by="", findings_model="", review_evidence="")
         text = self.review_context_text(data)
         if text is None:
             return self.failed("review_adr_tracking_failed", "RESULT: failed listing open issues for ADR tracking")
@@ -1470,22 +1604,28 @@ class Review:
             return self.failed("screenshot_independence_denied", "RESULT: failed screenshot reviewer model may be a PR author")
         limit = int(self.env.config.scheduling.review_context_max_chars or 20000)
         context = Path(self.ctx, f"pr-{pr}-screenshot-review-{round}-{time.strftime('%Y%m%d-%H%M%S')}.md")
-        context.write_text(issue_context(self.env, self.issue) if re.fullmatch(r"\d+", str(self.issue or "")) else "")
+        text, inputs = self.review_inputs_context(data, screenshot=True)
+        context.write_text(text)
         review_file = scratch.path(self.env.dirs, "screenshot-review", pr, round)
         review_file.unlink(missing_ok=True)
         if agents.ADAPTERS[vendor].SCREENSHOT_DELIVERY == "final_message":
             delivery = "Include the full review in your final message, above the verdict line."
         else:
             delivery = f"Write the comment to `{review_file}` with the Write tool."
-        open_design = (design_findings.block(design_findings.apply_answers(self.design, self.design_answers(round)))
+        open_design = (design_findings.block(design_findings.apply_answers(self.design, self.design_answers(round, data["comments"])))
                        if round > 1 else "none")
         if open_design != "none" and len(open_design) > limit:   # a complete record, never cut (#96)
             raise DesignOverflow
+        shots = notify.shots(pr, self.ctx)
+        manual_checks = cut(check_verdicts.numbered(checks), limit)
+        inputs["manual_checks_context_digest"] = owner_handoff.body_digest(manual_checks)
+        self.capture_dispatch("screenshot_review", round, data, text, inputs, base_note.current(wt),
+                              shots=shots, design=open_design)
         out = self.agent(vendor, "screenshot_review", self.render(
             "screenshot-review-prompt.md", PR=str(pr), ISSUE=self.issue or "unknown", GH_REPO=self.repo,
             WORKTREE=str(wt), ROUND=str(round), MAX_ROUNDS=str(self.max_rounds), CONTEXT_FILE=str(context),
             OPEN_DESIGN=open_design,
-            MANUAL_CHECKS=cut(check_verdicts.numbered(checks), limit), SHOTS_STEP=self.shots_step(notify.shots(pr, self.ctx), vendor), DELIVERY=delivery),
+            MANUAL_CHECKS=manual_checks, SHOTS_STEP=self.shots_step(shots, vendor), DELIVERY=delivery),
             f"pr-{pr}-screenshot-review-{round}", str(self.self_dir / "review-settings.json"), str(review_file),
             self.env.with_runtime(shots_dir=str(Path(self.ctx, f"pr-{pr}-shots")), context_file=str(context)))
         outcome, model = out["outcome"], out["model"] or ""
@@ -1877,11 +2017,11 @@ class Review:
                         return 0
                     task_recovery.clear(self.env, self.issue or str(pr), str(pr))
                     verdict = "pass" if outcome.startswith("REVIEW: pass") else "changes"
-                    self.binding_fields["post_outcome"] = self.values["post_outcome"] = ""
                 data = None
                 if not screenshot_post and (step == "screenshot" or self.screenshot_enabled()):
                     data, status = self.read_post_inputs()
                     if status == "paused":
+                        self.binding_fields["post_outcome"] = self.values["post_outcome"] = ""
                         self.values.update(step="screenshot", code_verdict=verdict)
                         self.save()
                         return 75
@@ -1898,6 +2038,8 @@ class Review:
                 if screenshot_post or (data is not None and checks):
                     step = "screenshot"
                     code_verdict = verdict
+                    if not screenshot_post:
+                        self.binding_fields["post_outcome"] = self.values["post_outcome"] = ""
                     self.values.update(step=step, code_verdict=code_verdict, screenshot_checks=checks)
                     self.save()
                     if screenshot_post:
@@ -1961,6 +2103,9 @@ class Review:
                     self.save()
                 self.design_only = False
                 self.values["design_only"] = ""
+                # A code-only round can still resume its posted verdict at the review limit.
+                self.complete_round_evidence(round, verdict)
+                self.binding_fields["post_outcome"] = self.values["post_outcome"] = ""
                 # A disagreement the pipeline can't settle waits for the owner at the merge; only
                 # the other open findings keep the loop going.
                 if verdict == "pass" and not [item for item in self.design if not item.get("disagree")]:
@@ -2069,6 +2214,7 @@ class Review:
             # not a push is waiting, so an interruption here never repeats the fix.
             self.values.update(round=round, step=step, code_verdict="", screenshot="", screenshot_checks="",
                                fix_rounds=json.dumps(fix_rounds), **({"push_completed": "1"} if pushed else {}))
+            self.binding_fields["review_evidence"] = self.values["review_evidence"] = ""
             self.save()
             if pushed:
                 runner.acknowledge_push(pr)
