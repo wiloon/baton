@@ -1048,7 +1048,7 @@ def passing_ci_handoff(loop, monkeypatch):
 def test_validate_passing_review_after_restart(loop, monkeypatch, subtests, screenshots):
     captures = passing_ci_handoff(loop, monkeypatch)
     earlier = {"id": 123, "author": {"login": "owner"}, "body": "Earlier feedback"}
-    loop.gh.set(comments=[earlier])
+    loop.gh.set(comments=[earlier], inline=[])
     run, shots = passing_round(loop, screenshots)
     env = {**loop.env, "SCREENSHOT_REVIEW": str(int(screenshots))}
     assert run(loop) == 75
@@ -1081,9 +1081,14 @@ def test_validate_passing_review_after_restart(loop, monkeypatch, subtests, scre
     incomplete = json.loads(saved["review_evidence"])
     incomplete["review"].pop("post")
     assert not validate({**saved, "review_evidence": json.dumps(incomplete)})
+    comments = [{**row, "id": row.get("id", i)} for i, row in enumerate(loop.gh.pr["comments"], 1)]
+    loop.gh.set(comments=comments)
     live = loop.gh.pr
-    comments = live["comments"]
     assert ("CI needs attention" in comments[-1]["body"]) is screenshots
+    assert validate()
+    added = {"id": 987, "user": {"login": "owner"}, "body": "New feedback"}
+    linked = live["issues"]["297"]
+    [tracking] = live["open_issues"]
 
     def changed_preflight(_):
         raise ValueError("changed preflight")
@@ -1098,10 +1103,13 @@ def test_validate_passing_review_after_restart(loop, monkeypatch, subtests, scre
         {"title": "Edited PR"}, {"isDraft": True}, {"isCrossRepository": None}, {"author": None},
         {"headRefOid": "b" * 40}, {"baseRefName": "other"}, {"state": "CLOSED"},
         {"body": live["body"] + "\nEdited"}, {"issues": {}}, {"open_issues": []},
+        {"issues": {"297": {**linked, "title": "Edited linked issue"}}},
+        {"open_issues": [{**tracking, "body": "Edited tracking details"}]},
         {"comments": comments[:-1]}, {"comments": comments[1:]},
         {"comments": [{**earlier, "body": "Edited feedback"}, *comments[1:]]},
-        {"comments": [*comments, {**comments[1], "id": 987}]},
-        {"comments": [*comments, {**comments[-1], "id": 987}]},
+        {"comments": [*comments, added]},
+        {"reviews": [{**added, "state": "COMMENTED"}]},
+        {"inline": [{**added, "path": "a.go", "line": 3}]},
         {"comments": [earlier, {**comments[1], "body": comments[1]["body"] + " edited"}, *comments[2:]]},
         {"comments": [*comments[:-1], {**comments[-1], "body": comments[-1]["body"] + " edited"}]},
     ):
@@ -1116,6 +1124,8 @@ def test_validate_passing_review_after_restart(loop, monkeypatch, subtests, scre
     assert validate()
     sh(loop.repo, "git", "commit", "-q", "--allow-empty", "-m", "advance base")
     sh(loop.repo, "git", "push", "-q", "origin", "HEAD:main")
+    assert sh(loop.wt, "git", "rev-parse", "origin/main") == sh(loop.repo, "git", "rev-parse", "HEAD")
+    assert not validate()
     sh(loop.repo, "git", "update-ref", "refs/remotes/origin/main", "HEAD^")
     assert not validate()
     assert loop.labelled("ready-for-human") and not loop.checkpoint()
