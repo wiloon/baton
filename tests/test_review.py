@@ -978,15 +978,20 @@ def screenshot_comments(loop):
     return [c for c in loop.comments() if c.startswith("<!-- baton-screenshot-review ")]
 
 
+def passing_round(loop, screenshots):
+    loop.reviews[:] = ["pass"]
+    loop.screens[:] = ["pass"] if screenshots else []
+    shots = shoot(loop, "01-a.png")
+    run = screen_run if screenshots else lambda loop: loop.run(fixer="grok", reviewer="claude")
+    return run, shots
+
+
 @pytest.mark.parametrize("screenshots", [False, True])
 def test_review_round_records_dispatches_and_posted_verdicts_across_restart(loop, monkeypatch, screenshots):
     from hashlib import sha256
 
     loop.gh.set(issues={"297": {"title": "Issue", "body": "Actual issue body", "comments": []}})
-    loop.reviews[:] = ["pass"]
-    loop.screens[:] = ["pass"] if screenshots else []
-    shots = shoot(loop, "01-a.png")
-    run = screen_run if screenshots else lambda loop: loop.run(fixer="grok", reviewer="claude")
+    run, shots = passing_round(loop, screenshots)
     attempts = []
 
     def merge_step(self, wt, screenshot=None):
@@ -1044,10 +1049,7 @@ def test_validate_passing_review_after_restart(loop, monkeypatch, screenshots):
     captures = passing_ci_handoff(loop, monkeypatch)
     earlier = {"id": 123, "author": {"login": "owner"}, "body": "Earlier feedback"}
     loop.gh.set(comments=[earlier])
-    loop.reviews[:] = ["pass"]
-    loop.screens[:] = ["pass"] if screenshots else []
-    shots = shoot(loop, "01-a.png")
-    run = screen_run if screenshots else lambda loop: loop.run(fixer="grok", reviewer="claude")
+    run, shots = passing_round(loop, screenshots)
     env = {**loop.env, "SCREENSHOT_REVIEW": str(int(screenshots))}
     assert run(loop) == 75
     waiting = loop.checkpoint()
