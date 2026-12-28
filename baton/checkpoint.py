@@ -6,9 +6,12 @@ still read what Python wrote, so this module reads every form `printf %q` produc
 (backslash escapes, `'...'`, `$'...'`, empty) and writes the same format, quoted the way
 bash quotes. Never sourced from agent output: the runner writes it.
 """
+import json
 import os
 from pathlib import Path
 import re
+
+from . import statefile
 
 FIELDS = ("pr", "wt", "note", "fixer", "reviewer", "round", "step", "fix_head", "fixed_by", "ISSUE")
 OPTIONAL = ("code_verdict", "screenshot", "screenshot_checks", "screenshot_comment",
@@ -167,3 +170,61 @@ def write(path, values):
     temp = Path(f"{path}.{os.getpid()}.tmp")
     temp.write_bytes(text.encode("utf-8", "surrogateescape"))
     temp.replace(path)
+
+
+DORMANT = "merge-dormant-"
+
+
+def _dormant_path(state, pr):
+    return Path(state, f"{DORMANT}{pr}.json")
+
+
+def read_dormant(state, pr):
+    """Read the merge checkpoint and pre-post notice binding, if both are readable."""
+    try:
+        record = json.loads(_dormant_path(state, pr).read_text())
+        saved, notice = record["checkpoint"], record["notice"]
+        if (saved["pr"] == str(pr) == notice["number"]
+                and all(isinstance(value, str) for value in saved.values())):
+            return saved, notice
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def save_dormant(state, pr, saved, notice):
+    """Keep the first pre-post binding across retries of this review loop."""
+    path = _dormant_path(state, pr)
+    try:
+        with statefile.locked(state):
+            try:
+                path.stat()
+            except FileNotFoundError:
+                try:
+                    statefile.replace(path, json.dumps({"checkpoint": saved, "notice": notice}))
+                    if read_dormant(state, pr) == (saved, notice):
+                        return
+                except OSError:
+                    pass
+                # A failed replace can have reached the rename before failing to sync.
+                path.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def dormant_prs(state):
+    """Include unreadable records so terminal cleanup can still retire them."""
+    for path in sorted(Path(state).glob(f"{DORMANT}*.json")):
+        pr = path.stem.removeprefix(DORMANT)
+        if pr.isdecimal():
+            yield pr
+
+
+def retire_dormant(state, pr):
+    with statefile.locked(state):
+        path = _dormant_path(state, pr)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        statefile.sync_directory(path.parent)

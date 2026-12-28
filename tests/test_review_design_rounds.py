@@ -92,7 +92,8 @@ def test_passing_evidence_keeps_the_merge_checkpoint_design_obligations(loop, mo
     loop.after["review"] = lambda: sh(loop.wt, "git", "push", "-q", "origin", "HEAD:cursor/issue-297")
     assert screen_run(loop) == 75
     assert screen_run(loop) == 0
-    saved, notice = captures
+    saved, notice = review.checkpoint.read_dormant(loop.env["STATE"], PR)
+    assert saved == captures[0]
     env = {**loop.env, "SCREENSHOT_REVIEW": "1"}
     assert review.validate_passing_evidence(env, PR, loop.wt, "297", saved, notice=notice)
     assert [item["id"] for item in design_findings.load(saved["design_open"])] == ["D2.1" if usable else "D1.1"]

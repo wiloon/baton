@@ -295,6 +295,8 @@ class Tick:
                 self.active["review"] = ""
 
     def fix_pr(self, pr, wt, fixer, source, feedback, issue="", head="", *, owner_triggered=False, env=None):
+        if owner_triggered:
+            checkpoint.retire_dormant(self.state, pr)
         self.active["reply_fix"] = str(pr)
         self.active["pr_issue"] = str(issue)
         runner = fix.Runner((env or self.env).with_runtime(issue=issue, pr=str(pr)), self.hooks(issue, pr), pr, "")
@@ -559,6 +561,9 @@ class Tick:
         return (out or "").strip()
 
     def cleanup(self):
+        for pr in checkpoint.dormant_prs(self.state):
+            if self.state_of("pr", pr) in ("MERGED", "CLOSED"):
+                checkpoint.retire_dormant(self.state, pr)
         waiting_posts = {issue for issue, reason in self.pending_specs().items()
                          if reason in (*owner_handoff.SPEC_WRITE_POSTS, *owner_handoff.ISSUE_PUSHES)}
         waiting_pushes = self.fix_push_episodes()

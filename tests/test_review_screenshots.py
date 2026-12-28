@@ -1198,7 +1198,7 @@ def test_a_landed_ci_repair_advances_the_approved_head_across_restart(loop, monk
             loop.gh.set(headRefOid=sh(loop.wt, "git", "rev-parse", "HEAD"))
         return result
 
-    def repair_then_stop(self, wt, screenshot=None):
+    def repair_then_stop(self, wt, screenshot=None, **_):
         assert self.ci_fix_round(wt) == 0
         raise InterruptedError("stopped after advancing the approved head")
 
@@ -1214,7 +1214,7 @@ def test_a_landed_ci_repair_advances_the_approved_head_across_restart(loop, monk
     assert repaired != approved and loop.checkpoint()["merge_head"] == repaired
     assert Path(loop.env["STATE"], f"ci-fix-{PR}-{approved}").exists()
     monkeypatch.setattr(merge.Merger, "merge_or_handoff",
-                        lambda self, wt, screenshot=None: loop.merged.append(self.approved_head))
+                        lambda self, wt, screenshot=None, **_: loop.merged.append(self.approved_head))
     assert loop.run(fixer="grok", reviewer="codex") == 0
     assert loop.merged == [repaired] and workers == ["claude"] and pushes == [1_000, 1_060]
 

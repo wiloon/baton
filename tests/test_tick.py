@@ -339,6 +339,16 @@ def test_cleanup_ends_a_closed_prs_episode_with_no_pr_worktree(ctx, granted_roun
     assert granted_round.ask("review_limit", 11, "after the reopen").extra_round and len(granted_round.calls) == 3
 
 
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED", "", "OPEN"])
+def test_cleanup_discovers_dormant_only_prs(ctx, state):
+    record = ctx.path("merge-dormant-11.json")
+    record.write_text("{")
+    ctx.gh.answers["pr view"] = state
+    ctx.make().cleanup()
+    assert ctx.gh.ran("pr", "view", "11")
+    assert record.exists() == (state in ("", "OPEN"))
+
+
 def test_closing_an_issue_ends_its_spec_episode(ctx, granted_round):
     (Path(ctx.env["WT_ROOT"]) / "spec-9").mkdir(parents=True)
     ctx.gh.answers["issue view"] = "CLOSED\n"
@@ -482,6 +492,29 @@ def fix_ctx(ctx, worktree, monkeypatch, feedback="please rename", fixer="codex")
     monkeypatch.setattr(tick.vendors, "seed_contrib", lambda *args: ["abc1234"])
     monkeypatch.setattr(tick.Tick, "pick_vendor", lambda self, *a, **k: fixer)
     monkeypatch.setattr(tick.Tick, "fix_pr", lambda self, *a, **k: ctx.loops.append(("fix", a, k)) or 0)
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_owner_fix_retires_dormant_review_before_running(ctx, worktree, monkeypatch, resume):
+    from baton import handoff
+
+    record = ctx.path("merge-dormant-20.json")
+    record.write_text("{")
+    real_fix_pr = tick.Tick.fix_pr
+    fix_ctx(ctx, worktree, monkeypatch)
+    monkeypatch.setattr(tick.Tick, "fix_pr", real_fix_pr)
+    t = ctx.make()
+
+    def fix_work(*args, owner_triggered=False, **kwargs):
+        assert owner_triggered and not record.exists()
+        return 75
+
+    monkeypatch.setattr(fix, "fix_pr", fix_work)
+    if resume:
+        assert handoff.prepare_retry(t.env, "297", handoff.FIX_PUSH, "20", saved_fix_push(worktree))
+        ctx.path("fix-push-waiting-20").write_text("297")
+    assert t.pick_fix() is None
+    assert not record.exists()
 
 
 def test_an_agent_fix_label_runs_the_fix_then_the_review(ctx, worktree, monkeypatch):

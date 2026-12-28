@@ -488,7 +488,7 @@ def test_a_second_tick_finishes_a_deferred_description_edit(ctx, worktree, monke
         "codex" if switched and "codex" not in agent_calls else "grok"))
     monkeypatch.setattr(fix.dispatch, "dispatch", agent)
     monkeypatch.setattr(fix.Runner, "verify", lambda self, wt, *args: verified.append(sh(wt, "git", "rev-parse", "HEAD")) or (0, "", 0))
-    monkeypatch.setattr(merge.Merger, "merge_or_handoff", lambda *args: reviewed.append(True))
+    monkeypatch.setattr(merge.Merger, "merge_or_handoff", lambda *args, **kwargs: reviewed.append(True))
     monkeypatch.setattr(review.Review, "review_vendor", lambda self, reviewer: "claude")
     def passing_review(self, round, note, reviewer):
         self.save_binding(reviewed_head=sh(self.wt, "git", "rev-parse", "HEAD"))

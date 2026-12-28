@@ -235,7 +235,7 @@ def test_saved_reviewer_is_reselected_after_losing_role(gh, worktree, tmp_path, 
         "rc": 0, "outcome": "REVIEW: pass", "reply": "", "model": "gpt-test" if vendor == "codex" else "",
         "defer": ""})
     monkeypatch.setattr(review.fix, "fix_pr", lambda *a: 0)
-    monkeypatch.setattr(review.merge.Merger, "merge_or_handoff", lambda self, wt, screenshot=None: None)
+    monkeypatch.setattr(review.merge.Merger, "merge_or_handoff", lambda self, wt, screenshot=None, **_: None)
     hooks = review.telemetry.from_env(env, issue="297", pr=991)
     rc = review.Review(sess, hooks, 991, str(worktree.wt), "297").loop("ignored")
     assert rc == 0

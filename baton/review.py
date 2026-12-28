@@ -965,7 +965,7 @@ class Review:
 
         def finish():
             fields = {"post_outcome": binding["outcome"], digest_field: binding["digest"]}
-            evidence = self.round_evidence(round, binding["head"])
+            evidence = self.round_evidence(self.binding_fields, self.loop_id, round, binding["head"])
             if isinstance(evidence.get(kind), dict):
                 evidence[kind].update(outcome=binding["outcome"], verdict_digest=binding["digest"],
                                       post={"kind": kind, **{key: binding[key] for key in
@@ -1379,15 +1379,16 @@ class Review:
         text, self.context_inputs = self.review_inputs_context(data)
         return text
 
-    def round_evidence(self, round, head):
+    @staticmethod
+    def round_evidence(fields, loop_id, round, head):
         try:
-            evidence = json.loads(self.binding_fields.get("review_evidence") or "{}")
-        except ValueError:
+            evidence = json.loads(fields.get("review_evidence") or "{}")
+        except (TypeError, ValueError):
             return {}
         if (isinstance(evidence, dict) and type(evidence.get("version")) is int and evidence["version"] == 2
                 and type(evidence.get("round")) is int
                 and (evidence.get("loop_id"), evidence.get("round"), evidence.get("head")) ==
-                    (self.loop_id, round, head)
+                    (loop_id, round, head)
                 and isinstance(evidence.get("screenshot_required"), bool)
                 and all(isinstance(evidence.get(kind, {}), dict) for kind in ("review", "screenshot_review"))):
             return evidence
@@ -1403,7 +1404,7 @@ class Review:
             remote, _ = owner_handoff.observe_remote(self.wt, data["baseRefName"])
         except OSError:
             remote = None
-        evidence = self.round_evidence(round, head) or {
+        evidence = self.round_evidence(self.binding_fields, self.loop_id, round, head) or {
             "version": 2, "loop_id": self.loop_id, "round": round, "head": head,
             "screenshot_required": required, "completed": False}
         evidence[kind] = self.dispatch_inputs(data, context, inputs, required, local_base, remote, shots)
@@ -1430,7 +1431,7 @@ class Review:
         return inputs
 
     def complete_round_evidence(self, round, verdict):
-        evidence = self.round_evidence(round, self.binding_fields.get("reviewed_head"))
+        evidence = self.round_evidence(self.binding_fields, self.loop_id, round, self.binding_fields.get("reviewed_head"))
         if not evidence:
             return
         code, screenshot = evidence.get("review", {}), evidence.get("screenshot_review", {})
@@ -1439,15 +1440,28 @@ class Review:
         evidence["combined_verdict"] = verdict
         self.save_binding(review_evidence=json.dumps(evidence, sort_keys=True))
 
-    def passing_post(self, dispatch, comments, kind, round, digest):
-        post = dispatch["post"]
-        if (dispatch["outcome"] != "REVIEW: pass" or type(post["round"]) is not int
-                or (post["kind"], post["round"], post["digest"]) != (kind, round, digest)
-                or dispatch["verdict_digest"] != digest):
-            return None
-        row = owner_handoff.bound_comment(comments, post, self.owner)
+    def passing_post(self, dispatch, comments, kind, round):
+        row = owner_handoff.bound_comment(comments, dispatch["post"], self.owner)
         header = parse_role_header(row["body"]) if row else None
         return row if header and (header["kind"], header["round"]) == (kind.replace("_", "-"), str(round)) else None
+
+    def passing_dispatch(self, dispatch, kind, round, digest, required, saved):
+        post = dispatch.get("post")
+        digests = ("context_digest", "manual_checks_digest", "owner_feedback_digest")
+        digests += (("design_digest", "manual_checks_context_digest") if kind == "screenshot_review"
+                    else ("base_facts_digest", "round_note_digest", "preflight_digest"))
+        return (dispatch.get("complete") is True and dispatch.get("screenshot_required") is required
+                and (dispatch["repo"], dispatch["base_branch"], dispatch["linked_issue"] or "none")
+                == (self.repo, saved["base_branch"], saved["reviewed_issue"])
+                and bool(dispatch["head_branch"]) and bool(re.fullmatch(r"[0-9a-f]{40}", dispatch["local_base"]))
+                and dispatch["local_base"] == dispatch["remote_base"]
+                and all(isinstance(dispatch[key], dict) for key in ("pr", "issues", "history"))
+                and all(isinstance(dispatch["history"][key], list) for key in ("comments", "reviews", "inline"))
+                and all(re.fullmatch(r"[0-9a-f]{64}", dispatch[key]) for key in digests)
+                and (kind != "screenshot_review" or isinstance(dispatch["screenshots"], dict) and dispatch["screenshots"])
+                and dispatch.get("outcome") == "REVIEW: pass" and dispatch.get("verdict_digest") == digest
+                and owner_handoff.comment_binding_valid(post, self.owner) and type(post.get("round")) is int
+                and (post.get("kind"), post["round"], post["digest"]) == (kind, round, digest))
 
     def dispatch_matches(self, recorded, data, later_ids, required, local_base, remote_base, *, saved, screenshot=False):
         # The screenshot dispatch consumed the code verdict as part of its earlier history.
@@ -1473,29 +1487,50 @@ class Review:
         expected = {key: value for key, value in recorded.items() if key not in ("post", "outcome", "verdict_digest")}
         return current["complete"] and json.dumps(current, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
-    def passing_evidence_matches(self, saved, notice):
+    def local_passing_evidence(self, saved, head):
         if not isinstance(saved, dict):
-            return False
+            return None
         saved_round = saved.get("round")
         if type(saved_round) not in (int, str) or not str(saved_round).isdecimal():
-            return False
-        head, round = saved["reviewed_head"], int(saved_round)
-        self.loop_id = saved["loop_id"]
-        if (not isinstance(self.loop_id, str) or not self.loop_id or round <= 0 or str(round) != str(saved_round)
+            return None
+        round, loop_id = int(saved_round), saved.get("loop_id")
+        if (not isinstance(loop_id, str) or not loop_id or round <= 0 or str(round) != str(saved_round)
                 or not re.fullmatch(r"[0-9a-f]{40}", head)
                 or any(saved.get(key, "") != "" for key in ("post_waiting", "post_outcome",
                                                            "feedback_waiting", "design_only"))
-                or (saved["pr"], saved["wt"], saved["ISSUE"], saved["step"], saved["verdict_round"], saved["merge_head"])
-                != (str(self.pr), str(self.wt), self.issue, "merge", str(round), head)):
-            return False
+                or (saved["pr"], saved["wt"], saved["ISSUE"], saved["step"], saved["verdict_round"],
+                    saved["merge_head"], saved["reviewed_head"])
+                != (str(self.pr), str(self.wt), self.issue, "merge", str(round), head, head)):
+            return None
         design = design_findings.load(saved.get("design_open", ""), strict=True)
         unusable = saved.get("design_unusable", "")
         if design is None or unusable not in ("", "1"):
+            return None
+        evidence = self.round_evidence(saved, loop_id, round, head)
+        if evidence.get("completed") is not True or evidence.get("combined_verdict") != "pass":
+            return None
+        required = evidence["screenshot_required"]
+        if (saved.get("screenshot", "") != ("1" if required else "")
+                or bool(saved.get("screenshot_checks")) != required or ("screenshot_review" in evidence) != required):
+            return None
+        if not self.passing_dispatch(evidence.get("review", {}), "review", round, saved["verdict_digest"],
+                                     required, saved):
+            return None
+        if required:
+            digest = saved["screenshot_digest"]
+            if (not self.passing_dispatch(evidence["screenshot_review"], "screenshot_review", round, digest,
+                                          required, saved)
+                    or owner_handoff.body_digest(saved["screenshot_comment"]) != digest):
+                return None
+        return evidence, design
+
+    def passing_evidence_matches(self, saved, notice):
+        head = saved.get("reviewed_head", "")
+        local = self.local_passing_evidence(saved, head)
+        if local is None:
             return False
-        self.binding_fields = saved
-        evidence = self.round_evidence(round, head)
-        if evidence.get("completed") is not True or evidence["combined_verdict"] != "pass":
-            return False
+        evidence, design = local
+        round = evidence["round"]
 
         data, _ = self.read_pr("title,author,isDraft,isCrossRepository")
         if (data is None or not isinstance(data.get("title"), str) or not data.get("headRefName")
@@ -1512,8 +1547,7 @@ class Review:
 
         checks = self.screenshot_checks(data["body"]) if self.screenshot_enabled() else ""
         required = bool(checks)
-        if (evidence["screenshot_required"] != required or saved.get("screenshot", "") != ("1" if required else "")
-                or saved.get("screenshot_checks", "") != checks or ("screenshot_review" in evidence) != required):
+        if evidence["screenshot_required"] != required or saved.get("screenshot_checks", "") != checks:
             return False
         history, _ = read_feedback_history(self.repo, self.pr, pr_helpers.gh)
         if history is None:
@@ -1523,20 +1557,20 @@ class Review:
         bound = owner_handoff.bound_notice(comments, notice, repo=self.repo, pr=self.pr, owner=self.owner,
                                            reason="ci_before_merge_not_green", head=head)
         code = evidence["review"]
-        code_row = self.passing_post(code, comments, "review", round, saved["verdict_digest"])
+        code_row = self.passing_post(code, comments, "review", round)
         if not bound or not code_row or code_row["id"] not in notice["comment_ids"]:
             return False
         later = {bound["id"]}
         if required:
             shot = evidence["screenshot_review"]
-            shot_row = self.passing_post(shot, comments, "screenshot_review", round, saved["screenshot_digest"])
+            shot_row = self.passing_post(shot, comments, "screenshot_review", round)
             if (not shot_row or shot_row["body"] != saved["screenshot_comment"]
                     or shot_row["id"] not in notice["comment_ids"] or code_row["id"] not in shot["post"]["comment_ids"]):
                 return False
             listed = check_verdicts.items(checks)
             found = design_findings.parse(shot_row["body"], round, len(listed))
             current_design = [item for item in design if item["id"].startswith(f"D{round}.")]
-            if ((unusable == "1") != (found is None)
+            if ((saved.get("design_unusable") == "1") != (found is None)
                     or current_design != design_findings.with_check_text(found or [], listed)):
                 return False
             if not self.dispatch_matches(shot, data, later | {shot_row["id"]}, required, local_base,
@@ -1834,8 +1868,20 @@ class Review:
         merger.review_round = int(passed) if passed.isdecimal() else 0
         merger.round_limit = self.max_rounds + applied_grants(saved)
         merger.fix_exclude = self.fix_exclusion(saved.get("reviewer") or "")
+
+        def bind_notice(notice):
+            if not owner_handoff.notice_binding_valid(notice, repo=self.repo, pr=pr, owner=self.owner,
+                                                      reason="ci_before_merge_not_green", head=approved):
+                return
+            try:
+                eligible = self.local_passing_evidence(saved, approved)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                return
+            if eligible:
+                checkpoint.save_dormant(self.state, pr, saved, notice)
+
         try:
-            again = merger.merge_or_handoff(wt, shots)
+            again = merger.merge_or_handoff(wt, shots, bind_notice=bind_notice)
         except Deferred:
             return 75
         return self.finish_merge(again)
@@ -2022,6 +2068,7 @@ class Review:
             if step == "review" and saved.get("push_completed"):
                 fix.Runner(self.env, self.hooks, pr, str(round)).acknowledge_push(pr)
         else:
+            checkpoint.retire_dormant(self.state, pr)
             self.binding_fields = {}
             self.design, self.design_unusable = [], False
             self.shot_round, self.design_only, self.loop_id = 0, False, self.new_loop_id()
@@ -2363,7 +2410,7 @@ class Review:
                            merge_head=self.binding_fields.get("reviewed_head", ""),
                            screenshot_checks=checks, screenshot_comment=comment)
         self.save()
-        return self.finish_review(self.values)
+        return self.finish_review(checkpoint.read(self.checkpoint))
 
 
 @session.scoped

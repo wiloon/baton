@@ -119,8 +119,8 @@ def loop(gh, worktree, tmp_path, monkeypatch):
     monkeypatch.setattr(review.fix, "fix_pr", fix_pr)
     state.merge_screenshots = []
     monkeypatch.setattr(merge.Merger, "merge_or_handoff",
-                        lambda self, wt, screenshot=None: (state.merged.append(self.pr),
-                                                           state.merge_screenshots.append(screenshot)))
+                        lambda self, wt, screenshot=None, **_: (state.merged.append(self.pr),
+                                                                state.merge_screenshots.append(screenshot)))
 
     def run(note="note", fixer="agent", reviewer="pool", fixed_by="", issue="297", **env_overrides):
         if gh.pr["headRefName"].startswith("cursor/") and not Path(env["STATE"], f"pr-{PR}-authors").exists():  # the runner records the writer as it opens the PR
@@ -707,7 +707,7 @@ def test_a_deferred_merge_step_keeps_the_checkpoint_and_resumes_at_the_merge(loo
     clock = {"now": 1_000}
     monkeypatch.setattr(handoff, "clock", lambda: clock["now"])
 
-    def merge_step(self, wt, screenshot=None):
+    def merge_step(self, wt, screenshot=None, **_):
         attempts.append(screenshot)
         if handoff.clock() < 1_060:
             raise Deferred("handoff-retry", "fix_push_failed", lends_slot=False)
@@ -994,7 +994,7 @@ def test_review_round_records_dispatches_and_posted_verdicts_across_restart(loop
     run, shots = passing_round(loop, screenshots)
     attempts = []
 
-    def merge_step(self, wt, screenshot=None):
+    def merge_step(self, wt, screenshot=None, **_):
         attempts.append(loop.checkpoint())
         if len(attempts) == 1:
             raise Deferred("handoff-retry", "fix_push_failed", lends_slot=False)
@@ -1032,13 +1032,12 @@ def passing_ci_handoff(loop, monkeypatch):
     monkeypatch.setattr(merge.Merger, "ci_green", lambda *_: False)
     monkeypatch.setattr(merge.Merger, "ci_fix_round", lambda *_: 1)
 
-    def merge_step(merger, wt, screenshot=None):
+    def merge_step(merger, wt, screenshot=None, **kwargs):
         saved = loop.checkpoint()
         if not captures:
             captures.append(saved)
             raise Deferred("handoff-retry", "fix_push_failed", lends_slot=False)
-        assert saved == captures[0]
-        REAL_MERGE(merger, wt, screenshot, bind_notice=captures.append)
+        REAL_MERGE(merger, wt, screenshot, **kwargs)
 
     monkeypatch.setattr(merge.Merger, "merge_or_handoff", merge_step)
     return captures
@@ -1059,7 +1058,8 @@ def test_validate_passing_review_after_restart(loop, monkeypatch, subtests, scre
         decision = advisor.Decision("handoff", called=True, advised="handoff", reason="CI needs attention")
         monkeypatch.setattr(advisor, "saved_attempt", lambda *_: decision)
     assert run(loop) == 0
-    saved, notice = captures
+    saved, notice = checkpoint.read_dormant(loop.env["STATE"], PR)
+    assert saved == captures[0]
 
     def validate(record=saved, binding=notice):
         return review.validate_passing_evidence(env, PR, str(loop.wt), "297", record, notice=binding)
@@ -1134,15 +1134,97 @@ def test_validate_passing_review_after_restart(loop, monkeypatch, subtests, scre
 def test_an_earlier_same_round_verdict_cannot_replace_a_confirmed_post(loop, monkeypatch):
     loop.reviews[:] = ["pass", "pass"]
     assert loop.run(fixer="grok", reviewer="claude") == 0
-    captures = passing_ci_handoff(loop, monkeypatch)
+    passing_ci_handoff(loop, monkeypatch)
     assert loop.run(fixer="grok", reviewer="claude") == 75
     assert loop.run(fixer="grok", reviewer="claude") == 0
-    saved, notice = captures
+    saved, notice = checkpoint.read_dormant(loop.env["STATE"], PR)
     earlier, verdict, handoff = loop.gh.pr["comments"]
     assert earlier["body"] == verdict["body"]
     assert review.validate_passing_evidence(loop.env, PR, loop.wt, "297", saved, notice=notice)
     loop.gh.set(comments=[earlier, handoff])
     assert not review.validate_passing_evidence(loop.env, PR, loop.wt, "297", saved, notice=notice)
+
+
+@pytest.mark.parametrize("problem", ["repaired", "incomplete", "incomplete screenshot", "bad post", "bad inputs",
+                                     "save", "sync", "history", "auto merge off"])
+def test_ci_handoff_without_eligible_evidence_leaves_no_dormant_review(loop, monkeypatch, problem):
+    from baton import handoff, statefile
+
+    passing_ci_handoff(loop, monkeypatch)
+    run, _ = passing_round(loop, problem == "incomplete screenshot")
+    assert run(loop) == 75
+    if problem == "repaired":
+        def repair(merger, wt):
+            merger.approved_head = "b" * 40
+            return 0
+        monkeypatch.setattr(merge.Merger, "ci_fix_round", repair)
+    elif problem in ("incomplete", "incomplete screenshot", "bad post", "bad inputs"):
+        saved = loop.checkpoint()
+        evidence = json.loads(saved["review_evidence"])
+        assert evidence["completed"] is True
+        if problem == "incomplete":
+            evidence["review"]["complete"] = False
+        elif problem == "incomplete screenshot":
+            evidence["screenshot_review"]["complete"] = False
+        elif problem == "bad post":
+            evidence["review"]["post"]["comment_ids"] = [None]
+        else:
+            del evidence["review"]["context_digest"]
+        checkpoint.write(Path(loop.env["STATE"], f"review-pending-{PR}"),
+                         {**saved, "review_evidence": json.dumps(evidence)})
+    elif problem in ("save", "sync"):
+        replace = statefile.replace
+
+        def fail_save(path, *args, **kwargs):
+            if path.name.startswith("merge-dormant-"):
+                if problem == "sync":
+                    replace(path, *args, **kwargs)
+                raise OSError("disk write failed")
+            return replace(path, *args, **kwargs)
+
+        monkeypatch.setattr(statefile, "replace", fail_save)
+    elif problem == "history":
+        loop.gh.fail("comments")
+    elif problem == "auto merge off":
+        loop.env["AUTO_MERGE"] = "0"
+    assert run(loop) == 0
+    assert not loop.checkpoint() and loop.labelled("ready-for-human")
+    assert checkpoint.read_dormant(loop.env["STATE"], PR) is None
+    if problem == "history":
+        loop.gh.fail("comments", False)
+        handoff.retry_ready_labels(session.resolve(loop.env))
+        assert checkpoint.read_dormant(loop.env["STATE"], PR) is None
+
+
+@pytest.mark.parametrize("failed_write", ["comment", "label"])
+def test_ci_notice_and_label_retries_keep_the_original_dormant_binding(loop, monkeypatch, failed_write):
+    from baton import handoff
+
+    passing_ci_handoff(loop, monkeypatch)
+    run, _ = passing_round(loop, False)
+    assert run(loop) == 75
+    loop.gh.fail(failed_write)
+    assert run(loop) == 0
+    state = loop.env["STATE"]
+    saved, notice = checkpoint.read_dormant(state, PR)
+    assert notice["comment_ids"] == [1]
+    assert loop.checkpoint() is None
+    pending = handoff.ready_pending_path(session.resolve(loop.env), PR)
+    assert pending.exists()
+    loop.gh.fail(failed_write, False)
+    resumed = tick.Tick(loop.env, ())
+    handoff.retry_ready_labels(resumed.env)
+    assert not pending.exists() and loop.labelled("ready-for-human")
+    checkpoint.save_dormant(state, PR, saved, {**notice, "comment_ids": [1, 2]})
+    assert checkpoint.read_dormant(state, PR) == (saved, notice)
+    assert resumed.pending_reviews() is None and resumed.tried == set()
+    assert not resumed.has_saved_state(str(PR), "297")
+    assert review.validate_passing_evidence(loop.env, PR, loop.wt, "297", saved, notice=notice)
+    loop.reviews[:] = ["pass"]
+    loop.env["AUTO_MERGE"] = "0"
+    assert run(loop) == 0
+    assert len(loop.agents) == 2
+    assert checkpoint.read_dormant(state, PR) is None
 
 
 @pytest.mark.parametrize("problem", ["failed", "malformed", "truncated", "stale base"])
