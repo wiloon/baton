@@ -213,6 +213,13 @@ def body_digest(body):
     return hashlib.sha256(body.encode()).hexdigest()
 
 
+def _body_digest_matches(body, digest):
+    try:
+        return body_digest(body) == digest
+    except UnicodeEncodeError:
+        return False
+
+
 def comment_boundary_valid(ids):
     return (isinstance(ids, list) and all(type(i) is int and i > 0 for i in ids)
             and len(set(ids)) == len(ids))
@@ -235,7 +242,7 @@ def bound_comment(comments, binding, owner):
         if row["id"] in excluded:
             continue
         fields = _comment_author_body({"user": row.get("user") or row.get("author"), "body": row.get("body")})
-        if fields and fields[0] == owner and body_digest(fields[1]) == digest:
+        if fields and fields[0] == owner and _body_digest_matches(fields[1], digest):
             matches.append(row)
     return matches[0] if len(matches) == 1 else None
 
@@ -251,12 +258,8 @@ def _comment_post_valid(item, binding, *, marker):
     if (not header or f"baton-{header['kind']}" != marker or header["round"] != str(round)
             or header["vendor"] != reviewer):
         return False
-    try:
-        if binding.get("digest") != body_digest(body):
-            return False
-    except UnicodeEncodeError:
-        return False
     return (binding.get("pr") == item
+            and _body_digest_matches(body, binding.get("digest"))
             and comment_boundary_valid(binding.get("comment_ids"))
             and all(isinstance(binding.get(key), str) for key in
                     ("head", "base", "issue", "description", "feedback", "outcome", "author", "run_id"))
@@ -284,12 +287,8 @@ def _spec_comment_post_valid(item, binding, *, reason):
             return False
         if binding.get("next") not in ("review", "human"):
             return False
-    try:
-        if binding.get("digest") != body_digest(body):
-            return False
-    except UnicodeEncodeError:
-        return False
     return (binding.get("issue") == item
+            and _body_digest_matches(body, binding.get("digest"))
             and comment_boundary_valid(binding.get("comment_ids"))
             and all(isinstance(binding.get(key), str) for key in
                     ("author", "issue_body", "adr_head", "feedback", "reply", "limit_why", "pr"))
@@ -334,12 +333,8 @@ def _spec_accept_post_valid(item, binding, *, reason):
             return False
         if head and not pr:
             return False
-    try:
-        if binding.get("digest") != body_digest(body):
-            return False
-    except UnicodeEncodeError:
-        return False
     return (binding.get("issue") == item
+            and _body_digest_matches(body, binding.get("digest"))
             and comment_boundary_valid(binding.get("comment_ids"))
             and all(isinstance(binding.get(key), str) for key in ("author", "issue_body", "feedback"))
             and bool(binding["author"])
