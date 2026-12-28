@@ -271,6 +271,15 @@ def _comment_post_valid(item, binding, *, marker):
             and (binding["issue"] == "" or binding["issue"].isascii() and binding["issue"].isdecimal()))
 
 
+def _spec_post_inputs_valid(item, binding, body):
+    return (binding.get("issue") == item
+            and _body_digest_matches(body, binding.get("digest"))
+            and comment_boundary_valid(binding.get("comment_ids"))
+            and isinstance(binding.get("author"), str) and bool(binding["author"])
+            and all(isinstance(binding.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", binding[key])
+                    for key in ("issue_body", "feedback")))
+
+
 def _spec_comment_post_valid(item, binding, *, reason):
     """A trusted spec review or reply comment and the inputs it was produced from (#151)."""
     body, reviewer, round = binding.get("body"), binding.get("reviewer"), binding.get("round")
@@ -287,14 +296,10 @@ def _spec_comment_post_valid(item, binding, *, reason):
             return False
         if binding.get("next") not in ("review", "human"):
             return False
-    return (binding.get("issue") == item
-            and _body_digest_matches(body, binding.get("digest"))
-            and comment_boundary_valid(binding.get("comment_ids"))
+    return (_spec_post_inputs_valid(item, binding, body)
             and all(isinstance(binding.get(key), str) for key in
-                    ("author", "issue_body", "adr_head", "feedback", "reply", "limit_why", "pr"))
-            and bool(binding["author"]) and bool(binding["limit_why"])
-            and bool(re.fullmatch(r"[0-9a-f]{64}", binding["issue_body"]))
-            and bool(re.fullmatch(r"[0-9a-f]{64}", binding["feedback"]))
+                    ("adr_head", "reply", "limit_why", "pr"))
+            and bool(binding["limit_why"])
             and (binding["adr_head"] == "" or bool(re.fullmatch(r"[0-9a-f]{40}", binding["adr_head"])))
             and (binding["pr"] == "" or binding["pr"].isdecimal())
             and type(binding.get("max_rounds")) is int and binding["max_rounds"] > 0)
@@ -333,13 +338,7 @@ def _spec_accept_post_valid(item, binding, *, reason):
             return False
         if head and not pr:
             return False
-    return (binding.get("issue") == item
-            and _body_digest_matches(body, binding.get("digest"))
-            and comment_boundary_valid(binding.get("comment_ids"))
-            and all(isinstance(binding.get(key), str) for key in ("author", "issue_body", "feedback"))
-            and bool(binding["author"])
-            and bool(re.fullmatch(r"[0-9a-f]{64}", binding["issue_body"]))
-            and bool(re.fullmatch(r"[0-9a-f]{64}", binding["feedback"])))
+    return _spec_post_inputs_valid(item, binding, body)
 
 
 def _push_core_valid(binding):
