@@ -168,8 +168,8 @@ def issue_context_from(issue, data, owner, limit, bot="", supplied=None):
     return "".join(f"{line}\n" for line in lines)
 
 
-def read_issue_context(repo, issue):
-    result = pr_helpers.gh("issue", "view", str(issue), "-R", repo, "--json", "title,body,comments")
+def read_issue_context(repo, issue, fields="title,body,comments"):
+    result = pr_helpers.gh("issue", "view", str(issue), "-R", repo, "--json", fields)
     try:
         data = json.loads(result.stdout) if result.returncode == 0 else None
     except (ValueError, TypeError):
@@ -210,8 +210,9 @@ def adr_tracking_issues(env, texts, issue, *, evidence=None):
         try:
             if result.returncode == 0:
                 value = json.loads(result.stdout)
-                if evidence is not None and "--slurp" in args and value == []:
-                    evidence["complete"] = False
+                if "--slurp" in args and (not isinstance(value, list) or any(
+                        not isinstance(page, list) or any(not isinstance(row, dict) for row in page) for page in value)):
+                    return None
                 return value
         except (ValueError, TypeError):
             pass
@@ -637,7 +638,7 @@ def read_paginated_rows(repo, route, number, resource, request):
         pages = json.loads(result.stdout)
     except ValueError:
         return None, False
-    if not isinstance(pages, list) or not pages or any(not isinstance(page, list) for page in pages):
+    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
         return None, False
     rows = [row for page in pages for row in page]
     return (rows if all(isinstance(row, dict) for row in rows) else None), False
@@ -1343,12 +1344,6 @@ class Review:
                                   supplied if valid and rows is not None else None)
         if valid:
             inputs["issues"][str(number)] = {**document_entry(number, data), "comments": supplied}
-        if not isinstance(body, str):
-            shown = pr_helpers.gh("issue", "view", str(number), "-R", self.repo, "--json", "body")
-            try:
-                body = json.loads(shown.stdout)["body"] if shown.returncode == 0 else None
-            except (ValueError, TypeError, KeyError):
-                body = None
         return text, body if isinstance(body, str) else None
 
     def review_inputs_context(self, data, *, screenshot=False):
@@ -1356,6 +1351,12 @@ class Review:
         linked = data["linked_issue"]
         inputs = {"complete": True, "issues": {}}
         issue_text, body = self.context_issue(linked, inputs)
+        if linked:
+            # ADR discovery keeps its independent body read and its existing failure path.
+            scanned = (read_issue_context(self.repo, linked, "body") or {}).get("body")
+            if not isinstance(scanned, str) or scanned != body:
+                inputs["complete"] = False
+            body = scanned if isinstance(scanned, str) else None
         tracking, _ = (None, False) if body is None else adr_tracking_issues(
             self.env, [data["body"], body], linked, evidence=inputs)
         if tracking is None:
@@ -1393,7 +1394,7 @@ class Review:
         head = data["headRefOid"]
         if self.binding_fields.get("verdict_round") != str(round):
             return  # the upkeep reviewer has no review checkpoint
-        required = self.screenshot_enabled() and bool(check_section.items(data["body"]))
+        required = kind == "screenshot_review" or (self.screenshot_enabled() and bool(check_section.items(data["body"])))
         try:
             remote, _ = owner_handoff.observe_remote(self.wt, data["baseRefName"])
         except OSError:
