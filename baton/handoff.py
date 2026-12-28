@@ -225,24 +225,25 @@ def comment_boundary_valid(ids):
             and len(set(ids)) == len(ids))
 
 
+def comment_binding_valid(binding, owner):
+    return (isinstance(binding, dict) and bool(owner) and binding.get("author") == owner
+            and isinstance(binding.get("digest"), str) and bool(re.fullmatch(r"[0-9a-f]{64}", binding["digest"]))
+            and comment_boundary_valid(binding.get("comment_ids")))
+
+
 def bound_comment(comments, binding, owner):
     """Find the unique unchanged owner comment posted outside a trusted posting boundary."""
-    if (not isinstance(binding, dict) or not isinstance(comments, list)
+    if (not comment_binding_valid(binding, owner) or not isinstance(comments, list)
             or any(not isinstance(row, dict) for row in comments)
             or not comment_boundary_valid([row.get("id") for row in comments])):
         return None
-    boundary = binding.get("comment_ids")
-    digest = binding.get("digest")
-    if (binding.get("author") != owner or not owner or not isinstance(digest, str)
-            or not re.fullmatch(r"[0-9a-f]{64}", digest) or not comment_boundary_valid(boundary)):
-        return None
-    excluded = set(boundary)
+    excluded = set(binding["comment_ids"])
     matches = []
     for row in comments:
         if row["id"] in excluded:
             continue
         fields = _comment_author_body({"user": row.get("user") or row.get("author"), "body": row.get("body")})
-        if fields and fields[0] == owner and _body_digest_matches(fields[1], digest):
+        if fields and fields[0] == owner and _body_digest_matches(fields[1], binding["digest"]):
             matches.append(row)
     return matches[0] if len(matches) == 1 else None
 
@@ -1017,10 +1018,15 @@ def latest_marker(env, number):
     return None if history is None else handed_off_marker(history, env.repo.owner)
 
 
+def notice_binding_valid(binding, *, repo, pr, owner, reason, head):
+    return (comment_binding_valid(binding, owner)
+            and (binding.get("repo"), binding.get("number"), binding.get("kind"),
+                 binding.get("reason"), binding.get("head")) == (repo, str(pr), "pr", reason, head))
+
+
 def bound_notice(comments, binding, *, repo, pr, owner, reason, head):
     """Recognize the rendered notice from separately supplied runner evidence."""
-    if not isinstance(binding, dict) or (binding.get("repo"), binding.get("number"), binding.get("kind"),
-                                        binding.get("reason"), binding.get("head")) != (repo, str(pr), "pr", reason, head):
+    if not notice_binding_valid(binding, repo=repo, pr=pr, owner=owner, reason=reason, head=head):
         return None
     row = bound_comment(comments, binding, owner)
     marker = handed_off_marker([row], owner) if row else None

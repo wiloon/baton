@@ -116,6 +116,7 @@ def failure(code="HTTP 502"):
 
 
 def test_review_command_hands_the_pr_back_and_the_picker_takes_it(ctx, hub):
+    ctx.path(f"merge-dormant-{PR}.json").write_text("{}")
     cid = hub.say("/baton review")
     work(ctx)
     assert hub.edits == [(["agent-review"], ["ready-for-human", "agent-fix"])]
