@@ -1018,6 +1018,113 @@ def test_review_round_records_dispatches_and_posted_verdicts_across_restart(loop
     assert len(loop.agents) == 1 + screenshots
 
 
+def passing_ci_handoff(loop, monkeypatch):
+    """Restart from the production merge checkpoint, then let the real CI handoff post."""
+    captures = []
+    loop.gh.set(author={"login": "owner"}, isDraft=False, isCrossRepository=False,
+                issues={"297": {"title": "Issue", "body": "ADR 0022", "comments": []}},
+                open_issues=[{"number": 6, "title": "Tracks ADR 0022", "body": "Tracking"}])
+    monkeypatch.setattr(merge.Merger, "ci_green", lambda *_: False)
+    monkeypatch.setattr(merge.Merger, "ci_fix_round", lambda *_: 1)
+
+    def merge_step(merger, wt, screenshot=None):
+        saved = loop.checkpoint()
+        if not captures:
+            captures.append(saved)
+            raise Deferred("handoff-retry", "fix_push_failed", lends_slot=False)
+        assert saved == captures[0]
+        REAL_MERGE(merger, wt, screenshot, bind_notice=captures.append)
+
+    monkeypatch.setattr(merge.Merger, "merge_or_handoff", merge_step)
+    return captures
+
+
+@pytest.mark.parametrize("screenshots", [False, True])
+def test_validate_passing_review_after_restart(loop, monkeypatch, screenshots):
+    captures = passing_ci_handoff(loop, monkeypatch)
+    earlier = {"id": 123, "author": {"login": "owner"}, "body": "Earlier feedback"}
+    loop.gh.set(comments=[earlier])
+    loop.reviews[:] = ["pass"]
+    loop.screens[:] = ["pass"] if screenshots else []
+    shots = shoot(loop, "01-a.png")
+    run = screen_run if screenshots else lambda loop: loop.run(fixer="grok", reviewer="claude")
+    env = {**loop.env, "SCREENSHOT_REVIEW": str(int(screenshots))}
+    assert run(loop) == 75
+    waiting = loop.checkpoint()
+    assert not review.validate_passing_evidence(env, PR, loop.wt, "297", waiting)
+    assert loop.checkpoint() == waiting
+    if screenshots:
+        decision = advisor.Decision("handoff", called=True, advised="handoff", reason="CI needs attention")
+        monkeypatch.setattr(advisor, "saved_attempt", lambda *_: decision)
+    assert run(loop) == 0
+    saved, notice = captures
+
+    def validate(record=saved, binding=notice):
+        return review.validate_passing_evidence(env, PR, str(loop.wt), "297", record, notice=binding)
+
+    assert validate()
+    assert not validate(binding=None)
+    assert not validate({**saved, "merge_head": "b" * 40})
+    assert not validate({**saved, "review_evidence": "invalid"})
+    for edits in ({"version": 1}, {"completed": False}, {"combined_verdict": "changes"}, {"round": 2}):
+        assert not validate({**saved, "review_evidence": json.dumps({**json.loads(saved["review_evidence"]), **edits})})
+    incomplete = json.loads(saved["review_evidence"])
+    incomplete["review"].pop("post")
+    assert not validate({**saved, "review_evidence": json.dumps(incomplete)})
+    live = loop.gh.pr
+    comments = live["comments"]
+    assert ("CI needs attention" in comments[-1]["body"]) is screenshots
+
+    def changed_preflight(_):
+        raise ValueError("changed preflight")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(review.pr_helpers, "preflight", changed_preflight)
+        assert not validate()
+    loop.gh.fail("view")
+    assert not validate()
+    loop.gh.fail("view", False)
+    for fields in (
+        {"title": "Edited PR"}, {"isDraft": True}, {"isCrossRepository": None}, {"author": None},
+        {"headRefOid": "b" * 40}, {"baseRefName": "other"}, {"state": "CLOSED"},
+        {"body": live["body"] + "\nEdited"}, {"issues": {}}, {"open_issues": []},
+        {"comments": comments[:-1]}, {"comments": comments[1:]},
+        {"comments": [{**earlier, "body": "Edited feedback"}, *comments[1:]]},
+        {"comments": [*comments, {**comments[1], "id": 987}]},
+        {"comments": [*comments, {**comments[-1], "id": 987}]},
+        {"comments": [earlier, {**comments[1], "body": comments[1]["body"] + " edited"}, *comments[2:]]},
+        {"comments": [*comments[:-1], {**comments[-1], "body": comments[-1]["body"] + " edited"}]},
+    ):
+        loop.gh.set(**fields)
+        assert not validate(), fields
+        loop.gh.set(**{key: live[key] for key in fields})
+    if screenshots:
+        (shots / "01-a.png").write_bytes((shots / "01-a.png").read_bytes() + b"edited")
+        assert not validate()
+        (shots / "01-a.png").unlink()
+        shoot(loop, "01-a.png")
+    assert validate()
+    sh(loop.repo, "git", "commit", "-q", "--allow-empty", "-m", "advance base")
+    sh(loop.repo, "git", "push", "-q", "origin", "HEAD:main")
+    sh(loop.repo, "git", "update-ref", "refs/remotes/origin/main", "HEAD^")
+    assert not validate()
+    assert loop.labelled("ready-for-human") and not loop.checkpoint()
+
+
+def test_an_earlier_same_round_verdict_cannot_replace_a_confirmed_post(loop, monkeypatch):
+    loop.reviews[:] = ["pass", "pass"]
+    assert loop.run(fixer="grok", reviewer="claude") == 0
+    captures = passing_ci_handoff(loop, monkeypatch)
+    assert loop.run(fixer="grok", reviewer="claude") == 75
+    assert loop.run(fixer="grok", reviewer="claude") == 0
+    saved, notice = captures
+    earlier, verdict, handoff = loop.gh.pr["comments"]
+    assert earlier["body"] == verdict["body"]
+    assert review.validate_passing_evidence(loop.env, PR, loop.wt, "297", saved, notice=notice)
+    loop.gh.set(comments=[earlier, handoff])
+    assert not review.validate_passing_evidence(loop.env, PR, loop.wt, "297", saved, notice=notice)
+
+
 @pytest.mark.parametrize("problem", ["failed", "malformed", "truncated", "stale base"])
 def test_incomplete_dispatch_evidence_keeps_the_review_result(loop, monkeypatch, problem):
     loop.gh.set(issues={"297": {"title": "Issue", "body": "Plan", "comments": []}})

@@ -25,10 +25,10 @@ import time
 from typing import NamedTuple
 
 from . import advisor, agents, base_note, check_verdicts, checkpoint, checks as check_section, conflict_fix, design_findings, dispatch, fix, handoff as owner_handoff, hooks as telemetry, merge, notify, pick, pr as pr_helpers, prompts, runner_facts, scratch, tiers, vendors
-from .common import MODEL_FIELD, bot_login_of, runner_authored, trusted_comment, Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, cited_adr_keys, git, defang_markers, model_suffix
+from .common import MODEL_FIELD, bot_login_of, runner_authored, trusted_comment, Deferred, Exhausted, PROFILE_MARKER, RestoreFailed, cited_adr_keys, git, defang_markers, model_suffix, parse_role_header
 from .eligibility import list_open_issues
 from .quota import atomic_json
-from . import recovery as task_recovery
+from . import pr_contract, recovery as task_recovery
 
 REPLY_CAP = 60000
 ALREADY = "handed_off"   # fail_reason: review_allowed already handed the PR over
@@ -127,7 +127,7 @@ def document_entry(number, data):
 
 
 def history_entry(row):
-    metadata = {key: row[key] for key in ("created_at", "createdAt", "submitted_at", "submittedAt", "state", "path",
+    metadata = {key: row[key] for key in ("created_at", "createdAt", "updated_at", "updatedAt", "submitted_at", "submittedAt", "state", "path",
                                          "line", "original_line", "commit_id", "in_reply_to_id") if key in row}
     return {"id": row["id"], "author": (row["author"] or {}).get("login"),
             "digest": owner_handoff.body_digest(row["body"]),
@@ -679,6 +679,7 @@ class Review:
         self.checkpoint = Path(self.state, f"review-pending-{pr}")
         self.values = {}
         self.binding_fields = {}
+        self.loop_id = ""
         self.queued_conflict_review = False
         self.review_choice = None   # the profile's review tier before the per-round path floor (#746)
         self.fail_reason = ""   # the handoff reason of the last failed run; ALREADY when it handed off itself
@@ -966,7 +967,9 @@ class Review:
             fields = {"post_outcome": binding["outcome"], digest_field: binding["digest"]}
             evidence = self.round_evidence(round, binding["head"])
             if isinstance(evidence.get(kind), dict):
-                evidence[kind].update(outcome=binding["outcome"], verdict_digest=binding["digest"])
+                evidence[kind].update(outcome=binding["outcome"], verdict_digest=binding["digest"],
+                                      post={"kind": kind, **{key: binding[key] for key in
+                                            ("round", "author", "digest", "comment_ids")}})
                 fields["review_evidence"] = json.dumps(evidence, sort_keys=True)
             self.save_binding(**fields)
             self.hooks.verdict(kind, binding["reviewer"], binding["head"], binding["round"],
@@ -1381,27 +1384,33 @@ class Review:
             evidence = json.loads(self.binding_fields.get("review_evidence") or "{}")
         except ValueError:
             return {}
-        if (isinstance(evidence, dict) and evidence.get("version") == 1
+        if (isinstance(evidence, dict) and type(evidence.get("version")) is int and evidence["version"] == 2
+                and type(evidence.get("round")) is int
                 and (evidence.get("loop_id"), evidence.get("round"), evidence.get("head")) ==
-                    (getattr(self, "loop_id", ""), round, head)
+                    (self.loop_id, round, head)
                 and isinstance(evidence.get("screenshot_required"), bool)
                 and all(isinstance(evidence.get(kind, {}), dict) for kind in ("review", "screenshot_review"))):
             return evidence
         return {}
 
-    def capture_dispatch(self, kind, round, data, context, inputs, local_base, *, shots=None, design=""):
+    def capture_dispatch(self, kind, round, data, context, inputs, local_base, *, shots=None):
         """Checkpoint observed inputs before dispatch. A missing input only invalidates evidence."""
         head = data["headRefOid"]
         if self.binding_fields.get("verdict_round") != str(round):
             return  # the upkeep reviewer has no review checkpoint
-        required = kind == "screenshot_review" or (self.screenshot_enabled() and bool(check_section.items(data["body"])))
+        required = kind == "screenshot_review" or (self.screenshot_enabled() and bool(self.screenshot_checks(data["body"])))
         try:
             remote, _ = owner_handoff.observe_remote(self.wt, data["baseRefName"])
         except OSError:
             remote = None
         evidence = self.round_evidence(round, head) or {
-            "version": 1, "loop_id": getattr(self, "loop_id", ""), "round": round, "head": head,
+            "version": 2, "loop_id": self.loop_id, "round": round, "head": head,
             "screenshot_required": required, "completed": False}
+        evidence[kind] = self.dispatch_inputs(data, context, inputs, required, local_base, remote, shots)
+        self.save_binding(review_evidence=json.dumps(evidence, sort_keys=True))
+
+    def dispatch_inputs(self, data, context, inputs, required, local_base, remote, shots=None):
+        """Bind the full reader inputs alongside the rendered context the reviewer saw."""
         inputs.update(repo=self.repo, linked_issue=data["linked_issue"], head_branch=data["headRefName"],
                       base_branch=data["baseRefName"], local_base=local_base, remote_base=remote,
                       context_digest=owner_handoff.body_digest(context), screenshot_required=required,
@@ -1414,13 +1423,11 @@ class Review:
         inputs["complete"] &= ("pr" in inputs and bool(re.fullmatch(r"[0-9a-f]{40}", local_base))
                                and local_base == remote and data["baseRefName"] == "main")
         if shots is not None:
-            inputs["design_digest"] = owner_handoff.body_digest(design)
             try:
                 inputs["screenshots"] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in shots}
             except OSError:
                 inputs["complete"] = False
-        evidence[kind] = inputs
-        self.save_binding(review_evidence=json.dumps(evidence, sort_keys=True))
+        return inputs
 
     def complete_round_evidence(self, round, verdict):
         evidence = self.round_evidence(round, self.binding_fields.get("reviewed_head"))
@@ -1432,7 +1439,103 @@ class Review:
         evidence["combined_verdict"] = verdict
         self.save_binding(review_evidence=json.dumps(evidence, sort_keys=True))
 
-    def dispatch_reviewer(self, round, note, reviewer, head, data, text, followup, expected, same_vendor):
+    def passing_post(self, dispatch, comments, kind, round, digest):
+        post = dispatch["post"]
+        if (dispatch["outcome"] != "REVIEW: pass" or type(post["round"]) is not int
+                or (post["kind"], post["round"], post["digest"]) != (kind, round, digest)
+                or dispatch["verdict_digest"] != digest):
+            return None
+        row = owner_handoff.bound_comment(comments, post, self.owner)
+        header = parse_role_header(row["body"]) if row else None
+        return row if header and (header["kind"], header["round"]) == (kind.replace("_", "-"), str(round)) else None
+
+    def dispatch_matches(self, recorded, data, later_ids, required, local_base, remote_base, *, saved, screenshot=False):
+        # The screenshot dispatch consumed the code verdict as part of its earlier history.
+        data = {**data, "comments": [row for row in data["comments"] if row["id"] not in later_ids]}
+        text, inputs = self.review_inputs_context(data, screenshot=screenshot)
+        if text is None:
+            return False
+        shots = None
+        if screenshot:
+            _, prompt = self.screenshot_prompt_inputs(saved["screenshot_checks"], recorded["design"])
+            shots = notify.shots(self.pr, self.ctx)
+            if not shots:
+                return False
+        else:
+            suffix = self.preflight_suffix()
+            if suffix != recorded["preflight"] or suffix.startswith(f"\n<runner-preflight>\ncannot read PR #{self.pr}\n"):
+                return False
+            text += suffix
+            note = self.round_note(int(saved["round"]), saved["note"], saved["fix_head"],
+                                   saved.get("conflict_head", ""), saved.get("conflict_merge", ""))
+            _, prompt = self.code_prompt_inputs(data, saved["reviewed_head"], local_base, note, suffix)
+        current = self.dispatch_inputs(data, text, {**inputs, **prompt}, required, local_base, remote_base, shots)
+        expected = {key: value for key, value in recorded.items() if key not in ("post", "outcome", "verdict_digest")}
+        return current["complete"] and json.dumps(current, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+    def passing_evidence_matches(self, saved, notice):
+        head, round = saved["reviewed_head"], int(saved["round"])
+        self.loop_id = saved["loop_id"]
+        if (not self.loop_id or round <= 0 or not re.fullmatch(r"[0-9a-f]{40}", head)
+                or (saved["pr"], saved["wt"], saved["ISSUE"], saved["step"], saved["verdict_round"], saved["merge_head"])
+                != (str(self.pr), str(self.wt), self.issue, "merge", str(round), head)):
+            return False
+        self.binding_fields = saved
+        evidence = self.round_evidence(round, head)
+        if evidence.get("completed") is not True or evidence["combined_verdict"] != "pass":
+            return False
+
+        data, _ = self.read_pr("title,author,isDraft,isCrossRepository")
+        if (data is None or not isinstance(data.get("title"), str) or not data.get("headRefName")
+                or any(type(data.get(flag)) is not bool for flag in ("isDraft", "isCrossRepository"))
+                or pr_contract.route(data, self.owner) == "reject"
+                or (data["headRefOid"], data["baseRefName"], data["linked_issue"] or "none")
+                != (head, saved["base_branch"], saved["reviewed_issue"])):
+            return False
+        remote_head, _ = owner_handoff.observe_remote(self.wt, data["headRefName"])
+        local_base = base_note.current(self.wt)
+        remote_base, _ = owner_handoff.observe_remote(self.wt, data["baseRefName"])
+        if remote_head != head or git(self.wt, "rev-parse", "HEAD") != head or local_base != remote_base:
+            return False
+
+        checks = self.screenshot_checks(data["body"]) if self.screenshot_enabled() else ""
+        required = bool(checks)
+        if (evidence["screenshot_required"] != required or saved.get("screenshot", "") != ("1" if required else "")
+                or saved.get("screenshot_checks", "") != checks or ("screenshot_review" in evidence) != required):
+            return False
+        history, _ = read_feedback_history(self.repo, self.pr, pr_helpers.gh)
+        if history is None:
+            return False
+        data.update(history)
+        comments = history["comments"]
+        bound = owner_handoff.bound_notice(comments, notice, repo=self.repo, pr=self.pr, owner=self.owner,
+                                           reason="ci_before_merge_not_green", head=head)
+        code = evidence["review"]
+        code_row = self.passing_post(code, comments, "review", round, saved["verdict_digest"])
+        if not bound or not code_row or code_row["id"] not in notice["comment_ids"]:
+            return False
+        later = {bound["id"]}
+        if required:
+            shot = evidence["screenshot_review"]
+            shot_row = self.passing_post(shot, comments, "screenshot_review", round, saved["screenshot_digest"])
+            if (not shot_row or shot_row["body"] != saved["screenshot_comment"]
+                    or shot_row["id"] not in notice["comment_ids"] or code_row["id"] not in shot["post"]["comment_ids"]
+                    or not self.dispatch_matches(shot, data, later | {shot_row["id"]}, required, local_base,
+                                                 remote_base, saved=saved, screenshot=True)):
+                return False
+            if code_row["id"] not in {row["id"] for row in shot["history"]["comments"]}:
+                return False
+            later.add(shot_row["id"])
+        return self.dispatch_matches(code, data, later | {code_row["id"]}, required, local_base, remote_base, saved=saved)
+
+    def code_prompt_inputs(self, data, head, local_base, note, preflight):
+        record = base_note.read_record(self.env.dirs.state, data["headRefName"])
+        facts = base_note.review_facts(record, head, local_base)
+        return facts, {"base_facts_digest": owner_handoff.body_digest(facts),
+                       "round_note_digest": owner_handoff.body_digest(note), "preflight": preflight,
+                       "preflight_digest": owner_handoff.body_digest(preflight)}
+
+    def dispatch_reviewer(self, round, note, reviewer, head, data, text, followup, expected, same_vendor, *, preflight=""):
         """Write the context file and run REVIEWER on it; returns (the run, its review file or None).
         Deferred when the reviewer cannot run now."""
         pr, wt = self.pr, self.wt
@@ -1445,16 +1548,13 @@ class Review:
         review_file = None if adapter.REVIEW_DELIVERY == "reply" else scratch.path(self.env.dirs, "review", pr, round)
         # First, so the path is filled in before any untrusted value could carry the placeholder.
         path_field = {} if review_file is None else {"REVIEW_FILE": str(review_file)}
-        record = base_note.read_record(self.env.dirs.state, data["headRefName"])
         local_base = base_note.current(wt)
-        facts = base_note.review_facts(record, head, local_base)
+        facts, prompt_inputs = self.code_prompt_inputs(data, head, local_base, note, preflight)
         fields = {"BASE_FACTS": facts, **path_field, "PR": str(pr),"ISSUE": self.issue or "unknown", "GH_REPO": self.repo, "WORKTREE": str(wt),
                   "ROUND": str(round), "MAX_ROUNDS": str(self.max_rounds), "ROUND_NOTE": note,
                   "CONTEXT_FILE": str(context), "NIT_RULE": nit_rule(self.repo, self.issue)}
         runtime = self.env.with_runtime(review_followup=followup, review_model=expected if same_vendor else "")
-        self.capture_dispatch("review", round, data, text, {
-            **self.context_inputs, "base_facts_digest": owner_handoff.body_digest(facts),
-            "round_note_digest": owner_handoff.body_digest(note)}, local_base)
+        self.capture_dispatch("review", round, data, text, {**self.context_inputs, **prompt_inputs}, local_base)
         if review_file is None:
             out = self.agent(reviewer, "review", self.render(adapter.REVIEW_TEMPLATE, **fields),
                              f"pr-{pr}-{reviewer}-review-{round}", env=runtime)
@@ -1508,6 +1608,16 @@ class Review:
             raise failed("the reviewer left no review artifact", vendor=reviewer, model=model)
         return UpkeepReview("pass" if out["outcome"].startswith("REVIEW: pass") else "changes", body, reviewer, model)
 
+    def preflight_suffix(self):
+        try:
+            pr_helpers.preflight(self.pr)
+        except pr_helpers.PartialTask:
+            raise
+        except ValueError as error:
+            return (f"\n<runner-preflight>\n{error}\nReport this as one Must fix item of class `other`; description-only changes use the "
+                    "runner artifact.\n</runner-preflight>\n")
+        return ""
+
     def run_review(self, round, note, reviewer=None):
         """One reviewer run; returns OUTCOME. Use the loop's selected reviewer when supplied.
         The code-review skill (two sub-agents) only pays off on a big diff.
@@ -1534,16 +1644,13 @@ class Review:
         if text is None:
             return self.failed("review_adr_tracking_failed", "RESULT: failed listing open issues for ADR tracking")
         try:
-            pr_helpers.preflight(pr)
+            preflight = self.preflight_suffix()
         except pr_helpers.PartialTask as error:
             # A task PR must deliver its whole issue in one PR (ADR 0043): no review, no fix.
             self.handoff("dev_too_large", f"PR #{pr} is a partial task PR", f"{error}. {self.url}")
             return self.failed(ALREADY, "RESULT: failed partial task PR handed to the owner")
-        except ValueError as error:
-            text += (f"\n<runner-preflight>\n{error}\nReport this as one Must fix item of class `other`; description-only changes use the "
-                     "runner artifact.\n</runner-preflight>\n")
-        out, review_file = self.dispatch_reviewer(round, note, reviewer, head, data, text,
-                                                  followup, expected, same_vendor)
+        out, review_file = self.dispatch_reviewer(round, note, reviewer, head, data, text + preflight,
+                                                  followup, expected, same_vendor, preflight=preflight)
         outcome, model = out["outcome"], out["model"] or ""
         if not self.review_allowed(reviewer, model):
             return self.failed(ALREADY, "RESULT: failed actual reviewer model may be a PR author")
@@ -1569,6 +1676,10 @@ class Review:
         return (self.env.repo.screenshot_review
                 and "owner" not in vendors.review_excluded(self.state, self.pr))
 
+    @staticmethod
+    def screenshot_checks(body):
+        return (check_section.read(body) or "") if check_section.items(body) else ""
+
     def screenshot_vendor(self):
         """An image-capable adapter (IMAGES), by the code review's exclusions."""
         return pick.choose(self.env, "screenshot_reviewer", "", "review", self.vendors(), pr=str(self.pr),
@@ -1586,6 +1697,14 @@ class Review:
                 f"({tool}):{listed}\n"
                 "   Compare each with the manual checks above and the issue.")
 
+    def screenshot_prompt_inputs(self, checks, design):
+        limit = int(self.env.config.scheduling.review_context_max_chars or 20000)
+        if design != "none" and len(design) > limit:   # a complete record, never cut (#96)
+            raise DesignOverflow
+        manual_checks = cut(check_verdicts.numbered(checks), limit)
+        return manual_checks, {"design": design, "design_digest": owner_handoff.body_digest(design),
+                               "manual_checks_context_digest": owner_handoff.body_digest(manual_checks)}
+
     def run_screenshot_review(self, round, data, checks, vendor=""):
         """One screenshot reviewer run and its comment; returns OUTCOME. Deferred when the reviewer
         cannot run now. It never hands the PR over: the loop does, once, on a failed outcome."""
@@ -1602,7 +1721,6 @@ class Review:
         route = self.env.config.models.route("screenshot_review", vendor)
         if not vendors.screenshot_allowed(self.state, pr, vendor, route.model, self.fixed_by):
             return self.failed("screenshot_independence_denied", "RESULT: failed screenshot reviewer model may be a PR author")
-        limit = int(self.env.config.scheduling.review_context_max_chars or 20000)
         context = Path(self.ctx, f"pr-{pr}-screenshot-review-{round}-{time.strftime('%Y%m%d-%H%M%S')}.md")
         text, inputs = self.review_inputs_context(data, screenshot=True)
         context.write_text(text)
@@ -1614,13 +1732,10 @@ class Review:
             delivery = f"Write the comment to `{review_file}` with the Write tool."
         open_design = (design_findings.block(design_findings.apply_answers(self.design, self.design_answers(round, data["comments"])))
                        if round > 1 else "none")
-        if open_design != "none" and len(open_design) > limit:   # a complete record, never cut (#96)
-            raise DesignOverflow
+        manual_checks, prompt_inputs = self.screenshot_prompt_inputs(checks, open_design)
         shots = notify.shots(pr, self.ctx)
-        manual_checks = cut(check_verdicts.numbered(checks), limit)
-        inputs["manual_checks_context_digest"] = owner_handoff.body_digest(manual_checks)
-        self.capture_dispatch("screenshot_review", round, data, text, inputs, base_note.current(wt),
-                              shots=shots, design=open_design)
+        self.capture_dispatch("screenshot_review", round, data, text, {**inputs, **prompt_inputs},
+                              base_note.current(wt), shots=shots)
         out = self.agent(vendor, "screenshot_review", self.render(
             "screenshot-review-prompt.md", PR=str(pr), ISSUE=self.issue or "unknown", GH_REPO=self.repo,
             WORKTREE=str(wt), ROUND=str(round), MAX_ROUNDS=str(self.max_rounds), CONTEXT_FILE=str(context),
@@ -1734,6 +1849,19 @@ class Review:
         conflict_fix.publish_state(self.state, self.pr).unlink(missing_ok=True)
         self.label("--add-label", "agent-review")
         notify.log(f"PR #{self.pr}: conflict merge {again.merge_head} pushed; reviewing it again")
+
+    def round_note(self, round, note, fix_head, conflict_head, conflict_merge):
+        if round == 1:
+            return note
+        if conflict_merge:
+            return self.conflict_note(round, conflict_head, conflict_merge)
+        return (f"Round {round}, the last one: only check that every Must fix item of the round {round - 1} review "
+                f"comment (marker `<!-- baton-review round={round - 1}`) is resolved or convincingly answered in "
+                "the author's latest `<!-- baton-fix` comment, and that the fix commits added no new must-fix "
+                "problem. Code the fixes did not touch was reviewed already: anything new you notice there is a Nit."
+                + (f" Start from the fix commits (`git diff {fix_head}..HEAD`) and read other code only where they need it. "
+                   "Don't read the full PR diff, AGENTS.md or the principles again unless a fix commit needs them."
+                   if fix_head else ""))
 
     def conflict_note(self, round, pre_head, merge_head):
         """The reviewer's note for the round after a conflict fix, with the resolution itself: a
@@ -1946,18 +2074,7 @@ class Review:
             self.label("--remove-label", "agent-review")   # this checkpoint is the queued review
         while True:
             self.hooks.round = round
-            if round == 1:
-                rnote = note
-            elif conflict_merge:
-                rnote = self.conflict_note(round, conflict_head, conflict_merge)
-            else:
-                rnote = (f"Round {round}, the last one: only check that every Must fix item of the round {round - 1} review "
-                         f"comment (marker `<!-- baton-review round={round - 1}`) is resolved or convincingly answered in "
-                         "the author's latest `<!-- baton-fix` comment, and that the fix commits added no new must-fix "
-                         "problem. Code the fixes did not touch was reviewed already: anything new you notice there is a Nit."
-                         + (f" Start from the fix commits (`git diff {fix_head}..HEAD`) and read other code only where they need it. "
-                            "Don't read the full PR diff, AGENTS.md or the principles again unless a fix commit needs them."
-                            if fix_head else ""))
+            rnote = self.round_note(round, note, fix_head, conflict_head, conflict_merge)
             self.values = dict(note=note, fixer=fixer, reviewer=reviewer, round=round, step=step, fix_head=fix_head,
                                code_verdict=code_verdict, screenshot=screenshot, screenshot_checks=checks,
                                extra=str(extra) if extra else "", conflict_head=conflict_head,
@@ -2034,7 +2151,7 @@ class Review:
                                      f"Reading the PR revision for screenshot review failed. {self.url}")
                         self.drop()
                         return 0
-                    checks = (check_section.read(data["body"]) or "") if check_section.items(data["body"]) else ""
+                    checks = self.screenshot_checks(data["body"])
                 if screenshot_post or (data is not None and checks):
                     step = "screenshot"
                     code_verdict = verdict
@@ -2227,6 +2344,19 @@ class Review:
                            screenshot_checks=checks, screenshot_comment=comment)
         self.save()
         return self.finish_review(self.values)
+
+
+@session.scoped
+def validate_passing_evidence(env, pr, wt, issue, saved, *, notice=None):
+    """Reconcile a completed review checkpoint and trusted CI notice binding with current inputs.
+
+    Read-only and fail-closed. A caller can retain the original merge checkpoint, including its
+    post-verdict design and manual-check obligations, when this returns True.
+    """
+    try:
+        return Review(env, None, pr, wt, str(issue or "")).passing_evidence_matches(saved, notice)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, DesignOverflow):
+        return False
 
 
 @session.scoped
