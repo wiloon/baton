@@ -191,15 +191,13 @@ def build_handoff_sections(url, rows, *, outcome, reply, conflict=None):
     elif outcome == "SPEC: handoff":
         blocker = parsed_blocker or "The closing check did not identify a specific blocker."
         next_step = parsed_next or (_VERIFY_FINDING if parsed_blocker else _COMPARE_PARENT)
-        evidence_parts.extend(part for part in (parsed_evidence, preamble) if part)
-        if not parsed_evidence and not preamble and fallback_evidence:
-            evidence_parts.append(fallback_evidence)
     else:
         invalid = f"The closing check ended without a valid verdict (`{outcome}`)."
         blocker = f"{invalid} Reported blocker: {parsed_blocker}" if parsed_blocker else invalid
         next_step = _VERIFY_FINDING if parsed_blocker else _COMPARE_PARENT
         if parsed_next:
             evidence_parts.append(f"Reported next step: {parsed_next}")
+    if not conflict:
         evidence_parts.extend(part for part in (parsed_evidence, preamble) if part)
         if not parsed_evidence and not preamble and fallback_evidence:
             evidence_parts.append(fallback_evidence)

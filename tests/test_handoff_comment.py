@@ -72,12 +72,16 @@ def test_a_handoff_comments_its_reason_before_the_label_swap(gh, notes, kind, re
     assert notes == [f"Something stopped. Reason {reason} (category {category})."]
 
 
-def test_the_comment_carries_the_advisor_note(gh, notes, monkeypatch):
-    decision = handoff.advisor.Decision("handoff", reason="needs a product decision", advised="handoff",
-                                        called=True, backend="deepseek")
+def _stub_live_advisor(monkeypatch, reason, one_way_door=""):
+    decision = handoff.advisor.Decision("handoff", reason=reason, advised="handoff",
+                                        called=True, backend="deepseek", one_way_door=one_way_door)
     monkeypatch.setattr(handoff.advisor, "enabled", lambda env: True)
     monkeypatch.setattr(handoff.advisor, "settings", lambda env: Advisor(env_file=None, mode="live"))
     monkeypatch.setattr(handoff.advisor, "advise", lambda *a, **k: decision)
+
+
+def test_the_comment_carries_the_advisor_note(gh, notes, monkeypatch):
+    _stub_live_advisor(monkeypatch, "needs a product decision")
     assert perform("review_limit").handed_off
     [body] = posted(gh)
     assert "Advisor (DeepSeek) chose handoff: needs a product decision" in body
@@ -425,16 +429,8 @@ def test_sections_give_unused_actionable_reservation_to_evidence(gh, notes):
 
 
 def test_sections_fit_one_way_door_question_budget_and_keep_door_details(gh, notes, monkeypatch):
-    decision = handoff.advisor.Decision("handoff", reason="needs owner", advised="handoff",
-                                        called=True, backend="deepseek", one_way_door="issue #7 is labelled security")
-    monkeypatch.setattr(handoff.advisor, "enabled", lambda env: True)
-    monkeypatch.setattr(handoff.advisor, "settings", lambda env: Advisor(env_file=None, mode="live"))
-    monkeypatch.setattr(handoff.advisor, "advise", lambda *a, **k: decision)
-    sections = handoff.Sections(
-        blocker="B" * 500,
-        next_step="N" * 500,
-        evidence="E" * 1200,
-    )
+    _stub_live_advisor(monkeypatch, "needs owner", one_way_door="issue #7 is labelled security")
+    sections = handoff.Sections(blocker="B" * 500, next_step="N" * 500, evidence="E" * 1200)
     assert perform("closing_check_handoff", kind="issue", text="fallback", sections=sections).handed_off
     [body] = posted(gh)
     before_door, after_door = body.split("\n\nOne-way door: ", 1)

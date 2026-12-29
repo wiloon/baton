@@ -538,11 +538,11 @@ def test_real_ordinary_handoff_preserves_blocker_and_next_step_before_long_evide
 def test_real_one_way_door_handoff_fits_question_budget_and_keeps_actionable_fields(real_check, monkeypatch):
     env = real_check.tick.env
     token = "ghp_" + "d" * 36
-    decision = handoff.advisor.Decision("handoff", reason="needs owner", advised="handoff",
-                                        called=True, backend="deepseek", one_way_door="issue #7 is labelled security")
+    real_check.tick.env = replace(env, config=replace(env.config, advisor=Advisor(env_file=None, mode="live")))
     monkeypatch.setattr(handoff.advisor, "enabled", lambda e: True)
-    monkeypatch.setattr(handoff.advisor, "settings", lambda e: Advisor(env_file=None, mode="live"))
-    monkeypatch.setattr(handoff.advisor, "advise", lambda *a, **k: decision)
+    monkeypatch.setattr(handoff.advisor, "advise", lambda *a, **k: handoff.advisor.Decision(
+        "handoff", reason="needs owner", advised="handoff", called=True, backend="deepseek",
+        one_way_door="issue #7 is labelled security"))
 
     reply = (
         f"Evidence:\n{'Log line ' * 260}END-OF-EVIDENCE\n\n"
