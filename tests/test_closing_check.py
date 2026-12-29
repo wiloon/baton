@@ -551,14 +551,19 @@ def test_real_ordinary_handoff_preserves_blocker_and_next_step_before_long_evide
     assert "EVIDENCE-TAIL" not in reason
 
 
-def test_real_one_way_door_handoff_fits_question_budget_and_keeps_actionable_fields(real_check, monkeypatch):
+def _enable_one_way_door(real_check, monkeypatch):
     env = real_check.tick.env
-    token = "ghp_" + "d" * 36
     real_check.tick.env = replace(env, config=replace(env.config, advisor=Advisor(env_file=None, mode="live")))
     monkeypatch.setattr(handoff.advisor, "enabled", lambda e: True)
     monkeypatch.setattr(handoff.advisor, "advise", lambda *a, **k: handoff.advisor.Decision(
         "handoff", reason="needs owner", advised="handoff", called=True, backend="deepseek",
         one_way_door="issue #7 is labelled security"))
+
+
+def test_real_one_way_door_handoff_fits_question_budget_and_keeps_actionable_fields(real_check, monkeypatch):
+    env = real_check.tick.env
+    token = "ghp_" + "d" * 36
+    _enable_one_way_door(real_check, monkeypatch)
 
     reply = (
         f"Evidence:\n{'Log line ' * 260}END-OF-EVIDENCE\n\n"
@@ -576,6 +581,37 @@ def test_real_one_way_door_handoff_fits_question_budget_and_keeps_actionable_fie
     assert "https://github.com/owner/app/issues/7" in question
     assert "issue #7 is labelled security." in after_door and "Options: handoff." in after_door
     assert str(env.home) not in body and token not in body and "END-OF-EVIDENCE" not in body
+
+
+def test_real_one_way_door_handoff_keeps_both_sub_issues_and_closing_prs_at_700_budget(real_check, monkeypatch):
+    _enable_one_way_door(real_check, monkeypatch)
+    real_check.gh.subs = [
+        {"number": n, "state": "closed", "state_reason": "completed", "title": f"Sub {n}", "repository_url": None}
+        for n in range(11, 16)
+    ]
+    real_check.gh.graphql = {
+        (11, None): page([pr_node(101, "PR 101"), pr_node(102, "PR 102")]),
+        (12, None): page([]),
+        (13, None): page([pr_node(103, "PR 103")]),
+        (14, None): page([]),
+        (15, None): page([]),
+    }
+    reply = (
+        f"Blocker: {'B' * 500}\n\n"
+        f"Next step: {'N' * 500}\n\n"
+        f"Evidence: {'Free-form detail ' * 80}\n"
+        "SPEC: handoff"
+    )
+    body = _run_real_handoff(real_check, outcome="SPEC: handoff", reply=reply)
+    before_door, _ = body.split("\n\nOne-way door: ", 1)
+    question = "\n\n".join(before_door.split("\n\n")[1:])
+    assert len(question) <= handoff.QUESTION_CAP
+    blocker_block, next_block, evidence_block = question.split("\n\n")
+    assert len(blocker_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert len(next_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert "Parent: https://github.com/owner/app/issues/7" in evidence_block
+    assert "Sub-issues: owner/app#11" in evidence_block
+    assert "Closing PRs: owner/app#101" in evidence_block
 
 
 def test_real_handoff_caps_oversized_blocker_and_next_step_independently(real_check):

@@ -28,6 +28,12 @@ _SECTION_RE = re.compile(
 _VERIFY_FINDING = "Verify the reported finding above, then rerun the closing check by removing `ready-for-human`."
 _COMPARE_PARENT = ("Compare the parent issue's requirements with its sub-issues and closing PRs, "
                    "then rerun the closing check by removing `ready-for-human`.")
+_PARENT_REPO_RE = re.compile(r"^https?://[^/]+/([^/]+/[^/]+)/issues/\d+")
+_MIN_EVIDENCE_CAP = (
+    owner_handoff.QUESTION_CAP
+    - 2 * ((owner_handoff.QUESTION_CAP * owner_handoff.ACTION_SHARE) // 100)
+    - 4
+)
 CLOSING_PRS = """
 query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -175,25 +181,62 @@ def parse_handoff_sections(reply):
     return tuple("\n".join(buckets[key]).strip() for key in ("blocker", "next step", "evidence", "preamble"))
 
 
-def _compact_references(rows):
+def _compact_references(rows, budget, parent_repo=None):
+    """(selected, overflow): a bounded selection of complete sub-issue and closing-PR references that fits
+    within BUDGET so both available groups survive the 700-character one-way-door cap, plus any remainder."""
     if not rows:
-        return ""
-    subs = ", ".join(f'{row["repo"]}#{row["number"]} ({row["state_reason"]})' for row in rows)
-    prs = list(dict.fromkeys(f'{pr["repo"]}#{pr["number"]}' for row in rows for pr in row["prs"]))
-    lines = [f"Sub-issues: {subs}"]
-    if prs:
-        lines.append(f"Closing PRs: {', '.join(prs)}")
-    return defang_markers("\n".join(lines))
+        return "", ""
+    subs = list(dict.fromkeys(defang_markers(f'{row["repo"]}#{row["number"]}') for row in rows))
+    prs = list(dict.fromkeys(defang_markers(f'{pr["repo"]}#{pr["number"]}') for row in rows for pr in row["prs"]))
+
+    def render(chosen_subs, chosen_prs):
+        lines = []
+        if chosen_subs:
+            lines.append(f"Sub-issues: {', '.join(chosen_subs)}")
+        if chosen_prs:
+            lines.append(f"Closing PRs: {', '.join(chosen_prs)}")
+        return "\n".join(lines)
+
+    chosen_subs, chosen_prs = subs[:1], prs[:1]
+    if parent_repo and len(render(chosen_subs, chosen_prs)) > budget:
+        prefix = f"{parent_repo}#"
+        subs = [f"#{ref.removeprefix(prefix)}" if ref.startswith(prefix) else ref for ref in subs]
+        prs = [f"#{ref.removeprefix(prefix)}" if ref.startswith(prefix) else ref for ref in prs]
+        chosen_subs, chosen_prs = subs[:1], prs[:1]
+    sub_i, pr_i = len(chosen_subs), len(chosen_prs)
+    while True:
+        added = False
+        if sub_i < len(subs) and len(render(chosen_subs + [subs[sub_i]], chosen_prs)) <= budget:
+            chosen_subs.append(subs[sub_i])
+            sub_i += 1
+            added = True
+        if pr_i < len(prs) and len(render(chosen_subs, chosen_prs + [prs[pr_i]])) <= budget:
+            chosen_prs.append(prs[pr_i])
+            pr_i += 1
+            added = True
+        if not added:
+            break
+    overflow_lines = []
+    if sub_i < len(subs):
+        overflow_lines.append(f"More sub-issues: {', '.join(subs[sub_i:])}")
+    if pr_i < len(prs):
+        overflow_lines.append(f"More closing PRs: {', '.join(prs[pr_i:])}")
+    return render(chosen_subs, chosen_prs), "\n".join(overflow_lines)
 
 
 def build_handoff_sections(url, rows, *, outcome, reply, conflict=None):
     """Build structured Blocker/Next step/Evidence sections for a closing-check handoff (#1215)."""
     body = _strip_verdict(reply, outcome)
     parsed_blocker, parsed_next, parsed_evidence, preamble = parse_handoff_sections(body)
-    evidence_parts = [f"Parent: {url}"]
-    refs = _compact_references(rows)
+    parent_line = f"Parent: {url}"
+    evidence_parts = [parent_line]
+    ref_budget = _MIN_EVIDENCE_CAP - len("Evidence:\n") - len(parent_line) - 1 - len(owner_handoff.TRUNCATED)
+    match = _PARENT_REPO_RE.match(url)
+    refs, more_refs = _compact_references(rows, ref_budget, match.group(1) if match else None)
     if refs:
         evidence_parts.append(refs)
+    if more_refs:
+        evidence_parts.append(more_refs)
     if conflict:
         blocker = conflict
         next_step = ("Verify the conflict against the parent issue, its sub-issues and closing PRs, "
