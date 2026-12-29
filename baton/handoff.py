@@ -902,27 +902,60 @@ class Sections:
     evidence: str = ""
 
 
+_OPEN_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
 def _format_section(heading, value):
     return f"{heading}\n{value}" if "\n" in value else f"{heading} {value}"
 
 
-def render_sections(sections):
-    """Plain unbounded rendering of SECTIONS in blocker, next-step, evidence order."""
-    blocks = [_format_section("Blocker:", sections.blocker.strip()),
-              _format_section("Next step:", sections.next_step.strip())]
-    if sections.evidence.strip():
-        blocks.append(_format_section("Evidence:", sections.evidence.strip()))
-    return "\n\n".join(blocks)
+def _open_fence(text):
+    """The unclosed Markdown code fence `(char, length)` at the end of TEXT, or None when balanced."""
+    fence = None
+    for line in text.splitlines():
+        if fence is None:
+            match = _OPEN_FENCE_RE.match(line)
+            if match:
+                marker, info = match.group(1), match.group(2)
+                if marker[0] == "`" and "`" in info:
+                    continue
+                fence = (marker[0], len(marker))
+        else:
+            ch, length = fence
+            if re.match(rf"^ {{0,3}}{re.escape(ch)}{{{length},}}[ \t]*$", line):
+                fence = None
+    return fence
 
 
 def _fit_section(heading, value, limit):
-    """HEADING and scrubbed VALUE fitted within LIMIT characters, including heading and truncation indicator."""
+    """HEADING and scrubbed VALUE fitted within LIMIT characters with balanced Markdown fences."""
     block = _format_section(heading, value)
     if len(block) <= limit:
-        return block
+        fence = _open_fence(block)
+        if fence is None:
+            return block
+        closing = f"\n{fence[0] * fence[1]}"
+        if len(block) + len(closing) <= limit:
+            return block + closing
     if limit <= len(TRUNCATED):
-        return block[:max(limit, 0)]
-    return block[:limit - len(TRUNCATED)].rstrip() + TRUNCATED
+        cut = block[:max(limit, 0)]
+        return heading[:max(limit, 0)] if _open_fence(cut) else cut
+    cut = block[:limit - len(TRUNCATED)].rstrip()
+    fence = _open_fence(cut)
+    if fence is None:
+        return cut + TRUNCATED
+    while True:
+        ch, length = fence
+        suffix = f"\n{ch * length}\n{TRUNCATED.lstrip()}"
+        if len(suffix) >= limit:
+            return f"{heading}{TRUNCATED}"[:limit]
+        cut = block[:limit - len(suffix)].rstrip()
+        new_fence = _open_fence(cut)
+        if new_fence is None:
+            return cut + TRUNCATED
+        if new_fence == fence:
+            return cut + suffix
+        fence = new_fence
 
 
 def fit_sections(env, sections, cap=COMMENT_CAP):
@@ -1431,7 +1464,7 @@ def run_restore_failed(env, failure, *, kind, number, hooks, episode=""):
             hooks=hooks, remove=remove)
 
 
-def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item="", episode="",
+def perform(env, reason, *, kind, number, title, text="", hooks, remove=(), item="", episode="",
             snapshot="", revalidate=None, after_labels=None, observed_actions=None,
             transient=False, continuation=None, resume=False, fallback=False, before_labels=None, grant_round="",
             fields=None, loop_facts=False, facts="", head="", evidence=None, sections=None, bind_notice=None):

@@ -175,32 +175,44 @@ def parse_handoff_sections(reply):
     return tuple("\n".join(buckets[key]).strip() for key in ("blocker", "next step", "evidence", "preamble"))
 
 
+def _compact_references(rows):
+    if not rows:
+        return ""
+    subs = ", ".join(f'{row["repo"]}#{row["number"]} ({row["state_reason"]})' for row in rows)
+    prs = list(dict.fromkeys(f'{pr["repo"]}#{pr["number"]}' for row in rows for pr in row["prs"]))
+    lines = [f"Sub-issues: {subs}"]
+    if prs:
+        lines.append(f"Closing PRs: {', '.join(prs)}")
+    return defang_markers("\n".join(lines))
+
+
 def build_handoff_sections(url, rows, *, outcome, reply, conflict=None):
     """Build structured Blocker/Next step/Evidence sections for a closing-check handoff (#1215)."""
-    fallback_evidence = defang_markers(render_evidence(rows))
     body = _strip_verdict(reply, outcome)
     parsed_blocker, parsed_next, parsed_evidence, preamble = parse_handoff_sections(body)
     evidence_parts = [f"Parent: {url}"]
+    refs = _compact_references(rows)
+    if refs:
+        evidence_parts.append(refs)
     if conflict:
         blocker = conflict
         next_step = ("Verify the conflict against the parent issue, its sub-issues and closing PRs, "
                      "close the parent by hand if appropriate, or rerun the closing check by removing `ready-for-human`.")
-        extra = body or fallback_evidence
-        if extra:
-            evidence_parts.append(extra)
+        if body:
+            evidence_parts.append(body)
     elif outcome == "SPEC: handoff":
         blocker = parsed_blocker or "The closing check did not identify a specific blocker."
         next_step = parsed_next or (_VERIFY_FINDING if parsed_blocker else _COMPARE_PARENT)
     else:
-        invalid = f"The closing check ended without a valid verdict (`{outcome}`)."
+        invalid = "The closing check ended without a valid verdict."
         blocker = f"{invalid} Reported blocker: {parsed_blocker}" if parsed_blocker else invalid
         next_step = _VERIFY_FINDING if parsed_blocker else _COMPARE_PARENT
+        if outcome:
+            evidence_parts.append(f"Raw verdict: {defang_markers(outcome)}")
         if parsed_next:
             evidence_parts.append(f"Reported next step: {parsed_next}")
     if not conflict:
         evidence_parts.extend(part for part in (parsed_evidence, preamble) if part)
-        if not parsed_evidence and not preamble and fallback_evidence:
-            evidence_parts.append(fallback_evidence)
     return owner_handoff.Sections(blocker=blocker, next_step=next_step, evidence="\n".join(evidence_parts))
 
 
@@ -208,8 +220,8 @@ def handoff(tick, issue, sections):
     """The owner takes over the parent: ready-for-human, agent-wip removed."""
     return owner_handoff.perform(
         tick.env, "closing_check_handoff", kind="issue", number=issue, remove=("agent-wip",),
-        title=f"#{issue}: closing check needs you", text=owner_handoff.render_sections(sections),
-        sections=sections, hooks=tick.hooks(issue), item=issue, episode=issue)
+        title=f"#{issue}: closing check needs you", sections=sections,
+        hooks=tick.hooks(issue), item=issue, episode=issue)
 
 
 def runner_logins(env):
@@ -342,7 +354,7 @@ def run(tick, issue):
             title=f"#{issue}: closing check failed", text=f"{vendor}'s closing check failed: {outcome}",
             hooks=tick.hooks(issue), item=issue, episode=issue)
         return 80
-    if outcome in REASONS and not ends_with(reply, outcome):
+    if outcome in (*REASONS, "SPEC: handoff") and not ends_with(reply, outcome):
         outcome = f"{outcome} (not the end of the reply)"   # an adapter may find a verdict inside prose
     url = f"https://github.com/{tick.gh_repo}/issues/{issue}"
     conflict = None

@@ -428,18 +428,39 @@ def test_sections_give_unused_actionable_reservation_to_evidence(gh, notes):
     assert len(evidence_block) > 1300
 
 
-def test_sections_fit_one_way_door_question_budget_and_keep_door_details(gh, notes, monkeypatch):
+def _one_way_door_sections(gh, monkeypatch, sections):
     _stub_live_advisor(monkeypatch, "needs owner", one_way_door="issue #7 is labelled security")
-    sections = handoff.Sections(blocker="B" * 500, next_step="N" * 500, evidence="E" * 1200)
-    assert perform("closing_check_handoff", kind="issue", text="fallback", sections=sections).handed_off
+    assert perform("closing_check_handoff", kind="issue", text="", sections=sections).handed_off
     [body] = posted(gh)
     before_door, after_door = body.split("\n\nOne-way door: ", 1)
     question = "\n\n".join(before_door.split("\n\n")[1:])
     assert len(question) <= handoff.QUESTION_CAP
-    blocker_block, next_block, evidence_block = question.split("\n\n")
+    return question.split("\n\n"), after_door
+
+
+def test_sections_fit_one_way_door_question_budget_and_keep_door_details(gh, notes, monkeypatch):
+    sections = handoff.Sections(blocker="B" * 500, next_step="N" * 500, evidence="E" * 1200)
+    (blocker_block, next_block, evidence_block), after_door = _one_way_door_sections(gh, monkeypatch, sections)
     assert len(blocker_block) <= handoff.QUESTION_CAP * 40 // 100
     assert len(next_block) <= handoff.QUESTION_CAP * 40 // 100
     assert blocker_block.startswith("Blocker: ") and next_block.startswith("Next step: ")
     assert evidence_block.startswith("Evidence: ")
     assert "issue #7 is labelled security." in after_door and "Options: handoff." in after_door
+
+
+def test_sections_close_truncated_fenced_code_blocks_within_budget(gh, notes, monkeypatch):
+    fenced_blocker = "Failing diff:\n```python\n" + "x = 1\n" * 120 + "```"
+    sections = handoff.Sections(
+        blocker=fenced_blocker,
+        next_step="Confirm the fix and remove `ready-for-human`.",
+        evidence="Parent: https://github.com/owner/app/issues/7",
+    )
+    (blocker_block, next_block, evidence_block), after_door = _one_way_door_sections(gh, monkeypatch, sections)
+    assert len(blocker_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert blocker_block.count("```") == 2
+    assert blocker_block.endswith("\n```\n… [truncated]")
+    assert next_block == "Next step: Confirm the fix and remove `ready-for-human`."
+    assert "https://github.com/owner/app/issues/7" in evidence_block
+    assert "Options: handoff." in after_door
+
 

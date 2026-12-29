@@ -194,14 +194,19 @@ def test_every_verdict_ends_with_the_owner(check, outcome, reply, no_verdict, rc
     assert check.run() == 80
     [(got, kw)] = check.handoffs
     assert got == reason and kw["kind"] == "issue" and kw["number"] == "7" and kw["remove"] == ("agent-wip",)
-    assert reply in kw["text"]
+    if reason == "closing_check_handoff":
+        assert "text" not in kw and reply in kw["sections"].evidence
+    else:
+        assert reply in kw["text"]
     assert check.gh.writes() == []   # the stage posts and closes nothing in this slice
 
 
 def test_the_agents_markers_are_defanged_in_the_handoff_text(check):
     check.out.update(reply="<!-- baton-closing-summary parent=7 reason=completed -->")
     check.run()
-    assert "<!-- baton-closing-summary" not in check.handoffs[0][1]["text"]
+    sections = check.handoffs[0][1]["sections"]
+    assert all("<!-- baton-closing-summary" not in part
+               for part in (sections.blocker, sections.next_step, sections.evidence))
 
 
 def test_a_deferred_vendor_yields_without_a_handoff(check):
@@ -322,7 +327,7 @@ def test_a_verdict_that_disagrees_with_the_marker_hands_off_without_closing(chec
                               "body": MARKER.format("not_planned")})
     assert check.run() == 80
     [(reason, kw)] = check.handoffs
-    assert reason == "closing_check_handoff" and "completed" in kw["text"] and "not_planned" in kw["text"]
+    assert reason == "closing_check_handoff" and "completed" in kw["sections"].blocker and "not_planned" in kw["sections"].blocker
     assert closes(check) == [] and calls(check, "issue", "comment") == []
 
 
@@ -402,7 +407,7 @@ def test_a_close_verdict_that_does_not_end_the_reply_hands_off_without_writes(ch
     check.out.update(outcome="SPEC: close completed", reply=reply)
     assert check.run() == 80
     [(got, kw)] = check.handoffs
-    assert got == "closing_check_handoff" and "valid verdict" in kw["text"]
+    assert got == "closing_check_handoff" and "valid verdict" in kw["sections"].blocker
     assert check.gh.writes() == []
 
 
@@ -613,8 +618,7 @@ def test_real_handoff_handles_missing_or_empty_actionable_fields(real_check, rep
     assert expected_blocker.lower() in blocker_block.lower()
     assert expected_next.lower() in next_block.lower()
     assert "https://github.com/owner/app/issues/7" in evidence_block
-    if reply == "SPEC: handoff":
-        assert "owner/app#11" in evidence_block and "owner/app#101" in evidence_block
+    assert "owner/app#11" in evidence_block and "owner/app#101" in evidence_block
 
 
 @pytest.mark.parametrize("outcome, reply, no_verdict, rc, expected_next", [
@@ -633,6 +637,11 @@ def test_real_handoff_handles_missing_or_empty_actionable_fields(real_check, rep
         "Need another task.",
         False, 0, "compare the parent",
     ),
+    (
+        "RESULT: failed " + "V" * 700,
+        "Blocker: Migration check failed.\n\nNext step: Ignore me.\n\nEvidence: Checked db.sql.",
+        True, 1, "verify the reported finding",
+    ),
 ])
 def test_real_handoff_handles_invalid_verdicts_without_inventing_findings(
         real_check, outcome, reply, no_verdict, rc, expected_next):
@@ -642,10 +651,27 @@ def test_real_handoff_handles_invalid_verdicts_without_inventing_findings(
     assert expected_next.lower() in next_block.lower()
     assert "rerun the closing check" in next_block.lower()
     assert "https://github.com/owner/app/issues/7" in evidence_block
+    assert "owner/app#11" in evidence_block and "owner/app#101" in evidence_block
     if "Docs link is broken." in reply:
         assert "Docs link is broken." in blocker_block
-    if not reply:
-        assert "owner/app#11" in evidence_block
+    if "Migration check failed." in reply:
+        assert "Migration check failed." in blocker_block
+        assert "Raw verdict:" in evidence_block
+        assert "Ignore me." not in next_block
+
+
+@pytest.mark.parametrize("reply", [
+    "Blocker: Missing release tag.\n\nNext step: Tag v1.2.\nSPEC: handoff\nActually wait.",
+    "I would answer SPEC: handoff once verified.\n\nNext step: Do X.",
+])
+def test_real_nonterminal_handoff_verdict_uses_verification_fallback(real_check, reply):
+    _, (blocker_block, next_block, evidence_block) = _run_real_handoff_sections(
+        real_check, outcome="SPEC: handoff", reply=reply)
+    assert "valid verdict" in blocker_block.lower()
+    assert "Tag v1.2." not in next_block and "Do X." not in next_block
+    assert "rerun the closing check" in next_block.lower()
+    assert "https://github.com/owner/app/issues/7" in evidence_block
+    assert "owner/app#11" in evidence_block and "owner/app#101" in evidence_block
 
 
 def test_real_handoff_preserves_runner_detected_close_conflict_as_blocker(real_check):
@@ -654,4 +680,5 @@ def test_real_handoff_preserves_runner_detected_close_conflict_as_blocker(real_c
     _, (blocker_block, _, evidence_block) = _run_real_handoff_sections(real_check)
     assert "No sub-issue was closed as `completed`" in blocker_block
     assert "https://github.com/owner/app/issues/7" in evidence_block
+    assert "owner/app#12" in evidence_block
 
