@@ -495,6 +495,23 @@ def _posted_handoff_reason(comment_body):
     return "\n\n".join(blocks[1:-1])
 
 
+def _run_real_handoff(real_check, **out_updates):
+    if out_updates:
+        real_check.out.update(**out_updates)
+    assert real_check.run() == 80
+    assert [c[0] + ":" + c[1] for c in real_check.gh.writes()] == ["issue:comment", "issue:edit"]
+    [posted] = real_check.gh.comments
+    body = posted["body"]
+    assert body.split("\n")[0] == "<!-- baton-handoff reason=closing_check_handoff -->"
+    return body
+
+
+def _run_real_handoff_sections(real_check, **out_updates):
+    reason = _posted_handoff_reason(_run_real_handoff(real_check, **out_updates))
+    assert len(reason) <= handoff.COMMENT_CAP
+    return reason, reason.split("\n\n")
+
+
 def test_prompt_requests_blocker_next_step_and_evidence_for_handoffs(check):
     check.run()
     prompt = check.dispatched[0]["prompt"]
@@ -513,17 +530,11 @@ def test_real_ordinary_handoff_preserves_blocker_and_next_step_before_long_evide
         "Next step: Verify the npm publish workflow and remove `ready-for-human`.\n"
         "SPEC: handoff"
     )
-    real_check.out.update(outcome="SPEC: handoff", reply=reply)
-    assert real_check.run() == 80
-
-    assert [c[0] + ":" + c[1] for c in real_check.gh.writes()] == ["issue:comment", "issue:edit"]
+    body = _run_real_handoff(real_check, outcome="SPEC: handoff", reply=reply)
     [edit] = calls(real_check, "issue", "edit")
     assert "--remove-label" in edit and "agent-wip" in edit
     assert "--add-label" in edit and "ready-for-human" in edit
 
-    [posted] = real_check.gh.comments
-    body = posted["body"]
-    assert body.split("\n")[0] == "<!-- baton-handoff reason=closing_check_handoff -->"
     reason = _posted_handoff_reason(body)
     assert len(reason) <= handoff.COMMENT_CAP
     assert reason.index("Blocker:") < reason.index("Next step:") < reason.index("Evidence:")
@@ -550,13 +561,7 @@ def test_real_one_way_door_handoff_fits_question_budget_and_keeps_actionable_fie
         "Next step: Confirm the production migration ran, then remove `ready-for-human`.\n"
         "SPEC: handoff"
     )
-    real_check.out.update(outcome="SPEC: handoff", reply=reply)
-    assert real_check.run() == 80
-
-    assert [c[0] + ":" + c[1] for c in real_check.gh.writes()] == ["issue:comment", "issue:edit"]
-    [posted] = real_check.gh.comments
-    body = posted["body"]
-    assert body.split("\n")[0] == "<!-- baton-handoff reason=closing_check_handoff -->"
+    body = _run_real_handoff(real_check, outcome="SPEC: handoff", reply=reply)
     before_door, after_door = body.split("\n\nOne-way door: ", 1)
     question = "\n\n".join(before_door.split("\n\n")[1:])
     assert len(question) <= handoff.QUESTION_CAP
@@ -575,13 +580,8 @@ def test_real_handoff_caps_oversized_blocker_and_next_step_independently(real_ch
         f"Evidence: {'E' * 2000}\n"
         "SPEC: handoff"
     )
-    real_check.out.update(outcome="SPEC: handoff", reply=reply)
-    assert real_check.run() == 80
-
-    [posted] = real_check.gh.comments
-    reason = _posted_handoff_reason(posted["body"])
-    assert len(reason) <= handoff.COMMENT_CAP
-    blocker_block, next_block, evidence_block = reason.split("\n\n")
+    _, (blocker_block, next_block, evidence_block) = _run_real_handoff_sections(
+        real_check, outcome="SPEC: handoff", reply=reply)
     assert len(blocker_block) <= handoff.COMMENT_CAP * 40 // 100
     assert len(next_block) <= handoff.COMMENT_CAP * 40 // 100
     assert blocker_block.startswith("Blocker: B") and blocker_block.endswith(" … [truncated]")
@@ -607,14 +607,9 @@ def test_real_handoff_caps_oversized_blocker_and_next_step_independently(real_ch
     ),
 ])
 def test_real_handoff_handles_missing_or_empty_actionable_fields(real_check, reply, expected_blocker, expected_next):
-    real_check.out.update(outcome="SPEC: handoff", reply=reply)
-    assert real_check.run() == 80
-
-    [posted] = real_check.gh.comments
-    reason = _posted_handoff_reason(posted["body"])
-    assert len(reason) <= handoff.COMMENT_CAP
+    reason, (blocker_block, next_block, evidence_block) = _run_real_handoff_sections(
+        real_check, outcome="SPEC: handoff", reply=reply)
     assert reason.index("Blocker:") < reason.index("Next step:") < reason.index("Evidence:")
-    blocker_block, next_block, evidence_block = reason.split("\n\n")
     assert expected_blocker.lower() in blocker_block.lower()
     assert expected_next.lower() in next_block.lower()
     assert "https://github.com/owner/app/issues/7" in evidence_block
@@ -641,13 +636,8 @@ def test_real_handoff_handles_missing_or_empty_actionable_fields(real_check, rep
 ])
 def test_real_handoff_handles_invalid_verdicts_without_inventing_findings(
         real_check, outcome, reply, no_verdict, rc, expected_next):
-    real_check.out.update(outcome=outcome, reply=reply, no_verdict=no_verdict, rc=rc)
-    assert real_check.run() == 80
-
-    [posted] = real_check.gh.comments
-    reason = _posted_handoff_reason(posted["body"])
-    assert len(reason) <= handoff.COMMENT_CAP
-    blocker_block, next_block, evidence_block = reason.split("\n\n")
+    _, (blocker_block, next_block, evidence_block) = _run_real_handoff_sections(
+        real_check, outcome=outcome, reply=reply, no_verdict=no_verdict, rc=rc)
     assert "valid verdict" in blocker_block.lower()
     assert expected_next.lower() in next_block.lower()
     assert "rerun the closing check" in next_block.lower()
@@ -661,13 +651,7 @@ def test_real_handoff_handles_invalid_verdicts_without_inventing_findings(
 def test_real_handoff_preserves_runner_detected_close_conflict_as_blocker(real_check):
     verdict(real_check, "SPEC: close completed", "Evidence: " + "x" * 2000)
     real_check.gh.subs = [SUBS[1]]   # no completed sub-issue
-    assert real_check.run() == 80
-
-    [posted] = real_check.gh.comments
-    reason = _posted_handoff_reason(posted["body"])
-    assert len(reason) <= handoff.COMMENT_CAP
-    blocker_block, next_block, evidence_block = reason.split("\n\n")
+    _, (blocker_block, _, evidence_block) = _run_real_handoff_sections(real_check)
     assert "No sub-issue was closed as `completed`" in blocker_block
     assert "https://github.com/owner/app/issues/7" in evidence_block
-    assert [c[0] + ":" + c[1] for c in real_check.gh.writes()] == ["issue:comment", "issue:edit"]
 
