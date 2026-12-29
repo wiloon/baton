@@ -20,6 +20,14 @@ WORKTREE = "closing-{issue}"
 REASONS = {"SPEC: close completed": "completed", "SPEC: close not_planned": "not_planned"}
 MARKER = "<!-- baton-closing-summary parent={issue} reason={reason} by={vendor}{model} -->"
 MARKER_RE = re.compile(rf"<!-- baton-closing-summary parent=(\d+) reason=(completed|not_planned)(?: by={MARKER_VENDOR}{MODEL_FIELD})? -->")
+_SECTION_RE = re.compile(
+    r"^\s*(?:(?:#{1,6}\s+)?(?:\*\*)?(Blocker|Next step|Evidence)(?:\*\*)?\s*:"
+    r"|#{1,6}\s+(?:\*\*)?(Blocker|Next step|Evidence)(?:\*\*)?)\s*(?:\*\*)?\s*(.*)$",
+    re.IGNORECASE,
+)
+_VERIFY_FINDING = "Verify the reported finding above, then rerun the closing check by removing `ready-for-human`."
+_COMPARE_PARENT = ("Compare the parent issue's requirements with its sub-issues and closing PRs, "
+                   "then rerun the closing check by removing `ready-for-human`.")
 CLOSING_PRS = """
 query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -142,13 +150,68 @@ def remove_worktree(repo_dir, wt):
     return git_retry.run(["git", "-C", str(repo_dir), "worktree", "remove", "--force", str(wt)]).returncode == 0
 
 
-def handoff(tick, issue, why):
+def _strip_verdict(reply, outcome):
+    lines = reply.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and outcome and lines[-1].strip() == outcome:
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+def parse_handoff_sections(reply):
+    """Parse Blocker, Next step and Evidence sections from REPLY; text before the first heading is preamble."""
+    buckets = {"blocker": [], "next step": [], "evidence": [], "preamble": []}
+    current = "preamble"
+    for line in reply.splitlines():
+        match = _SECTION_RE.match(line)
+        if match:
+            current = (match.group(1) or match.group(2)).lower()
+            rest = match.group(3).strip()
+            if rest:
+                buckets[current].append(rest)
+        else:
+            buckets[current].append(line)
+    return tuple("\n".join(buckets[key]).strip() for key in ("blocker", "next step", "evidence", "preamble"))
+
+
+def build_handoff_sections(url, rows, *, outcome, reply, conflict=None):
+    """Build structured Blocker/Next step/Evidence sections for a closing-check handoff (#1215)."""
+    fallback_evidence = defang_markers(render_evidence(rows))
+    body = _strip_verdict(reply, outcome)
+    parsed_blocker, parsed_next, parsed_evidence, preamble = parse_handoff_sections(body)
+    evidence_parts = [f"Parent: {url}"]
+    if conflict:
+        blocker = conflict
+        next_step = ("Verify the conflict against the parent issue, its sub-issues and closing PRs, "
+                     "close the parent by hand if appropriate, or rerun the closing check by removing `ready-for-human`.")
+        extra = body or fallback_evidence
+        if extra:
+            evidence_parts.append(extra)
+    elif outcome == "SPEC: handoff":
+        blocker = parsed_blocker or "The closing check did not identify a specific blocker."
+        next_step = parsed_next or (_VERIFY_FINDING if parsed_blocker else _COMPARE_PARENT)
+        evidence_parts.extend(part for part in (parsed_evidence, preamble) if part)
+        if not parsed_evidence and not preamble and fallback_evidence:
+            evidence_parts.append(fallback_evidence)
+    else:
+        invalid = f"The closing check ended without a valid verdict (`{outcome}`)."
+        blocker = f"{invalid} Reported blocker: {parsed_blocker}" if parsed_blocker else invalid
+        next_step = _VERIFY_FINDING if parsed_blocker else _COMPARE_PARENT
+        if parsed_next:
+            evidence_parts.append(f"Reported next step: {parsed_next}")
+        evidence_parts.extend(part for part in (parsed_evidence, preamble) if part)
+        if not parsed_evidence and not preamble and fallback_evidence:
+            evidence_parts.append(fallback_evidence)
+    return owner_handoff.Sections(blocker=blocker, next_step=next_step, evidence="\n".join(evidence_parts))
+
+
+def handoff(tick, issue, sections):
     """The owner takes over the parent: ready-for-human, agent-wip removed."""
-    url = f"https://github.com/{tick.gh_repo}/issues/{issue}"
     return owner_handoff.perform(
         tick.env, "closing_check_handoff", kind="issue", number=issue, remove=("agent-wip",),
-        title=f"#{issue}: closing check needs you", text=f"{why} {url}", hooks=tick.hooks(issue),
-        item=issue, episode=issue)
+        title=f"#{issue}: closing check needs you", text=owner_handoff.render_sections(sections),
+        sections=sections, hooks=tick.hooks(issue), item=issue, episode=issue)
 
 
 def runner_logins(env):
@@ -231,7 +294,7 @@ def close(tick, issue, outcome, reply, rows, vendor, model):
             raise Deferred(GITHUB, f"#{issue}: the closing summary is not visible yet")
     if reasons != {reason}:
         return (f"The closing check answered `{outcome}`, but the closing summary already posted names "
-                f"{', '.join(sorted(reasons))}: close it by hand if you agree.\n\n{reply}")
+                f"{', '.join(sorted(reasons))}.")
     pr_helpers.gh("api", "-X", "PATCH", f"repos/{tick.gh_repo}/issues/{issue}", "-f", "state=closed",
                   "-f", f"state_reason={reason}")   # a lost response is settled by reading the issue back
     if confirmed_closed(tick, issue, reason):
@@ -283,14 +346,13 @@ def run(tick, issue):
         return 80
     if outcome in REASONS and not ends_with(reply, outcome):
         outcome = f"{outcome} (not the end of the reply)"   # an adapter may find a verdict inside prose
+    url = f"https://github.com/{tick.gh_repo}/issues/{issue}"
+    conflict = None
     if outcome in REASONS:
         notify.log(f"#{issue}: closing check verdict: {outcome}")
-        why = close(tick, issue, outcome, reply, rows, vendor, out.get("model"))
-        if why is None:
+        conflict = close(tick, issue, outcome, reply, rows, vendor, out.get("model"))
+        if conflict is None:
             return 80
-    elif outcome == "SPEC: handoff":
-        why = f"The closing check could not decide.\n\n{reply}"
-    else:
-        why = f"The closing check ended without a valid verdict (`{outcome}`).\n\n{reply}"
-    handoff(tick, issue, why)
+    sections = build_handoff_sections(url, rows, outcome=outcome, reply=reply, conflict=conflict)
+    handoff(tick, issue, sections)
     return 80
