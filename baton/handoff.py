@@ -927,6 +927,11 @@ def _open_fence(text):
     return fence
 
 
+def _append_truncated(cut):
+    candidate = cut + TRUNCATED
+    return f"{cut}\n{TRUNCATED.lstrip()}" if _open_fence(candidate) is not None else candidate
+
+
 def _fit_section(heading, value, limit):
     """HEADING and scrubbed VALUE fitted within LIMIT characters with balanced Markdown fences."""
     block = _format_section(heading, value)
@@ -943,19 +948,18 @@ def _fit_section(heading, value, limit):
     cut = block[:limit - len(TRUNCATED)].rstrip()
     fence = _open_fence(cut)
     if fence is None:
-        return cut + TRUNCATED
+        return _append_truncated(cut)
     while True:
         ch, length = fence
         suffix = f"\n{ch * length}\n{TRUNCATED.lstrip()}"
         if len(suffix) >= limit:
             return f"{heading}{TRUNCATED}"[:limit]
-        cut = block[:limit - len(suffix)].rstrip()
-        new_fence = _open_fence(cut)
-        if new_fence is None:
-            return cut + TRUNCATED
-        if new_fence == fence:
+        if len(cut) + len(suffix) <= limit:
             return cut + suffix
-        fence = new_fence
+        cut = block[:limit - len(suffix)].rstrip()
+        fence = _open_fence(cut)
+        if fence is None:
+            return _append_truncated(cut)
 
 
 def fit_sections(env, sections, cap=COMMENT_CAP):

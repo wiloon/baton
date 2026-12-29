@@ -448,19 +448,46 @@ def test_sections_fit_one_way_door_question_budget_and_keep_door_details(gh, not
     assert "issue #7 is labelled security." in after_door and "Options: handoff." in after_door
 
 
-def test_sections_close_truncated_fenced_code_blocks_within_budget(gh, notes, monkeypatch):
-    fenced_blocker = "Failing diff:\n```python\n" + "x = 1\n" * 120 + "```"
+def _one_way_door_fenced_blocker(gh, monkeypatch, blocker):
     sections = handoff.Sections(
-        blocker=fenced_blocker,
+        blocker=blocker,
         next_step="Confirm the fix and remove `ready-for-human`.",
         evidence="Parent: https://github.com/owner/app/issues/7",
     )
-    (blocker_block, next_block, evidence_block), after_door = _one_way_door_sections(gh, monkeypatch, sections)
+    return _one_way_door_sections(gh, monkeypatch, sections)
+
+
+def test_sections_close_truncated_fenced_code_blocks_within_budget(gh, notes, monkeypatch):
+    fenced_blocker = "Failing diff:\n```python\n" + "x = 1\n" * 120 + "```"
+    (blocker_block, next_block, evidence_block), after_door = _one_way_door_fenced_blocker(
+        gh, monkeypatch, fenced_blocker)
     assert len(blocker_block) <= handoff.QUESTION_CAP * 40 // 100
     assert blocker_block.count("```") == 2
     assert blocker_block.endswith("\n```\n… [truncated]")
     assert next_block == "Next step: Confirm the fix and remove `ready-for-human`."
     assert "https://github.com/owner/app/issues/7" in evidence_block
     assert "Options: handoff." in after_door
+
+
+def test_sections_keep_truncation_notice_on_own_line_after_closing_fence(gh, notes, monkeypatch):
+    limit = handoff.QUESTION_CAP * 40 // 100
+    keep = limit - len(handoff.TRUNCATED)
+    code_len = keep - len("Blocker:\n```python\n") - len("\n```")
+    fenced_blocker = f"```python\n{'x' * code_len}\n```\nTrailing detail that forces truncation."
+    (blocker_block, _, _), _ = _one_way_door_fenced_blocker(gh, monkeypatch, fenced_blocker)
+    assert len(blocker_block) <= limit
+    assert handoff._open_fence(blocker_block) is None
+    assert blocker_block.endswith("\n```\n… [truncated]")
+
+
+def test_sections_truncate_long_tilde_fence_without_looping(gh, notes, monkeypatch):
+    limit = handoff.QUESTION_CAP * 40 // 100
+    lead = "a" * (100 - len("Blocker:\n") - 1)
+    fenced_blocker = f"{lead}\n{'~' * 100}\n{'x' * 200}"
+    (blocker_block, next_block, _), _ = _one_way_door_fenced_blocker(gh, monkeypatch, fenced_blocker)
+    assert len(blocker_block) <= limit
+    assert handoff._open_fence(blocker_block) is None
+    assert blocker_block.endswith(f"\n{handoff.TRUNCATED.lstrip()}")
+    assert next_block == "Next step: Confirm the fix and remove `ready-for-human`."
 
 
