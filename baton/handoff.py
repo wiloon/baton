@@ -851,6 +851,8 @@ def retry_ready_labels(env):
 
 COMMENT_CAP = 1500   # for the why text and for the advisor note, each
 QUESTION_CAP, DOOR_CAP = 700, 500   # a one-way door's question and match details, which leave room for its options
+TRUNCATED = " … [truncated]"
+ACTION_SHARE = 40   # percentage of the reason budget independently reserved for each actionable field
 PATH_PLACEHOLDER = "[runner path]"   # not in angle brackets: markdown would hide it
 OWNER_ACTION = {
     "issue": "Check the reason above; remove `ready-for-human` when baton should pick this up again.",
@@ -892,6 +894,54 @@ class Scrubbed(str):
     """Text already cleaned and fitted: _sanitize passes it on unchanged."""
 
 
+@dataclass(frozen=True)
+class Sections:
+    """Actionable handoff sections formatted within the comment or one-way-door reason budget (#1215)."""
+    blocker: str
+    next_step: str
+    evidence: str = ""
+
+
+def _format_section(heading, value):
+    return f"{heading}\n{value}" if "\n" in value else f"{heading} {value}"
+
+
+def render_sections(sections):
+    """Plain unbounded rendering of SECTIONS in blocker, next-step, evidence order."""
+    blocks = [_format_section("Blocker:", sections.blocker.strip()),
+              _format_section("Next step:", sections.next_step.strip())]
+    if sections.evidence.strip():
+        blocks.append(_format_section("Evidence:", sections.evidence.strip()))
+    return "\n\n".join(blocks)
+
+
+def _fit_section(heading, value, limit):
+    """HEADING and scrubbed VALUE fitted within LIMIT characters, including heading and truncation indicator."""
+    block = _format_section(heading, value)
+    if len(block) <= limit:
+        return block
+    if limit <= len(TRUNCATED):
+        return block[:max(limit, 0)]
+    return block[:limit - len(TRUNCATED)].rstrip() + TRUNCATED
+
+
+def fit_sections(env, sections, cap=COMMENT_CAP):
+    """Scrub SECTIONS first, reserve up to 40% of CAP independently for Blocker and Next step (including
+    each heading and truncation indicator), and give Evidence the remaining budget."""
+    blocker = _scrub(env, sections.blocker)
+    next_step = _scrub(env, sections.next_step)
+    evidence = _scrub(env, sections.evidence)
+    action_cap = (cap * ACTION_SHARE) // 100
+    blocker_block = _fit_section("Blocker:", blocker, action_cap)
+    next_block = _fit_section("Next step:", next_step, action_cap)
+    blocks = [blocker_block, next_block]
+    if evidence:
+        evidence_cap = cap - len(blocker_block) - len(next_block) - 4
+        if evidence_cap > 0:
+            blocks.append(_fit_section("Evidence:", evidence, evidence_cap))
+    return Scrubbed("\n\n".join(blocks))
+
+
 def _scrub(env, text):
     """TEXT without credentials and runner-host paths, not bounded."""
     text = advisor.redact(text, advisor.redaction_values(env)).strip()
@@ -909,7 +959,7 @@ def _sanitize(env, text, cap=COMMENT_CAP):
         return text
     text = _scrub(env, text)
     if len(text) > cap:
-        text = text[:cap] + " … [truncated]"
+        text = text[:cap] + TRUNCATED
     return text
 
 
@@ -1384,7 +1434,7 @@ def run_restore_failed(env, failure, *, kind, number, hooks, episode=""):
 def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item="", episode="",
             snapshot="", revalidate=None, after_labels=None, observed_actions=None,
             transient=False, continuation=None, resume=False, fallback=False, before_labels=None, grant_round="",
-            fields=None, loop_facts=False, facts="", head="", evidence=None, bind_notice=None):
+            fields=None, loop_facts=False, facts="", head="", evidence=None, sections=None, bind_notice=None):
     """Validate REASON, apply its rule or advisor action, and on handoff run labels/telemetry/notify.
 
     KIND is "pr" or "issue". REMOVE is labels to drop before adding ready-for-human. AFTER_LABELS
@@ -1409,7 +1459,9 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
     if entry is None:
         raise UnknownReason(f"unlisted handoff reason: {reported_reason!r}")
     episode = str(episode or item or number)
-    if evidence:
+    if sections:
+        text = fit_sections(env, sections, COMMENT_CAP)
+    elif evidence:
         text = fit_why(env, evidence)
 
     def finish(decision=None, door=None):
@@ -1421,9 +1473,10 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
             options = [*(action for action in door[1] if action != HANDOFF), HANDOFF]
             # The question and the match details each get their own bound, so the options always fit
             # inside the comment's cap.
-            asked = lambda: (f"{_sanitize(env, text() if callable(text) else text, QUESTION_CAP)}\n\n"
-                             f"One-way door: {_sanitize(env, door[0], DOOR_CAP)}.\n"
-                             f"Options: {', '.join(options)}.")
+            asked = lambda: (
+                f"{fit_sections(env, sections, QUESTION_CAP) if sections else _sanitize(env, text() if callable(text) else text, QUESTION_CAP)}\n\n"
+                f"One-way door: {_sanitize(env, door[0], DOOR_CAP)}.\n"
+                f"Options: {', '.join(options)}.")
         return _finish(env, reported_reason, entry, point=reason, kind=kind, number=number, title=title, text=asked,
                        hooks=hooks, remove=remove, item=item, episode=episode, after_labels=after_labels,
                        decision=decision, before_labels=before_labels, required=bool(door), head=head, door=door,
@@ -1477,7 +1530,8 @@ def perform(env, reason, *, kind, number, title, text, hooks, remove=(), item=""
                              revalidate=revalidate, rule=HANDOFF, mode=mode, terminal=not offered, spent_handoff=True,
                              category=entry.category if typed else None, grant_round=grant_round, fields=fields,
                              loop_facts=loop_facts, facts=facts, one_way=door,
-                             question=_sanitize(env, text() if callable(text) else text) if (door or mode == "live") else "")
+                             question=(fit_sections(env, sections, QUESTION_CAP if door else COMMENT_CAP) if sections
+                                       else _sanitize(env, text() if callable(text) else text)) if (door or mode == "live") else "")
     effective_door = door or decision.one_way_door
     if effective_door and mode == "live":
         return finish(decision, (effective_door, tuple(dict.fromkeys((*(() if decision.spent else offered), HANDOFF)))))

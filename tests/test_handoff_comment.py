@@ -367,3 +367,83 @@ def test_a_forged_newer_marker_does_not_hide_the_real_one(gh, notes):
 
 def test_the_parser_finds_nothing_in_no_comments():
     assert handoff.handed_off_marker([], "owner") is None
+
+
+# --- structured actionable handoff sections (#1215) -------------------------------------------
+
+
+def _reason_block(body):
+    """The reason paragraph(s) between the header line and the final `Next:` line."""
+    blocks = body.split("\n\n")
+    return "\n\n".join(blocks[1:-1])
+
+
+def test_sections_fit_ordinary_budget_preserving_blocker_and_next_step_before_long_evidence(gh, notes):
+    env = session.resolve()
+    token = "ghp_" + "b" * 36
+    sections = handoff.Sections(
+        blocker=f"Release blocked by {env.home}/secret.txt and {token}",
+        next_step="Publish the missing package and remove `ready-for-human`.",
+        evidence="E " * 1200 + "TAIL-EVIDENCE",
+    )
+    assert perform("closing_check_handoff", kind="issue", text="fallback", sections=sections).handed_off
+    [body] = posted(gh)
+    reason = _reason_block(body)
+    assert body.split("\n")[0] == "<!-- baton-handoff reason=closing_check_handoff -->"
+    assert len(reason) <= handoff.COMMENT_CAP
+    assert reason.index("Blocker:") < reason.index("Next step:") < reason.index("Evidence:")
+    assert "Release blocked by [runner path]/secret.txt and [redacted]" in reason
+    assert "Publish the missing package and remove `ready-for-human`." in reason
+    assert str(env.home) not in body and token not in body
+    assert "TAIL-EVIDENCE" not in reason and reason.endswith(" … [truncated]")
+
+
+def test_sections_reserve_up_to_40_percent_independently_for_each_actionable_field(gh, notes):
+    env = session.resolve()
+    sections = handoff.Sections(
+        blocker="B" * 1000,
+        next_step="N" * 1000,
+        evidence="E" * 1000,
+    )
+    fitted = handoff.fit_sections(env, sections, handoff.COMMENT_CAP)
+    assert len(fitted) <= handoff.COMMENT_CAP
+    blocker_block, next_block, evidence_block = fitted.split("\n\n")
+    assert blocker_block.startswith("Blocker: ") and blocker_block.endswith(" … [truncated]")
+    assert next_block.startswith("Next step: ") and next_block.endswith(" … [truncated]")
+    assert evidence_block.startswith("Evidence: ") and evidence_block.endswith(" … [truncated]")
+    assert len(blocker_block) <= handoff.COMMENT_CAP * 40 // 100
+    assert len(next_block) <= handoff.COMMENT_CAP * 40 // 100
+
+
+def test_sections_give_unused_actionable_reservation_to_evidence(gh, notes):
+    env = session.resolve()
+    sections = handoff.Sections(blocker="Short blocker.", next_step="Short step.", evidence="E" * 1500)
+    fitted = handoff.fit_sections(env, sections, handoff.COMMENT_CAP)
+    _, _, evidence_block = fitted.split("\n\n")
+    assert len(fitted) <= handoff.COMMENT_CAP
+    assert len(evidence_block) > 1300
+
+
+def test_sections_fit_one_way_door_question_budget_and_keep_door_details(gh, notes, monkeypatch):
+    decision = handoff.advisor.Decision("handoff", reason="needs owner", advised="handoff",
+                                        called=True, backend="deepseek", one_way_door="issue #7 is labelled security")
+    monkeypatch.setattr(handoff.advisor, "enabled", lambda env: True)
+    monkeypatch.setattr(handoff.advisor, "settings", lambda env: Advisor(env_file=None, mode="live"))
+    monkeypatch.setattr(handoff.advisor, "advise", lambda *a, **k: decision)
+    sections = handoff.Sections(
+        blocker="B" * 500,
+        next_step="N" * 500,
+        evidence="E" * 1200,
+    )
+    assert perform("closing_check_handoff", kind="issue", text="fallback", sections=sections).handed_off
+    [body] = posted(gh)
+    before_door, after_door = body.split("\n\nOne-way door: ", 1)
+    question = "\n\n".join(before_door.split("\n\n")[1:])
+    assert len(question) <= handoff.QUESTION_CAP
+    blocker_block, next_block, evidence_block = question.split("\n\n")
+    assert len(blocker_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert len(next_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert blocker_block.startswith("Blocker: ") and next_block.startswith("Next step: ")
+    assert evidence_block.startswith("Evidence: ")
+    assert "issue #7 is labelled security." in after_door and "Options: handoff." in after_door
+
