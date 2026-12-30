@@ -583,7 +583,10 @@ def test_real_one_way_door_handoff_fits_question_budget_and_keeps_actionable_fie
     assert str(env.home) not in body and token not in body and "END-OF-EVIDENCE" not in body
 
 
-def test_real_one_way_door_handoff_keeps_both_sub_issues_and_closing_prs_at_700_budget(real_check, monkeypatch):
+@pytest.mark.parametrize("long_cross_repo_first", [False, True], ids=["parent-repo", "long-cross-repo-first"])
+def test_real_one_way_door_handoff_keeps_both_sub_issues_and_closing_prs_at_700_budget(
+    real_check, monkeypatch, long_cross_repo_first,
+):
     _enable_one_way_door(real_check, monkeypatch)
     real_check.gh.subs = [
         {"number": n, "state": "closed", "state_reason": "completed", "title": f"Sub {n}", "repository_url": None}
@@ -596,6 +599,21 @@ def test_real_one_way_door_handoff_keeps_both_sub_issues_and_closing_prs_at_700_
         (14, None): page([]),
         (15, None): page([]),
     }
+    expected_sub, expected_pr = "owner/app#11", "owner/app#101"
+    if long_cross_repo_first:
+        long_repo = "integration-team/" + "long-cross-repository-name-" * 2 + "app"
+        real_check.gh.subs[0]["repository_url"] = f"https://api.github.com/repos/{long_repo}"
+        real_check.gh.subs[1]["repository_url"] = "https://api.github.com/repos/tools/subs"
+        real_check.gh.graphql[(11, None)] = page([
+            {**pr_node(101, "PR 101"), "repository": {"nameWithOwner": long_repo},
+             "url": f"https://github.com/{long_repo}/pull/101"},
+        ])
+        real_check.gh.graphql[(12, None)] = page([
+            {**pr_node(102, "PR 102"), "repository": {"nameWithOwner": "tools/fixes"},
+             "url": "https://github.com/tools/fixes/pull/102"},
+        ])
+        real_check.gh.subs = real_check.gh.subs[:2]
+        expected_sub, expected_pr = "tools/subs#12", "tools/fixes#102"
     reply = (
         f"Blocker: {'B' * 500}\n\n"
         f"Next step: {'N' * 500}\n\n"
@@ -610,8 +628,9 @@ def test_real_one_way_door_handoff_keeps_both_sub_issues_and_closing_prs_at_700_
     assert len(blocker_block) <= handoff.QUESTION_CAP * 40 // 100
     assert len(next_block) <= handoff.QUESTION_CAP * 40 // 100
     assert "Parent: https://github.com/owner/app/issues/7" in evidence_block
-    assert "Sub-issues: owner/app#11" in evidence_block
-    assert "Closing PRs: owner/app#101" in evidence_block
+    evidence_block = evidence_block.removesuffix(handoff.TRUNCATED)
+    assert re.search(rf"^Sub-issues: {re.escape(expected_sub)}(?=,|\n|$)", evidence_block, re.MULTILINE)
+    assert re.search(rf"^Closing PRs: {re.escape(expected_pr)}(?=,|\n|$)", evidence_block, re.MULTILINE)
 
 
 def test_real_handoff_caps_oversized_blocker_and_next_step_independently(real_check):

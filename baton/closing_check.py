@@ -203,7 +203,17 @@ def _compact_references(rows, budget, parent_repo=None):
         subs = [f"#{ref.removeprefix(prefix)}" if ref.startswith(prefix) else ref for ref in subs]
         prs = [f"#{ref.removeprefix(prefix)}" if ref.startswith(prefix) else ref for ref in prs]
         chosen_subs, chosen_prs = subs[:1], prs[:1]
-    sub_i, pr_i = len(chosen_subs), len(chosen_prs)
+    if prs and len(render(chosen_subs, chosen_prs)) > budget:
+        # The headings and separator have fixed lengths, so the shortest of each
+        # group fit together whenever any pair can fit.
+        short_subs, short_prs = [min(subs, key=len)], [min(prs, key=len)]
+        if len(render(short_subs, short_prs)) <= budget:
+            chosen_subs, chosen_prs = short_subs, short_prs
+    if chosen_subs:
+        subs.remove(chosen_subs[0])
+    if chosen_prs:
+        prs.remove(chosen_prs[0])
+    sub_i = pr_i = 0
     while True:
         added = False
         if sub_i < len(subs) and len(render(chosen_subs + [subs[sub_i]], chosen_prs)) <= budget:
