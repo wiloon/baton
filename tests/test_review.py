@@ -1037,7 +1037,7 @@ def passing_ci_handoff(loop, monkeypatch):
         if not captures:
             captures.append(saved)
             raise Deferred("handoff-retry", "fix_push_failed", lends_slot=False)
-        REAL_MERGE(merger, wt, screenshot, **kwargs)
+        return REAL_MERGE(merger, wt, screenshot, **kwargs)
 
     monkeypatch.setattr(merge.Merger, "merge_or_handoff", merge_step)
     return captures
@@ -1212,6 +1212,22 @@ def test_ci_requeue_waits_for_a_hold_added_during_ci(ci_requeue, monkeypatch):
     assert loop.gh.pr["state"] == "OPEN"
     assert "needs-info" in labels and not loop.checkpoint()
     assert len(loop.agents) == len(loop.comments()) == 1
+
+
+def test_ci_requeue_continues_with_a_fresh_conflict_review(ci_requeue, monkeypatch):
+    loop, _, labels = ci_requeue
+    head = loop.gh.pr["headRefOid"]
+    loop.gh.set(mergeStateStatus="DIRTY")
+    monkeypatch.setattr(merge.Merger, "ci_green", lambda *_: True)
+    monkeypatch.setattr(merge.conflict_fix, "run", lambda *_: merge.conflict_fix.ReviewAgain(head, "b" * 40, ""))
+    pick_ci_requeue(loop)
+    assert labels == {"agent-review"}
+    restarted = tick.Tick(loop.env)
+    steps = []
+    monkeypatch.setattr(restarted, "review_loop", lambda *a, **kw: steps.append(loop.checkpoint()["step"]) or 0)
+    with tick.session_bound(restarted.env):
+        restarted.pending_reviews()
+    assert steps == ["review"] and not loop.checkpoint().get("promotion")
 
 
 @pytest.mark.parametrize("kind", ["review", "fix", "forced review", "owner fix"])

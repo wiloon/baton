@@ -1910,7 +1910,7 @@ class Review:
         The round count continues and open design findings stay; the passed round's results go."""
         saved = checkpoint.read(self.checkpoint)
         cleared = ("merge_head", "fix_head", "code_verdict", "screenshot", "screenshot_checks",
-                   "screenshot_comment", "push_completed", "design_only", *self.BINDING_FIELDS)
+                   "screenshot_comment", "push_completed", "design_only", "promotion", *self.BINDING_FIELDS)
         checkpoint.write(self.checkpoint, {
             **saved, **dict.fromkeys(cleared, ""), "step": "review", "round": int(saved["round"]) + 1,
             "conflict_head": again.pre_head, "conflict_merge": again.merge_head,
