@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0060
 ---
 
 # The owner splits issues at planning time, and the pipeline never splits
