@@ -1442,7 +1442,7 @@ class Review:
         self.save_binding(review_evidence=json.dumps(evidence, sort_keys=True))
 
     def passing_post(self, dispatch, comments, kind, round):
-        row = owner_handoff.bound_comment(comments, dispatch["post"], self.owner)
+        row = owner_handoff.bound_comment(comments, dispatch["post"], self.owner, bot_login_of(self.env))
         header = parse_role_header(row["body"]) if row else None
         return row if header and (header["kind"], header["round"]) == (kind.replace("_", "-"), str(round)) else None
 
@@ -1556,7 +1556,7 @@ class Review:
         data.update(history)
         comments = history["comments"]
         bound = owner_handoff.bound_notice(comments, notice, repo=self.repo, pr=self.pr, owner=self.owner,
-                                           reason="ci_before_merge_not_green", head=head)
+                                           reason="ci_before_merge_not_green", head=head, bot=bot_login_of(self.env))
         code = evidence["review"]
         code_row = self.passing_post(code, comments, "review", round)
         if not bound or not code_row or code_row["id"] not in notice["comment_ids"]:

@@ -1044,9 +1044,23 @@ def passing_ci_handoff(loop, monkeypatch):
 
 
 @pytest.fixture
-def ci_requeue(loop, monkeypatch):
+def ci_requeue(loop, monkeypatch, request):
     passing_ci_handoff(loop, monkeypatch)
     edit = review.pr_helpers.gh
+    bot = getattr(request, "param", "")
+    runner_login = bot or "owner"
+    if bot:
+        app = config.GitHubApp(1, Path("unused.pem"), bot)
+        resolve = session.resolve
+
+        def app_session(value=None):
+            env = resolve(value)
+            return replace(env, config=replace(env.config, github_app=app))
+
+        monkeypatch.setattr(session, "resolve", app_session)
+        monkeypatch.setattr(review.pr_helpers, "authenticate",
+                            lambda args, app, limit, hook: (session.resolve().tools, limit))
+
     labels, events = set(), []
 
     def label(name, added=True, actor="owner"):
@@ -1065,7 +1079,11 @@ def ci_requeue(loop, monkeypatch):
         if args[:2] == ("pr", "edit") and result.returncode == 0:
             for flag, name in zip(args, args[1:]):
                 if flag in ("--add-label", "--remove-label") and (name in labels) != (flag == "--add-label"):
-                    label(name, flag == "--add-label")
+                    label(name, flag == "--add-label", actor=runner_login)
+        if bot and args[:2] == ("pr", "comment") and result.returncode == 0:
+            comments = loop.gh.pr["comments"]
+            comments[-1]["author"] = {"login": bot}
+            loop.gh.set(comments=comments)
         return result
 
     monkeypatch.setattr(review.pr_helpers, "gh", gh)
@@ -1087,7 +1105,9 @@ def pick_ci_requeue(loop, *, restart=False, argv=()):
     return runner
 
 
-@pytest.mark.parametrize(("green", "remove_handoff"), [(True, False), (False, False), (True, True)])
+@pytest.mark.parametrize(("ci_requeue", "green", "remove_handoff"), [
+    ("", True, False), ("", False, False), ("", True, True), ("baton-runner[bot]", True, False),
+], indirect=["ci_requeue"])
 def test_unchanged_ci_requeue_reenters_merge_without_another_verdict(ci_requeue, monkeypatch, green, remove_handoff):
     loop, label, labels = ci_requeue
     if remove_handoff:
@@ -1148,8 +1168,11 @@ def test_ci_requeue_reconciles_after_restart(ci_requeue, monkeypatch, stage):
     assert not loop.checkpoint() and len(loop.agents) == len(loop.comments()) == 1
 
 
-@pytest.mark.parametrize("changed", ["requeue race", "handoff race", "new handoff", "other actor", "unreadable",
-                                     "inputs", "head", "legacy", "screenshots", "closed", "linked hold", "ancestor hold"])
+@pytest.mark.parametrize(("ci_requeue", "changed"), [
+    *(("", change) for change in ("requeue race", "handoff race", "new handoff", "other actor", "unreadable",
+                                  "inputs", "head", "legacy", "screenshots", "closed", "linked hold", "ancestor hold")),
+    ("baton-runner[bot]", "app trigger"),
+], indirect=["ci_requeue"])
 def test_ci_requeue_preserves_holds_and_rejects_changed_evidence(ci_requeue, monkeypatch, changed):
     loop, label, labels = ci_requeue
     gh = review.pr_helpers.gh
@@ -1169,10 +1192,11 @@ def test_ci_requeue_preserves_holds_and_rejects_changed_evidence(ci_requeue, mon
     elif changed == "legacy":
         checkpoint.retire_dormant(loop.env["STATE"], PR)
         checkpoint.save_dormant(loop.env["STATE"], PR, {**saved, "review_evidence": "{}"}, notice)
-    elif changed in ("new handoff", "other actor"):
+    elif changed in ("new handoff", "other actor", "app trigger"):
         newer = "ready-for-human" if changed == "new handoff" else "agent-review"
         label(newer, False)
-        label(newer, actor="owner" if changed == "new handoff" else "another-user")
+        label(newer, actor={"new handoff": "owner", "other actor": "another-user",
+                            "app trigger": "baton-runner[bot]"}[changed])
         if changed == "new handoff":
             label("agent-review", False)
             label("agent-review")
@@ -1198,6 +1222,8 @@ def test_ci_requeue_preserves_holds_and_rejects_changed_evidence(ci_requeue, mon
         assert victim in loop.gh.pr["comments"][-1]["body"]
     else:
         assert "agent-review" in labels
+    if changed == "app trigger":
+        assert "does not authorize this CI handoff" in loop.gh.pr["comments"][-1]["body"]
 
 
 def test_ci_requeue_waits_for_a_hold_added_during_ci(ci_requeue, monkeypatch):

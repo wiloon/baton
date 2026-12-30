@@ -42,7 +42,7 @@ import tempfile
 import time
 
 from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, handoff_upkeep, hooks as telemetry, inherit, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_commands, pr_mirror, pr_contract, review, spec, statefile, tiers, tmp_sweep, vendors
-from .common import Deferred, RestoreFailed, git
+from .common import Deferred, RestoreFailed, bot_login_of, git, runner_authored
 from .eligibility import open_blockers, priority_of
 
 AGENT_REVIEW_NOTE = ("The PR description{issue} give the problem, its cause and the fix. Check the diagnosis first: does the "
@@ -982,6 +982,7 @@ class Tick:
     def promotion_labels(self, labels, events, intent):
         """Pending removals and the label, if any, whose exact consumption cannot be proved."""
         pending = []
+        bot = bot_login_of(self.env)
         for label, event_id in intent["labels"].items():
             trail = sorted((e for e in events if e.get("event") in ("labeled", "unlabeled")
                             and (e.get("label") or {}).get("name") == label and e["id"] >= event_id),
@@ -990,7 +991,8 @@ class Tick:
                     or (trail[-1]["event"] == "labeled") != (label in labels)
                     or len(trail) > 1 and (label not in intent["attempted"] or len(trail) != 2
                                           or trail[0]["event"] != "labeled" or trail[1]["event"] != "unlabeled"
-                                          or (trail[1].get("actor") or {}).get("login") != self.owner)):
+                                          or not runner_authored((trail[1].get("actor") or {}).get("login"),
+                                                                 self.owner, bot))):
                 return [], label
             if label in labels:
                 pending.append(label)
@@ -1018,8 +1020,9 @@ class Tick:
                 return fail("A fresh command arrived during the label edits. Reissue it on the held PR.")
             checkpoint.retire_reuse(self.state, pr)
             return 0
+        bot = bot_login_of(self.env)
         bound = owner_handoff.bound_notice(comments, notice, repo=self.gh_repo, pr=pr, owner=self.owner,
-                                            reason="ci_before_merge_not_green", head=saved.get("merge_head"))
+                                            reason="ci_before_merge_not_green", head=saved.get("merge_head"), bot=bot)
         if bound is None or not isinstance(bound.get("created_at"), str) or since < bound["created_at"]:
             return fail("The `ready-for-human` episode could not be bound to the CI handoff.")
         if any(bound["created_at"] <= e["created_at"] and e["id"] < held["id"] for e in events
@@ -1032,7 +1035,8 @@ class Tick:
             if (not trigger or trigger["event"] != "labeled" or "agent-review" not in labels
                     or (trigger.get("actor") or {}).get("login") != self.owner
                     or not isinstance(trigger.get("created_at"), str) or trigger["created_at"] <= since
-                    or trigger["id"] <= held["id"] or (held.get("actor") or {}).get("login") != self.owner
+                    or trigger["id"] <= held["id"]
+                    or not runner_authored((held.get("actor") or {}).get("login"), self.owner, bot)
                     or ((pr_commands.HELD in labels) != (ready["event"] == "labeled"))):
                 return fail("The latest `agent-review` label does not authorize this CI handoff.")
             intent = {"record": owner_handoff.body_digest(json.dumps(dormant, sort_keys=True)),
