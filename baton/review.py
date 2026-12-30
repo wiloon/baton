@@ -681,6 +681,7 @@ class Review:
         self.binding_fields = {}
         self.loop_id = ""
         self.queued_conflict_review = False
+        self.merge_guard = None
         self.review_choice = None   # the profile's review tier before the per-round path floor (#746)
         self.fail_reason = ""   # the handoff reason of the last failed run; ALREADY when it handed off itself
         self.failure = None     # the evidence of the last failed review run of this attempt (#920)
@@ -1441,7 +1442,7 @@ class Review:
         self.save_binding(review_evidence=json.dumps(evidence, sort_keys=True))
 
     def passing_post(self, dispatch, comments, kind, round):
-        row = owner_handoff.bound_comment(comments, dispatch["post"], self.owner)
+        row = owner_handoff.bound_comment(comments, dispatch["post"], self.owner, bot_login_of(self.env))
         header = parse_role_header(row["body"]) if row else None
         return row if header and (header["kind"], header["round"]) == (kind.replace("_", "-"), str(round)) else None
 
@@ -1555,7 +1556,7 @@ class Review:
         data.update(history)
         comments = history["comments"]
         bound = owner_handoff.bound_notice(comments, notice, repo=self.repo, pr=self.pr, owner=self.owner,
-                                           reason="ci_before_merge_not_green", head=head)
+                                           reason="ci_before_merge_not_green", head=head, bot=bot_login_of(self.env))
         code = evidence["review"]
         code_row = self.passing_post(code, comments, "review", round)
         if not bound or not code_row or code_row["id"] not in notice["comment_ids"]:
@@ -1827,6 +1828,10 @@ class Review:
         pr, wt = self.pr, self.wt
         approved = saved.get("merge_head", "")
         merger = merge.Merger(self.env, self.hooks, pr, self.issue)
+        if saved.get("promotion"):
+            if not self.merge_guard or not self.merge_guard():
+                return 0
+            merger.merge_guard = self.merge_guard
         try:
             again = conflict_fix.resume_publish(merger, wt, approved)
         except Deferred:
@@ -1905,7 +1910,7 @@ class Review:
         The round count continues and open design findings stay; the passed round's results go."""
         saved = checkpoint.read(self.checkpoint)
         cleared = ("merge_head", "fix_head", "code_verdict", "screenshot", "screenshot_checks",
-                   "screenshot_comment", "push_completed", "design_only", *self.BINDING_FIELDS)
+                   "screenshot_comment", "push_completed", "design_only", "promotion", *self.BINDING_FIELDS)
         checkpoint.write(self.checkpoint, {
             **saved, **dict.fromkeys(cleared, ""), "step": "review", "round": int(saved["round"]) + 1,
             "conflict_head": again.pre_head, "conflict_merge": again.merge_head,
@@ -2043,6 +2048,8 @@ class Review:
         fixer_round = ""   # the round whose findings the checkpointed fixer was selected for
         fix_rounds = []   # one entry per fix round that returned 0, for the review-limit snapshot
         saved = checkpoint.read(self.checkpoint)
+        if saved and saved.get("step") == "promotion":
+            return 0   # Tick must reconcile the label effects before this review is runnable.
         if saved:
             fix_rounds = load_fix_rounds(saved.get("fix_rounds", ""))
             note, fixer, reviewer = saved.get("note", ""), saved.get("fixer", ""), saved.get("reviewer", "")

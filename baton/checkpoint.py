@@ -19,7 +19,7 @@ OPTIONAL = ("code_verdict", "screenshot", "screenshot_checks", "screenshot_comme
             "screenshot_digest", "feedback_waiting", "post_waiting", "post_outcome", "extra",
             "merge_head", "push_completed", "design_open", "design_unusable",
             "design_shot_round", "design_only", "loop_id", "conflict_head", "conflict_merge",
-            "fixer_round", "findings_by", "findings_model", "fix_rounds", "review_evidence")
+            "fixer_round", "findings_by", "findings_model", "fix_rounds", "review_evidence", "promotion")
 SAFE = re.compile(r"[A-Za-z0-9_@%+=:,./-]*")   # bash leaves these unquoted
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # $'...' escapes that stand for one byte
@@ -160,12 +160,15 @@ def read(path):
         return None
 
 
-def write(path, values):
+def write(path, values, *, durable=False):
     """The same lines `save_review_step` wrote: FIELDS in order, empty when unset."""
     text = "".join(f"{name}={quote('' if values.get(name) is None else str(values[name]))}\n" for name in FIELDS)
     # The screenshot-review fields are written only for a round that has them: a checkpoint of
     # a round without screenshot review keeps its old bytes.
     text += "".join(f"{name}={quote(str(values[name]))}\n" for name in OPTIONAL if values.get(name))
+    if durable:
+        statefile.replace(path, text)
+        return
     # Replace it whole: a runner killed mid-write never leaves half a checkpoint.
     temp = Path(f"{path}.{os.getpid()}.tmp")
     temp.write_bytes(text.encode("utf-8", "surrogateescape"))
@@ -228,3 +231,15 @@ def retire_dormant(state, pr):
         except FileNotFoundError:
             return
         statefile.sync_directory(path.parent)
+
+
+def retire_reuse(state, pr):
+    """A fresh review or fix supersedes dormant evidence and any promotion of it."""
+    path = Path(state, f"review-pending-{pr}")
+    with statefile.locked(state):
+        saved = read(path) or {}
+        dormant = read_dormant(state, pr)
+        if saved.get("promotion") or dormant and saved == dormant[0]:
+            path.unlink()
+            statefile.sync_directory(path.parent)
+    retire_dormant(state, pr)

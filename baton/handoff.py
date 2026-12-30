@@ -231,8 +231,8 @@ def comment_binding_valid(binding, owner):
             and comment_boundary_valid(binding.get("comment_ids")))
 
 
-def bound_comment(comments, binding, owner):
-    """Find the unique unchanged owner comment posted outside a trusted posting boundary."""
+def bound_comment(comments, binding, owner, bot=""):
+    """Find the unique unchanged runner comment outside the owner-scoped posting boundary."""
     if (not comment_binding_valid(binding, owner) or not isinstance(comments, list)
             or any(not isinstance(row, dict) for row in comments)
             or not comment_boundary_valid([row.get("id") for row in comments])):
@@ -243,7 +243,7 @@ def bound_comment(comments, binding, owner):
         if row["id"] in excluded:
             continue
         fields = _comment_author_body({"user": row.get("user") or row.get("author"), "body": row.get("body")})
-        if fields and fields[0] == owner and _body_digest_matches(fields[1], binding["digest"]):
+        if fields and runner_authored(fields[0], owner, bot) and _body_digest_matches(fields[1], binding["digest"]):
             matches.append(row)
     return matches[0] if len(matches) == 1 else None
 
@@ -1084,14 +1084,14 @@ class HandedOff:
     head: str   # "" when the marker carries no head
 
 
-def handed_off_marker(comments, owner):
-    """The reason and head of the latest hand-off marker in COMMENTS written by OWNER (the runner's
-    login), or None. Only an exact first line counts; a defanged marker never matches (ADR 0045)."""
+def handed_off_marker(comments, owner, bot=""):
+    """The reason and head of the latest runner hand-off marker, or None.
+    Only an exact first line counts; a defanged marker never matches (ADR 0045)."""
     found = None
     for comment in comments:
         fields = _comment_author_body({"user": comment.get("user") or comment.get("author"),
                                        "body": comment.get("body")})
-        if fields is None or fields[0] != owner:
+        if fields is None or not runner_authored(fields[0], owner, bot):
             continue
         match = _MARKER_LINE.fullmatch(fields[1].split("\n", 1)[0])
         if match:
@@ -1111,12 +1111,12 @@ def notice_binding_valid(binding, *, repo, pr, owner, reason, head):
                  binding.get("reason"), binding.get("head")) == (repo, str(pr), "pr", reason, head))
 
 
-def bound_notice(comments, binding, *, repo, pr, owner, reason, head):
+def bound_notice(comments, binding, *, repo, pr, owner, reason, head, bot=""):
     """Recognize the rendered notice from separately supplied runner evidence."""
     if not notice_binding_valid(binding, repo=repo, pr=pr, owner=owner, reason=reason, head=head):
         return None
-    row = bound_comment(comments, binding, owner)
-    marker = handed_off_marker([row], owner) if row else None
+    row = bound_comment(comments, binding, owner, bot)
+    marker = handed_off_marker([row], owner, bot) if row else None
     return row if marker == HandedOff(reason, head) else None
 
 

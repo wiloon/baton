@@ -42,7 +42,7 @@ import tempfile
 import time
 
 from . import advisor, after_merge, agents, checkpoint, closing_check, dev, digest, eligibility, fix, fix_interrupt, handoff as owner_handoff, handoff_upkeep, hooks as telemetry, inherit, intake, log_retention, maintenance, merge, names, needs_verify, notify, pick, pr as pr_helpers, pr_commands, pr_mirror, pr_contract, review, spec, statefile, tiers, tmp_sweep, vendors
-from .common import Deferred, RestoreFailed, git
+from .common import Deferred, RestoreFailed, bot_login_of, git, runner_authored
 from .eligibility import open_blockers, priority_of
 
 AGENT_REVIEW_NOTE = ("The PR description{issue} give the problem, its cause and the fix. Check the diagnosis first: does the "
@@ -72,6 +72,10 @@ def parse_args(argv):
         print("python -m baton [ISSUE | pr N | review N | verify-queue | serve]", file=sys.stderr)
         raise Stop(2)
     return first, "", ""
+
+
+# agent-wip is the expected lifecycle label on an issue whose PR is already under review.
+REVIEW_ISSUE_HOLDS = frozenset(eligibility.HOLD_LABELS) - {"agent-wip"}
 
 
 class Tick:
@@ -283,11 +287,12 @@ class Tick:
         return False
 
     # --- agent steps that touch the item's markers ---------------------------------------
-    def review_loop(self, pr, wt, note, fixer="agent", reviewer="pool", fixed_by="", issue=""):
+    def review_loop(self, pr, wt, note, fixer="agent", reviewer="pool", fixed_by="", issue="", *, merge_guard=None):
         """The review rounds, then the merge or handoff (baton.review)."""
         self.active["review"] = self.active["reply_fix"] = self.active["pr"] = str(pr)
         self.active["pr_issue"] = str(issue)
         loop = review.Review(self.env.with_runtime(issue=issue), self.hooks(issue, pr), pr, wt, issue, fixed_by)
+        loop.merge_guard = merge_guard
         try:
             return loop.loop(note, fixer, reviewer)
         finally:
@@ -296,7 +301,7 @@ class Tick:
 
     def fix_pr(self, pr, wt, fixer, source, feedback, issue="", head="", *, owner_triggered=False, env=None):
         if owner_triggered:
-            checkpoint.retire_dormant(self.state, pr)
+            checkpoint.retire_reuse(self.state, pr)
         self.active["reply_fix"] = str(pr)
         self.active["pr_issue"] = str(issue)
         runner = fix.Runner((env or self.env).with_runtime(issue=issue, pr=str(pr)), self.hooks(issue, pr), pr, "")
@@ -563,7 +568,7 @@ class Tick:
     def cleanup(self):
         for pr in checkpoint.dormant_prs(self.state):
             if self.state_of("pr", pr) in ("MERGED", "CLOSED"):
-                checkpoint.retire_dormant(self.state, pr)
+                checkpoint.retire_reuse(self.state, pr)
         waiting_posts = {issue for issue, reason in self.pending_specs().items()
                          if reason in (*owner_handoff.SPEC_WRITE_POSTS, *owner_handoff.ISSUE_PUSHES)}
         waiting_pushes = self.fix_push_episodes()
@@ -827,6 +832,8 @@ class Tick:
             return 80
         if not saved:
             return 0
+        if saved.get("promotion"):
+            return self.resume_promotion(pr, path, saved)
         post = post_episodes or saved.get("post_waiting") or saved.get("post_outcome")
         push = pr in self.fix_push_episodes()
         if push:
@@ -893,20 +900,225 @@ class Tick:
                 continue
             except ValueError:
                 d = {"branch": "", "route": "", "issue": ""}
-            if self.pr_issue_held(pr, d["issue"]):
+            if self.pr_issue_held(pr, d["issue"], additional=REVIEW_ISSUE_HOLDS):
                 continue
-            return self.after_item(self.item(lambda: self.review_item(pr, d)))
+            done = self.after_item(self.item(lambda: self.review_item(pr, d)))
+            if done is not None:
+                return done
         return None
 
-    def pr_issue_held(self, pr, issue):
-        if issue and (hold := eligibility.owner_action_hold(self.gh_json, self.gh_repo, issue)):
+    def pr_issue_held(self, pr, issue, *, additional=()):
+        if issue and (hold := eligibility.owner_action_hold(self.gh_json, self.gh_repo, issue, additional=additional)):
             self.log(f"PR #{pr}: waits; {hold}")
             return True
         return False
 
+    def promotion_state(self, pr):
+        """Read live PR state and complete label history before deciding any label effects."""
+        data = self.gh_json("pr", "view", pr, "-R", self.gh_repo, "--json",
+                            f"{pr_commands.PR_FIELDS},body,closingIssuesReferences,labels")
+        events = pr_commands.read_events(self, pr)
+        if not isinstance(data, dict) or not isinstance(data.get("labels"), list) or events is None:
+            return None
+        labels = eligibility.label_names(data["labels"])
+        if None in labels or len(labels) != len(data["labels"]):
+            return None
+        for label in (*eligibility.HOLD_LABELS, *pr_commands.PIPELINE.values()):
+            readable, _ = eligibility.latest_label_event([events], label)
+            if not readable:
+                return None
+        return data, labels, events
+
+    def promotion_handoff(self, pr, issue, detail):
+        owner_handoff.perform(
+            self.env, "merge_failed", kind="pr", number=pr, item=pr, episode=issue or pr,
+            title=f"PR #{pr}: saved review could not resume",
+            text=f"{detail} Check `ready-for-human` and, when ready, remove it and reapply `agent-review`.",
+            hooks=self.hooks(issue, pr))
+        checkpoint.retire_reuse(self.state, pr)
+        return 80
+
+    def promotion_eligible(self, data, issue):
+        return (pr_contract.route(data, self.owner) in ("agent", "owner")
+                and pr_helpers.linked_task(data, self.gh_repo)[0] == issue
+                and not (issue and eligibility.owner_action_hold(
+                    self.gh_json, self.gh_repo, issue,
+                    additional=REVIEW_ISSUE_HOLDS)))
+
+    def resume_promotion(self, pr, path, saved):
+        issue = saved["ISSUE"]
+        if self.force_review or self.force_pr:
+            checkpoint.retire_reuse(self.state, pr)
+            return 0
+        snapshot = self.promotion_state(pr)
+        if snapshot is None:
+            return self.promotion_handoff(pr, issue, "The PR labels or their history could not be read.")
+        data, labels, _ = snapshot
+        if data.get("state") in ("MERGED", "CLOSED"):
+            checkpoint.retire_reuse(self.state, pr)
+            return 0
+        if "agent-fix" in labels:
+            checkpoint.retire_reuse(self.state, pr)
+            return 0
+        dormant = checkpoint.read_dormant(self.state, pr)
+        try:
+            intent = json.loads(saved["promotion"])
+            ids = intent["labels"]
+            valid = (set(ids) == {"agent-review", pr_commands.HELD}
+                     and all(type(value) is int for value in ids.values())
+                     and all(type(intent[key]) is int for key in ("notice", "episode"))
+                     and set(intent["attempted"]) <= set(ids))
+        except (AttributeError, TypeError, ValueError, KeyError):
+            valid = False
+        if not valid:
+            return self.promotion_handoff(pr, issue, "The saved promotion intent could not be read.")
+        if saved["step"] == "merge" and not dormant:
+            return self.run_promoted_review(pr, saved, intent)
+        matched = dormant and intent.get("record") == owner_handoff.body_digest(json.dumps(dormant, sort_keys=True))
+        if not matched:
+            return self.promotion_handoff(pr, issue, "The saved promotion no longer matches the CI handoff.")
+        return self.promote_review(pr, path, dormant, snapshot, intent)
+
+    def promotion_labels(self, labels, events, intent):
+        """Pending removals and the label, if any, whose exact consumption cannot be proved."""
+        pending = []
+        bot = bot_login_of(self.env)
+        for label, event_id in intent["labels"].items():
+            trail = sorted((e for e in events if e.get("event") in ("labeled", "unlabeled")
+                            and (e.get("label") or {}).get("name") == label and e["id"] >= event_id),
+                           key=lambda e: e["id"])
+            if (not trail or trail[0]["id"] != event_id
+                    or (trail[-1]["event"] == "labeled") != (label in labels)
+                    or len(trail) > 1 and (label not in intent["attempted"] or len(trail) != 2
+                                          or trail[0]["event"] != "labeled" or trail[1]["event"] != "unlabeled"
+                                          or not runner_authored((trail[1].get("actor") or {}).get("login"),
+                                                                 self.owner, bot))):
+                return [], label
+            if label in labels:
+                pending.append(label)
+        return pending, None
+
+    def promote_review(self, pr, path, dormant, snapshot, intent=None, *, edited=None):
+        saved, notice = dormant
+        issue = saved["ISSUE"]
+        fail = lambda detail: self.promotion_handoff(pr, issue, detail)
+        if snapshot is None:
+            return fail("The PR labels or their history could not be read.")
+        data, labels, events = snapshot
+        if data.get("state") in ("MERGED", "CLOSED"):
+            checkpoint.retire_reuse(self.state, pr)
+            return 80
+        if "agent-fix" in labels and edited is None:
+            checkpoint.retire_reuse(self.state, pr)
+            return 0
+        comments = review.read_rows(self.gh_repo, "issues", pr, "comments")
+        held = pr_commands.handoff_label(events) or {}
+        since = held.get("created_at", "")
+        if comments is not None and any(c[1] != "usage" for c in pr_commands.commands_since(
+                comments, self.owner, since)):
+            if pr_commands.HELD not in labels:
+                return fail("A fresh command arrived during the label edits. Reissue it on the held PR.")
+            checkpoint.retire_reuse(self.state, pr)
+            return 0
+        bot = bot_login_of(self.env)
+        bound = owner_handoff.bound_notice(comments, notice, repo=self.gh_repo, pr=pr, owner=self.owner,
+                                            reason="ci_before_merge_not_green", head=saved.get("merge_head"), bot=bot)
+        if bound is None or not isinstance(bound.get("created_at"), str) or since < bound["created_at"]:
+            return fail("The `ready-for-human` episode could not be bound to the CI handoff.")
+        if any(bound["created_at"] <= e["created_at"] and e["id"] < held["id"] for e in events
+               if e.get("event") == "labeled" and (e.get("label") or {}).get("name") == pr_commands.HELD
+               and isinstance(e.get("created_at"), str)):
+            return fail("A newer `ready-for-human` episode superseded the CI handoff.")
+        if intent is None:
+            _, trigger = eligibility.latest_label_event([events], "agent-review")
+            _, ready = eligibility.latest_label_event([events], pr_commands.HELD)
+            if (not trigger or trigger["event"] != "labeled" or "agent-review" not in labels
+                    or (trigger.get("actor") or {}).get("login") != self.owner
+                    or not isinstance(trigger.get("created_at"), str) or trigger["created_at"] <= since
+                    or trigger["id"] <= held["id"]
+                    or not runner_authored((held.get("actor") or {}).get("login"), self.owner, bot)
+                    or ((pr_commands.HELD in labels) != (ready["event"] == "labeled"))):
+                return fail("The latest `agent-review` label does not authorize this CI handoff.")
+            intent = {"record": owner_handoff.body_digest(json.dumps(dormant, sort_keys=True)),
+                      "notice": bound["id"], "episode": held["id"],
+                      "labels": {"agent-review": trigger["id"], pr_commands.HELD: ready["id"]},
+                      "attempted": []}
+        trigger_id = intent["labels"]["agent-review"]
+        if (labels & (set(eligibility.HOLD_LABELS) - {pr_commands.HELD} | {"agent-fix"})
+                or any(e.get("event") == "labeled" and (e.get("label") or {}).get("name") in eligibility.HOLD_LABELS
+                       and e["id"] > trigger_id for e in events)
+                or not self.promotion_eligible(data, issue)):
+            return fail("A hold or eligibility change prevents this `agent-review` requeue.")
+        if (bound["id"], held["id"]) != (intent["notice"], intent["episode"]):
+            return fail("A newer `ready-for-human` episode interrupted the requeue.")
+        if not review.validate_passing_evidence(self.env, pr, saved["wt"], issue, saved, notice=notice):
+            return fail("The passing review evidence no longer matches the PR.")
+        # Evidence reads can take time. Recheck the labels and timeline immediately before any edit
+        # or activation, and require the same baseline on replay.
+        if self.promotion_state(pr) != snapshot:
+            return fail("The PR or the `agent-review` or `ready-for-human` label changed during reconciliation.")
+        pending, disputed = self.promotion_labels(labels, events, intent)
+        if disputed:
+            return fail(f"Exact consumption of `{disputed}` could not be confirmed.")
+        if pending:
+            label = pending[0]
+            if label == edited:
+                return fail(f"The removal of `{label}` could not be confirmed.")
+            if label not in intent["attempted"]:
+                intent["attempted"].append(label)
+            checkpoint.write(path, {**saved, "step": "promotion", "promotion": json.dumps(intent)}, durable=True)
+            result = pr_helpers.gh("pr", "edit", pr, "-R", self.gh_repo, "--remove-label", label, backoff=())
+            observed = self.promotion_state(pr)
+            if observed == snapshot:
+                if result.returncode != 0:
+                    return 80
+                return fail(f"The removal of `{label}` could not be confirmed.")
+            return self.promote_review(pr, path, dormant, observed, intent, edited=label)
+        active = {**saved, "promotion": json.dumps(intent)}
+        checkpoint.write(path, active, durable=True)
+        checkpoint.retire_dormant(self.state, pr)
+        return self.run_promoted_review(pr, active, intent)
+
+    def run_promoted_review(self, pr, saved, intent):
+        issue = saved["ISSUE"]
+
+        def allowed():
+            snapshot = self.promotion_state(pr)
+            if snapshot is not None:
+                data, labels, events = snapshot
+                if data.get("state") in ("MERGED", "CLOSED") or "agent-fix" in labels:
+                    checkpoint.retire_reuse(self.state, pr)
+                    return False
+                pending, disputed = self.promotion_labels(labels, events, intent)
+                comments = review.read_rows(self.gh_repo, "issues", pr, "comments")
+                episode = pr_commands.handoff_label(events) or {}
+                if (not (pending or disputed or labels.intersection(eligibility.HOLD_LABELS))
+                        and self.promotion_eligible(data, issue) and comments is not None
+                        and not any(c[1] != "usage" for c in pr_commands.commands_since(
+                            comments, self.owner, episode.get("created_at")))):
+                    return True
+            self.promotion_handoff(pr, issue, "The activated merge has a hold, changed intent, or unreadable history.")
+            return False
+
+        rc = self.review_loop(pr, saved["wt"], saved["note"], saved["fixer"], saved["reviewer"],
+                              issue=issue, merge_guard=allowed)
+        return 75 if rc == 75 else 80
+
     def review_item(self, pr, d):
         url = f"https://github.com/{self.gh_repo}/pull/{pr}"
         head_ref, ok, issue = d["branch"], d["route"], d["issue"]
+        path = self.state / f"review-pending-{pr}"
+        if self.force_review:
+            checkpoint.retire_reuse(self.state, pr)
+        elif (saved := checkpoint.read(path) or {}).get("promotion"):
+            return self.resume_promotion(pr, path, saved)
+        elif dormant := checkpoint.read_dormant(self.state, pr):
+            return self.promote_review(pr, path, dormant, self.promotion_state(pr))
+        elif ok in ("owner", "agent"):
+            info = self.gh_json("pr", "view", pr, "-R", self.gh_repo, "--json", "labels")
+            if (not isinstance(info, dict)
+                    or eligibility.label_names(info.get("labels") or []) & {*eligibility.HOLD_LABELS, "agent-fix"}):
+                return 0
         pr_helpers.gh("pr", "edit", pr, "-R", self.gh_repo, "--remove-label", "agent-review")
         if ok not in ("owner", "agent"):
             self.notify(f"PR #{pr}: not taken for review",

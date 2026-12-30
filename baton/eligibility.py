@@ -276,9 +276,9 @@ def label_names(labels):
     return {label.get("name") for label in labels if isinstance(label, dict)}
 
 
-def owner_action_hold(gh_json, repo, issue, *, labels=None):
-    """Why ISSUE waits for the owner's work (ADR 0053), or None. LABELS, when supplied, came
-    from the open issue listing. A closed ancestor's label has no effect, and the walk continues."""
+def owner_action_hold(gh_json, repo, issue, *, labels=None, additional=()):
+    """Why ISSUE waits for the owner (ADR 0053), or None. ADDITIONAL holds also apply on this
+    path when supplied. Closed issues keep their labels and the walk continues."""
     number = int(issue)
     for depth in range(inherit.MAX_DEPTH + 1):
         if depth or labels is None:
@@ -292,6 +292,8 @@ def owner_action_hold(gh_json, repo, issue, *, labels=None):
             labels = label_names(labels)
         if "owner-action" in labels:
             return f"#{number} carries owner-action (ADR 0053)"
+        if held := set(additional).intersection(labels):
+            return f"#{number} carries {', '.join(sorted(held))}"
         if depth == inherit.MAX_DEPTH:
             break
         link, parent, _ = parent_link(repo, number, gh_json=gh_json)

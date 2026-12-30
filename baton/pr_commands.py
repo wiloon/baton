@@ -2,11 +2,11 @@
 
 Once per tick the owner's `/baton ...` comments on open PRs labelled ready-for-human are read, and
 the newest valid command of the PR's latest handoff sets the pipeline labels, at most once. There is
-no state record and no retry: a reply carrying `<!-- baton​-command id=N -->` marks comment N as
+no command retry record. A reply carrying `<!-- baton​-command id=N -->` marks comment N as
 handled, and both writes (the label edit and every reply) are a single attempt (`backoff=()`)."""
 import re
 
-from . import names, notify, pr_contract, review
+from . import checkpoint, names, notify, pr_contract, review
 from . import pr as pr_helpers
 
 HELD = "ready-for-human"
@@ -69,12 +69,22 @@ def read_events(tick, pr):
     return events if all(isinstance(event, dict) for event in events) else None
 
 
-def handoff_time(events):
-    """When the PR's latest ready-for-human `labeled` event happened, or "" without one."""
+def handoff_label(events):
+    """The latest ready-for-human application, including an episode since removed."""
     labeled = [event for event in events if event.get("event") == "labeled"
                and (event.get("label") or {}).get("name") == HELD and type(event.get("id")) is int
                and isinstance(event.get("created_at"), str)]
-    return max(labeled, key=lambda event: event["id"])["created_at"] if labeled else ""
+    return max(labeled, key=lambda event: event["id"], default=None)
+
+
+def commands_since(comments, owner, since):
+    found = []
+    for comment in comments:
+        parsed = parse(comment)
+        if (parsed and (comment.get("user") or {}).get("login") == owner and since
+                and (comment.get("created_at") or "") > since and type(comment.get("id")) is int):
+            found.append((comment["id"], *parsed, comment["created_at"]))
+    return sorted(found, key=lambda c: (c[3], c[0]))
 
 
 def say(tick, pr, comment_id, text):
@@ -88,6 +98,7 @@ def say(tick, pr, comment_id, text):
 def apply(tick, pr, command, superseded):
     """The newest valid COMMAND of PR's handoff: its label edit (one attempt) and its reply."""
     comment_id, kind, _ = command
+    checkpoint.retire_reuse(tick.state, pr)
     if kind == "fix" and (tick.state / f"owner-fix-feedback-{pr}").exists():
         return say(tick, pr, comment_id, "Not applied: an earlier owner fix left saved feedback that the next fix would "
                    f"use instead of this command. The PR stays `{HELD}`.")
@@ -114,16 +125,10 @@ def handle(tick, number):
     if comments is None or events is None:
         tick.log(f"PR #{pr}: comments or events unreadable; owner commands skipped")
         return
-    since = handoff_time(events)
     handled = {c["body"].split("\n", 1)[0] for c in comments
                if (c.get("user") or {}).get("login") == tick.owner and (c.get("body") or "").startswith("<!-- baton​-command")}
-    found = []
-    for comment in comments:
-        parsed = parse(comment)
-        if (parsed and (comment.get("user") or {}).get("login") == tick.owner and since
-                and (comment.get("created_at") or "") > since and type(comment.get("id")) is int):
-            found.append((comment["id"], *parsed, comment["created_at"]))
-    found.sort(key=lambda c: (c[3], c[0]))
+    since = (handoff_label(events) or {}).get("created_at")
+    found = commands_since(comments, tick.owner, since)
     pending = [c for c in found if f"{marker(c[0])}" not in handled]
     for comment_id, kind, _, _ in pending:
         if kind == "usage":
@@ -150,7 +155,10 @@ def run(tick):
                           "--json", "number,headRefName")
     for found in listed if isinstance(listed, list) else ():
         try:
-            if tick.has_saved_state(str(found["number"]), names.issue_of(found.get("headRefName") or "") or ""):
+            pr = str(found["number"])
+            saved = checkpoint.read(tick.state / f"review-pending-{pr}") or {}
+            if (not saved.get("promotion") and not checkpoint.read_dormant(tick.state, pr)
+                    and tick.has_saved_state(pr, names.issue_of(found.get("headRefName") or "") or "")):
                 continue
             handle(tick, found["number"])
         except Exception as error:   # one PR's failure ends neither the others nor the tick
