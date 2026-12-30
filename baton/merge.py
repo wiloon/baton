@@ -66,6 +66,7 @@ class Merger:
         self.last_ci = ("", 0, 0)
         self.merge_head = ""
         self.approved_head = ""
+        self.merge_guard = None
         # What a conflict fix needs from the passing review (#364): its round, the last round that
         # may still be fixed, and the vendor that must stay free to review the result.
         self.review_round, self.round_limit, self.fix_exclude = 0, 0, ""
@@ -730,6 +731,8 @@ class Merger:
                 return {"ok": False, "reason": "merge_failed",
                         "detail": f"{pr_helpers.why(race_error)} ({race_retries + 1} attempts including the original refusal)"}
             if status == "BEHIND":
+                if self.merge_guard is not None and not self.merge_guard():
+                    return {"ok": False, "reason": "requeue_stopped"}
                 if updates >= 3:
                     return {"ok": False, "reason": "behind_exhausted", "detail": ""}
                 before = (data or {}).get("headRefOid") or ""
@@ -774,6 +777,8 @@ class Merger:
                 match_sha = self.approved_head
                 race_retries += 1
             args = ["pr", "merge", pr, "-R", repo, "--squash"]
+            if self.merge_guard is not None and not self.merge_guard():
+                return {"ok": False, "reason": "requeue_stopped"}
             if match_sha:
                 args.extend(["--match-head-commit", match_sha])
             merged = pr_helpers.gh(*args, backoff=pr_helpers.MERGE_BACKOFF)
@@ -838,6 +843,8 @@ class Merger:
         if waiting == "unreadable":
             return
         if waiting or not self.ci_green(45):
+            if self.merge_guard is not None and not self.merge_guard():
+                return
             repaired = self.ci_fix_round(wt)
             if repaired == HANDED_OFF:
                 return
@@ -848,6 +855,8 @@ class Merger:
                              head=self.approved_head, bind_notice=bind_notice,
                              **self.observation(reason, ci_failed=True))
                 return
+        if self.merge_guard is not None and not self.merge_guard():
+            return
         touched = self.owner_paths_touched()
         if touched != []:
             # Reserved for the owner: never an advisor decision point (#131, #125).
@@ -908,6 +917,8 @@ class Merger:
         result = self.merge_with_updates(45, before_merge=recheck)
         if not result.get("ok"):
             reason = result.get("reason")
+            if reason == "requeue_stopped":
+                return
             if reason == "dirty":   # a rule step, ahead of the merge_failed decision point (ADR 0008)
                 return conflict_fix.run(self, wt)
             if reason == "ci_after_update_not_green":

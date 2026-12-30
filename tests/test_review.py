@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from baton import advisor, base_note, checkpoint, merge, quota, review, session, tick, vendors
+from baton import advisor, base_note, checkpoint, merge, pr_commands, quota, review, session, tick, vendors
 from baton import config
 from baton.config import load
 from baton.dispatch import dispatch as dispatch_run
@@ -1041,6 +1041,226 @@ def passing_ci_handoff(loop, monkeypatch):
 
     monkeypatch.setattr(merge.Merger, "merge_or_handoff", merge_step)
     return captures
+
+
+@pytest.fixture
+def ci_requeue(loop, monkeypatch):
+    passing_ci_handoff(loop, monkeypatch)
+    edit = review.pr_helpers.gh
+    labels, events = set(), []
+
+    def label(name, added=True, actor="owner"):
+        (labels.add if added else labels.discard)(name)
+        events.append({"id": len(events) + 1, "label": {"name": name}, "actor": {"login": actor},
+                       "created_at": f"2026-10-27T11:{len(events):02}:00Z",
+                       "event": "labeled" if added else "unlabeled"})
+        loop.gh.set(labels=[{"name": n} for n in sorted(labels)],
+                    open_prs=[{"number": PR, "headRefName": loop.gh.pr["headRefName"]}]
+                    if labels & {"agent-review", "agent-fix"} else [])
+
+    def gh(*args, **kwargs):
+        if args[:2] == ("api", f"repos/owner/app/issues/{PR}/events?per_page=100"):
+            return subprocess.CompletedProcess(args, 0, json.dumps([events]), "")
+        result = edit(*args, **kwargs)
+        if args[:2] == ("pr", "edit") and result.returncode == 0:
+            for flag, name in zip(args, args[1:]):
+                if flag in ("--add-label", "--remove-label") and (name in labels) != (flag == "--add-label"):
+                    label(name, flag == "--add-label")
+        return result
+
+    monkeypatch.setattr(review.pr_helpers, "gh", gh)
+    loop.gh.set(mergeStateStatus="CLEAN", body="Closes #297\n\n## Checks to verify\nnone")
+    run, _ = passing_round(loop, False)
+    assert run(loop) == 75
+    assert run(loop) == 0
+    assert labels == {"ready-for-human"} and not loop.checkpoint()
+    loop.gh.set(comments=[{**row, "created_at": row["createdAt"]} for row in loop.gh.pr["comments"]])
+    label("agent-review")
+    return loop, label, labels
+
+
+def pick_ci_requeue(loop, *, restart=False, argv=()):
+    runner = tick.Tick(loop.env, argv=argv)
+    with tick.session_bound(runner.env):
+        if not restart or runner.pending_reviews() is None:
+            runner.pick_review()
+    return runner
+
+
+@pytest.mark.parametrize(("green", "remove_handoff"), [(True, False), (False, False), (True, True)])
+def test_unchanged_ci_requeue_reenters_merge_without_another_verdict(ci_requeue, monkeypatch, green, remove_handoff):
+    loop, label, labels = ci_requeue
+    if remove_handoff:
+        label("ready-for-human", False)
+    monkeypatch.setattr(merge.Merger, "ci_green", lambda *_: green)
+    runner = pick_ci_requeue(loop)
+    assert loop.gh.pr["state"] == ("MERGED" if green else "OPEN")
+    assert len(loop.agents) == len(loop.comments()) == 1
+    assert labels == (set() if green else {"ready-for-human"})
+    assert not loop.checkpoint()
+    assert checkpoint.read_dormant(runner.state, PR) is None
+    if not green:
+        assert "ci_before_merge_not_green" in loop.gh.pr["comments"][-1]["body"]
+
+
+@pytest.mark.parametrize("stage", ["intent", "edit fails", "response lost", "consumed", "activated", "requeued"])
+def test_ci_requeue_reconciles_after_restart(ci_requeue, monkeypatch, stage):
+    loop, label, labels = ci_requeue
+    monkeypatch.setattr(merge.Merger, "ci_green", lambda *_: True)
+    write, gh = checkpoint.write, review.pr_helpers.gh
+
+    def save(path, values, **kwargs):
+        write(path, values, **kwargs)
+        if (stage, values["step"]) in (("intent", "promotion"), ("activated", "merge"), ("requeued", "promotion")):
+            raise RuntimeError("stop after writing")
+
+    def edit(*args, **kwargs):
+        if args[:2] == ("pr", "edit") and "--remove-label" in args:
+            failed = subprocess.CompletedProcess(args, 1, "", "HTTP 502")
+            if stage == "edit fails":
+                return failed
+            result = gh(*args, **kwargs)
+            if stage == "response lost":
+                return failed
+            if stage == "consumed" and args[-1] == "ready-for-human":
+                raise RuntimeError("stop after removing the last label")
+            return result
+        return gh(*args, **kwargs)
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(checkpoint, "write", save)
+        stopped.setattr(review.pr_helpers, "gh", edit)
+        pick_ci_requeue(loop)
+    saved = loop.checkpoint()
+    if stage == "response lost":
+        assert loop.gh.pr["state"] == "MERGED" and saved is None
+    else:
+        assert saved["step"] == ("merge" if stage == "activated" else "promotion")
+        assert loop.gh.pr["state"] == "OPEN"
+    if stage == "requeued":
+        label("agent-review", False)
+        label("agent-review")
+        pick_ci_requeue(loop)
+        assert loop.gh.pr["state"] == "OPEN" and "agent-review" in labels
+    else:
+        pick_ci_requeue(loop, restart=True)
+        assert loop.gh.pr["state"] == "MERGED"
+    assert not loop.checkpoint() and len(loop.agents) == len(loop.comments()) == 1
+
+
+@pytest.mark.parametrize("changed", ["requeue race", "handoff race", "new handoff", "other actor", "unreadable",
+                                     "inputs", "head", "legacy", "screenshots", "closed", "linked hold", "ancestor hold"])
+def test_ci_requeue_preserves_holds_and_rejects_changed_evidence(ci_requeue, monkeypatch, changed):
+    loop, label, labels = ci_requeue
+    gh = review.pr_helpers.gh
+    saved, notice = checkpoint.read_dormant(loop.env["STATE"], PR)
+    edits = {
+        "inputs": {"title": "Revised PR title"}, "head": {"headRefOid": "f" * 40},
+        "screenshots": {"body": "Closes #297\n\n## Checks to verify\n- New browser check"},
+        "closed": {"state": "CLOSED"},
+        "linked hold": {"issue_labels": {"297": ["needs-info"]}},
+        "ancestor hold": {"parents": {"297": {"number": 18, "repository": {"full_name": "owner/app"}}},
+                          "issue_labels": {"18": ["owner-action"]}},
+    }
+    if changed in edits:
+        loop.gh.set(**edits[changed])
+        if changed == "screenshots":
+            loop.env["SCREENSHOT_REVIEW"] = "1"
+    elif changed == "legacy":
+        checkpoint.retire_dormant(loop.env["STATE"], PR)
+        checkpoint.save_dormant(loop.env["STATE"], PR, {**saved, "review_evidence": "{}"}, notice)
+    elif changed in ("new handoff", "other actor"):
+        newer = "ready-for-human" if changed == "new handoff" else "agent-review"
+        label(newer, False)
+        label(newer, actor="owner" if changed == "new handoff" else "another-user")
+        if changed == "new handoff":
+            label("agent-review", False)
+            label("agent-review")
+
+    def edit(*args, **kwargs):
+        if changed == "unreadable" and args[:2] == ("api", f"repos/owner/app/issues/{PR}/events?per_page=100"):
+            return subprocess.CompletedProcess(args, 0, "[[] , null]", "")
+        victim = {"requeue race": "agent-review", "handoff race": "ready-for-human"}.get(changed)
+        if victim and args[:2] == ("pr", "edit") and args[-2:] == ("--remove-label", victim):
+            label(victim, False)
+            label(victim)
+        return gh(*args, **kwargs)
+
+    monkeypatch.setattr(review.pr_helpers, "gh", edit)
+    monkeypatch.setattr(merge.Merger, "ci_green", lambda *_: True)
+    pick_ci_requeue(loop)
+    assert loop.gh.pr["state"] != "MERGED" and not loop.checkpoint()
+    assert "ready-for-human" in labels and len(loop.agents) == 1
+    assert not any(c[:2] == ["pr", "edit"] and "--add-label" in c and "agent-review" in c
+                   for c in loop.gh.calls())
+    if changed.endswith("race"):
+        victim = "agent-review" if changed == "requeue race" else "ready-for-human"
+        assert victim in loop.gh.pr["comments"][-1]["body"]
+    else:
+        assert "agent-review" in labels
+
+
+def test_ci_requeue_waits_for_a_hold_added_during_ci(ci_requeue, monkeypatch):
+    loop, label, labels = ci_requeue
+
+    def green(*_):
+        label("needs-info")
+        return True
+
+    monkeypatch.setattr(merge.Merger, "ci_green", green)
+    pick_ci_requeue(loop)
+    assert loop.gh.pr["state"] == "OPEN"
+    assert "needs-info" in labels and not loop.checkpoint()
+    assert len(loop.agents) == len(loop.comments()) == 1
+
+
+@pytest.mark.parametrize("kind", ["review", "fix", "forced review", "owner fix"])
+def test_fresh_intent_supersedes_ci_promotion_after_restart(ci_requeue, monkeypatch, kind):
+    loop, label, labels = ci_requeue
+    gh = review.pr_helpers.gh
+
+    def interrupt(*args, **kwargs):
+        if args[:2] == ("pr", "edit") and "--remove-label" in args:
+            raise RuntimeError("stop before editing")
+        return gh(*args, **kwargs)
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(review.pr_helpers, "gh", interrupt)
+        pick_ci_requeue(loop)
+    assert loop.checkpoint()["step"] == "promotion"
+    runner = tick.Tick(loop.env, argv=("review", str(PR)) if kind == "forced review" else ())
+    fresh = []
+
+    def dispatch(*args, **kwargs):
+        assert not loop.checkpoint() and checkpoint.read_dormant(runner.state, PR) is None
+        fresh.append(args[0])
+        return 0
+
+    def command(*args, **kwargs):
+        if args[:2] == ("pr", "edit") and "--add-label" in args:
+            assert not loop.checkpoint() and checkpoint.read_dormant(runner.state, PR) is None
+        if args[:2] == ("pr", "comment"):
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
+        return gh(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "review_loop", dispatch)
+    monkeypatch.setattr(runner, "fix_item", dispatch)
+    with tick.session_bound(runner.env):
+        if kind in ("review", "fix"):
+            loop.gh.set(comments=[*loop.gh.pr["comments"], {"user": {"login": "owner"},
+                        "body": f"/baton {kind}" + (" change it" if kind == "fix" else ""),
+                        "created_at": "2026-10-27T12:00:00Z"}])
+            monkeypatch.setattr(review.pr_helpers, "gh", command)
+            pr_commands.handle(runner, PR)
+            assert labels == {f"agent-{kind}"}
+        elif kind == "owner fix":
+            label("agent-fix")
+        runner.pending_reviews()
+        if "agent-fix" in labels:
+            runner.pick_fix()
+        else:
+            runner.pick_review()
+    assert fresh == [str(PR)]
 
 
 @pytest.mark.parametrize("screenshots", [False, True])
