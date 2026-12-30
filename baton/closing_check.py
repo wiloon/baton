@@ -20,6 +20,20 @@ WORKTREE = "closing-{issue}"
 REASONS = {"SPEC: close completed": "completed", "SPEC: close not_planned": "not_planned"}
 MARKER = "<!-- baton-closing-summary parent={issue} reason={reason} by={vendor}{model} -->"
 MARKER_RE = re.compile(rf"<!-- baton-closing-summary parent=(\d+) reason=(completed|not_planned)(?: by={MARKER_VENDOR}{MODEL_FIELD})? -->")
+_SECTION_RE = re.compile(
+    r"^\s*(?:(?:#{1,6}\s+)?(?:\*\*)?(Blocker|Next step|Evidence)(?:\*\*)?\s*:"
+    r"|#{1,6}\s+(?:\*\*)?(Blocker|Next step|Evidence)(?:\*\*)?)\s*(?:\*\*)?\s*(.*)$",
+    re.IGNORECASE,
+)
+_VERIFY_FINDING = "Verify the reported finding above, then rerun the closing check by removing `ready-for-human`."
+_COMPARE_PARENT = ("Compare the parent issue's requirements with its sub-issues and closing PRs, "
+                   "then rerun the closing check by removing `ready-for-human`.")
+_PARENT_REPO_RE = re.compile(r"^https?://[^/]+/([^/]+/[^/]+)/issues/\d+")
+_MIN_EVIDENCE_CAP = (
+    owner_handoff.QUESTION_CAP
+    - 2 * ((owner_handoff.QUESTION_CAP * owner_handoff.ACTION_SHARE) // 100)
+    - 4
+)
 CLOSING_PRS = """
 query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -142,13 +156,125 @@ def remove_worktree(repo_dir, wt):
     return git_retry.run(["git", "-C", str(repo_dir), "worktree", "remove", "--force", str(wt)]).returncode == 0
 
 
-def handoff(tick, issue, why):
+def _strip_verdict(reply, outcome):
+    lines = reply.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and outcome and lines[-1].strip() == outcome:
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+def parse_handoff_sections(reply):
+    """Parse Blocker, Next step and Evidence sections from REPLY; text before the first heading is preamble."""
+    buckets = {"blocker": [], "next step": [], "evidence": [], "preamble": []}
+    current = "preamble"
+    for line in reply.splitlines():
+        match = _SECTION_RE.match(line)
+        if match:
+            current = (match.group(1) or match.group(2)).lower()
+            rest = match.group(3).strip()
+            if rest:
+                buckets[current].append(rest)
+        else:
+            buckets[current].append(line)
+    return tuple("\n".join(buckets[key]).strip() for key in ("blocker", "next step", "evidence", "preamble"))
+
+
+def _compact_references(rows, budget, parent_repo=None):
+    """(selected, overflow): a bounded selection of complete sub-issue and closing-PR references that fits
+    within BUDGET so both available groups survive the 700-character one-way-door cap, plus any remainder."""
+    if not rows:
+        return "", ""
+    subs = list(dict.fromkeys(defang_markers(f'{row["repo"]}#{row["number"]}') for row in rows))
+    prs = list(dict.fromkeys(defang_markers(f'{pr["repo"]}#{pr["number"]}') for row in rows for pr in row["prs"]))
+
+    def render(chosen_subs, chosen_prs):
+        lines = []
+        if chosen_subs:
+            lines.append(f"Sub-issues: {', '.join(chosen_subs)}")
+        if chosen_prs:
+            lines.append(f"Closing PRs: {', '.join(chosen_prs)}")
+        return "\n".join(lines)
+
+    chosen_subs, chosen_prs = subs[:1], prs[:1]
+    if parent_repo and len(render(chosen_subs, chosen_prs)) > budget:
+        prefix = f"{parent_repo}#"
+        subs = [f"#{ref.removeprefix(prefix)}" if ref.startswith(prefix) else ref for ref in subs]
+        prs = [f"#{ref.removeprefix(prefix)}" if ref.startswith(prefix) else ref for ref in prs]
+        chosen_subs, chosen_prs = subs[:1], prs[:1]
+    if prs and len(render(chosen_subs, chosen_prs)) > budget:
+        # The headings and separator have fixed lengths, so the shortest of each
+        # group fit together whenever any pair can fit.
+        short_subs, short_prs = [min(subs, key=len)], [min(prs, key=len)]
+        if len(render(short_subs, short_prs)) <= budget:
+            chosen_subs, chosen_prs = short_subs, short_prs
+    if chosen_subs:
+        subs.remove(chosen_subs[0])
+    if chosen_prs:
+        prs.remove(chosen_prs[0])
+    sub_i = pr_i = 0
+    while True:
+        added = False
+        if sub_i < len(subs) and len(render(chosen_subs + [subs[sub_i]], chosen_prs)) <= budget:
+            chosen_subs.append(subs[sub_i])
+            sub_i += 1
+            added = True
+        if pr_i < len(prs) and len(render(chosen_subs, chosen_prs + [prs[pr_i]])) <= budget:
+            chosen_prs.append(prs[pr_i])
+            pr_i += 1
+            added = True
+        if not added:
+            break
+    overflow_lines = []
+    if sub_i < len(subs):
+        overflow_lines.append(f"More sub-issues: {', '.join(subs[sub_i:])}")
+    if pr_i < len(prs):
+        overflow_lines.append(f"More closing PRs: {', '.join(prs[pr_i:])}")
+    return render(chosen_subs, chosen_prs), "\n".join(overflow_lines)
+
+
+def build_handoff_sections(url, rows, *, outcome, reply, conflict=None):
+    """Build structured Blocker/Next step/Evidence sections for a closing-check handoff (#1215)."""
+    body = _strip_verdict(reply, outcome)
+    parsed_blocker, parsed_next, parsed_evidence, preamble = parse_handoff_sections(body)
+    parent_line = f"Parent: {url}"
+    evidence_parts = [parent_line]
+    ref_budget = _MIN_EVIDENCE_CAP - len("Evidence:\n") - len(parent_line) - 1 - len(owner_handoff.TRUNCATED)
+    match = _PARENT_REPO_RE.match(url)
+    refs, more_refs = _compact_references(rows, ref_budget, match.group(1) if match else None)
+    if refs:
+        evidence_parts.append(refs)
+    if more_refs:
+        evidence_parts.append(more_refs)
+    if conflict:
+        blocker = conflict
+        next_step = ("Verify the conflict against the parent issue, its sub-issues and closing PRs, "
+                     "close the parent by hand if appropriate, or rerun the closing check by removing `ready-for-human`.")
+        if body:
+            evidence_parts.append(body)
+    elif outcome == "SPEC: handoff":
+        blocker = parsed_blocker or "The closing check did not identify a specific blocker."
+        next_step = parsed_next or (_VERIFY_FINDING if parsed_blocker else _COMPARE_PARENT)
+    else:
+        invalid = "The closing check ended without a valid verdict."
+        blocker = f"{invalid} Reported blocker: {parsed_blocker}" if parsed_blocker else invalid
+        next_step = _VERIFY_FINDING if parsed_blocker else _COMPARE_PARENT
+        if outcome:
+            evidence_parts.append(f"Raw verdict: {defang_markers(outcome)}")
+        if parsed_next:
+            evidence_parts.append(f"Reported next step: {parsed_next}")
+    if not conflict:
+        evidence_parts.extend(part for part in (parsed_evidence, preamble) if part)
+    return owner_handoff.Sections(blocker=blocker, next_step=next_step, evidence="\n".join(evidence_parts))
+
+
+def handoff(tick, issue, sections):
     """The owner takes over the parent: ready-for-human, agent-wip removed."""
-    url = f"https://github.com/{tick.gh_repo}/issues/{issue}"
     return owner_handoff.perform(
         tick.env, "closing_check_handoff", kind="issue", number=issue, remove=("agent-wip",),
-        title=f"#{issue}: closing check needs you", text=f"{why} {url}", hooks=tick.hooks(issue),
-        item=issue, episode=issue)
+        title=f"#{issue}: closing check needs you", sections=sections,
+        hooks=tick.hooks(issue), item=issue, episode=issue)
 
 
 def runner_logins(env):
@@ -231,7 +357,7 @@ def close(tick, issue, outcome, reply, rows, vendor, model):
             raise Deferred(GITHUB, f"#{issue}: the closing summary is not visible yet")
     if reasons != {reason}:
         return (f"The closing check answered `{outcome}`, but the closing summary already posted names "
-                f"{', '.join(sorted(reasons))}: close it by hand if you agree.\n\n{reply}")
+                f"{', '.join(sorted(reasons))}.")
     pr_helpers.gh("api", "-X", "PATCH", f"repos/{tick.gh_repo}/issues/{issue}", "-f", "state=closed",
                   "-f", f"state_reason={reason}")   # a lost response is settled by reading the issue back
     if confirmed_closed(tick, issue, reason):
@@ -281,16 +407,15 @@ def run(tick, issue):
             title=f"#{issue}: closing check failed", text=f"{vendor}'s closing check failed: {outcome}",
             hooks=tick.hooks(issue), item=issue, episode=issue)
         return 80
-    if outcome in REASONS and not ends_with(reply, outcome):
+    if outcome in (*REASONS, "SPEC: handoff") and not ends_with(reply, outcome):
         outcome = f"{outcome} (not the end of the reply)"   # an adapter may find a verdict inside prose
+    url = f"https://github.com/{tick.gh_repo}/issues/{issue}"
+    conflict = None
     if outcome in REASONS:
         notify.log(f"#{issue}: closing check verdict: {outcome}")
-        why = close(tick, issue, outcome, reply, rows, vendor, out.get("model"))
-        if why is None:
+        conflict = close(tick, issue, outcome, reply, rows, vendor, out.get("model"))
+        if conflict is None:
             return 80
-    elif outcome == "SPEC: handoff":
-        why = f"The closing check could not decide.\n\n{reply}"
-    else:
-        why = f"The closing check ended without a valid verdict (`{outcome}`).\n\n{reply}"
-    handoff(tick, issue, why)
+    sections = build_handoff_sections(url, rows, outcome=outcome, reply=reply, conflict=conflict)
+    handoff(tick, issue, sections)
     return 80

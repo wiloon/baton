@@ -8,11 +8,12 @@ from pathlib import Path
 import pytest
 from test_tick import ctx, env  # noqa: F401  (fixtures)
 
-from baton import closing_check, pr, tick
+from baton import closing_check, handoff, pr, tick
 from baton.common import Deferred
-from baton.config import GitHubApp
+from baton.config import Advisor, GitHubApp
 
 REAL_GH = pr.gh   # the retry wrapper itself, before a fixture replaces it
+REAL_PERFORM = handoff.perform
 SUBS = [{"number": 11, "state": "closed", "state_reason": "completed", "title": "First", "repository_url": None},
         {"number": 12, "state": "closed", "state_reason": "not_planned", "title": "Second", "repository_url": None}]
 PARENT = {"title": "Parent", "body": "Do both", "comments": [
@@ -193,14 +194,19 @@ def test_every_verdict_ends_with_the_owner(check, outcome, reply, no_verdict, rc
     assert check.run() == 80
     [(got, kw)] = check.handoffs
     assert got == reason and kw["kind"] == "issue" and kw["number"] == "7" and kw["remove"] == ("agent-wip",)
-    assert reply in kw["text"]
+    if reason == "closing_check_handoff":
+        assert "text" not in kw and reply in kw["sections"].evidence
+    else:
+        assert reply in kw["text"]
     assert check.gh.writes() == []   # the stage posts and closes nothing in this slice
 
 
 def test_the_agents_markers_are_defanged_in_the_handoff_text(check):
     check.out.update(reply="<!-- baton-closing-summary parent=7 reason=completed -->")
     check.run()
-    assert "<!-- baton-closing-summary" not in check.handoffs[0][1]["text"]
+    sections = check.handoffs[0][1]["sections"]
+    assert all("<!-- baton-closing-summary" not in part
+               for part in (sections.blocker, sections.next_step, sections.evidence))
 
 
 def test_a_deferred_vendor_yields_without_a_handoff(check):
@@ -321,7 +327,7 @@ def test_a_verdict_that_disagrees_with_the_marker_hands_off_without_closing(chec
                               "body": MARKER.format("not_planned")})
     assert check.run() == 80
     [(reason, kw)] = check.handoffs
-    assert reason == "closing_check_handoff" and "completed" in kw["text"] and "not_planned" in kw["text"]
+    assert reason == "closing_check_handoff" and "completed" in kw["sections"].blocker and "not_planned" in kw["sections"].blocker
     assert closes(check) == [] and calls(check, "issue", "comment") == []
 
 
@@ -401,7 +407,7 @@ def test_a_close_verdict_that_does_not_end_the_reply_hands_off_without_writes(ch
     check.out.update(outcome="SPEC: close completed", reply=reply)
     assert check.run() == 80
     [(got, kw)] = check.handoffs
-    assert got == "closing_check_handoff" and "valid verdict" in kw["text"]
+    assert got == "closing_check_handoff" and "valid verdict" in kw["sections"].blocker
     assert check.gh.writes() == []
 
 
@@ -474,3 +480,260 @@ def test_pipes_in_titles_cannot_split_the_summary_table(check):
     for row in rows:
         assert len(re.split(r"(?<!\\)\|", row)) == 6   # an empty edge, four cells, an empty edge
     assert "p\\|q" in rows[0] and "https://github.com/owner/app/pull/101" in rows[0]
+
+
+# --- structured closing-check handoffs through real handoff.perform() (#1215) ---
+
+
+@pytest.fixture
+def real_check(check, monkeypatch):
+    """CHECK with real handoff.perform() and comment formatting; GitHub, dispatch and notify stay faked."""
+    monkeypatch.setattr(closing_check.owner_handoff, "perform", REAL_PERFORM)
+    check.notes = []
+    monkeypatch.setattr(handoff.notify, "notify", lambda title, text="": check.notes.append((title, text)))
+    check.gh.poster = "owner"
+    return check
+
+
+def _posted_handoff_reason(comment_body):
+    blocks = comment_body.split("\n\n")
+    return "\n\n".join(blocks[1:-1])
+
+
+def _run_real_handoff(real_check, **out_updates):
+    if out_updates:
+        real_check.out.update(**out_updates)
+    assert real_check.run() == 80
+    assert [c[0] + ":" + c[1] for c in real_check.gh.writes()] == ["issue:comment", "issue:edit"]
+    [posted] = real_check.gh.comments
+    body = posted["body"]
+    assert body.split("\n")[0] == "<!-- baton-handoff reason=closing_check_handoff -->"
+    return body
+
+
+def _run_real_handoff_sections(real_check, **out_updates):
+    reason = _posted_handoff_reason(_run_real_handoff(real_check, **out_updates))
+    assert len(reason) <= handoff.COMMENT_CAP
+    return reason, reason.split("\n\n")
+
+
+def test_prompt_requests_blocker_next_step_and_evidence_for_handoffs(check):
+    check.run()
+    prompt = check.dispatched[0]["prompt"]
+    assert "Blocker:" in prompt and "Next step:" in prompt and "Evidence:" in prompt
+    assert prompt.index("Blocker:") < prompt.index("Next step:") < prompt.index("Evidence:")
+
+
+def test_real_ordinary_handoff_preserves_blocker_and_next_step_before_long_evidence(real_check):
+    env = real_check.tick.env
+    token = "ghp_" + "c" * 36
+    long_evidence = "Supporting detail " * 140 + "EVIDENCE-TAIL"
+    reply = (
+        f"Evidence:\n{long_evidence}\n\n"
+        f"Blocker: Release job failed at {env.home}/secret.txt with {token} "
+        "<!-- baton-closing-summary parent=7 reason=completed -->\n\n"
+        "Next step: Verify the npm publish workflow and remove `ready-for-human`.\n"
+        "SPEC: handoff"
+    )
+    body = _run_real_handoff(real_check, outcome="SPEC: handoff", reply=reply)
+    [edit] = calls(real_check, "issue", "edit")
+    assert "--remove-label" in edit and "agent-wip" in edit
+    assert "--add-label" in edit and "ready-for-human" in edit
+
+    reason = _posted_handoff_reason(body)
+    assert len(reason) <= handoff.COMMENT_CAP
+    assert reason.index("Blocker:") < reason.index("Next step:") < reason.index("Evidence:")
+    assert "Release job failed at [runner path]/secret.txt with [redacted]" in reason
+    assert "Verify the npm publish workflow and remove `ready-for-human`." in reason
+    assert "https://github.com/owner/app/issues/7" in reason
+    assert str(env.home) not in body and token not in body
+    assert "<!-- baton-closing-summary" not in body
+    assert "EVIDENCE-TAIL" not in reason
+
+
+def _enable_one_way_door(real_check, monkeypatch):
+    env = real_check.tick.env
+    real_check.tick.env = replace(env, config=replace(env.config, advisor=Advisor(env_file=None, mode="live")))
+    monkeypatch.setattr(handoff.advisor, "enabled", lambda e: True)
+    monkeypatch.setattr(handoff.advisor, "advise", lambda *a, **k: handoff.advisor.Decision(
+        "handoff", reason="needs owner", advised="handoff", called=True, backend="deepseek",
+        one_way_door="issue #7 is labelled security"))
+
+
+def test_real_one_way_door_handoff_fits_question_budget_and_keeps_actionable_fields(real_check, monkeypatch):
+    env = real_check.tick.env
+    token = "ghp_" + "d" * 36
+    _enable_one_way_door(real_check, monkeypatch)
+
+    reply = (
+        f"Evidence:\n{'Log line ' * 260}END-OF-EVIDENCE\n\n"
+        f"Blocker: Missing migration check at {env.home}/db.sql ({token})\n\n"
+        "Next step: Confirm the production migration ran, then remove `ready-for-human`.\n"
+        "SPEC: handoff"
+    )
+    body = _run_real_handoff(real_check, outcome="SPEC: handoff", reply=reply)
+    before_door, after_door = body.split("\n\nOne-way door: ", 1)
+    question = "\n\n".join(before_door.split("\n\n")[1:])
+    assert len(question) <= handoff.QUESTION_CAP
+    assert question.index("Blocker:") < question.index("Next step:") < question.index("Evidence:")
+    assert "Missing migration check at [runner path]/db.sql ([redacted])" in question
+    assert "Confirm the production migration ran, then remove `ready-for-human`." in question
+    assert "https://github.com/owner/app/issues/7" in question
+    assert "issue #7 is labelled security." in after_door and "Options: handoff." in after_door
+    assert str(env.home) not in body and token not in body and "END-OF-EVIDENCE" not in body
+
+
+@pytest.mark.parametrize("long_cross_repo_first", [False, True], ids=["parent-repo", "long-cross-repo-first"])
+def test_real_one_way_door_handoff_keeps_both_sub_issues_and_closing_prs_at_700_budget(
+    real_check, monkeypatch, long_cross_repo_first,
+):
+    _enable_one_way_door(real_check, monkeypatch)
+    real_check.gh.subs = [
+        {"number": n, "state": "closed", "state_reason": "completed", "title": f"Sub {n}", "repository_url": None}
+        for n in range(11, 16)
+    ]
+    real_check.gh.graphql = {
+        (11, None): page([pr_node(101, "PR 101"), pr_node(102, "PR 102")]),
+        (12, None): page([]),
+        (13, None): page([pr_node(103, "PR 103")]),
+        (14, None): page([]),
+        (15, None): page([]),
+    }
+    expected_sub, expected_pr = "owner/app#11", "owner/app#101"
+    if long_cross_repo_first:
+        long_repo = "integration-team/" + "long-cross-repository-name-" * 2 + "app"
+        real_check.gh.subs[0]["repository_url"] = f"https://api.github.com/repos/{long_repo}"
+        real_check.gh.subs[1]["repository_url"] = "https://api.github.com/repos/tools/subs"
+        real_check.gh.graphql[(11, None)] = page([
+            {**pr_node(101, "PR 101"), "repository": {"nameWithOwner": long_repo},
+             "url": f"https://github.com/{long_repo}/pull/101"},
+        ])
+        real_check.gh.graphql[(12, None)] = page([
+            {**pr_node(102, "PR 102"), "repository": {"nameWithOwner": "tools/fixes"},
+             "url": "https://github.com/tools/fixes/pull/102"},
+        ])
+        real_check.gh.subs = real_check.gh.subs[:2]
+        expected_sub, expected_pr = "tools/subs#12", "tools/fixes#102"
+    reply = (
+        f"Blocker: {'B' * 500}\n\n"
+        f"Next step: {'N' * 500}\n\n"
+        f"Evidence: {'Free-form detail ' * 80}\n"
+        "SPEC: handoff"
+    )
+    body = _run_real_handoff(real_check, outcome="SPEC: handoff", reply=reply)
+    before_door, _ = body.split("\n\nOne-way door: ", 1)
+    question = "\n\n".join(before_door.split("\n\n")[1:])
+    assert len(question) <= handoff.QUESTION_CAP
+    blocker_block, next_block, evidence_block = question.split("\n\n")
+    assert len(blocker_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert len(next_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert "Parent: https://github.com/owner/app/issues/7" in evidence_block
+    evidence_block = evidence_block.removesuffix(handoff.TRUNCATED)
+    assert re.search(rf"^Sub-issues: {re.escape(expected_sub)}(?=,|\n|$)", evidence_block, re.MULTILINE)
+    assert re.search(rf"^Closing PRs: {re.escape(expected_pr)}(?=,|\n|$)", evidence_block, re.MULTILINE)
+
+
+def test_real_handoff_caps_oversized_blocker_and_next_step_independently(real_check):
+    reply = (
+        f"Blocker: {'B' * 1000}\n\n"
+        f"Next step: {'N' * 1000}\n\n"
+        f"Evidence: {'E' * 2000}\n"
+        "SPEC: handoff"
+    )
+    _, (blocker_block, next_block, evidence_block) = _run_real_handoff_sections(
+        real_check, outcome="SPEC: handoff", reply=reply)
+    assert len(blocker_block) <= handoff.COMMENT_CAP * 40 // 100
+    assert len(next_block) <= handoff.COMMENT_CAP * 40 // 100
+    assert blocker_block.startswith("Blocker: B") and blocker_block.endswith(" … [truncated]")
+    assert next_block.startswith("Next step: N") and next_block.endswith(" … [truncated]")
+    assert "https://github.com/owner/app/issues/7" in evidence_block
+
+
+@pytest.mark.parametrize("reply, expected_blocker, expected_next", [
+    (
+        "Blocker:\n\nNext step: Run the release check.\n\nEvidence: PR #101 checked.\nSPEC: handoff",
+        "did not identify",
+        "Run the release check.",
+    ),
+    (
+        "Blocker: PR #101 left the CLI flag unwired.\n\nNext step:\n\nEvidence: Checked bin/cli.py.\nSPEC: handoff",
+        "PR #101 left the CLI flag unwired.",
+        "verify the reported finding",
+    ),
+    (
+        "SPEC: handoff",
+        "did not identify",
+        "compare the parent",
+    ),
+])
+def test_real_handoff_handles_missing_or_empty_actionable_fields(real_check, reply, expected_blocker, expected_next):
+    reason, (blocker_block, next_block, evidence_block) = _run_real_handoff_sections(
+        real_check, outcome="SPEC: handoff", reply=reply)
+    assert reason.index("Blocker:") < reason.index("Next step:") < reason.index("Evidence:")
+    assert expected_blocker.lower() in blocker_block.lower()
+    assert expected_next.lower() in next_block.lower()
+    assert "https://github.com/owner/app/issues/7" in evidence_block
+    assert "owner/app#11" in evidence_block and "owner/app#101" in evidence_block
+
+
+@pytest.mark.parametrize("outcome, reply, no_verdict, rc, expected_next", [
+    (
+        "RESULT: failed invalid Codex terminal verdict",
+        "Blocker: Docs link is broken.\n\nEvidence: README.md line 10.",
+        True, 1, "verify the reported finding",
+    ),
+    (
+        "RESULT: failed invalid Codex terminal verdict",
+        "",
+        True, 1, "compare the parent",
+    ),
+    (
+        "SPEC: sub-issue",
+        "Need another task.",
+        False, 0, "compare the parent",
+    ),
+    (
+        "RESULT: failed " + "V" * 700,
+        "Blocker: Migration check failed.\n\nNext step: Ignore me.\n\nEvidence: Checked db.sql.",
+        True, 1, "verify the reported finding",
+    ),
+])
+def test_real_handoff_handles_invalid_verdicts_without_inventing_findings(
+        real_check, outcome, reply, no_verdict, rc, expected_next):
+    _, (blocker_block, next_block, evidence_block) = _run_real_handoff_sections(
+        real_check, outcome=outcome, reply=reply, no_verdict=no_verdict, rc=rc)
+    assert "valid verdict" in blocker_block.lower()
+    assert expected_next.lower() in next_block.lower()
+    assert "rerun the closing check" in next_block.lower()
+    assert "https://github.com/owner/app/issues/7" in evidence_block
+    assert "owner/app#11" in evidence_block and "owner/app#101" in evidence_block
+    if "Docs link is broken." in reply:
+        assert "Docs link is broken." in blocker_block
+    if "Migration check failed." in reply:
+        assert "Migration check failed." in blocker_block
+        assert "Raw verdict:" in evidence_block
+        assert "Ignore me." not in next_block
+
+
+@pytest.mark.parametrize("reply", [
+    "Blocker: Missing release tag.\n\nNext step: Tag v1.2.\nSPEC: handoff\nActually wait.",
+    "I would answer SPEC: handoff once verified.\n\nNext step: Do X.",
+])
+def test_real_nonterminal_handoff_verdict_uses_verification_fallback(real_check, reply):
+    _, (blocker_block, next_block, evidence_block) = _run_real_handoff_sections(
+        real_check, outcome="SPEC: handoff", reply=reply)
+    assert "valid verdict" in blocker_block.lower()
+    assert "Tag v1.2." not in next_block and "Do X." not in next_block
+    assert "rerun the closing check" in next_block.lower()
+    assert "https://github.com/owner/app/issues/7" in evidence_block
+    assert "owner/app#11" in evidence_block and "owner/app#101" in evidence_block
+
+
+def test_real_handoff_preserves_runner_detected_close_conflict_as_blocker(real_check):
+    verdict(real_check, "SPEC: close completed", "Evidence: " + "x" * 2000)
+    real_check.gh.subs = [SUBS[1]]   # no completed sub-issue
+    _, (blocker_block, _, evidence_block) = _run_real_handoff_sections(real_check)
+    assert "No sub-issue was closed as `completed`" in blocker_block
+    assert "https://github.com/owner/app/issues/7" in evidence_block
+    assert "owner/app#12" in evidence_block
+

@@ -72,12 +72,16 @@ def test_a_handoff_comments_its_reason_before_the_label_swap(gh, notes, kind, re
     assert notes == [f"Something stopped. Reason {reason} (category {category})."]
 
 
-def test_the_comment_carries_the_advisor_note(gh, notes, monkeypatch):
-    decision = handoff.advisor.Decision("handoff", reason="needs a product decision", advised="handoff",
-                                        called=True, backend="deepseek")
+def _stub_live_advisor(monkeypatch, reason, one_way_door=""):
+    decision = handoff.advisor.Decision("handoff", reason=reason, advised="handoff",
+                                        called=True, backend="deepseek", one_way_door=one_way_door)
     monkeypatch.setattr(handoff.advisor, "enabled", lambda env: True)
     monkeypatch.setattr(handoff.advisor, "settings", lambda env: Advisor(env_file=None, mode="live"))
     monkeypatch.setattr(handoff.advisor, "advise", lambda *a, **k: decision)
+
+
+def test_the_comment_carries_the_advisor_note(gh, notes, monkeypatch):
+    _stub_live_advisor(monkeypatch, "needs a product decision")
     assert perform("review_limit").handed_off
     [body] = posted(gh)
     assert "Advisor (DeepSeek) chose handoff: needs a product decision" in body
@@ -367,3 +371,123 @@ def test_a_forged_newer_marker_does_not_hide_the_real_one(gh, notes):
 
 def test_the_parser_finds_nothing_in_no_comments():
     assert handoff.handed_off_marker([], "owner") is None
+
+
+# --- structured actionable handoff sections (#1215) -------------------------------------------
+
+
+def _reason_block(body):
+    """The reason paragraph(s) between the header line and the final `Next:` line."""
+    blocks = body.split("\n\n")
+    return "\n\n".join(blocks[1:-1])
+
+
+def test_sections_fit_ordinary_budget_preserving_blocker_and_next_step_before_long_evidence(gh, notes):
+    env = session.resolve()
+    token = "ghp_" + "b" * 36
+    sections = handoff.Sections(
+        blocker=f"Release blocked by {env.home}/secret.txt and {token}",
+        next_step="Publish the missing package and remove `ready-for-human`.",
+        evidence="E " * 1200 + "TAIL-EVIDENCE",
+    )
+    assert perform("closing_check_handoff", kind="issue", text="fallback", sections=sections).handed_off
+    [body] = posted(gh)
+    reason = _reason_block(body)
+    assert body.split("\n")[0] == "<!-- baton-handoff reason=closing_check_handoff -->"
+    assert len(reason) <= handoff.COMMENT_CAP
+    assert reason.index("Blocker:") < reason.index("Next step:") < reason.index("Evidence:")
+    assert "Release blocked by [runner path]/secret.txt and [redacted]" in reason
+    assert "Publish the missing package and remove `ready-for-human`." in reason
+    assert str(env.home) not in body and token not in body
+    assert "TAIL-EVIDENCE" not in reason and reason.endswith(" … [truncated]")
+
+
+def test_sections_reserve_up_to_40_percent_independently_for_each_actionable_field(gh, notes):
+    env = session.resolve()
+    sections = handoff.Sections(
+        blocker="B" * 1000,
+        next_step="N" * 1000,
+        evidence="E" * 1000,
+    )
+    fitted = handoff.fit_sections(env, sections, handoff.COMMENT_CAP)
+    assert len(fitted) <= handoff.COMMENT_CAP
+    blocker_block, next_block, evidence_block = fitted.split("\n\n")
+    assert blocker_block.startswith("Blocker: ") and blocker_block.endswith(" … [truncated]")
+    assert next_block.startswith("Next step: ") and next_block.endswith(" … [truncated]")
+    assert evidence_block.startswith("Evidence: ") and evidence_block.endswith(" … [truncated]")
+    assert len(blocker_block) <= handoff.COMMENT_CAP * 40 // 100
+    assert len(next_block) <= handoff.COMMENT_CAP * 40 // 100
+
+
+def test_sections_give_unused_actionable_reservation_to_evidence(gh, notes):
+    env = session.resolve()
+    sections = handoff.Sections(blocker="Short blocker.", next_step="Short step.", evidence="E" * 1500)
+    fitted = handoff.fit_sections(env, sections, handoff.COMMENT_CAP)
+    _, _, evidence_block = fitted.split("\n\n")
+    assert len(fitted) <= handoff.COMMENT_CAP
+    assert len(evidence_block) > 1300
+
+
+def _one_way_door_sections(gh, monkeypatch, sections):
+    _stub_live_advisor(monkeypatch, "needs owner", one_way_door="issue #7 is labelled security")
+    assert perform("closing_check_handoff", kind="issue", text="", sections=sections).handed_off
+    [body] = posted(gh)
+    before_door, after_door = body.split("\n\nOne-way door: ", 1)
+    question = "\n\n".join(before_door.split("\n\n")[1:])
+    assert len(question) <= handoff.QUESTION_CAP
+    return question.split("\n\n"), after_door
+
+
+def test_sections_fit_one_way_door_question_budget_and_keep_door_details(gh, notes, monkeypatch):
+    sections = handoff.Sections(blocker="B" * 500, next_step="N" * 500, evidence="E" * 1200)
+    (blocker_block, next_block, evidence_block), after_door = _one_way_door_sections(gh, monkeypatch, sections)
+    assert len(blocker_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert len(next_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert blocker_block.startswith("Blocker: ") and next_block.startswith("Next step: ")
+    assert evidence_block.startswith("Evidence: ")
+    assert "issue #7 is labelled security." in after_door and "Options: handoff." in after_door
+
+
+def _one_way_door_fenced_blocker(gh, monkeypatch, blocker):
+    sections = handoff.Sections(
+        blocker=blocker,
+        next_step="Confirm the fix and remove `ready-for-human`.",
+        evidence="Parent: https://github.com/owner/app/issues/7",
+    )
+    return _one_way_door_sections(gh, monkeypatch, sections)
+
+
+def test_sections_close_truncated_fenced_code_blocks_within_budget(gh, notes, monkeypatch):
+    fenced_blocker = "Failing diff:\n```python\n" + "x = 1\n" * 120 + "```"
+    (blocker_block, next_block, evidence_block), after_door = _one_way_door_fenced_blocker(
+        gh, monkeypatch, fenced_blocker)
+    assert len(blocker_block) <= handoff.QUESTION_CAP * 40 // 100
+    assert blocker_block.count("```") == 2
+    assert blocker_block.endswith("\n```\n… [truncated]")
+    assert next_block == "Next step: Confirm the fix and remove `ready-for-human`."
+    assert "https://github.com/owner/app/issues/7" in evidence_block
+    assert "Options: handoff." in after_door
+
+
+def test_sections_keep_truncation_notice_on_own_line_after_closing_fence(gh, notes, monkeypatch):
+    limit = handoff.QUESTION_CAP * 40 // 100
+    keep = limit - len(handoff.TRUNCATED)
+    code_len = keep - len("Blocker:\n```python\n") - len("\n```")
+    fenced_blocker = f"```python\n{'x' * code_len}\n```\nTrailing detail that forces truncation."
+    (blocker_block, _, _), _ = _one_way_door_fenced_blocker(gh, monkeypatch, fenced_blocker)
+    assert len(blocker_block) <= limit
+    assert handoff._open_fence(blocker_block) is None
+    assert blocker_block.endswith("\n```\n… [truncated]")
+
+
+def test_sections_truncate_long_tilde_fence_without_looping(gh, notes, monkeypatch):
+    limit = handoff.QUESTION_CAP * 40 // 100
+    lead = "a" * (100 - len("Blocker:\n") - 1)
+    fenced_blocker = f"{lead}\n{'~' * 100}\n{'x' * 200}"
+    (blocker_block, next_block, _), _ = _one_way_door_fenced_blocker(gh, monkeypatch, fenced_blocker)
+    assert len(blocker_block) <= limit
+    assert handoff._open_fence(blocker_block) is None
+    assert blocker_block.endswith(f"\n{handoff.TRUNCATED.lstrip()}")
+    assert next_block == "Next step: Confirm the fix and remove `ready-for-human`."
+
+
