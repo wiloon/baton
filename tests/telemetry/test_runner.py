@@ -77,11 +77,11 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(ended['usage_state'], 'complete')
         self.assertEqual(ended['model'], 'stub-model-1')
 
-    def test_spec_stage_comes_from_the_adapter(self):
+    def test_spec_revision_uses_the_reply_stage_for_every_adapter(self):
         with patch.object(t, 'identity', return_value=OWNER):
             stages = {v: self.ledger.begin(v, 'spec', 123, 60, repo='test/repo')['stage']
                       for v in ('grok', 'claude', 'codex', 'stub', 'agy')}
-        self.assertEqual(stages, {'grok': 'spec-review', 'claude': 'spec-reply',
+        self.assertEqual(stages, {'grok': 'spec-reply', 'claude': 'spec-reply',
                                   'codex': 'spec-reply', 'stub': 'spec-reply',
                                   'agy': 'spec-reply'})
 
