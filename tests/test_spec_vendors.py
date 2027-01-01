@@ -564,16 +564,13 @@ def test_a_saved_other_vendor_revision_runs_on_the_last_resort(advised, spec_han
 
 # --- extra vendors may revise (#324) ------------------------------------------------------------
 
-def install_agy_reviser(loop, monkeypatch, *, spec_alias="agy_dev"):
-    """Configure agy as a reviser and block Claude and Codex in the fixture."""
+def install_spec_config(loop, monkeypatch, text):
     from dataclasses import replace
     from baton.config import load
-    from conftest import full_text
-    from test_agy import with_agy_reviser
 
     env = session.resolve(loop.env)
-    path = Path(loop.env["CTX"], "agy-reviser.toml")
-    path.write_text(with_agy_reviser(full_text(), spec_alias=spec_alias))
+    path = Path(loop.env["CTX"], "spec-vendors.toml")
+    path.write_text(text)
     loaded = load(path, home=Path(str(env.home)))
     cfg = replace(env.config, vendors=loaded.vendors, models=loaded.models,
                   quota=replace(env.config.quota, vendor_pool=loaded.quota.vendor_pool,
@@ -584,9 +581,50 @@ def install_agy_reviser(loop, monkeypatch, *, spec_alias="agy_dev"):
     monkeypatch.setattr(session, "resolve", resolve_session)
     monkeypatch.setattr(session, "_active", ContextVar("test_session", default=sess))
     loop.gh.labels = {"needs-triage", "agent-wip"}
+    return sess
+
+
+def install_agy_reviser(loop, monkeypatch, *, spec_alias="agy_dev"):
+    """Configure agy as a reviser and block Claude and Codex in the fixture."""
+    from conftest import full_text
+    from test_agy import with_agy_reviser
+
+    sess = install_spec_config(loop, monkeypatch, with_agy_reviser(full_text(), spec_alias=spec_alias))
     for vendor in ("claude", "codex"):
         Path(sess.config.paths.state, f"{vendor}-cooldown-until").write_text(str(int(time.time()) + 86400))
     return sess
+
+
+@pytest.mark.parametrize("claude_five_hour", [0.1, 0.99], ids=["claude-available", "claude-quota-blocked"])
+def test_grok_revises_a_codex_review_with_available_quota(loop, monkeypatch, claude_five_hour):
+    from conftest import full_text
+
+    text = full_text().replace('[vendors.grok]\nadapter = "grok"\nroles = [',
+                               '[vendors.grok]\nadapter = "grok"\nroles = ["reviser", ', 1)
+    text = text.replace('[models.routes.spec]\n',
+                        '[models.routes.spec]\ngrok = { model = "grok_default", effort = "low" }\n', 1)
+    head, grok = text.split("[vendors.grok]\n", 1)
+    text = head + "[vendors.grok]\n" + grok.replace('quota = "extra"', 'quota = "pool"', 1)
+    sess = install_spec_config(loop, monkeypatch, text)
+    for vendor in ("codex", "grok"):
+        _write_quota(sess.config.paths.state, vendor)
+    _write_quota(sess.config.paths.state, "claude", five_hour=claude_five_hour, seven_day=0.8)
+    loop.gh.comments = [{"author": {"login": "owner"},
+                         "body": "<!-- baton-spec-review round=1 by=codex -->\nx"}]
+    context = Path(loop.env["CTX"], "issue.md")
+    context.write_text("issue")
+    updated_body = "Goal\nCover the empty table.\n"
+    loop.script = [reviser(body=updated_body, model="grok-4.7")]
+
+    s = spec.Spec(sess, spec.telemetry.from_env(sess, issue=N), N)
+    s.keep_owner_body(loop.gh.body)
+    assert s.worktree()
+    assert s.revise_round(1, context, s.issue_payload()) == "revised"
+    assert [(run["role"], run["vendor"]) for run in loop.runs] == [("spec", "grok")]
+    assert "Cover the empty table." in loop.gh.body
+    assert "model=grok-4.7" in loop.gh.body
+    assert loop.gh.posted("<!-- baton-spec-reply round=1 by=grok -->")
+    assert spec.role_from(loop.gh.comments, sess) == "spec_reviewer"
 
 
 def test_claude_reviewed_revision_goes_to_agy_when_pool_is_blocked(loop, monkeypatch):

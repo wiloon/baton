@@ -355,8 +355,9 @@ claude = { model = "claude_strong", effort = "high" }
 codex = { model = "codex_fast", effort = "high" }
 
 # reviser is open to any declared vendor (pool or extra) whose roles include it; a grant still
-# needs a base [models.routes.spec] entry for that vendor. The baseline leaves grok without
-# reviser; an optional extra such as agy may add it when its adapter supports the role.
+# needs a base [models.routes.spec] entry for that vendor. To opt Grok into spec revision,
+# add "reviser" to vendors.grok.roles and set grok = { model = "grok_default", effort = "low" }
+# in [models.routes.spec].
 [vendors.claude]
 adapter = "claude"
 roles = ["dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective"]

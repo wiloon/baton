@@ -1,7 +1,5 @@
-"""Grok (`grok -p`). Grok has no hook like guard.sh, so it gets no GitHub
-access at all: it edits and commits in its worktree; the runner pushes, opens the PR
-and comments for it. A read-only run that changed anything is reset here, before a
-quota deferral could leave the change behind."""
+"""Grok (`grok -p`). The runner posts to GitHub. Spec revisions use the managed
+guard for worktree and scratch access."""
 import contextlib
 import json
 import os
@@ -12,10 +10,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from datetime import datetime
 from pathlib import Path
 
-from .common import (TOOL_SPEC_TEXT, Run, analyst_output, child_env, events, final_message, git, has_result_line,
+from . import scratch
+from .common import (CANNOT_START, TOOL_SPEC_TEXT, Run, analyst_output, child_env, events, final_message, git, has_result_line,
                      init_log_model, last_result, log_objects, outcome_line, read, resumable, run_cli, usage_total)
 
 ID = "grok"
@@ -30,7 +30,7 @@ ANALYST_ENV_KEEP = ()
 ANALYST_ENV_STRIP = ()
 ANALYST_ENV_SET = {}
 SUPPORTED_ROLES = frozenset({
-    "dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "retrospective",
+    "dev", "fixer", "reviewer", "screenshot_reviewer", "spec_reviewer", "reviser", "retrospective",
 })
 QUOTA_SOURCE = "api"
 QUOTA_WINDOWS = frozenset({"seven_day"})
@@ -84,7 +84,7 @@ USAGE_EVENT = "result"
 USAGE_FIELDS = {"input_tokens": "input_tokens", "cache_read_tokens": "cache_read_input_tokens",
                 "cache_write_tokens": "cache_creation_input_tokens", "output_tokens": "output_tokens"}
 USAGE_CACHE_IN_INPUT = False
-SPEC_STAGE = "spec-review"
+SPEC_STAGE = "spec-reply"
 SPEC_SAME_VENDOR = ""
 SPEC_TEMPLATE = "spec-prompt.md"
 SPEC_TEXT = TOOL_SPEC_TEXT
@@ -99,12 +99,15 @@ SCREENSHOT_DENIED_TOOLS = tuple(tool for tool in BUILTIN_TOOLS if tool not in RE
 SCREENSHOT_DENY_RULES = ("Bash", "Edit", "WebFetch", "WebSearch", "MCPTool")
 HOOK_MATCHER = "|".join((*READ_TOOLS, "Read", "Grep", "Glob"))
 HOOK_NAME = "screenshot-paths"
+MANAGED_CONFIG = Path("/etc/grok/managed_config.toml")
 BILLING_TIMEOUT = 30
 
 
 def configure(role, route, settings, env):
     paths = {"shots_dir": env.runtime.shots_dir, "context_file": env.runtime.context_file,
              "effort": route.effort, "project_root": str(env.dirs.state)}
+    if role == "spec":
+        paths.update(repo=str(env.dirs.clone), scratch=str(scratch.directory(env.dirs)))
     return route.model, settings.max_minutes, LOG_SUFFIX, paths
 
 
@@ -379,10 +382,38 @@ def _invocation(req):
         shutil.rmtree(project, ignore_errors=True)
 
 
+def managed_guard_registered():
+    guard = Path(__file__).resolve().parents[1] / "bin" / "guard.sh"
+    try:
+        with MANAGED_CONFIG.open("rb") as stream:
+            hooks = tomllib.load(stream).get("hooks", {}).get("PreToolUse", [])
+        return os.access(guard, os.X_OK) and any(
+            hook.get("type") == "command" and hook.get("failClosed") is True
+            and Path(hook.get("command", "")).resolve() == guard
+            for rule in hooks for hook in rule.get("hooks", ())
+        )
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
 def run(req):
     # GitHub restrictions win over Request.env, including secret overrides (#1144).
     env = child_env(**{**req.env, "GH_TOKEN": "no-github-for-grok", "GITHUB_TOKEN": "",
                        "GIT_SSH_COMMAND": "/bin/false", "GIT_TERMINAL_PROMPT": "0"})
+    if req.role == "spec":
+        from . import session
+
+        if not managed_guard_registered():
+            problem = "spec revision requires the fail-closed managed Grok guard"
+            req.log.write_text(f"{CANNOT_START} grok: {problem}\n")
+            return Run(127, f"RESULT: failed {problem}", "", "", problem, no_result_line=True)
+        env.update(BATON_AGENT="1", BATON_AGENT_GROK="1", BATON_AGENT_ROLE=req.role,
+                   BATON_AGENT_WORKTREE=str(req.cwd),
+                   BATON_AGENT_SCRATCH=req.scratch, BATON_AGENT_REPO=req.repo,
+                   BATON_AGENT_LOGS=str(req.log.parent))
+        env.pop("BATON_AGENT_APP_KEY", None)
+        if app := session.resolve().config.github_app:
+            env["BATON_AGENT_APP_KEY"] = str(app.key_file)
     with _invocation(req) as (command, cwd):
         rc = run_cli(command, req.log, req.minutes, env, cwd=cwd)
     text = read(req.log)
