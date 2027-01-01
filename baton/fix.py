@@ -27,7 +27,7 @@ import tempfile
 import time
 import uuid
 
-from . import after_merge, agents, base_note, baseline, design_findings, dispatch, e2e_gate, fix_gate, hooks as telemetry, md, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
+from . import after_merge, agents, base_note, baseline, checks as checks_section, design_findings, dispatch, e2e_gate, fix_gate, hooks as telemetry, md, notify, pick, pr as pr_helpers, pr_contract, prompts, recovery, restart, scratch, tiers, vendors, verify_report
 from .common import Deferred, Exhausted, RestoreFailed, changed, child_env, git, git_result, model_suffix, outcome_line, push, valid_model
 
 REPLY_CAP = 60000
@@ -166,7 +166,6 @@ class Runner:
         self.gate_reply = None      # the reply this attempt's agent gave the answer gate; None: no agent ran (#670)
         self.gate_snapshot = None   # what the gate counted this attempt, kept in a checks continuation
         self.gate_cleared = False   # the gate passed and no screenshot Must fix needs the no-commit hand-off
-        self.gate_checks_done = False   # a checks write landed in this round
         self.gate_unanswered = []   # [(number, why)] of the last failed attempt, for the retry prompt
         self.gate_replies = []      # the replies of this round's attempts that reached the gate
         self.checks_written = False
@@ -1107,6 +1106,8 @@ class Runner:
             current, intended = self.checks_intent(pr)
             if current is None:
                 return self.handoff(pr, reason, title, text)
+            if gate is not None and "checks_baseline" not in gate:
+                gate["checks_baseline"] = self.save_gate_checks_baseline(pr, current)
             if follow_ups:
                 intended = md.add_items("Follow-ups", intended, list(follow_ups)).rstrip("\n")   # replay-safe
             if intended == current:
@@ -1139,7 +1140,7 @@ class Runner:
         else:
             binding = pending["continuation"]
             if pending.get("phase") == "landed":
-                self.checks_written = self.gate_checks_done = True
+                self.checks_written = True
                 return self.finish_checks(pr, binding, resumed=True, file_bugs=True)
             result = self.handoff(pr, reason, title, text, resume=True)
             if result == 1:
@@ -1157,7 +1158,7 @@ class Runner:
         if binding["consume"]:
             pr_helpers.checks_file(self.ctx, pr).unlink(missing_ok=True)
         notify.log(f"PR #{pr}: checks refreshed after the fix")
-        self.checks_written = self.gate_checks_done = True
+        self.checks_written = True
         landed = {**owner_handoff.load_retry(self.env, episode, reason, str(pr)), "phase": "landed"}
         owner_handoff.restore_retry(self.env, episode, reason, str(pr), landed)
         return self.finish_checks(pr, binding, resumed=not initial, file_bugs=True)
@@ -1417,7 +1418,11 @@ class Runner:
                                  "cursor_base": "", "description_changed": False},
             "last_reason": "",
         }
+        if self.gate_on():
+            self.save_gate_checks_baseline(pr, before)
         if budgeted:
+            if gate := self.gate_inputs():
+                binding["gate"] = gate
             pending = owner_handoff.prepare_retry(self.env, episode, reason, str(pr), binding)
             if pending is None:
                 pr_helpers.remove_body_request(path)
@@ -1773,24 +1778,58 @@ class Runner:
         """Every code-review Must fix of this round needs an answer: set by the review loop, never for an owner's request."""
         return bool(self.must_fix) and self.push_caller == "review" and not self.owner_triggered
 
+    def gate_inputs(self):
+        if not (self.gate_on() and self.gate_reply is not None):
+            return None
+        return {"must_fix": self.must_fix, "reply": self.gate_reply, "design_ids": list(self.design_ids),
+                "shots": bool(self.screenshot_must_fix)}
+
+    def restore_gate_inputs(self, saved):
+        self.must_fix, self.gate_reply = saved["must_fix"], saved["reply"]
+        self.design_ids, self.screenshot_must_fix = saved["design_ids"], saved["shots"]
+
+    def save_gate_checks_baseline(self, pr, body):
+        """Keep the section before the round's first write across crashes and fixer retries."""
+        path = self.gate_checks_path(pr)
+        with statefile.locked(self.state):
+            if path.exists():
+                return json.loads(path.read_text())
+            section = checks_section.read(body)
+            statefile.replace(path, json.dumps(section))
+            return section
+
+    def gate_checks_path(self, pr):
+        return Path(self.state, f"fix-gate-checks-{pr}-{self.loop_id}-{self.round}.json")
+
+    @staticmethod
+    def gate_checks_changed(baseline, body):
+        section = checks_section.read(body)
+        return section is not None and section != baseline and pr_contract.NOT_RECHECKED not in section.splitlines()
+
+    def gate_checks_after_refresh(self, pr, snapshot, *, resumed=False):
+        if snapshot is not None and "checks_baseline" in snapshot:
+            return self.gate_checks_changed(snapshot["checks_baseline"], pr_helpers.body(pr))
+        # Older continuations recorded the result of the write as evidence.
+        return resumed and self.checks_written
+
     def gate_begin(self, pr, wt, head, *, description, task, commit):
         """Count what this attempt changed, for the answers of its reply; gate_snapshot stays None when the gate is off
-        or no agent ran. COMMIT: the attempt has commits, so a checks edit counts when the write will change the body."""
+        or no agent ran. With commits, compare the intended checks because the refresh follows the push."""
         from . import review
         self.gate_snapshot, self.gate_cleared = None, False
-        if not (self.gate_on() and self.gate_reply is not None):
+        if (inputs := self.gate_inputs()) is None:
             return
         names = git(wt, "-c", "core.quotepath=off", "diff", "--name-only", head, "HEAD") if commit else ""
-        checks = self.gate_checks_done
-        if commit and not checks and pr_helpers.fixer_gave_checks(self.ctx, pr):
-            current, intended = self.checks_intent(pr)
-            checks = current is not None and intended != current
+        current, intended = self.checks_intent(pr)
+        baseline = self.save_gate_checks_baseline(pr, current) if current is not None else None
         self.gate_snapshot = {
-            "must_fix": self.must_fix, "numbers": [number for number, _, _ in review.must_fix_items(self.must_fix)],
-            "reply": self.gate_reply, "paths": (names or "").split("\n"), "description": bool(description),
-            "task": bool(task), "checks": checks, "unchanged": not commit and not description and not task,
-            "shots": bool(self.screenshot_must_fix),
-            "design_ids": list(self.design_ids), "head": head}
+            **inputs, "numbers": [number for number, _, _ in review.must_fix_items(self.must_fix)],
+            "paths": (names or "").split("\n"), "description": bool(description),
+            "task": bool(task), "checks": commit and current is not None and self.gate_checks_changed(baseline, intended),
+            "unchanged": not commit and not description and not task,
+            "head": head}
+        if current is not None:
+            self.gate_snapshot["checks_baseline"] = baseline
 
     def gate_conclude(self, pr, wt, fixer, source, feedback, head, url, *, snapshot=None, checks=None):
         """None when every Must fix is answered; else the return code of the recovery the unanswered ones go through
@@ -1834,7 +1873,8 @@ class Runner:
             description_rc=description_rc, description_reason=description_reason)
         if rc != 0:
             return rc, False
-        return self.gate_conclude(pr, wt, fixer, source, feedback, head, url, checks=self.gate_checks_done), checks_changed
+        checks = self.gate_checks_after_refresh(pr, self.gate_snapshot)
+        return self.gate_conclude(pr, wt, fixer, source, feedback, head, url, checks=checks), checks_changed
 
     def gate_feedback(self, feedback):
         """FEEDBACK with the round's whole Must fix section (a resume hands none), without the design findings an earlier
@@ -1852,11 +1892,12 @@ class Runner:
     def gate_resume(self, pr, wt, binding, source, feedback, url):
         """After a deferred checks write landed: the answers its fix round gave, now that the checks are on the PR."""
         snap = binding["gate"]
-        self.must_fix, self.design_ids, self.screenshot_must_fix = snap["must_fix"], snap["design_ids"], snap["shots"]
+        self.restore_gate_inputs(snap)
         if not self.gate_on():
             return 0
-        return self.gate_conclude(pr, wt, binding["fixer"], source, feedback, snap["head"], url, snapshot=snap,
-                                  checks=self.gate_checks_done) or 0
+        checks = self.gate_checks_after_refresh(pr, snap, resumed=True)
+        return self.gate_conclude(pr, wt, binding["fixer"], source, feedback, snap["head"], url,
+                                  snapshot=snap, checks=checks) or 0
 
     def partial_reply_note(self, reply):
         """REPLY redacted, on one line and capped, for a handoff; "" when there is none."""
@@ -2152,6 +2193,8 @@ class Runner:
         binding = pending["continuation"]
         fixer = binding["fixer"]
         saved = binding["resume"]
+        if "gate" in binding:
+            self.restore_gate_inputs(binding["gate"])
         self.last_fixer = fixer
         self.base_evidence = saved.get("base_note")
         self.push_feedback = binding["feedback"] or None
@@ -2369,6 +2412,8 @@ def fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered=
     """Resume a saved fix step or dispatch the requested adapter; keep the owner record only on a deferral."""
     rc = _fix_pr(runner, pr, wt, fixer, source, feedback, head, owner_triggered=owner_triggered)
     if rc != 75:   # the attempt is finalized; a deferral keeps the owner for its re-entry
+        # A restart before the push is journaled can still need the round's original checks.
+        runner.gate_checks_path(pr).unlink(missing_ok=True)
         from . import handoff as owner_handoff
         pending = owner_handoff.operation_episodes(
             runner.env, (owner_handoff.FIX_PUSH, *owner_handoff.FIX_META_WRITES))
@@ -2440,7 +2485,7 @@ def _fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered
         rc = runner.refresh_checks(
             pr, binding.get("who") or "", url, consume=binding.get("consume", True),
             pending=waiting_checks, fixer=binding.get("fixer") or "")
-        if rc == 0 and isinstance(binding.get("gate"), dict):   # the round's answers count the checks only if the write landed
+        if rc == 0 and isinstance(binding.get("gate"), dict):
             return runner.gate_resume(pr, wt, binding, source, feedback, url)
         return rc
     waiting_task = runner.waiting_meta(pr, owner_handoff.FIX_TASK)

@@ -507,9 +507,22 @@ def _fix_meta_write_binding_valid(item, binding, *, reason):
             return False
         if not isinstance(binding.get("wt"), str):
             return False
+        if "gate" in binding:
+            gate = binding["gate"]
+            if (not isinstance(gate, dict)
+                    or not isinstance(gate.get("must_fix"), str) or not gate["must_fix"]
+                    or not isinstance(gate.get("reply"), str)
+                    or not isinstance(gate.get("design_ids"), list)
+                    or not all(isinstance(id_, str) for id_ in gate["design_ids"])
+                    or type(gate.get("shots")) is not bool):
+                return False
         return _description_resume_valid(binding.get("resume"))
     if reason == FIX_CHECKS:
-        return type(binding.get("consume")) is bool
+        gate = binding.get("gate")
+        return (type(binding.get("consume")) is bool
+                and (not isinstance(gate, dict)
+                     or gate.get("checks_baseline") is None
+                     or isinstance(gate["checks_baseline"], str)))
     if reason == FIX_TASK:
         if binding.get("want") not in ("partial", "complete"):
             return False
