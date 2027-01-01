@@ -5,14 +5,17 @@ import os
 from pathlib import Path
 
 import pytest
+from conftest import gh_outage
 
 from baton import design_findings, fix, handoff, session
 from baton.common import Deferred
-from test_fix import PR, _flaky_edits, sh, advised_fix, fix_worktree, grok_plan, run, section   # noqa: F401  (fixtures)
+from test_fix import BODY, PR, _flaky_edits, sh, advised_fix, fix_worktree, grok_plan, run, section   # noqa: F401  (fixtures)
 
 SECTION = "## Must fix\n1. wrong colour\n2. missing test"
 ANSWERED = "## Must fix\n1. adopted — f1.txt — recoloured\n2. rejected — ADR 0008 says so\n"
 CHECKS = "## Checks to verify\n- /reader: colours\n"
+CHECKS_ADOPTED = "## Must fix\n1. adopted — checks — listed\n"
+CHECKS_NONE = "## Checks to verify\nnone\n"
 PROTOCOLS = ["claude", "grok"]
 
 
@@ -64,6 +67,89 @@ def handoff_text(run):
 
 def handoff_reasons(run):
     return [line.split()[1] for line in run.runner_log() if line.startswith("handoff ")]
+
+
+def description_plan(fixer, checks):
+    request = BODY.replace("Disabled buttons.", "Corrected description.")
+    request = request.replace(CHECKS_NONE, checks)
+    return {"request" if fixer == "grok" else "description": request}
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+def test_checks_already_landed_in_the_description_answer_adopted_checks_with_commits(run, fixer):
+    before = run.remote_head()
+    reply = f"{CHECKS_ADOPTED}2. rejected — ADR 0008\n\n{CHECKS}"
+    assert round_fix(run, fixer, reply, **description_plan(fixer, CHECKS)) == 0
+    assert run.pushed() and run.remote_head() != before and not handoff_reasons(run)
+    assert section(run.body(), "Checks to verify") == "- /reader: colours"
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+@pytest.mark.parametrize("commit,deferred,description_checks,reply_checks,expected", [
+    (True, False, CHECKS_NONE, CHECKS_NONE, "none"),
+    (False, False, CHECKS_NONE, CHECKS_NONE, "none"),
+    (True, False, CHECKS, CHECKS_NONE, "- /reader: colours"),
+    (False, False, CHECKS, CHECKS_NONE, "none"),
+    (False, True, CHECKS, CHECKS_NONE, "none"),
+    (True, False, CHECKS, "", "- /reader: colours"),
+    (False, False, CHECKS, "", "Not re-checked after the fix run."),
+    (False, True, CHECKS, "", "Not re-checked after the fix run."),
+], ids=["unchanged-commit", "unchanged", "restored-commit", "restored", "restored-deferred",
+        "fallback-commit", "fallback", "fallback-deferred"])
+def test_description_changes_do_not_answer_adopted_checks_without_effective_new_checks(
+        run, fixer, commit, deferred, description_checks, reply_checks, expected, monkeypatch):
+    before = run.remote_head()
+    if deferred:
+        clock, _ = gh_outage(monkeypatch, fix.pr_helpers, lambda args: args[:2] == ("pr", "edit")
+                             and tuple(args[-2:]) == ("--body-file", "-"))
+    reply = f"{CHECKS_ADOPTED}2. rejected — ADR 0008\n\n{reply_checks}"
+    result = round_fix(run, fixer, reply, commit=commit, **description_plan(fixer, description_checks))
+    if deferred:
+        assert result == 75
+        clock["now"] = 1_060
+        result = fix_round(run, fixer, must_fix=None, feedback="")
+    assert result == 1 and run.remote_head() == before
+    assert handoff_reasons(run) == ["fix_unanswered"]
+    assert "Must fix 1: adopted, but nothing changed at checks" in handoff_text(run)
+    assert "Corrected description." in run.body()
+    assert section(run.body(), "Checks to verify") == expected
+
+
+@pytest.mark.parametrize("answer", [True, False], ids=["adopted", "missing-answer"])
+def test_a_deferred_description_restores_the_gate_on_a_fresh_runner(run, monkeypatch, answer):
+    clock, _ = _flaky_edits(monkeypatch)
+    before = run.remote_head()
+    second = "2. rejected — ADR 0008\n" if answer else ""
+    reply = f"{CHECKS_ADOPTED}{second}\n{CHECKS}"
+    assert round_fix(run, "grok", reply, **description_plan("grok", CHECKS)) == 75
+    clock["now"] = 1_060
+    assert fix_round(run, "grok", must_fix=None, feedback="") == (0 if answer else 1)
+    assert len(run.agent_calls) == 1 and (run.remote_head() != before) == answer
+    assert section(run.body(), "Checks to verify") == "- /reader: colours"
+    assert handoff_reasons(run) == ([] if answer else ["fix_unanswered"])
+    if not answer:
+        assert "Must fix 2" in handoff_text(run)
+
+
+def test_direct_restart_keeps_the_checks_baseline_from_before_the_description_write(run, monkeypatch):
+    before = run.remote_head()
+    call = fix.pr_helpers.call
+
+    def stop_after_body_edit(*args, **kwargs):
+        result = call(*args, **kwargs)
+        if args[:2] == ("pr", "edit") and "--body-file" in args and result.returncode == 0:
+            raise KeyboardInterrupt
+        return result
+
+    reply = f"{CHECKS_ADOPTED}2. rejected — ADR 0008\n\n{CHECKS}"
+    with monkeypatch.context() as patch:
+        patch.setattr(fix.pr_helpers, "call", stop_after_body_edit)
+        with pytest.raises(KeyboardInterrupt):
+            round_fix(run, "claude", reply, **description_plan("claude", CHECKS))
+    assert section(run.body(), "Checks to verify") == "- /reader: colours"
+    assert run.remote_head() == before
+    assert round_fix(run, "claude", reply, commit=False) == 0
+    assert run.pushed() and run.remote_head() != before and not handoff_reasons(run)
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
@@ -292,14 +378,17 @@ def test_an_advisor_that_picks_another_vendor_still_gets_the_saved_section(advis
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
-def test_a_retry_that_repeats_adopted_checks_without_new_checks_passes_without_a_rewrite(advised_fix, fixer):
+@pytest.mark.parametrize("description", [False, True], ids=["checks-write", "description-write"])
+def test_a_retry_that_repeats_adopted_checks_without_new_checks_passes_without_a_rewrite(advised_fix, fixer, description, fed):
     grant_retry(advised_fix)
-    first = f"## Must fix\n1. adopted — checks — listed\n\n{CHECKS}"
-    retry = "## Must fix\n1. adopted — checks — listed\n2. rejected — ADR 0008\n"
-    advised_fix.agent(plan_for(fixer, first, commit=False), plan_for(fixer, retry, commit=False))
-    assert fix_round(advised_fix, fixer) == 0
+    first = f"{CHECKS_ADOPTED}\n{CHECKS}"
+    retry = f"{CHECKS_ADOPTED}2. rejected — ADR 0008\n"
+    request = description_plan(fixer, CHECKS) if description else {}
+    advised_fix.agent(plan_for(fixer, first, commit=False, **request), plan_for(fixer, retry, commit=False))
+    assert fix_round(advised_fix, fixer, design_ids=("D1",)) == 0
     edits = [c for c in advised_fix.fake_gh.calls() if c[:2] == ["pr", "edit"] and "--body-file" in c]
     assert len(edits) == 1 and not advised_fix.labelled()
+    assert "Must fix 2: no answer line" in fed[1] and "Must fix 1:" not in fed[1]
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
