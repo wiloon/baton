@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0061
 ---
 
 # Vendor roles are an allowlist
