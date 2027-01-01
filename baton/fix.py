@@ -1844,7 +1844,6 @@ class Runner:
             unchanged=snap.get("unchanged", False) and not (snap["checks"] if checks is None else checks))
         self.gate_snapshot = None
         if not unanswered:
-            self.gate_checks_path(pr).unlink(missing_ok=True)
             self.gate_unanswered = []
             design_ok = not snap["design_ids"] or design_findings.rejects_all(snap["design_ids"], "\n".join(self.gate_replies))
             self.gate_cleared = not snap["shots"] and (adopted or design_ok)
@@ -2413,6 +2412,7 @@ def fix_pr(runner, pr, wt, fixer, source, feedback, head="", *, owner_triggered=
     """Resume a saved fix step or dispatch the requested adapter; keep the owner record only on a deferral."""
     rc = _fix_pr(runner, pr, wt, fixer, source, feedback, head, owner_triggered=owner_triggered)
     if rc != 75:   # the attempt is finalized; a deferral keeps the owner for its re-entry
+        # A restart before the push is journaled can still need the round's original checks.
         runner.gate_checks_path(pr).unlink(missing_ok=True)
         from . import handoff as owner_handoff
         pending = owner_handoff.operation_episodes(

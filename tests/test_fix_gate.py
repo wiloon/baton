@@ -131,7 +131,13 @@ def test_a_deferred_description_restores_the_gate_on_a_fresh_runner(run, monkeyp
         assert "Must fix 2" in handoff_text(run)
 
 
-def test_direct_restart_keeps_the_checks_baseline_from_before_the_description_write(run, monkeypatch):
+@pytest.mark.parametrize("fixer,stop_at", [
+    ("claude", "description-write"),
+    ("claude", "remote-read"),
+    ("grok", "remote-read"),
+])
+def test_direct_restart_keeps_the_checks_baseline_from_before_the_description_write(
+        run, monkeypatch, fixer, stop_at):
     before = run.remote_head()
     call = fix.pr_helpers.call
 
@@ -141,15 +147,22 @@ def test_direct_restart_keeps_the_checks_baseline_from_before_the_description_wr
             raise KeyboardInterrupt
         return result
 
+    def stop_before_push(wt, branch):
+        raise KeyboardInterrupt
+
     reply = f"{CHECKS_ADOPTED}2. rejected — ADR 0008\n\n{CHECKS}"
     with monkeypatch.context() as patch:
-        patch.setattr(fix.pr_helpers, "call", stop_after_body_edit)
+        if stop_at == "description-write":
+            patch.setattr(fix.pr_helpers, "call", stop_after_body_edit)
+        else:
+            patch.setattr(handoff, "observe_remote", stop_before_push)
         with pytest.raises(KeyboardInterrupt):
-            round_fix(run, "claude", reply, **description_plan("claude", CHECKS))
+            round_fix(run, fixer, reply, **description_plan(fixer, CHECKS))
     assert section(run.body(), "Checks to verify") == "- /reader: colours"
     assert run.remote_head() == before
-    assert round_fix(run, "claude", reply, commit=False) == 0
-    assert run.pushed() and run.remote_head() != before and not handoff_reasons(run)
+    committed = sh(run.worktree, "git", "rev-parse", "HEAD")
+    assert round_fix(run, fixer, reply, commit=False) == 0
+    assert run.remote_head() == committed != before and not handoff_reasons(run)
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
