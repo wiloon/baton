@@ -7,10 +7,14 @@
 [[ "${BATON_AGENT:-}" == 1 ]] || exit 0
 
 input=$(cat)
-tool=$(jq -r '.tool_name // ""' <<<"$input")
+tool=$(jq -r '.tool_name // .toolName // ""' <<<"$input")
 WT="${BATON_AGENT_WORKTREE:-/nonexistent}"
 REPO="${BATON_AGENT_REPO:-/nonexistent}"
 ROLE="${BATON_AGENT_ROLE:-dev}"
+grok_spec=false
+if [[ "$ROLE" == spec && "${BATON_AGENT_GROK:-}" == 1 ]]; then
+  grok_spec=true
+fi
 LOG_DIR="${BATON_AGENT_LOGS:-}"   # unset: no file, never the logs root (#544); no DENY line is written
 
 deny() {
@@ -20,10 +24,33 @@ deny() {
   if [[ -n "$LOG_DIR" ]]; then
     printf '%s\n' "$line" >> "$LOG_DIR/guard.log" 2>/dev/null || true
   fi
+  if "$grok_spec"; then
+    printf 'baton guard: %s\n' "$1" >&2
+    exit 2
+  fi
   jq -n --arg r "baton guard: $1" \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
   exit 0
 }
+
+# The managed Grok hook sends camelCase fields and treats exit 2 as a denial.
+if "$grok_spec"; then
+  case "$tool" in
+    write) tool=Write ;;
+    search_replace) tool=Edit ;;
+    read_file) tool=Read ;;
+    list_dir|grep) tool=Grep ;;
+    run_terminal_cmd) tool=Bash ;;
+    *) deny "tool $tool is outside the spec reviser's scope" ;;
+  esac
+  input=$(jq -ec '
+    select(.hookEventName == "pre_tool_use" and .toolInputTruncated != true
+           and (.toolInput | type == "object"))
+    | {tool_input: (.toolInput
+         | .file_path //= (.target_file // .path)
+         | .path //= .target_directory)}
+  ' <<<"$input") || deny "invalid Grok tool input"
+fi
 
 # GNU `realpath -m` without GNU: macOS has no such option. Prints the physical path of $1, whose
 # components need not exist. Fails, printing nothing, on an empty path, a symlink loop (more

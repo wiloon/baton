@@ -83,6 +83,16 @@ for role in "${ALL_ROLES[@]}"; do
     BATON_AGENT_WORKTREE="$WT" BATON_AGENT_LOGS="$STATE" bash "$BIN/guard.sh" | jq -r '.hookSpecificOutput.permissionDecision')
   [[ $decision == deny ]] || fail "guard-scratch unset $role"
 done
+grok_spec_write() {
+  jq -nc --arg p "$1" '{hookEventName:"pre_tool_use",toolName:"write",toolInput:{file_path:$p,content:"a"}}' \
+    | BATON_AGENT=1 BATON_AGENT_GROK=1 BATON_AGENT_ROLE=spec BATON_AGENT_WORKTREE="$WT" \
+      BATON_AGENT_SCRATCH="$SCRATCH" bash "$BIN/guard.sh"
+}
+grok_spec_write "$SCRATCH/out.body" || fail "Grok spec scratch write"
+grok_spec_write "$WT/adr.md" || fail "Grok spec worktree write"
+grok_status=0
+grok_spec_write "$REPOS/other/shop/scratch/out.body" 2>/dev/null || grok_status=$?
+[[ $grok_status == 2 ]] || fail "Grok spec write outside its scope"
 [[ $(guard_decision dev '{"tool_name":"Bash","tool_input":{"command":"git push origin HEAD"}}') == deny ]] || fail guard-dev-push
 [[ $(guard_decision dev '{"tool_name":"Bash","tool_input":{"command":"gh pr create --fill"}}') == deny ]] || fail guard-dev-pr
 [[ $(guard_decision dev '{"tool_name":"Bash","tool_input":{"command":"git commit -m x"}}') == none ]] || fail guard-dev-commit
