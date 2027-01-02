@@ -510,8 +510,10 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
     out = dispatch.dispatch(dev_vendor, "dev", prompt, first_tag, str(wt), settings, body,
                             run_env, hooks, recover_interrupt=True, **({"recovery": "redo"} if redo else {}))
     if out["rc"] == 75:
-        if redo:   # quota, busy or auth after editing is no interruption: clean up before deferring
+        if redo or out.get("defer_cleanup"):   # quota, busy or auth after editing is no interruption: clean up before deferring
             discard_run(tick, issue, wt, record, "deferred", dev_vendor, out.get("model") or "unknown", out.get("log", ""))
+            if not redo:
+                record.clear()
         else:
             close_launch(issue, wt, record)
         raise Deferred(dev_vendor, out["defer"])
