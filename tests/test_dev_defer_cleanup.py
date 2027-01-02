@@ -105,8 +105,8 @@ def _assert_deferred_clean(h, rc, seen, *, backups):
     return refs
 
 
-def _spy_tick2(h, monkeypatch, claude_run):
-    """Spy on tick 2's pick_vendor and dispatch; run CLAUDE_RUN when claude is dispatched."""
+def _run_tick2_on_claude(h, monkeypatch, claude_run):
+    """Run tick 2 with spies and assert normal vendor selection picks claude with no prior journal."""
     picks, launches = [], []
     real_pick, real_disp = tick.Tick.pick_vendor, dev.dispatch.dispatch
 
@@ -124,7 +124,10 @@ def _spy_tick2(h, monkeypatch, claude_run):
 
     monkeypatch.setattr(tick.Tick, "pick_vendor", spy_pick)
     monkeypatch.setattr(dev.dispatch, "dispatch", spy_disp)
-    return picks, launches
+    _, rc2 = h.go()
+    assert rc2 == 80
+    assert picks == [{"ineligible": (), "record_exists": False}]
+    assert launches == [{"vendor": "claude", "recovery": "", "record_exists": True}]
 
 
 @pytest.mark.parametrize("stop_plan", STOP_FORMATS)
@@ -149,12 +152,7 @@ def test_first_dev_run_quota_keeps_commit_saves_backup_and_retires_journal_for_n
 
     # Tick 2: claude is now eligible, agy is in cooldown; journal is gone before launch, no redo, no exclusion.
     claude_cd.unlink()
-    picks, launches = _spy_tick2(h, monkeypatch, implements(commit=True))
-    _, rc2 = h.go()
-
-    assert rc2 == 80
-    assert picks == [{"ineligible": (), "record_exists": False}]
-    assert launches == [{"vendor": "claude", "recovery": "", "record_exists": True}]
+    _run_tick2_on_claude(h, monkeypatch, implements(commit=True))
     # Verify the first-run journal was gone before tick 2 opened its own launch entry:
     # open_launch writes the launch entry right before dispatch; confirm no prior entry existed in it.
     assert not h.record.exists()
@@ -201,12 +199,7 @@ def test_granted_retry_defer_after_commit_restores_normal_selection_and_keeps_bu
         (lambda cwd, out: {**DONE, "outcome": "RESULT: failed again", "reply": "second failure"})
         if tick2_fails else implements(commit=True)
     )
-    picks, launches = _spy_tick2(h, monkeypatch, claude_run)
-    _, rc2 = h.go()
-
-    assert rc2 == 80
-    assert picks == [{"ineligible": (), "record_exists": False}]
-    assert launches == [{"vendor": "claude", "recovery": "", "record_exists": True}]
+    _run_tick2_on_claude(h, monkeypatch, claude_run)
     assert recovery.load(h.make().env, h.issue, h.issue) is None
     if tick2_fails:
         # Retry budget preserved: tick 2 handed off directly without offering another retry.
