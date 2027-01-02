@@ -213,6 +213,48 @@ def test_a_fix_reply_replaces_both_headings_of_the_body_with_one(gh, dirs):
     assert "- last" in body and "- first" not in body and "- a\n" not in body and "- b\n" not in body
 
 
+def test_apply_checks_keeps_trailing_footer(gh, dirs):
+    _, ctx = dirs
+    footer = (
+        "<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
+        "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->"
+    )
+    gh.set(body=f"<!-- baton-task issue=242 completion=complete -->\n\nCloses #242\n\n## Checks to verify\n- old check\n\n{footer}\n")
+    pr.split_checks(7, "## Must fix\nnone\n\n## Checks to verify\n- new check\n\nRESULT: fixed\n", ctx)
+    assert pr.apply_checks(7, ctx)[:2] == (0, True)
+    body = gh.pr["body"]
+    assert "## Checks to verify\n- new check\n" in body
+    assert footer in body and "- old check" not in body
+
+
+@pytest.mark.parametrize("section, action", [
+    (
+        "none\n\n<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
+        "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->",
+        "merge",
+    ),
+    (
+        "none\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n"
+        "Co-Authored-By: Claude <noreply@anthropic.com>",
+        "merge",
+    ),
+    (
+        "\n<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
+        "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->",
+        "manual_checks",
+    ),
+    (
+        "\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n"
+        "Co-Authored-By: Claude <noreply@anthropic.com>",
+        "manual_checks",
+    ),
+], ids=["none-owner-footer", "none-tool-footer", "only-owner-footer", "only-tool-footer"])
+def test_gate_with_trailing_footer(gh, section, action):
+    body = f"<!-- baton-task issue=242 completion=complete -->\n\nCloses #242\n\n## Checks to verify\n{section}\n"
+    gh.set(headRefName="cursor/issue-242", commits=[], closingIssuesReferences=[], body=body)
+    assert pr.gate(7)["action"] == action
+
+
 # --- task relation ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("branch", ["agent/issue-297", "cursor/issue-297"])

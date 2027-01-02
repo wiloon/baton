@@ -12,8 +12,10 @@ from .common import is_author_marker_line
 
 HEADING = "Checks to verify"
 LEGACY = "Manual checks"
-# Footers a coding tool appends to whatever section ends the body.
+# Footers a coding tool or owner session appends to whatever section ends the body.
 ATTRIBUTION = re.compile(r"(🤖 Generated with |co-authored-by:)", re.IGNORECASE)
+_OWNER_SESSION_SUB = re.compile(r"<sub>Posted by .+ on behalf of @\S+.*</sub>[ \t]*$", re.IGNORECASE)
+_OWNER_SESSION_MARKER = re.compile(r"<!-- owner-session:.*-->[ \t]*$")
 
 _HEADING = re.compile(rf"(?i)##[ \t]+(?:{re.escape(HEADING)}|{re.escape(LEGACY)})[ \t]*:?[ \t\r]*")
 _NONE = re.compile(r"(none)?")
@@ -24,9 +26,29 @@ def is_heading(line):
     return bool(_HEADING.fullmatch(line))
 
 
+def _is_footer_line(line):
+    """True for an unindented body-end attribution or owner-session footer line."""
+    raw = line.rstrip("\r")
+    return bool(ATTRIBUTION.match(raw) or _OWNER_SESSION_SUB.match(raw) or _OWNER_SESSION_MARKER.match(raw))
+
+
+def _footer_start(lines, floor=0):
+    """Index where a trailing body-end footer begins at or after FLOOR, or len(lines) if none."""
+    cut = len(lines)
+    for i in range(len(lines) - 1, floor - 1, -1):
+        line = lines[i]
+        if not line.strip():
+            continue
+        if _is_footer_line(line) or is_author_marker_line(line):
+            cut = i
+            continue
+        break
+    return cut
+
+
 def _sections(body):
     """(start, end) line indexes of each checks section in the body's lines: the heading line
-    and the first line of the next `## ` heading (or the end)."""
+    and the first line of the next `## ` heading (or the trailing body-end footer / end)."""
     lines = (body or "").split("\n")
     found, start = [], None
     for i, line in enumerate(lines):
@@ -37,7 +59,7 @@ def _sections(body):
             if is_heading(line):
                 start = i
     if start is not None:
-        found.append((start, len(lines)))
+        found.append((start, _footer_start(lines, start + 1)))
     return lines, found
 
 
@@ -115,10 +137,15 @@ def canonicalize(body):
 
 def set_checks(body, checks):
     """The body with every checks section replaced by one HEADING section holding CHECKS;
-    appended when there is none."""
+    appended when there is none, keeping any trailing body-end footer."""
     lines, found = _sections(body.replace("\r\n", "\n"))
     if not found:
-        return body.rstrip("\n") + f"\n\n## {HEADING}\n{checks}\n"
+        cut = _footer_start(lines)
+        if cut == len(lines):
+            return body.rstrip("\n") + f"\n\n## {HEADING}\n{checks}\n"
+        head = "\n".join(lines[:cut]).rstrip("\n")
+        tail = "\n".join(lines[cut:])
+        return (f"{head}\n\n" if head else "") + f"## {HEADING}\n{checks}\n\n{tail}"
     out, at = [], 0
     for n, (start, end) in enumerate(found):
         out += lines[at:start]

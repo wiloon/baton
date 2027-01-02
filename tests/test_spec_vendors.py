@@ -321,6 +321,21 @@ def test_accept_problems_ignores_author_marker_after_checks_and_e2e_gate(loop):
     assert s.accept_problems() == []
 
 
+def test_accept_problems_allows_dropping_footer_but_refuses_dropping_owner_check(loop):
+    footer = (
+        "<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
+        "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->"
+    )
+    owner_body = f"Goal\n\n## Checks to verify\n- check a\n- check b\n\n{footer}\n"
+    s = spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N)
+    s.keep_owner_body(owner_body)
+    loop.gh.body = "Goal\n\n## Checks to verify\n- check a\n- check b\n"
+    assert s.accept_problems() == []
+    loop.gh.body = "Goal\n\n## Checks to verify\n- check a\n"
+    problems = s.accept_problems()
+    assert len(problems) == 1 and "- check b" in problems[0]
+
+
 def test_retried_spec_review_applies_author_preference(loop, monkeypatch):
     from baton import advisor
     _three_idle_vendors(loop)

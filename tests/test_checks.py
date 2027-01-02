@@ -74,3 +74,73 @@ def test_author_marker_after_checks_section_is_ignored():
     list_body = f"Goal\n\n## Checks to verify\n- open page\n{marker}\n"
     assert checks.items(list_body) == ["open page"]
     assert checks.lines(list_body) == ["- open page"]
+
+
+OWNER_FOOTER = (
+    "<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
+    "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->"
+)
+TOOL_FOOTER = (
+    "🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n"
+    "Co-Authored-By: Claude <noreply@anthropic.com>"
+)
+AUTHOR_MARKER = "<!-- baton-author: vendor=claude model=claude-opus-5-6 -->"
+
+
+@pytest.mark.parametrize("footer", [
+    OWNER_FOOTER,
+    TOOL_FOOTER,
+    f"{OWNER_FOOTER}\n{AUTHOR_MARKER}",
+], ids=["owner-session", "tool", "owner-session-and-author"])
+def test_trailing_footer_is_excluded_from_reads(footer):
+    text = f"Goal\n\n## Checks to verify\n- open page\n  check header\n\n{footer}\n"
+    assert checks.read(text) == "- open page\n  check header"
+    assert checks.lines(text) == ["- open page", "check header"]
+    assert checks.items(text) == ["open page\ncheck header"]
+
+
+def test_footer_lines_inside_a_check_stay_part_of_that_check():
+    text = (
+        "Goal\n\n## Checks to verify\n"
+        "- verify footer:\n"
+        f"  {OWNER_FOOTER.splitlines()[0]}\n"
+        f"  {OWNER_FOOTER.splitlines()[1]}\n"
+        "- verify attribution:\n"
+        "  🤖 Generated with [Claude Code](https://claude.com/claude-code)\n"
+        "  Co-Authored-By: Claude <noreply@anthropic.com>\n"
+    )
+    assert checks.items(text) == [
+        f"verify footer:\n{OWNER_FOOTER}",
+        "verify attribution:\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n"
+        "Co-Authored-By: Claude <noreply@anthropic.com>",
+    ]
+    with_trailing = f"{text}\n{OWNER_FOOTER}\n"
+    assert checks.items(with_trailing) == checks.items(text)
+    assert checks.read(with_trailing) == checks.read(text)
+
+
+@pytest.mark.parametrize("footer", [OWNER_FOOTER, TOOL_FOOTER], ids=["owner-session", "tool"])
+def test_is_none_handles_trailing_footer_and_footer_only_section(footer):
+    none_body = f"Goal\n\n## Checks to verify\nnone\n\n{footer}\n"
+    assert checks.is_none(none_body)
+    assert checks.lines(none_body) == []
+    assert checks.items(none_body) == []
+    only_footer = f"Goal\n\n## Checks to verify\n\n{footer}\n"
+    assert checks.read(only_footer) == ""
+    assert checks.items(only_footer) == []
+    assert checks.lines(only_footer) == []
+    assert not checks.is_none(only_footer)
+
+
+@pytest.mark.parametrize("footer", [OWNER_FOOTER, TOOL_FOOTER], ids=["owner-session", "tool"])
+def test_set_checks_and_canonicalize_keep_trailing_footer(footer):
+    text = f"Goal\n\n## Manual checks\n- old\n\n{footer}\n"
+    updated = checks.set_checks(text, "- new")
+    assert checks.items(updated) == ["new"]
+    assert footer in updated and "- old" not in updated
+    canon = checks.canonicalize(text)
+    assert canon == text.replace("## Manual checks", "## Checks to verify")
+    assert footer in canon
+    appended = checks.set_checks(f"Closes #1\n\n{footer}\n", "- new")
+    assert checks.items(appended) == ["new"]
+    assert appended.rstrip("\n").endswith(footer)
