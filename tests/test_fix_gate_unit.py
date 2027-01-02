@@ -129,15 +129,19 @@ def test_claimed_pr_description_edit_that_did_not_land_stays_unanswered(unchange
     ]
 
 
-@pytest.mark.parametrize("where", ["PR description, a.py", "a.py, PR description"],
-                         ids=["description-first", "path-first"])
+@pytest.mark.parametrize("where, path", [
+    ("PR description, a.py", "a.py"),
+    ("a.py, PR description", "a.py"),
+    ("`a — b.py`, PR description", "a — b.py"),
+    ("[a — b.py](file:///wt/a.py), PR description", "a.py"),
+], ids=["description-first", "path-first", "quoted-dash-path-first", "file-link-dash-first"])
 @pytest.mark.parametrize("kind", ["evidence", "test"])
-def test_claimed_pr_description_edit_with_another_changed_location_requires_description_to_land(where, kind):
+def test_claimed_pr_description_edit_with_another_changed_location_requires_description_to_land(where, path, kind):
     reply = f"## Must fix\n1. adopted — {where} — recorded the result\n"
-    assert evaluate(reply, numbers=(1,), paths={"a.py"}, description=False, classes={1: kind}) == (
+    assert evaluate(reply, numbers=(1,), paths={path}, description=False, worktree="/wt", classes={1: kind}) == (
         [(1, "adopted, but nothing changed at description")], True
     )
-    assert evaluate(reply, numbers=(1,), paths={"a.py"}, description=True, classes={1: kind}) == ([], True)
+    assert evaluate(reply, numbers=(1,), paths={path}, description=True, worktree="/wt", classes={1: kind}) == ([], True)
 
 
 @pytest.mark.parametrize("text", ["ran stat: inode 1234", "ran the PR description check: 4 passed"],

@@ -20,7 +20,6 @@ LINE = re.compile(r"^\s*(?:[-*+]\s+)?(?P<number>\d+)\s*[.):]\s*"
                   r"[\s—–:-]*(?P<rest>.*)$", re.IGNORECASE)
 DESCRIPTION = re.compile(r"pr\s+description", re.IGNORECASE)
 LINE_SUFFIX = re.compile(r"(?::\d+)+(?:[-–]\d+)?$")
-LOCATION_END = re.compile(r"\s+[—–]\s+")
 # Match links and quoted text together so their contents cannot be mistaken for location separators.
 LOCATION = re.compile(
     r"(?P<end>\s+[—–]\s+)"
@@ -62,19 +61,31 @@ def _unquote(token):
     return (emphasis[2] if emphasis else token).strip("'\"")
 
 
+def _location_matches(rest):
+    """Matches from LOCATION up to the first location-end separator."""
+    for match in LOCATION.finditer(rest):
+        if match["end"]:
+            break
+        yield match
+
+
 def _claims_description(rest):
     """Whether REST names `PR description` in the location field of a structured reply."""
-    parts = LOCATION_END.split(rest, maxsplit=1)
-    items = re.split(r"[,;]", parts[0]) if len(parts) == 2 else [rest]
-    return any(DESCRIPTION.fullmatch(_unquote(item.strip())) for item in items)
+    items, prev = [], 0
+    for match in _location_matches(rest):
+        if not items or any(sep in rest[prev:match.start()] for sep in ",;"):
+            items.append([match])
+        else:
+            items[-1].append(match)
+        prev = match.end()
+    return any(len(item) == 1 and item[0]["token"] and DESCRIPTION.fullmatch(_unquote(item[0]["token"]))
+               for item in items)
 
 
 def places(rest, worktree=None):
     """The locations an `adopted` line names: [("path", p) | ("description",) | ("task",) | ("checks",)]."""
     found = []
-    for match in LOCATION.finditer(rest):
-        if match["end"]:
-            break
+    for match in _location_matches(rest):
         if match["file_uri"]:
             if worktree is None:
                 continue
