@@ -20,6 +20,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
+import subprocess
 from typing import NamedTuple
 import sys
 import time
@@ -188,14 +190,16 @@ def denial_retry_note(quotes, *, discarded=True):
 def _output_snapshot(path):
     """Comparison-only snapshot of an output file or directory (PR body or screenshots)."""
     p = Path(path)
-    if p.is_symlink():
-        return ("link", readonly._digest(p.parent, p.name))
-    if not p.exists():
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
         return ("absent",)
-    if p.is_file():
+    if stat.S_ISLNK(st.st_mode):
+        return ("link", readonly._digest(p.parent, p.name))
+    if stat.S_ISREG(st.st_mode):
         return ("file", readonly._digest(p.parent, p.name))
-    if not p.is_dir():
-        raise OSError(f"unsupported output path: {path}")
+    if not stat.S_ISDIR(st.st_mode):
+        raise GitProbeFailed(f"unsupported output path: {path}")
     entries = {}
 
     def fail(err):
@@ -208,22 +212,34 @@ def _output_snapshot(path):
     return ("dir", entries)
 
 
+def _dev_git_bytes(cwd, *args):
+    """Run a read-only git probe without optional locks and return raw stdout bytes."""
+    from . import git_retry
+    result = git_retry.run(["git", "-C", str(cwd), "--no-optional-locks", *args],
+                           runner=subprocess.run, capture_output=True, env=common.child_env())
+    if result.returncode != 0:
+        raise GitProbeFailed(f"git {' '.join(args)}: failed")
+    return result.stdout
+
+
 def _dev_snapshot(cwd, outputs):
-    """Comparison-only launch snapshot for dev: git state, ignored files, and outputs."""
-    base = readonly.take(cwd)
-    ignored = {
-        path: readonly._digest(cwd, path)
-        for path in readonly._probe(cwd, "ls-files", "-z", "--others", "--ignored", "--exclude-standard").split("\0")
-        if path
-    }
+    """Comparison-only launch snapshot for dev: git state, index flags, tracked/other files, and outputs."""
+    ref = _dev_git_bytes(cwd, "rev-parse", "--symbolic-full-name", "HEAD").rstrip(b"\n")
+    head = _dev_git_bytes(cwd, "rev-parse", "HEAD").rstrip(b"\n")
+    operations = tuple(git_operations(cwd))
+    index = frozenset(entry for entry in _dev_git_bytes(cwd, "ls-files", "-v", "--stage", "-z").split(b"\0") if entry)
+    status = _dev_git_bytes(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    tracked = {entry.partition(b"\t")[2] for entry in index}
+    others = {path for path in _dev_git_bytes(cwd, "ls-files", "-z", "--others").split(b"\0") if path}
+    files = {path: readonly._digest(cwd, os.fsdecode(path)) for path in tracked | others}
     output_state = tuple((path, _output_snapshot(path)) for path in outputs)
-    return (base, ignored, output_state)
+    return (ref, head, operations, index, status, files, output_state)
 
 
 def _try_dev_snapshot(cwd, outputs):
     try:
         return _dev_snapshot(cwd, outputs)
-    except (GitProbeFailed, OSError):
+    except (GitProbeFailed, OSError, UnicodeError):
         return None
 
 

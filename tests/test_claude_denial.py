@@ -2,6 +2,8 @@
 hands dev runs off and gives other roles the shared #315 denial retry. Driven through dispatch.dispatch with a fake `claude` CLI that
 replays stream-json and records its prompts."""
 import json
+import os
+import stat
 import sys
 
 import pytest
@@ -28,6 +30,14 @@ for name, content in items:
     path = pathlib.Path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
+for raw_hex, content in plan.get("write_raw", []):
+    path = pathlib.Path(os.fsdecode(bytes.fromhex(raw_hex)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+for fifo_path in plan.get("fifo", []):
+    p = pathlib.Path(fifo_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(p)
 for cmd in plan.get("git", []):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *cmd], check=True)
 sys.stdout.write(plan["stream"])
@@ -216,6 +226,7 @@ def test_guard_only_clean_dev_denial_launches_once_with_diagnostics(runner, fake
 
 @pytest.mark.parametrize("change", [
     "branch", "staged", "untracked", "commit", "pr_body", "screenshot", "ignored", "worktreeinclude",
+    "assume_unchanged", "assume_unchanged_edit", "non_utf8", "screenshot_fifo",
 ])
 def test_dev_denial_with_any_change_launches_once_and_preserves_bytes(runner, fake, change):
     import subprocess
@@ -225,10 +236,13 @@ def test_dev_denial_with_any_change_launches_once_and_preserves_bytes(runner, fa
     (wt / "tracked.txt").write_text("before\n")
     subprocess.run([*git, "add", ".gitignore", "tracked.txt"], check=True)
     subprocess.run([*git, "commit", "-qm", "setup"], check=True)
+    if change == "assume_unchanged_edit":
+        subprocess.run([*git, "update-index", "--assume-unchanged", "tracked.txt"], check=True)
     (wt / ".env").write_text("ORIGINAL=1\n")
     shots = runner.root / "shots"
     shots.mkdir()
     body = runner.root / "pr.md"
+    non_utf8_name = b"bad-\xff.txt"
     plan = dict(stream=stream(BLOCKED, [FORM]))
     if change == "branch":
         plan["git"] = [["checkout", "-qb", "other-branch"]]
@@ -248,6 +262,15 @@ def test_dev_denial_with_any_change_launches_once_and_preserves_bytes(runner, fa
         plan["write"] = {"cache.ignored": "ignored-bytes\n"}
     elif change == "worktreeinclude":
         plan["write"] = {".env": "MODIFIED=2\n"}
+    elif change == "assume_unchanged":
+        plan["write"] = {"tracked.txt": "hidden-edit\n"}
+        plan["git"] = [["update-index", "--assume-unchanged", "tracked.txt"]]
+    elif change == "assume_unchanged_edit":
+        plan["write"] = {"tracked.txt": "preexisting-hidden-edit\n"}
+    elif change == "non_utf8":
+        plan["write_raw"] = [[non_utf8_name.hex(), "non-utf8-bytes\n"]]
+    elif change == "screenshot_fifo":
+        plan["fifo"] = [str(shots / "pipe.fifo")]
     fake.plans(plan, dict(stream=stream(READY)))
     out = runner.run(vendor="claude", role="dev", prompt="PROMPT", output=str(body),
                      env={"MAX_MINUTES": "60", "CODEX_SHOTS_DIR": str(shots)}, recover_interrupt=True)
@@ -271,12 +294,37 @@ def test_dev_denial_with_any_change_launches_once_and_preserves_bytes(runner, fa
         assert (wt / "cache.ignored").read_text() == "ignored-bytes\n"
     elif change == "worktreeinclude":
         assert (wt / ".env").read_text() == "MODIFIED=2\n"
+    elif change == "assume_unchanged":
+        assert (wt / "tracked.txt").read_text() == "hidden-edit\n"
+    elif change == "assume_unchanged_edit":
+        assert (wt / "tracked.txt").read_text() == "preexisting-hidden-edit\n"
+    elif change == "non_utf8":
+        assert (wt / os.fsdecode(non_utf8_name)).read_text() == "non-utf8-bytes\n"
+    elif change == "screenshot_fifo":
+        assert stat.S_ISFIFO(os.lstat(shots / "pipe.fifo").st_mode)
+
+
+def test_dev_denial_comparison_does_not_rewrite_git_index(runner, fake):
+    import subprocess
+    wt = runner.worktree
+    git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    (wt / "tracked.txt").write_text("before\n")
+    subprocess.run([*git, "add", "tracked.txt"], check=True)
+    subprocess.run([*git, "commit", "-qm", "setup"], check=True)
+    st = (wt / "tracked.txt").stat()
+    os.utime(wt / "tracked.txt", (st.st_atime + 10, st.st_mtime + 10))
+    idx = wt / ".git" / "index"
+    before = (idx.stat().st_ino, idx.stat().st_mtime_ns)
+    fake.plans(dict(stream=stream(BLOCKED, [FORM])), dict(stream=stream(READY)))
+    out = run(runner, role="dev", recover_interrupt=True)
+    assert len(fake.prompts()) == 2 and out["outcome"] == "RESULT: ready"
+    assert (idx.stat().st_ino, idx.stat().st_mtime_ns) == before
 
 
 def test_dev_denial_keeps_handoff_when_comparison_check_fails(runner, fake, monkeypatch):
     from baton.common import GitProbeFailed
     fake.plans(dict(stream=stream(BLOCKED, [FORM])), dict(stream=stream(READY)))
-    monkeypatch.setattr(dispatch.readonly, "take", lambda *a, **k: (_ for _ in ()).throw(GitProbeFailed("probe failed")))
+    monkeypatch.setattr(dispatch, "_dev_git_bytes", lambda *a, **k: (_ for _ in ()).throw(GitProbeFailed("probe failed")))
     out = run(runner, role="dev", recover_interrupt=True)
     assert len(fake.prompts()) == 1 and out["denial_retried"] is False and out["discarded"] is False
     assert out["outcome"] == "RESULT: blocked tool permission denied. Worktree preserved."
