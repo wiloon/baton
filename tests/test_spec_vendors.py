@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from conftest import OWNER_SESSION_FOOTER
 
 from baton import handoff, session, spec
 from baton.common import Deferred
@@ -322,11 +323,7 @@ def test_accept_problems_ignores_author_marker_after_checks_and_e2e_gate(loop):
 
 
 def test_accept_problems_allows_dropping_footer_but_refuses_dropping_owner_check(loop):
-    footer = (
-        "<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
-        "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->"
-    )
-    owner_body = f"Goal\n\n## Checks to verify\n- check a\n- check b\n\n{footer}\n"
+    owner_body = f"Goal\n\n## Checks to verify\n- check a\n- check b\n\n{OWNER_SESSION_FOOTER}\n"
     s = spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N)
     s.keep_owner_body(owner_body)
     loop.gh.body = "Goal\n\n## Checks to verify\n- check a\n- check b\n"
@@ -337,15 +334,11 @@ def test_accept_problems_allows_dropping_footer_but_refuses_dropping_owner_check
 
 
 def test_accept_problems_refuses_dropping_unindented_attribution_continuation(loop):
-    footer = (
-        "<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
-        "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->"
-    )
     owner_body = (
         "Goal\n\n## Checks to verify\n"
         "- Verify the commit trailer reads\n"
         "Co-Authored-By: Jane Doe <jane@example.com>\n\n"
-        f"{footer}\n"
+        f"{OWNER_SESSION_FOOTER}\n"
     )
     s = spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N)
     s.keep_owner_body(owner_body)

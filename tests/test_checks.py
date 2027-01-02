@@ -1,5 +1,6 @@
 """The checks section of a body: one module, two heading names (#94)."""
 import pytest
+from conftest import OWNER_SESSION_FOOTER, TOOL_ATTRIBUTION_FOOTER
 
 from baton import checks
 
@@ -76,21 +77,13 @@ def test_author_marker_after_checks_section_is_ignored():
     assert checks.lines(list_body) == ["- open page"]
 
 
-OWNER_FOOTER = (
-    "<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
-    "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->"
-)
-TOOL_FOOTER = (
-    "🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n"
-    "Co-Authored-By: Claude <noreply@anthropic.com>"
-)
 AUTHOR_MARKER = "<!-- baton-author: vendor=claude model=claude-opus-5-6 -->"
 
 
 @pytest.mark.parametrize("footer", [
-    OWNER_FOOTER,
-    TOOL_FOOTER,
-    f"{OWNER_FOOTER}\n{AUTHOR_MARKER}",
+    OWNER_SESSION_FOOTER,
+    TOOL_ATTRIBUTION_FOOTER,
+    f"{OWNER_SESSION_FOOTER}\n{AUTHOR_MARKER}",
 ], ids=["owner-session", "tool", "owner-session-and-author"])
 def test_trailing_footer_is_excluded_from_reads(footer):
     text = f"Goal\n\n## Checks to verify\n- open page\n  check header\n\n{footer}\n"
@@ -103,18 +96,18 @@ def test_footer_lines_inside_a_check_stay_part_of_that_check():
     text = (
         "Goal\n\n## Checks to verify\n"
         "- verify footer:\n"
-        f"  {OWNER_FOOTER.splitlines()[0]}\n"
-        f"  {OWNER_FOOTER.splitlines()[1]}\n"
+        f"  {OWNER_SESSION_FOOTER.splitlines()[0]}\n"
+        f"  {OWNER_SESSION_FOOTER.splitlines()[1]}\n"
         "- verify attribution:\n"
         "  🤖 Generated with [Claude Code](https://claude.com/claude-code)\n"
         "  Co-Authored-By: Claude <noreply@anthropic.com>\n"
     )
     assert checks.items(text) == [
-        f"verify footer:\n{OWNER_FOOTER}",
+        f"verify footer:\n{OWNER_SESSION_FOOTER}",
         "verify attribution:\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n"
         "Co-Authored-By: Claude <noreply@anthropic.com>",
     ]
-    with_trailing = f"{text}\n{OWNER_FOOTER}\n"
+    with_trailing = f"{text}\n{OWNER_SESSION_FOOTER}\n"
     assert checks.items(with_trailing) == checks.items(text)
     assert checks.read(with_trailing) == checks.read(text)
 
@@ -133,16 +126,16 @@ def test_unindented_attribution_continuation_stays_in_check_before_real_footer()
         "- Verify the commit trailer reads",
         "Co-Authored-By: Jane Doe <jane@example.com>",
     ]
-    with_footer = f"{without_footer}\n{OWNER_FOOTER}\n"
+    with_footer = f"{without_footer}\n{OWNER_SESSION_FOOTER}\n"
     assert checks.read(with_footer) == check_block
     assert checks.items(with_footer) == checks.items(without_footer)
     assert checks.lines(with_footer) == checks.lines(without_footer)
     updated = checks.set_checks(with_footer, "- replacement")
     assert checks.items(updated) == ["replacement"]
-    assert OWNER_FOOTER in updated and "Jane Doe" not in updated
+    assert OWNER_SESSION_FOOTER in updated and "Jane Doe" not in updated
 
 
-@pytest.mark.parametrize("footer", [OWNER_FOOTER, TOOL_FOOTER], ids=["owner-session", "tool"])
+@pytest.mark.parametrize("footer", [OWNER_SESSION_FOOTER, TOOL_ATTRIBUTION_FOOTER], ids=["owner-session", "tool"])
 def test_is_none_handles_trailing_footer_and_footer_only_section(footer):
     none_body = f"Goal\n\n## Checks to verify\nnone\n\n{footer}\n"
     assert checks.is_none(none_body)
@@ -155,7 +148,7 @@ def test_is_none_handles_trailing_footer_and_footer_only_section(footer):
     assert not checks.is_none(only_footer)
 
 
-@pytest.mark.parametrize("footer", [OWNER_FOOTER, TOOL_FOOTER], ids=["owner-session", "tool"])
+@pytest.mark.parametrize("footer", [OWNER_SESSION_FOOTER, TOOL_ATTRIBUTION_FOOTER], ids=["owner-session", "tool"])
 def test_set_checks_and_canonicalize_keep_trailing_footer(footer):
     text = f"Goal\n\n## Manual checks\n- old\n\n{footer}\n"
     updated = checks.set_checks(text, "- new")
