@@ -33,14 +33,20 @@ def _is_footer_line(line):
 
 
 def _footer_start(lines, floor=0):
-    """Index where a trailing body-end footer begins at or after FLOOR, or len(lines) if none."""
+    """Index where a detached trailing body-end footer begins at or after FLOOR, or len(lines) if none."""
     cut = len(lines)
-    for i in range(len(lines) - 1, floor - 1, -1):
-        line = lines[i]
-        if not line.strip():
-            continue
-        if _is_footer_line(line) or is_author_marker_line(line):
-            cut = i
+    i = len(lines) - 1
+    while i >= floor:
+        while i >= floor and not lines[i].strip():
+            i -= 1
+        if i < floor:
+            break
+        end = i
+        while i >= floor and lines[i].strip():
+            i -= 1
+        start = i + 1
+        if all(_is_footer_line(line) or is_author_marker_line(line) for line in lines[start:end + 1]):
+            cut = start
             continue
         break
     return cut

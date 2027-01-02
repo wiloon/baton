@@ -336,6 +336,30 @@ def test_accept_problems_allows_dropping_footer_but_refuses_dropping_owner_check
     assert len(problems) == 1 and "- check b" in problems[0]
 
 
+def test_accept_problems_refuses_dropping_unindented_attribution_continuation(loop):
+    footer = (
+        "<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
+        "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->"
+    )
+    owner_body = (
+        "Goal\n\n## Checks to verify\n"
+        "- Verify the commit trailer reads\n"
+        "Co-Authored-By: Jane Doe <jane@example.com>\n\n"
+        f"{footer}\n"
+    )
+    s = spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N)
+    s.keep_owner_body(owner_body)
+    loop.gh.body = (
+        "Goal\n\n## Checks to verify\n"
+        "- Verify the commit trailer reads\n"
+        "Co-Authored-By: Jane Doe <jane@example.com>\n"
+    )
+    assert s.accept_problems() == []
+    loop.gh.body = "Goal\n\n## Checks to verify\n- Verify the commit trailer reads\n"
+    problems = s.accept_problems()
+    assert len(problems) == 1 and "Co-Authored-By: Jane Doe <jane@example.com>" in problems[0]
+
+
 def test_retried_spec_review_applies_author_preference(loop, monkeypatch):
     from baton import advisor
     _three_idle_vendors(loop)

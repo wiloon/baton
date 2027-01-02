@@ -119,6 +119,29 @@ def test_footer_lines_inside_a_check_stay_part_of_that_check():
     assert checks.read(with_trailing) == checks.read(text)
 
 
+def test_unindented_attribution_continuation_stays_in_check_before_real_footer():
+    check_block = (
+        "- Verify the commit trailer reads\n"
+        "Co-Authored-By: Jane Doe <jane@example.com>"
+    )
+    without_footer = f"Goal\n\n## Checks to verify\n{check_block}\n"
+    assert checks.read(without_footer) == check_block
+    assert checks.items(without_footer) == [
+        "Verify the commit trailer reads\nCo-Authored-By: Jane Doe <jane@example.com>"
+    ]
+    assert checks.lines(without_footer) == [
+        "- Verify the commit trailer reads",
+        "Co-Authored-By: Jane Doe <jane@example.com>",
+    ]
+    with_footer = f"{without_footer}\n{OWNER_FOOTER}\n"
+    assert checks.read(with_footer) == check_block
+    assert checks.items(with_footer) == checks.items(without_footer)
+    assert checks.lines(with_footer) == checks.lines(without_footer)
+    updated = checks.set_checks(with_footer, "- replacement")
+    assert checks.items(updated) == ["replacement"]
+    assert OWNER_FOOTER in updated and "Jane Doe" not in updated
+
+
 @pytest.mark.parametrize("footer", [OWNER_FOOTER, TOOL_FOOTER], ids=["owner-session", "tool"])
 def test_is_none_handles_trailing_footer_and_footer_only_section(footer):
     none_body = f"Goal\n\n## Checks to verify\nnone\n\n{footer}\n"
