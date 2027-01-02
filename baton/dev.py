@@ -955,9 +955,15 @@ def run(tick, issue):
     attempts = load_attempts(tick, issue)
     if pending and pending[0]["remaining_budget"].get("base_sha"):
         base = pending[0]["remaining_budget"]["base_sha"]   # a verification retry checks the same base
+    verification = bool(pending and pending[0]["reason"] == "dev_verify_failed")
+    worker_done = bool(pending and pending[0]["remaining_budget"].get("worker_done"))
+    # A granted dev worker that committed and deferred saved the grant as progressed without finishing
+    # the worker step; use normal vendor selection on the next tick while preserving the retry budget.
+    progressed_worker = bool(pending and pending[0]["state"] == "progressed" and not verification and not worker_done)
     tried = interruptions.vendors()
-    dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
-                                  **({"ineligible": tried} if tried else {})) if tried or not pending else pending[1]
+    dev_vendor = (tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
+                                   **({"ineligible": tried} if tried else {}))
+                  if tried or not pending or progressed_worker else pending[1])
 
     def ask(reason, title, detail, *, budget=None, local=False, before_labels=None):
         return recovery.request(
@@ -1036,8 +1042,6 @@ def run(tick, issue):
 
     pr_helpers.gh("issue", "edit", issue, "-R", repo, "--add-label", "agent-wip")
     tick.notify(f"#{issue} started ({dev_vendor})", url)
-    verification = pending and pending[0]["reason"] == "dev_verify_failed"
-    worker_done = bool(pending and pending[0]["remaining_budget"].get("worker_done"))
     if not verification and not worker_done:
         while True:
             try:

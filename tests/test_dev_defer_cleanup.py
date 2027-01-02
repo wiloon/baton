@@ -8,12 +8,12 @@ import time
 
 import pytest
 
-from baton import agents, config, dev, dispatch, maintenance, recovery_step, restart, session, tick
+from baton import agents, config, dev, dispatch, maintenance, recovery, recovery_step, restart, session, tick
 from conftest import full_text, sh, with_loaded_vendors
 from test_agents import lines
 from test_agy import agy_runner, install_fake_agy, with_agy  # noqa: F401  (fixture)
 from test_tick import (  # noqa: F401  (fixtures)
-    DONE, _reasons, _watch_handoffs, body_of, ctx, devrun, env, implements,
+    DONE, _reasons, _watch_handoffs, advised_dev, body_of, ctx, devrun, env, implements,
 )
 
 REAL_PICK = tick.Tick.pick_vendor
@@ -99,6 +99,28 @@ def _assert_deferred_clean(h, rc, seen, *, backups):
     return refs
 
 
+def _spy_tick2(h, monkeypatch, claude_run):
+    """Spy on tick 2's pick_vendor and dispatch; run CLAUDE_RUN when claude is dispatched."""
+    picks, launches = [], []
+    real_pick, real_disp = tick.Tick.pick_vendor, dev.dispatch.dispatch
+
+    def spy_pick(self, role, mode, cands, **kw):
+        picks.append({"ineligible": kw.get("ineligible", ()), "record_exists": h.record.exists()})
+        return real_pick(self, role, mode, cands, **kw)
+
+    def spy_disp(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **kw):
+        launches.append({"vendor": vendor, "recovery": kw.get("recovery", ""), "record_exists": h.record.exists()})
+        if vendor == "claude":
+            assert (Path(cwd) / "committed.txt").read_text() == "x\n"
+            assert sh(cwd, "git", "status", "--porcelain") == ""
+            return claude_run(cwd, output)
+        return real_disp(vendor, role, prompt, tag, cwd, settings, output, env, hooks, **kw)
+
+    monkeypatch.setattr(tick.Tick, "pick_vendor", spy_pick)
+    monkeypatch.setattr(dev.dispatch, "dispatch", spy_disp)
+    return picks, launches
+
+
 @pytest.mark.parametrize("stop_plan", STOP_FORMATS)
 def test_first_dev_run_quota_keeps_commit_saves_backup_and_retires_journal_for_next_tick(
     devrun, tmp_path, monkeypatch, stop_plan
@@ -121,25 +143,7 @@ def test_first_dev_run_quota_keeps_commit_saves_backup_and_retires_journal_for_n
 
     # Tick 2: claude is now eligible, agy is in cooldown; journal is gone before launch, no redo, no exclusion.
     claude_cd.unlink()
-    picks, launches = [], []
-    real_pick = tick.Tick.pick_vendor
-
-    def spy_pick(self, role, mode, cands, **kw):
-        picks.append({"ineligible": kw.get("ineligible", ()), "record_exists": h.record.exists()})
-        return real_pick(self, role, mode, cands, **kw)
-
-    real_disp = dev.dispatch.dispatch
-
-    def spy_disp(vendor, role, prompt, tag, cwd, settings="", output="", env=None, hooks=None, **kw):
-        launches.append({"vendor": vendor, "recovery": kw.get("recovery", ""), "record_exists": h.record.exists()})
-        if vendor == "claude":
-            assert (Path(cwd) / "committed.txt").read_text() == "x\n"
-            assert sh(cwd, "git", "status", "--porcelain") == ""
-            return implements(commit=True)(cwd, output)
-        return real_disp(vendor, role, prompt, tag, cwd, settings, output, env, hooks, **kw)
-
-    monkeypatch.setattr(tick.Tick, "pick_vendor", spy_pick)
-    monkeypatch.setattr(dev.dispatch, "dispatch", spy_disp)
+    picks, launches = _spy_tick2(h, monkeypatch, implements(commit=True))
     _, rc2 = h.go()
 
     assert rc2 == 80
@@ -149,6 +153,64 @@ def test_first_dev_run_quota_keeps_commit_saves_backup_and_retires_journal_for_n
     # open_launch writes the launch entry right before dispatch; confirm no prior entry existed in it.
     assert not h.record.exists()
     assert h.gh.ran("pr", "create")
+
+
+@pytest.mark.parametrize("tick2_fails", [False, True], ids=["alternate-succeeds", "alternate-fails-keeps-budget"])
+def test_granted_retry_defer_after_commit_restores_normal_selection_and_keeps_budget(
+    advised_dev, tmp_path, monkeypatch, tick2_fails
+):
+    """A first dev run under an advisor retry grant commits and defers on quota: settle() saves the
+    grant as progressed, and tick 2 still uses normal vendor selection while preserving the grant's
+    single-retry budget and retained commits."""
+    advised_dev.action = "retry_step"
+    h = _make_agy_dev(advised_dev, tmp_path, monkeypatch, dev_vendors=("agy", "claude"))
+    claude_cd = h.path("claude-cooldown-until")
+    claude_cd.write_text(str(int(time.time()) + 3600))
+    seen = _watch_handoffs(monkeypatch)
+
+    # Tick 1: agy fails once -> advisor grants retry_step for agy -> granted dispatch commits and hits quota.
+    real_disp = dev.dispatch.dispatch
+    first_call = [True]
+
+    def tick1_disp(vendor, *args, **kw):
+        if first_call[0]:
+            first_call[0] = False
+            return {**DONE, "outcome": "RESULT: failed boom", "reply": "first attempt failed"}
+        return real_disp(vendor, *args, **kw)
+
+    monkeypatch.setattr(dev.dispatch, "dispatch", tick1_disp)
+    h.plan_agy(commit=True, write_files=["untracked.txt"], rc=0, stream=QUOTA_RESULT_STREAM)
+
+    _, rc = h.go()
+
+    _assert_deferred_clean(h, rc, seen, backups=1)
+    assert len(advised_dev.advice_calls) == 1
+    saved = recovery.load(h.make().env, h.issue, h.issue)
+    assert saved is not None and saved["state"] == "progressed"
+
+    # Tick 2: agy is in cooldown, claude is eligible -> normal selection picks claude (no redo, no exclusion).
+    claude_cd.unlink()
+    monkeypatch.setattr(dev.dispatch, "dispatch", real_disp)
+    claude_run = (
+        (lambda cwd, out: {**DONE, "outcome": "RESULT: failed again", "reply": "second failure"})
+        if tick2_fails else implements(commit=True)
+    )
+    picks, launches = _spy_tick2(h, monkeypatch, claude_run)
+    _, rc2 = h.go()
+
+    assert rc2 == 80
+    assert picks == [{"ineligible": (), "record_exists": False}]
+    assert launches == [{"vendor": "claude", "recovery": "", "record_exists": True}]
+    assert recovery.load(h.make().env, h.issue, h.issue) is None
+    if tick2_fails:
+        # Retry budget preserved: tick 2 handed off directly without offering another retry.
+        assert [actions for _, actions in advised_dev.advice_calls[1:]] == [("handoff",)]
+        assert _reasons(seen) == ["dev_run_failed"]
+        assert not h.gh.ran("pr", "create")
+    else:
+        assert len(advised_dev.advice_calls) == 1
+        assert _reasons(seen) == []
+        assert h.gh.ran("pr", "create")
 
 
 @pytest.mark.parametrize("stop_plan", [
