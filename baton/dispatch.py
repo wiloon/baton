@@ -231,7 +231,7 @@ def _dev_snapshot(cwd, outputs):
     status = _dev_git_bytes(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=all")
     tracked = {entry.partition(b"\t")[2] for entry in index}
     others = {path for path in _dev_git_bytes(cwd, "ls-files", "-z", "--others").split(b"\0") if path}
-    files = {path: readonly._digest(cwd, os.fsdecode(path)) for path in tracked | others}
+    files = {path: readonly.file_state(cwd, os.fsdecode(path)) for path in tracked | others}
     output_state = tuple((path, _output_snapshot(path)) for path in outputs)
     return (ref, head, operations, index, status, files, output_state)
 

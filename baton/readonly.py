@@ -93,29 +93,35 @@ def _status(cwd):
 
 
 def _digest(cwd, path):
-    """A digest of PATH's content (a symlink's target); "" when it does not exist.
-    Rejects unsupported file types (FIFOs, sockets, devices) before opening them."""
+    """A digest of PATH's content (a symlink's target); "" when it does not exist."""
+    return file_state(cwd, path)[1]
+
+
+def file_state(cwd, path):
+    """Return PATH's filesystem mode and content digest, or (None, "") if absent.
+    Reject unsupported file types before opening them."""
     full = Path(cwd, path)
     try:
         st = os.lstat(full)
         if stat.S_ISLNK(st.st_mode):
-            return "link:" + hashlib.sha256(os.fsencode(os.readlink(full))).hexdigest()
+            return st.st_mode, "link:" + hashlib.sha256(os.fsencode(os.readlink(full))).hexdigest()
         if stat.S_ISDIR(st.st_mode):
-            return "dir"
+            return st.st_mode, "dir"
         if not stat.S_ISREG(st.st_mode):
             raise GitProbeFailed(f"unsupported file type: {path}")
         fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            mode = os.fstat(fd).st_mode
+            if not stat.S_ISREG(mode):
                 raise GitProbeFailed(f"unsupported file type: {path}")
             digest = hashlib.sha256()
             while chunk := os.read(fd, 65536):
                 digest.update(chunk)
-            return "file:" + digest.hexdigest()
+            return mode, "file:" + digest.hexdigest()
         finally:
             os.close(fd)
     except FileNotFoundError:
-        return ""
+        return None, ""
     except OSError as exc:
         raise GitProbeFailed(f"read {path}: {exc.strerror or exc}") from exc
 

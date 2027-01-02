@@ -38,6 +38,8 @@ for fifo_path in plan.get("fifo", []):
     p = pathlib.Path(fifo_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     os.mkfifo(p)
+for name, mode in plan.get("chmod", {{}}).items():
+    os.chmod(name, mode)
 for cmd in plan.get("git", []):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *cmd], check=True)
 sys.stdout.write(plan["stream"])
@@ -226,19 +228,22 @@ def test_guard_only_clean_dev_denial_launches_once_with_diagnostics(runner, fake
 
 @pytest.mark.parametrize("change", [
     "branch", "staged", "untracked", "commit", "pr_body", "screenshot", "ignored", "worktreeinclude",
-    "assume_unchanged", "assume_unchanged_edit", "non_utf8", "screenshot_fifo",
+    "assume_unchanged", "assume_unchanged_edit", "assume_unchanged_mode", "untracked_mode",
+    "non_utf8", "screenshot_fifo",
 ])
-def test_dev_denial_with_any_change_launches_once_and_preserves_bytes(runner, fake, change):
+def test_dev_denial_with_any_change_launches_once_and_preserves_work(runner, fake, change):
     import subprocess
     wt = runner.worktree
     git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     (wt / ".gitignore").write_text("*.ignored\n.env\n")
     (wt / "tracked.txt").write_text("before\n")
+    (wt / "tracked.txt").chmod(0o644)
     subprocess.run([*git, "add", ".gitignore", "tracked.txt"], check=True)
     subprocess.run([*git, "commit", "-qm", "setup"], check=True)
-    if change == "assume_unchanged_edit":
+    if change in {"assume_unchanged_edit", "assume_unchanged_mode"}:
         subprocess.run([*git, "update-index", "--assume-unchanged", "tracked.txt"], check=True)
     (wt / ".env").write_text("ORIGINAL=1\n")
+    (wt / ".env").chmod(0o644)
     shots = runner.root / "shots"
     shots.mkdir()
     body = runner.root / "pr.md"
@@ -267,6 +272,10 @@ def test_dev_denial_with_any_change_launches_once_and_preserves_bytes(runner, fa
         plan["git"] = [["update-index", "--assume-unchanged", "tracked.txt"]]
     elif change == "assume_unchanged_edit":
         plan["write"] = {"tracked.txt": "preexisting-hidden-edit\n"}
+    elif change == "assume_unchanged_mode":
+        plan["chmod"] = {"tracked.txt": 0o744}
+    elif change == "untracked_mode":
+        plan["chmod"] = {".env": 0o744}
     elif change == "non_utf8":
         plan["write_raw"] = [[non_utf8_name.hex(), "non-utf8-bytes\n"]]
     elif change == "screenshot_fifo":
@@ -298,6 +307,9 @@ def test_dev_denial_with_any_change_launches_once_and_preserves_bytes(runner, fa
         assert (wt / "tracked.txt").read_text() == "hidden-edit\n"
     elif change == "assume_unchanged_edit":
         assert (wt / "tracked.txt").read_text() == "preexisting-hidden-edit\n"
+    elif change in {"assume_unchanged_mode", "untracked_mode"}:
+        changed_path = wt / next(iter(plan["chmod"]))
+        assert stat.S_IMODE(changed_path.stat().st_mode) == 0o744
     elif change == "non_utf8":
         assert (wt / os.fsdecode(non_utf8_name)).read_text() == "non-utf8-bytes\n"
     elif change == "screenshot_fifo":
