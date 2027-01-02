@@ -457,6 +457,14 @@ def denial_items(result, text):
 def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None, focused_hook=None):
     """Describe reads separately from the shell allowlist for this AGY role (#315, #1193)."""
     allow = json.loads(permissions_settings(role, ci_command, verify_hook, e2e_hook, focused_hook))["permissions"]["allow"]
+    alternatives = {
+        "echo": "the file tool for text output", "nl": "`rg -n`",
+        "cut": "`head` or `tail` for selecting lines", "sed": "the file tool's line range",
+    }
+    missing = [f"`{name}`: {alternative}" for name, alternative in alternatives.items()
+               if not any(rule == f"command({name})" or rule.startswith(f"command({name} ") for rule in allow)]
+    substitutes = (f"- For commands absent from this run's allowlist, use these alternatives: "
+                   f"{'; '.join(missing)}.\n" if missing else "")
     return (
         "\n\nPath and command rules for this run (a denied operation can end the run):\n"
         "- Read repository files by paths relative to the working directory. Use the repository's "
@@ -466,6 +474,9 @@ def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None, focuse
         "- Configured verify and E2E hooks listed as shell commands are invocation paths only. "
         "Do not open those hooks with read_file or shell readers. When asked to validate, run the "
         "validation command given in the task instructions and use its output.\n"
+        "- Quote any argument with parentheses, braces, brackets or spaces. Do not use process substitution.\n"
+        "- The base allowlist excludes `echo`, `nl`, `cut` and `sed`.\n"
+        f"{substitutes}"
         f"- Allowed shell commands: {', '.join(allow)}.\n"
     )
 

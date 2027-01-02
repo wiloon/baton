@@ -968,7 +968,8 @@ def test_every_agy_role_prompt_carries_the_path_rule_and_allowed_commands(agy_ru
     repo = agy_runner.env.repo
     verify_hook = agy_runner.root / "host-hooks/verify.sh"
     e2e_hook = agy_runner.root / "host-hooks/e2e.sh"
-    agy_runner.env.repo = replace(repo, verify_hook=verify_hook, e2e_hook=e2e_hook)
+    ci_command = "sed -n '1,5p' README.md"
+    agy_runner.env.repo = replace(repo, ci_command=ci_command, verify_hook=verify_hook, e2e_hook=e2e_hook)
     agy_runner.plan(stream=stream(reply, model=model))
     assert agy_runner.run(role)["status"] == "success"
     prompt = agy_runner.prompts()[0]
@@ -977,11 +978,18 @@ def test_every_agy_role_prompt_carries_the_path_rule_and_allowed_commands(agy_ru
     assert "invocation paths only" in prompt
     assert "Do not open those hooks with read_file or shell readers" in prompt
     assert "validation command given in the task instructions" in prompt
+    assert "Quote any argument with parentheses, braces, brackets or spaces." in prompt
+    assert "Do not use process substitution." in prompt
+    assert "The base allowlist excludes `echo`, `nl`, `cut` and `sed`." in prompt
+    assert "For commands absent from this run's allowlist, use these alternatives" in prompt
+    assert "`nl`: `rg -n`" in prompt and "`cut`: `head` or `tail`" in prompt
+    assert ("`sed`: the file tool's line range" in prompt) == (role not in ("dev", "fix"))
     args = agy_runner.args()
     settings = json.loads(args[args.index("--settings") + 1])
-    base = json.loads(agy_cli.permissions_settings(role, repo.ci_command))
+    base = json.loads(agy_cli.permissions_settings(role, None))
     hook_rules = [f"command({hook})" for hook in (verify_hook, e2e_hook)] if role in ("dev", "fix") else []
-    assert settings == {"permissions": {"allow": [*base["permissions"]["allow"], *hook_rules]}}
+    ci_rules = ["command(sed)"] if role in ("dev", "fix") else []
+    assert settings == {"permissions": {"allow": [*base["permissions"]["allow"], *ci_rules, *hook_rules]}}
     rules = ", ".join(settings["permissions"]["allow"])
     assert f"Allowed shell commands: {rules}." in prompt
     for hook in (verify_hook, e2e_hook):
