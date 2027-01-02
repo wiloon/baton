@@ -54,6 +54,16 @@ def write_decision(env, decision_id, executed="retry_step", *, ts=1000, repo="ow
 # What advisor.advise writes for the observe-only intake profile: not a stop, so never a choice.
 INTAKE = {"point": "intake", "rule": "standard_tier", "mode": "observe", "task_kind": "issue"}
 
+# Body-end footers appended by an owner-approved interactive session or a coding tool (#1249).
+OWNER_SESSION_FOOTER = (
+    "<sub>Posted by Claude Code (claude-opus-5-6) on behalf of @wiloon, in an owner-approved interactive session.</sub>\n"
+    "<!-- owner-session: vendor=anthropic model=claude-opus-5-6 -->"
+)
+TOOL_ATTRIBUTION_FOOTER = (
+    "🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n"
+    "Co-Authored-By: Claude <noreply@anthropic.com>"
+)
+
 
 def runner_log(logs):
     """The runner log's text as the code wrote it (#599), whatever day it named the file: every

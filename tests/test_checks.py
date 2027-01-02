@@ -1,5 +1,6 @@
 """The checks section of a body: one module, two heading names (#94)."""
 import pytest
+from conftest import OWNER_SESSION_FOOTER, TOOL_ATTRIBUTION_FOOTER
 
 from baton import checks
 
@@ -74,3 +75,88 @@ def test_author_marker_after_checks_section_is_ignored():
     list_body = f"Goal\n\n## Checks to verify\n- open page\n{marker}\n"
     assert checks.items(list_body) == ["open page"]
     assert checks.lines(list_body) == ["- open page"]
+
+
+AUTHOR_MARKER = "<!-- baton-author: vendor=claude model=claude-opus-5-6 -->"
+
+
+@pytest.mark.parametrize("footer", [
+    OWNER_SESSION_FOOTER,
+    TOOL_ATTRIBUTION_FOOTER,
+    f"{OWNER_SESSION_FOOTER}\n{AUTHOR_MARKER}",
+], ids=["owner-session", "tool", "owner-session-and-author"])
+def test_trailing_footer_is_excluded_from_reads(footer):
+    text = f"Goal\n\n## Checks to verify\n- open page\n  check header\n\n{footer}\n"
+    assert checks.read(text) == "- open page\n  check header"
+    assert checks.lines(text) == ["- open page", "check header"]
+    assert checks.items(text) == ["open page\ncheck header"]
+
+
+def test_footer_lines_inside_a_check_stay_part_of_that_check():
+    text = (
+        "Goal\n\n## Checks to verify\n"
+        "- verify footer:\n"
+        f"  {OWNER_SESSION_FOOTER.splitlines()[0]}\n"
+        f"  {OWNER_SESSION_FOOTER.splitlines()[1]}\n"
+        "- verify attribution:\n"
+        "  🤖 Generated with [Claude Code](https://claude.com/claude-code)\n"
+        "  Co-Authored-By: Claude <noreply@anthropic.com>\n"
+    )
+    assert checks.items(text) == [
+        f"verify footer:\n{OWNER_SESSION_FOOTER}",
+        "verify attribution:\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n"
+        "Co-Authored-By: Claude <noreply@anthropic.com>",
+    ]
+    with_trailing = f"{text}\n{OWNER_SESSION_FOOTER}\n"
+    assert checks.items(with_trailing) == checks.items(text)
+    assert checks.read(with_trailing) == checks.read(text)
+
+
+def test_unindented_attribution_continuation_stays_in_check_before_real_footer():
+    check_block = (
+        "- Verify the commit trailer reads\n"
+        "Co-Authored-By: Jane Doe <jane@example.com>"
+    )
+    without_footer = f"Goal\n\n## Checks to verify\n{check_block}\n"
+    assert checks.read(without_footer) == check_block
+    assert checks.items(without_footer) == [
+        "Verify the commit trailer reads\nCo-Authored-By: Jane Doe <jane@example.com>"
+    ]
+    assert checks.lines(without_footer) == [
+        "- Verify the commit trailer reads",
+        "Co-Authored-By: Jane Doe <jane@example.com>",
+    ]
+    with_footer = f"{without_footer}\n{OWNER_SESSION_FOOTER}\n"
+    assert checks.read(with_footer) == check_block
+    assert checks.items(with_footer) == checks.items(without_footer)
+    assert checks.lines(with_footer) == checks.lines(without_footer)
+    updated = checks.set_checks(with_footer, "- replacement")
+    assert checks.items(updated) == ["replacement"]
+    assert OWNER_SESSION_FOOTER in updated and "Jane Doe" not in updated
+
+
+@pytest.mark.parametrize("footer", [OWNER_SESSION_FOOTER, TOOL_ATTRIBUTION_FOOTER], ids=["owner-session", "tool"])
+def test_is_none_handles_trailing_footer_and_footer_only_section(footer):
+    none_body = f"Goal\n\n## Checks to verify\nnone\n\n{footer}\n"
+    assert checks.is_none(none_body)
+    assert checks.lines(none_body) == []
+    assert checks.items(none_body) == []
+    only_footer = f"Goal\n\n## Checks to verify\n\n{footer}\n"
+    assert checks.read(only_footer) == ""
+    assert checks.items(only_footer) == []
+    assert checks.lines(only_footer) == []
+    assert not checks.is_none(only_footer)
+
+
+@pytest.mark.parametrize("footer", [OWNER_SESSION_FOOTER, TOOL_ATTRIBUTION_FOOTER], ids=["owner-session", "tool"])
+def test_set_checks_and_canonicalize_keep_trailing_footer(footer):
+    text = f"Goal\n\n## Manual checks\n- old\n\n{footer}\n"
+    updated = checks.set_checks(text, "- new")
+    assert checks.items(updated) == ["new"]
+    assert footer in updated and "- old" not in updated
+    canon = checks.canonicalize(text)
+    assert canon == text.replace("## Manual checks", "## Checks to verify")
+    assert footer in canon
+    appended = checks.set_checks(f"Closes #1\n\n{footer}\n", "- new")
+    assert checks.items(appended) == ["new"]
+    assert appended.rstrip("\n").endswith(footer)

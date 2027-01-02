@@ -6,7 +6,12 @@ import os
 from pathlib import Path
 
 import pytest
-from conftest import assert_one_header_and_defanged_quote, quoted_request
+from conftest import (
+    OWNER_SESSION_FOOTER,
+    TOOL_ATTRIBUTION_FOOTER,
+    assert_one_header_and_defanged_quote,
+    quoted_request,
+)
 
 from baton import pr, pr_contract
 from baton.common import MARKER_PREFIX, defang_markers
@@ -37,8 +42,7 @@ def edits(gh):
     ("- /billing: brand colour\nnone", False), ("none\n\n- /billing: brand colour", False),
     ("none\nnone", False),
     # Tool attribution lines are not part of the answer.
-    ("none\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n"
-     "Co-Authored-By: Claude <noreply@anthropic.com>", True),
+    (f"none\n\n{TOOL_ATTRIBUTION_FOOTER}", True),
 ])
 def test_checks_none(section, none):
     assert pr.checks_none(f"## What changed\nX.\n\n## Checks to verify\n{section}\n\n## Before release\nnone") is none
@@ -211,6 +215,31 @@ def test_a_fix_reply_replaces_both_headings_of_the_body_with_one(gh, dirs):
     body = gh.pr["body"]
     assert body.count("## Checks to verify") == 1 and "Manual checks" not in body
     assert "- last" in body and "- first" not in body and "- a\n" not in body and "- b\n" not in body
+
+
+def test_apply_checks_keeps_trailing_footer(gh, dirs):
+    _, ctx = dirs
+    gh.set(
+        body=f"<!-- baton-task issue=242 completion=complete -->\n\nCloses #242\n\n"
+             f"## Checks to verify\n- old check\n\n{OWNER_SESSION_FOOTER}\n"
+    )
+    pr.split_checks(7, "## Must fix\nnone\n\n## Checks to verify\n- new check\n\nRESULT: fixed\n", ctx)
+    assert pr.apply_checks(7, ctx)[:2] == (0, True)
+    body = gh.pr["body"]
+    assert "## Checks to verify\n- new check\n" in body
+    assert OWNER_SESSION_FOOTER in body and "- old check" not in body
+
+
+@pytest.mark.parametrize("section, action", [
+    (f"none\n\n{OWNER_SESSION_FOOTER}", "merge"),
+    (f"none\n\n{TOOL_ATTRIBUTION_FOOTER}", "merge"),
+    (f"\n{OWNER_SESSION_FOOTER}", "manual_checks"),
+    (f"\n{TOOL_ATTRIBUTION_FOOTER}", "manual_checks"),
+], ids=["none-owner-footer", "none-tool-footer", "only-owner-footer", "only-tool-footer"])
+def test_gate_with_trailing_footer(gh, section, action):
+    body = f"<!-- baton-task issue=242 completion=complete -->\n\nCloses #242\n\n## Checks to verify\n{section}\n"
+    gh.set(headRefName="cursor/issue-242", commits=[], closingIssuesReferences=[], body=body)
+    assert pr.gate(7)["action"] == action
 
 
 # --- task relation ----------------------------------------------------------------------

@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from conftest import OWNER_SESSION_FOOTER
 
 from baton import handoff, session, spec
 from baton.common import Deferred
@@ -319,6 +320,37 @@ def test_accept_problems_ignores_author_marker_after_checks_and_e2e_gate(loop):
     s = spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N)
     s.keep_owner_body(body)
     assert s.accept_problems() == []
+
+
+def test_accept_problems_allows_dropping_footer_but_refuses_dropping_owner_check(loop):
+    owner_body = f"Goal\n\n## Checks to verify\n- check a\n- check b\n\n{OWNER_SESSION_FOOTER}\n"
+    s = spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N)
+    s.keep_owner_body(owner_body)
+    loop.gh.body = "Goal\n\n## Checks to verify\n- check a\n- check b\n"
+    assert s.accept_problems() == []
+    loop.gh.body = "Goal\n\n## Checks to verify\n- check a\n"
+    problems = s.accept_problems()
+    assert len(problems) == 1 and "- check b" in problems[0]
+
+
+def test_accept_problems_refuses_dropping_unindented_attribution_continuation(loop):
+    owner_body = (
+        "Goal\n\n## Checks to verify\n"
+        "- Verify the commit trailer reads\n"
+        "Co-Authored-By: Jane Doe <jane@example.com>\n\n"
+        f"{OWNER_SESSION_FOOTER}\n"
+    )
+    s = spec.Spec(loop.env, spec.telemetry.from_env(loop.env, issue=N), N)
+    s.keep_owner_body(owner_body)
+    loop.gh.body = (
+        "Goal\n\n## Checks to verify\n"
+        "- Verify the commit trailer reads\n"
+        "Co-Authored-By: Jane Doe <jane@example.com>\n"
+    )
+    assert s.accept_problems() == []
+    loop.gh.body = "Goal\n\n## Checks to verify\n- Verify the commit trailer reads\n"
+    problems = s.accept_problems()
+    assert len(problems) == 1 and "Co-Authored-By: Jane Doe <jane@example.com>" in problems[0]
 
 
 def test_retried_spec_review_applies_author_preference(loop, monkeypatch):
