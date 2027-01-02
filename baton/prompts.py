@@ -130,7 +130,8 @@ def render(template, pairs, env=None, shipped_name=None, adapter=None):
     notes = dict(repo.prompt_notes).get(name_of(template), "").strip()
     text = text.replace("{{REPO_NOTES}}", notes) if notes else NOTES_LINE.sub("", text)
     focused = getattr(adapter, "focused_test_guidance", None)
-    focused_note = focused(repo.agy_focused_test_hook) if focused and repo.agy_focused_test_hook else ""
+    focused_note = (focused(repo.agy_focused_test_hook, repo.agy_focused_test_forms)
+                    if focused and repo.agy_focused_test_hook else "")
     for key, default in VERIFY_GUIDANCE.items():
         text = text.replace("{{" + key + "}}", ("" if key == "REPAIR_TEST_COMMAND" else focused_note)
                             if focused_note else default)

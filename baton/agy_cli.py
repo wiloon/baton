@@ -504,9 +504,11 @@ def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None, focuse
     )
 
 
-def focused_test_guidance(hook):
+def focused_test_guidance(hook, forms=()):
+    commands = [f"`{hook} run {form.strip()}`" for form in (forms or ("REPO_RELATIVE_TEST_PATH",))]
+    usage = commands[0] if len(commands) == 1 else f"{', '.join(commands[:-1])} or {commands[-1]}"
     return (
-        f"For focused red/green feedback, run `{hook} run REPO_RELATIVE_TEST_PATH` for one test file at a time. "
+        f"For focused red/green feedback, run {usage} for one test file at a time. "
         "The runner runs full CI and the configured Playwright gate on the candidate commit before pushing. "
         "If the focused command cannot start or its test runtime is unavailable, stop and report the command "
         "and error as an environment blocker. Do not try other launchers or diagnostic commands."
