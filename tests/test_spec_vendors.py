@@ -139,6 +139,17 @@ def test_round_1_avoids_author_marker_and_falls_back_on_distinct_model_without_s
     # The marker names the model the producing run reported, not the "sonnet" route it was asked for.
     assert verdict.startswith("<!-- baton-verdict: accept by=claude model=claude-sonnet-4-6 -->\n")
 
+    # Company alias vendor=openai steers round 1 away from codex even when codex has more headroom
+    _write_quota(state, "claude", five_hour=0.2, seven_day=0.2)
+    _write_quota(state, "codex", five_hour=0.05, seven_day=0.05)
+    loop.gh.comments.clear()
+    loop.runs.clear()
+    loop.gh.body = "<!-- baton-author: vendor=openai model=gpt-6.2-sol -->\nGoal\n"
+    loop.script = [ACCEPT]
+    assert loop.run() is True
+    assert loop.runs[0]["vendor"] == "claude"
+    assert "codex (gpt-6.2-sol)" in loop.runs[0]["prompt"]
+
 
 def test_author_marker_waits_for_short_blocked_other_vendor_adr_0002(loop):
     state = loop.env["STATE"]

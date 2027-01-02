@@ -140,6 +140,7 @@ MODEL_FIELD = rf"(?: model={AUTHOR_MODEL.pattern})?"   # the optional last field
 AUTHOR_MARKER = re.compile(
     r"^<!-- baton-author: vendor=(?P<vendor>[A-Za-z0-9_-]+) model=(?P<model>[A-Za-z0-9._:/-]{1,80}) -->$"
 )
+AUTHOR_VENDOR_ALIASES = {"anthropic": "claude", "openai": "codex"}
 AUTHOR_MARKER_LINE = re.compile(r"^\s*<!-- baton-(?:author|spec-body)\b.*-->\s*$")   # also the reviser's body marker (#750)
 
 
@@ -164,7 +165,8 @@ def parse_author_marker(text, configured_vendors):
     if not match:
         return "", ""
     from .agents import resolve_vendor   # agents imports common
-    vendor = resolve_vendor(match["vendor"])
+    raw = AUTHOR_VENDOR_ALIASES.get(match["vendor"], match["vendor"])
+    vendor = resolve_vendor(raw)
     if vendor not in configured_vendors:
         return "", ""
     return vendor, match["model"]
