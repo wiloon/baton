@@ -517,18 +517,30 @@ def test_a_gate_comment_retry_resumes_after_vendor_deferral(gated_advised_fix, m
     assert len(gated_advised_fix.advice_calls) == 1 and not gated_advised_fix.labelled()
 
 
-@pytest.mark.parametrize("beside", ["nothing", "owner_comment"])
+@pytest.mark.parametrize("beside", ["nothing", "owner_comment", "matching_owner_comment_while_hidden"])
 def test_a_late_gate_comment_during_revalidation_dispatches_unless_owner_commented(gated_advised_fix, monkeypatch, beside):
     from baton import advisor
+    owner_url = f"https://github.com/owner/app/pull/{PR}#issuecomment-999"
     visible = []
-    _late_comment(monkeypatch, visible, hide=lambda c: c["body"].startswith("<!-- baton-e2e-gate -->"))
+    _late_comment(
+        monkeypatch, visible,
+        hide=lambda c: c["body"].startswith("<!-- baton-e2e-gate -->") and c.get("url") != owner_url,
+    )
 
     def advise(cfg, key, snapshot, actions, **_):
-        visible.append(True)
+        if beside != "matching_owner_comment_while_hidden":
+            visible.append(True)
         if beside == "owner_comment":
             gated_advised_fix.fake_gh.set(comments=[
                 *gated_advised_fix.fake_gh.pr.get("comments", []),
                 {"author": {"login": "o"}, "body": "wait, rethink this", "createdAt": "2026-11-29T10:00:00Z"},
+            ])
+        elif beside == "matching_owner_comment_while_hidden":
+            runner_notice = next(c["body"] for c in gated_advised_fix.fake_gh.pr["comments"]
+                                 if c["body"].startswith("<!-- baton-e2e-gate -->"))
+            gated_advised_fix.fake_gh.set(comments=[
+                *gated_advised_fix.fake_gh.pr.get("comments", []),
+                {"author": {"login": "o"}, "body": runner_notice, "createdAt": "2026-11-29T10:00:00Z", "url": owner_url},
             ])
         return {"action": "retry_step_other_vendor", "reason": "other", "evidence": ["Decision point: fix_no_commit"]}, {}
     monkeypatch.setattr(advisor, "call_deepseek", advise)

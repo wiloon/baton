@@ -283,9 +283,13 @@ elif args[:2] == ["pr", "diff"]:
     print(pr.get("diff", ""), end="")
 elif args[:2] == ["pr", "comment"]:
     if not fails("comment"):
-        pr.setdefault("comments", []).append({"author": {"login": os.environ["OWNER"]}, "body": args[args.index("--body") + 1],
-                                              "createdAt": "2026-10-27T10:%02d:00Z" % len(pr.get("comments", []))})
+        comments = pr.setdefault("comments", [])
+        repo = args[args.index("-R") + 1] if "-R" in args else "owner/app"
+        url = f"https://github.com/{repo}/pull/{args[2]}#issuecomment-{len(comments) + 1}"
+        comments.append({"author": {"login": os.environ["OWNER"]}, "body": args[args.index("--body") + 1],
+                         "createdAt": "2026-10-27T10:%02d:00Z" % len(comments), "url": url})
         (root / "pr.json").write_text(json.dumps(pr))
+        print(url)
     sys.exit(1 if fails("comment") else 0)
 elif args[:2] == ["pr", "list"]:
     print(len(pr.get("open_prs", [])) if "--jq" in args else json.dumps(pr.get("open_prs", [])))
