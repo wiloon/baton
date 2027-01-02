@@ -32,7 +32,13 @@ DESIGN_ITEM = re.compile(r"(D\d+\.\d+)\.")
 RULE = ("For every Must fix, either change the PR or reject the point with a reason. Answer it with "
         "`N. adopted — <where> — what you changed` (<where> is a repository path, `PR description`, `TASK:` or "
         "`checks`) or `N. rejected — why`. `adopted` means this round changes the PR at the place named; if the "
-        "code is already right, that is `rejected` with the reason.")
+        "code is already right, that is `rejected` with the reason. For a Must fix that asks for a result instead "
+        "of a code change (a command's output, or a test shown to fail and pass), write the command and its result "
+        "into the PR description and answer `N. adopted — PR description — <summary>`; an `[evidence]` item may "
+        "instead be one line `N. adopted — <nonempty result>`. Before requesting a PR description edit, apply "
+        "`pr_contract.relation` to the PR's current description and head branch; if it returns no issue, do not "
+        "request a description edit and answer `N. rejected — <reason>` with the command and observed result in "
+        "the reason.")
 
 
 def answers(reply):
@@ -46,12 +52,40 @@ def answers(reply):
     return found
 
 
-def places(rest, worktree=None):
-    """The locations an `adopted` line names: [("path", p) | ("description",) | ("task",) | ("checks",)]."""
-    found = []
+def _unquote(token):
+    quoted = QUOTED_LOCATION.fullmatch(token)
+    if quoted:
+        return quoted[2] + (quoted[3] or "")
+    # Underscores touching a bare path are literal, even at its boundaries.
+    emphasis = BARE_EMPHASIS.fullmatch(token)
+    return (emphasis[2] if emphasis else token).strip("'\"")
+
+
+def _location_matches(rest):
+    """Matches from LOCATION up to the first location-end separator."""
     for match in LOCATION.finditer(rest):
         if match["end"]:
             break
+        yield match
+
+
+def _claims_description(rest):
+    """Whether REST names `PR description` in the location field of a structured reply."""
+    items, prev = [], 0
+    for match in _location_matches(rest):
+        if not items or any(sep in rest[prev:match.start()] for sep in ",;"):
+            items.append([match])
+        else:
+            items[-1].append(match)
+        prev = match.end()
+    return any(len(item) == 1 and item[0]["token"] and DESCRIPTION.fullmatch(_unquote(item[0]["token"]))
+               for item in items)
+
+
+def places(rest, worktree=None):
+    """The locations an `adopted` line names: [("path", p) | ("description",) | ("task",) | ("checks",)]."""
+    found = []
+    for match in _location_matches(rest):
         if match["file_uri"]:
             if worktree is None:
                 continue
@@ -64,14 +98,7 @@ def places(rest, worktree=None):
                 # Invalid URIs and destinations outside the worktree name no changed path.
                 pass
             continue
-        token = match["token"]
-        quoted = QUOTED_LOCATION.fullmatch(token)
-        if quoted:
-            token = quoted[2] + (quoted[3] or "")
-        else:
-            # Underscores touching a bare path are literal, even at its boundaries.
-            emphasis = BARE_EMPHASIS.fullmatch(token)
-            token = (emphasis[2] if emphasis else token).strip("'\"")
+        token = _unquote(match["token"])
         if DESCRIPTION.fullmatch(token):
             found.append(("description",))
         elif token.lower() in ("task:", "task"):
@@ -83,14 +110,17 @@ def places(rest, worktree=None):
     return found
 
 
-def evaluate(numbers, reply, *, paths, description, task, checks, worktree=None, unchanged=False):
+def evaluate(numbers, reply, *, paths, description, task, checks, worktree=None, unchanged=False, classes=None):
     """(unanswered, adopted) of the required NUMBERS for REPLY: unanswered is [(number, why)]; adopted whether
     any line is `adopted`. PATHS are the paths this round changed; DESCRIPTION, TASK and CHECKS whether that
     PR edit happened. WORKTREE is the root used to interpret file links when present. UNCHANGED: the run changed
-    nothing at all, so an `adopted` line whose places did not change is the "already right" answer the prompt asks
-    `rejected` for: it counts like `rejected` with its text as the reason and does not set the adopted flag
-    (nothing is pushed, the next review judges it)."""
+    nothing at all, so an `adopted` line whose places did not change (other than a claimed `PR description` edit)
+    is the "already right" answer the prompt asks `rejected` for: it counts like `rejected` with its text as the
+    reason and does not set the adopted flag (nothing is pushed, the next review judges it). CLASSES maps item
+    numbers to their Must fix class (`evidence`, `test`, ...); an `evidence` item may answer `adopted — <result>`
+    inline unless it claims `PR description`."""
     root = None if worktree is None else PurePath(normpath(worktree))
+    kinds = classes or {}
     given, unanswered, adopted = answers(reply), [], False
     for number in numbers:
         lines = given.get(number, [])
@@ -98,15 +128,27 @@ def evaluate(numbers, reply, *, paths, description, task, checks, worktree=None,
             unanswered.append((number, "no answer line"))
         elif len(lines) > 1:
             unanswered.append((number, "answered more than once"))
-        elif lines[0][0] == "rejected" or unchanged:
-            kind, reason = lines[0]
-            if not reason.strip("*`_ \t—–:-"):
-                unanswered.append((number, f"{kind} with no reason"))
+        elif lines[0][0] == "rejected":
+            if not lines[0][1].strip("*`_ \t—–:-"):
+                unanswered.append((number, "rejected with no reason"))
         else:
+            rest = lines[0][1]
+            if _claims_description(rest):
+                adopted = True
+                if not description:
+                    unanswered.append((number, "adopted, but nothing changed at description"))
+                continue
+            if unchanged:
+                if not rest.strip("*`_ \t—–:-"):
+                    unanswered.append((number, "adopted with no reason"))
+                continue
             adopted = True
-            named = places(lines[0][1], root)
-            if any(place == ("description",) and description or place == ("task",) and task
-                   or place[0] == "path" and place[1] in paths for place in named):
+            if kinds.get(number) == "evidence":
+                if not rest.strip("*`_ \t—–:-"):
+                    unanswered.append((number, "adopted with no reason"))
+                continue
+            named = places(rest, root)
+            if any(place == ("task",) and task or place[0] == "path" and place[1] in paths for place in named):
                 continue
             if ("checks",) not in named or not checks:
                 what = ", ".join(place[-1] for place in named)

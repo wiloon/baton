@@ -1844,8 +1844,10 @@ class Runner:
         names = git(wt, "-c", "core.quotepath=off", "diff", "--name-only", head, "HEAD") if commit else ""
         current, intended = self.checks_intent(pr)
         baseline = self.save_gate_checks_baseline(pr, current) if current is not None else None
+        items = review.must_fix_items(self.must_fix)
         self.gate_snapshot = {
-            **inputs, "numbers": [number for number, _, _ in review.must_fix_items(self.must_fix)],
+            **inputs, "numbers": [number for number, _, _ in items],
+            "classes": {str(number): kind for number, kind, _ in items},
             "paths": (names or "").split("\n"), "description": bool(description),
             "task": bool(task), "checks": commit and current is not None and self.gate_checks_changed(baseline, intended),
             "unchanged": not commit and not description and not task,
@@ -1860,10 +1862,18 @@ class Runner:
         if snap is None:
             return None
         self.gate_replies.append(snap["reply"])
+        if "classes" in snap:
+            classes = {int(number): kind for number, kind in snap["classes"].items()}
+        elif snap.get("must_fix"):
+            from . import review
+            classes = {number: kind for number, kind, _ in review.must_fix_items(snap["must_fix"])}
+        else:
+            classes = {}
         unanswered, adopted = fix_gate.evaluate(
             snap["numbers"], snap["reply"], worktree=wt, paths=set(snap["paths"]), description=snap["description"],
             task=snap["task"], checks=snap["checks"] if checks is None else checks,
-            unchanged=snap.get("unchanged", False) and not (snap["checks"] if checks is None else checks))
+            unchanged=snap.get("unchanged", False) and not (snap["checks"] if checks is None else checks),
+            classes=classes)
         self.gate_snapshot = None
         if not unanswered:
             self.gate_unanswered = []

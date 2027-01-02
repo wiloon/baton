@@ -100,6 +100,70 @@ def test_in_a_run_with_changes_an_adopted_line_naming_no_changed_place_stays_una
     assert [(n, w.split(" at ")[0]) for n, w in why] == [(1, "adopted, but nothing changed")]
 
 
+@pytest.mark.parametrize("evidence_line", [
+    "2. adopted — ran <hook> e2e/sidepanel-word-highlight.spec.ts on the new teardown: 4 passed (28.4s)",
+    "2. adopted — ran the PR description check: 4 passed",
+    "2. adopted — ran the PR description check — 4 passed",
+], ids=["command-result", "mentions-pr-description", "mentions-pr-description-with-dash"])
+def test_evidence_item_with_inline_result_counts_in_a_run_with_changes(evidence_line):
+    reply = f"## Must fix\n1. adopted — a.py — fixed\n{evidence_line}\n"
+    assert evaluate(reply, paths={"a.py"}, classes={1: "behaviour", 2: "evidence"}) == ([], True)
+
+
+@pytest.mark.parametrize("reply, why", [
+    ("## Must fix\n1. adopted — a.py — fixed\n2. adopted\n", "adopted with no reason"),
+    ("## Must fix\n1. adopted — a.py — fixed\n2. adopted — ** —\n", "adopted with no reason"),
+    ("## Must fix\n1. adopted — a.py — fixed\n", "no answer line"),
+    ("## Must fix\n1. adopted — a.py — fixed\n2. adopted — ran a\n2. adopted — ran b\n", "answered more than once"),
+], ids=["bare", "punctuation-only", "missing", "duplicate"])
+def test_evidence_item_with_bare_missing_or_duplicate_answer_stays_unanswered(reply, why):
+    assert evaluate(reply, paths={"a.py"}, classes={1: "behaviour", 2: "evidence"})[0] == [(2, why)]
+
+
+@pytest.mark.parametrize("unchanged", [False, True], ids=["changed", "unchanged"])
+@pytest.mark.parametrize("kind", ["evidence", "test"])
+def test_claimed_pr_description_edit_that_did_not_land_stays_unanswered(unchanged, kind):
+    reply = "## Must fix\n1. adopted — PR description — ran check and recorded result\n"
+    assert evaluate(reply, numbers=(1,), description=False, unchanged=unchanged, classes={1: kind})[0] == [
+        (1, "adopted, but nothing changed at description")
+    ]
+
+
+@pytest.mark.parametrize("where, path", [
+    ("PR description, a.py", "a.py"),
+    ("a.py, PR description", "a.py"),
+    ("`a — b.py`, PR description", "a — b.py"),
+    ("[a — b.py](file:///wt/a.py), PR description", "a.py"),
+], ids=["description-first", "path-first", "quoted-dash-path-first", "file-link-dash-first"])
+@pytest.mark.parametrize("kind", ["evidence", "test"])
+def test_claimed_pr_description_edit_with_another_changed_location_requires_description_to_land(where, path, kind):
+    reply = f"## Must fix\n1. adopted — {where} — recorded the result\n"
+    assert evaluate(reply, numbers=(1,), paths={path}, description=False, worktree="/wt", classes={1: kind}) == (
+        [(1, "adopted, but nothing changed at description")], True
+    )
+    assert evaluate(reply, numbers=(1,), paths={path}, description=True, worktree="/wt", classes={1: kind}) == ([], True)
+
+
+@pytest.mark.parametrize("text", ["ran stat: inode 1234", "ran the PR description check: 4 passed"],
+                         ids=["plain", "mentions-pr-description"])
+def test_evidence_item_with_inline_result_still_counts_when_unchanged(text):
+    reply = f"## Must fix\n1. adopted — {text}\n"
+    assert evaluate(reply, numbers=(1,), unchanged=True, classes={1: "evidence"}) == ([], False)
+
+
+def test_non_evidence_adopted_item_naming_no_changed_place_in_a_run_with_changes_stays_unanswered():
+    reply = "## Must fix\n1. adopted — a.py — fixed\n2. adopted — ran pytest: 1 failed, 1 passed\n"
+    why = evaluate(reply, paths={"a.py"}, classes={1: "behaviour", 2: "test"})[0]
+    assert [(n, w.split(" at ")[0]) for n, w in why] == [(2, "adopted, but nothing changed")]
+
+
+def test_rule_and_retry_notice_carry_the_result_only_and_evidence_rules():
+    notice = fix_gate.retry_notice([(1, "no answer line")])
+    for text in (fix_gate.RULE, notice):
+        assert "PR description" in text and "[evidence]" in text
+        assert "pr_contract.relation" in text and "N. rejected" in text
+
+
 def test_without_design_drops_answered_ids_and_an_emptied_section():
     feedback = "## Must fix\n1. a\n\n## Open design findings\nD1.1. one\nD1.2. two\n\n## Nits\nnone"
     kept = fix_gate.without_design(feedback, {"D1.1"})
