@@ -446,6 +446,14 @@ def test_a_landed_merge_is_recognized_after_a_transient_state_read(scripted):
     assert [c[:2] for c in fake.calls] == [("pr", "merge"), ("pr", "view"), ("pr", "view")]
 
 
+def test_a_comment_that_landed_does_not_claim_a_matched_url(scripted):
+    url = "https://github.com/o/r/pull/5#issuecomment-77"
+    fake = scripted((1, "", "TLS handshake timeout"), (0, json.dumps({"comments": [{"body": "hi", "url": url}]}), ""))
+    result = pr.gh("pr", "comment", "5", "-R", "o/r", "--body", "hi")
+    assert result.returncode == 0 and result.stdout == ""
+    assert [c[:2] for c in fake.calls] == [("pr", "comment"), ("pr", "view")]
+
+
 def test_a_comment_that_did_not_land_is_posted_again(scripted):
     fake = scripted((1, "", "TLS handshake timeout"), (0, json.dumps({"comments": [{"body": "older"}]}), ""), (0, "", ""))
     assert pr.gh("pr", "comment", "5", "-R", "o/r", "--body", "<!-- baton-x -->\nhi").returncode == 0

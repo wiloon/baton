@@ -323,7 +323,7 @@ def dispatch(vendor, role, prompt, tag, cwd, settings="", output="", env=None, h
         print(outcome, file=sys.stderr)
         return {"rc": 1, "status": "", "outcome": outcome, "reply": None,
                 "model": "", "defer": "", "log": "", "interrupted": False, "denial_retried": False,
-                "discarded": False}
+                "discarded": False, "defer_cleanup": False}
     # Excludes no other run: the shared mark covers the denial retry too (ADR 0013).
     with capacity.running(env.config.paths.state, vendor):
         out = _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks,
@@ -345,7 +345,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
     def result(rc, status, outcome, reply=None, model="", defer="", log="", interrupted=False):
         return {"rc": rc, "status": status, "outcome": outcome, "reply": reply, "model": model, "defer": defer,
                 "log": log, "interrupted": interrupted, "denial_retried": False, "discarded": False,
-                "no_verdict": False}
+                "no_verdict": False, "defer_cleanup": False}
 
     if why := vendors.vendor_blocked(state, vendor):
         return result(75, "deferred", "", defer=why)
@@ -517,11 +517,17 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                        and not tampered and not dev_denied and not ran.outcome.startswith("RESULT: failed budget $"))
         if interrupted:
             notify.log(f"{tag}: {vendor} run interrupted: ended without a result line (log {run_log})")
+        # A launched first dev run ending on quota, busy or login keeps its commits; dev backs up and
+        # resets uncommitted edits once git controls and the pre-run probe are verified (#1238).
+        # A denial retry is no first run: when it stops, the owner gets its files as they are (#1234).
+        first_dev_defer = (role == "dev" and not retry and recover_interrupt and not recovery
+                           and not baseline and ran.launched and ran.exit_code == 75)
         # A read-only run is settled by the comparison above: an unchanged one keeps its worktree as it is.
         needs_restore = (ran.discard and not baseline and not interrupted
-                         and not ((recovery or (role == "dev" and retry)) and ran.exit_code == 75))
+                         and not ((recovery or (role == "dev" and retry)) and ran.exit_code == 75)
+                         and not first_dev_defer)
         started_in_operation = bool(before.get("operation"))
-        if needs_restore and probe_failure:
+        if (needs_restore or first_dev_defer) and probe_failure:
             return restore_failed(probe_failure, ran)
         if needs_restore and not started_in_operation:
             # A run that started inside an operation (a conflict fix's merge) is the caller's to clean up.
@@ -539,6 +545,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
         hooks.end(run, "auth" if ran.status == "auth_denied" else ran.status, str(run_log))
         out = result(rc, ran.status, outcome, ran.reply, ran.model, defer, str(run_log), interrupted)
         out["discarded"] = needs_restore and not started_in_operation
+        out["defer_cleanup"] = first_dev_defer
         out["no_verdict"] = ran.no_verdict
         if dev_denied and quotes:
             out["denial_quotes"] = quotes

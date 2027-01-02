@@ -218,6 +218,17 @@ def test_clean_and_mixed_dev_denials_retry_once_without_claiming_discard(runner,
     assert (wt / ".env").read_text() == "TOKEN=from-worktreeinclude\n"
 
 
+def test_a_dev_denial_retry_that_hits_its_quota_is_not_marked_for_cleanup(runner, fake):
+    """The caller backs up and resets a first dev run that defers (#1238). A denial retry is no first
+    run: the owner gets its files as they are (#1234)."""
+    fake.plans(dict(stream=stream(BLOCKED, [FORM])),
+               dict(stream="Claude AI usage limit reached\n", rc=1, write=["retry-edit.txt"]))
+    out = run(runner, role="dev", recover_interrupt=True)
+    assert out["rc"] == 75 and out["denial_retried"] is True
+    assert out["defer_cleanup"] is False and out["discarded"] is False
+    assert (runner.worktree / "retry-edit.txt").exists()
+
+
 def test_guard_only_clean_dev_denial_launches_once_with_diagnostics(runner, fake):
     fake.plans(dict(stream=stream(BLOCKED, [GUARD], guarded={"t2"})), dict(stream=stream(READY)))
     out = run(runner, role="dev", recover_interrupt=True)

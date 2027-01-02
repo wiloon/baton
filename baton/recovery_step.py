@@ -70,8 +70,8 @@ class Interruptions:
         statefile.replace(self.path, json.dumps(self.runs))
 
     def clear(self):
-        self.runs = []
         self.path.unlink(missing_ok=True)
+        self.runs = []
 
     def launches(self):
         """The launches that did not close (#490): at most one is ever written."""

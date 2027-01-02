@@ -567,16 +567,13 @@ def test_a_saved_other_vendor_revision_runs_on_the_last_resort(advised, spec_han
 def install_spec_config(loop, monkeypatch, text):
     from dataclasses import replace
     from baton.config import load
+    from conftest import with_loaded_vendors
 
     env = session.resolve(loop.env)
     path = Path(loop.env["CTX"], "spec-vendors.toml")
     path.write_text(text)
     loaded = load(path, home=Path(str(env.home)))
-    cfg = replace(env.config, vendors=loaded.vendors, models=loaded.models,
-                  quota=replace(env.config.quota, vendor_pool=loaded.quota.vendor_pool,
-                                vendor_extra=loaded.quota.vendor_extra, caps=loaded.quota.caps,
-                                five_hour_maxes=loaded.quota.five_hour_maxes),
-                  source=path)
+    cfg = with_loaded_vendors(env.config, loaded, source=path)
     sess = replace(env, config=cfg)
     monkeypatch.setattr(session, "resolve", resolve_session)
     monkeypatch.setattr(session, "_active", ContextVar("test_session", default=sess))
