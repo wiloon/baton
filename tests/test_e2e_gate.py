@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import FULL
+from conftest import FULL, OWNER_SESSION_FOOTER
 from baton import config, e2e_gate
 
 REPO = config.load(FULL).repos[0]
@@ -74,3 +74,33 @@ def test_author_marker_after_e2e_gate_is_ignored():
     marker = "<!-- baton-author: vendor=claude model=claude-opus-5-5 -->"
     assert e2e_gate.parse(f"Goal\n\n## E2E gate\nnone\n\n{marker}\n", REPO) == ""
     assert e2e_gate.parse(f"Goal\n\n## E2E gate\ne2e/a.spec.ts --repeat-each=2\n{marker}\n", REPO) == "e2e/a.spec.ts --repeat-each=2"
+
+
+AUTHOR_MARKER = "<!-- baton-author: vendor=claude model=claude-opus-5-6 -->"
+
+
+@pytest.mark.parametrize("section, expected", [
+    ("none", ""),
+    ("e2e/a.spec.ts", "e2e/a.spec.ts"),
+    ("e2e/a.spec.ts --repeat-each=2", "e2e/a.spec.ts --repeat-each=2"),
+], ids=["none", "target", "target-with-options"])
+@pytest.mark.parametrize("footer", [
+    OWNER_SESSION_FOOTER,
+    f"{OWNER_SESSION_FOOTER}\n{AUTHOR_MARKER}",
+], ids=["owner-session", "owner-session-and-author"])
+def test_trailing_owner_session_footer_is_ignored(section, expected, footer):
+    plain = f"Goal\n\n## E2E gate\n{section}\n"
+    with_footer = f"{plain}\n{footer}\n"
+    assert e2e_gate.parse(plain, REPO) == expected
+    assert e2e_gate.parse(with_footer, REPO) == expected
+
+
+@pytest.mark.parametrize("text", [
+    f"Goal\n\n## E2E gate\ne2e/a.spec.ts\nextra prose\n\n{OWNER_SESSION_FOOTER}\n",
+    f"Goal\n\n## E2E gate\nnone\nextra prose\n\n{OWNER_SESSION_FOOTER}\n",
+    f"Goal\n\n## E2E gate\ne2e/a.spec.ts\n\n{OWNER_SESSION_FOOTER}\n\n## Test seams\nx\n",
+    f"Goal\n\n## E2E gate\nnone\n\n{OWNER_SESSION_FOOTER}\n\n## Test seams\nx\n",
+], ids=["target-with-extra-prose", "none-with-extra-prose", "target-footer-before-section", "none-footer-before-section"])
+def test_extra_prose_or_non_trailing_footer_is_refused(text):
+    with pytest.raises(ValueError):
+        e2e_gate.parse(text, REPO)
