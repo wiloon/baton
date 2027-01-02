@@ -119,6 +119,8 @@ class Repo:
     nightly_exclusive: bool = True
     # Owner-installed launcher: prepare the sandbox's runtime, then run one repository test.
     agy_focused_test_hook: Path | None = None
+    # Argument forms for `<agy_focused_test_hook> run`, quoted in AGY dev/fix prompts.
+    agy_focused_test_forms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -172,7 +172,8 @@ def other_repo(tmp_path, **extra):
         '[[repos]]', 'gh_repo = "acme/shop"', 'owner = "alice"', 'ci_fixable_checks = []',
         'env_files = "~/e"', 'secret_env_file = "~/e/s"', 'secret_env_keys = []', 'tmp_prefixes = []',
         'ci_command = "make check BASE={base}"', f'prompt_dir = "{extra.get("prompt_dir", "")}"',
-        'verify_hook = ""', 'e2e_hook = ""', 'gate_hook = ""', 'nightly_hook = ""', 'gate_target = ""', 'gate_option = ""', '',
+        'verify_hook = ""', 'e2e_hook = ""', 'gate_hook = ""', 'nightly_hook = ""', 'gate_target = ""', 'gate_option = ""',
+        *extra.get("repo_lines", ()), '',
         '[repos.areas]', '', '[repos.env]', '', '[repos.prompt_notes]', *extra.get("notes", []), '', ''])
     source = re.sub(r"(?ms)^\[\[repos\]\]\n.*?(?=^\[models\])", body, source)
     path = tmp_path / "config.toml"
@@ -195,17 +196,36 @@ def test_render_fills_the_repository_owner_repo_and_ci_command(tmp_path):
 def test_focused_verification_is_only_for_opted_in_agy(tmp_path, template):
     env = other_repo(tmp_path)
     path = BIN / f"{template}-prompt.md"
-    agy = agents.ADAPTERS["agy"]
+    agy, codex = agents.ADAPTERS["agy"], agents.ADAPTERS["codex"]
     original = prompts.render(path, [], env=env, adapter=agy)
+    codex_original = prompts.render(path, [], env=env, adapter=codex)
     assert "make check BASE=origin/main" in original
     hook = tmp_path / "focused-jest"
-    env.repo = replace(env.repo, agy_focused_test_hook=hook)
-    prompt = prompts.render(path, [], env=env, adapter=agy)
+    hook_only_dir = tmp_path / "hook-only"
+    hook_only_dir.mkdir()
+    hook_only_env = other_repo(hook_only_dir, repo_lines=[f'agy_focused_test_hook = "{hook}"'])
+    prompt = prompts.render(path, [], env=hook_only_env, adapter=agy)
     assert f"`{hook} run REPO_RELATIVE_TEST_PATH`" in prompt
     assert "configured Playwright gate on the candidate commit" in prompt
     assert "environment blocker" in prompt
     assert "make check BASE=origin/main" not in prompt
-    assert str(hook) not in prompts.render(path, [], env=env, adapter=agents.ADAPTERS["codex"])
+    assert prompts.render(path, [], env=hook_only_env, adapter=codex) == codex_original
+    assert str(hook) not in codex_original
+
+    jest_form = "enx-web/path/to/file.test.ts"
+    go_form = "enx-api/path/to/file_test.go [--integration] [TestName]"
+    forms_dir = tmp_path / "with-forms"
+    forms_dir.mkdir()
+    forms_env = other_repo(forms_dir, repo_lines=[
+        f'agy_focused_test_hook = "{hook}"',
+        f'agy_focused_test_forms = ["{jest_form}", "{go_form}"]',
+    ])
+    with_forms = prompts.render(path, [], env=forms_env, adapter=agy)
+    assert f"`{hook} run {jest_form}`" in with_forms
+    assert f"`{hook} run {go_form}`" in with_forms
+    assert "REPO_RELATIVE_TEST_PATH" not in with_forms
+    assert "make check BASE=origin/main" not in with_forms
+    assert prompts.render(path, [], env=forms_env, adapter=codex) == codex_original
 
 
 def test_notes_reach_only_their_template_and_data_is_never_expanded(tmp_path):

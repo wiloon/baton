@@ -134,6 +134,10 @@ verify_hook = ""
 # in the worktree. The sandbox can invoke `run REPO_RELATIVE_TEST_PATH` for one focused test.
 # The launcher validates that argument. Runner CI and the Playwright gate still run before push.
 # agy_focused_test_hook = "/opt/baton/hooks/focused-test"
+# Optional argument forms for `<agy_focused_test_hook> run`, quoted in AGY dev/fix prompts.
+# Omit for the default `REPO_RELATIVE_TEST_PATH` form. Remove this key before rolling back to
+# a release that predates it: an older release rejects unknown keys.
+# agy_focused_test_forms = ["path/to/file.test.ts", "api/path/to/file_test.go [--integration] [TestName]"]
 # e2e WORKTREE [args]: how agents run e2e themselves, {{E2E_HOOK}} in prompt_notes.
 e2e_hook = ""
 # gate WORKTREE ARGS: the issue's `## E2E gate` line, after green checks; its last output line is
