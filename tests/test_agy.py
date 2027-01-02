@@ -421,12 +421,20 @@ def test_read_only_run_that_changes_files_is_reset(agy_runner):
     assert agy_runner.args()[agy_runner.args().index("--mode") + 1] == "plan"
 
 
-def test_resource_exhausted_puts_agy_on_cooldown(agy_runner):
+def test_resource_exhausted_puts_agy_on_cooldown(agy_runner, monkeypatch):
+    clock = {"now": 1_800_000_000}
+    monkeypatch.setattr(time, "time", lambda: clock["now"])
     agy_runner.plan(stream=lines({"event": "result", "result": {
-        "status": "FAILED", "error": "RESOURCE_EXHAUSTED: quota exceeded", "response": ""}}), rc=1)
+        "status": "FAILED", "error": "RESOURCE_EXHAUSTED: Individual quota reached. Resets in 2h4m46s.",
+        "response": ""}}), rc=1)
     out = agy_runner.run()
     assert (out["rc"], out["status"]) == (75, "quota")
-    assert (agy_runner.state_dir / "agy-cooldown-until").read_text().strip().isdigit()
+    expected_until = clock["now"] + 7486
+    assert int((agy_runner.state_dir / "agy-cooldown-until").read_text().strip()) == expected_until
+    clock["now"] = expected_until - 1
+    second = agy_runner.run()
+    assert (second["rc"], second["status"]) == (75, "deferred")
+    assert agy_runner.calls() == ["agy"]
 
 
 def test_untrusted_denied_action_text_is_not_a_quota_signal(agy_runner):
