@@ -20,6 +20,7 @@ LINE = re.compile(r"^\s*(?:[-*+]\s+)?(?P<number>\d+)\s*[.):]\s*"
                   r"[\s—–:-]*(?P<rest>.*)$", re.IGNORECASE)
 DESCRIPTION = re.compile(r"pr\s+description", re.IGNORECASE)
 LINE_SUFFIX = re.compile(r"(?::\d+)+(?:[-–]\d+)?$")
+LOCATION_END = re.compile(r"\s+[—–]\s+")
 # Match links and quoted text together so their contents cannot be mistaken for location separators.
 LOCATION = re.compile(
     r"(?P<end>\s+[—–]\s+)"
@@ -52,6 +53,22 @@ def answers(reply):
     return found
 
 
+def _unquote(token):
+    quoted = QUOTED_LOCATION.fullmatch(token)
+    if quoted:
+        return quoted[2] + (quoted[3] or "")
+    # Underscores touching a bare path are literal, even at its boundaries.
+    emphasis = BARE_EMPHASIS.fullmatch(token)
+    return (emphasis[2] if emphasis else token).strip("'\"")
+
+
+def _claims_description(rest):
+    """Whether REST names `PR description` in the location field of a structured reply."""
+    parts = LOCATION_END.split(rest, maxsplit=1)
+    items = re.split(r"[,;]", parts[0]) if len(parts) == 2 else [rest]
+    return any(DESCRIPTION.fullmatch(_unquote(item.strip())) for item in items)
+
+
 def places(rest, worktree=None):
     """The locations an `adopted` line names: [("path", p) | ("description",) | ("task",) | ("checks",)]."""
     found = []
@@ -70,14 +87,7 @@ def places(rest, worktree=None):
                 # Invalid URIs and destinations outside the worktree name no changed path.
                 pass
             continue
-        token = match["token"]
-        quoted = QUOTED_LOCATION.fullmatch(token)
-        if quoted:
-            token = quoted[2] + (quoted[3] or "")
-        else:
-            # Underscores touching a bare path are literal, even at its boundaries.
-            emphasis = BARE_EMPHASIS.fullmatch(token)
-            token = (emphasis[2] if emphasis else token).strip("'\"")
+        token = _unquote(match["token"])
         if DESCRIPTION.fullmatch(token):
             found.append(("description",))
         elif token.lower() in ("task:", "task"):
@@ -112,19 +122,22 @@ def evaluate(numbers, reply, *, paths, description, task, checks, worktree=None,
                 unanswered.append((number, "rejected with no reason"))
         else:
             rest = lines[0][1]
-            named = places(rest, root)
-            claims_description = ("description",) in named
-            if not claims_description and unchanged:
+            if _claims_description(rest):
+                adopted = True
+                if not description:
+                    unanswered.append((number, "adopted, but nothing changed at description"))
+                continue
+            if unchanged:
                 if not rest.strip("*`_ \t—–:-"):
                     unanswered.append((number, "adopted with no reason"))
                 continue
             adopted = True
-            if not claims_description and kinds.get(number) == "evidence":
+            if kinds.get(number) == "evidence":
                 if not rest.strip("*`_ \t—–:-"):
                     unanswered.append((number, "adopted with no reason"))
                 continue
-            if any(place == ("description",) and description or place == ("task",) and task
-                   or place[0] == "path" and place[1] in paths for place in named):
+            named = places(rest, root)
+            if any(place == ("task",) and task or place[0] == "path" and place[1] in paths for place in named):
                 continue
             if ("checks",) not in named or not checks:
                 what = ", ".join(place[-1] for place in named)

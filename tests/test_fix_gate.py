@@ -71,10 +71,14 @@ def handoff_reasons(run):
     return [line.split()[1] for line in run.runner_log() if line.startswith("handoff ")]
 
 
+def description_request(fixer, body):
+    return {"request" if fixer == "grok" else "description": body}
+
+
 def description_plan(fixer, checks):
     request = BODY.replace("Disabled buttons.", "Corrected description.")
     request = request.replace(CHECKS_NONE, checks)
-    return {"request" if fixer == "grok" else "description": request}
+    return description_request(fixer, request)
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
@@ -463,10 +467,6 @@ def _owner_branch(run, monkeypatch, *, body, issue=""):
     return sh(run.root / "origin.git", "git", "rev-parse", "owner-branch")
 
 
-def _body_request(fixer, body):
-    return {"request" if fixer == "grok" else "description": body}
-
-
 EVIDENCE_SECTION = (
     "## Must fix\n"
     "1. [behaviour] fix teardown\n"
@@ -481,10 +481,13 @@ ISSUELESS_BODY = "## What changed\nDisabled buttons.\n\n## Checks to verify\nnon
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
-def test_evidence_item_inline_result_pushes_with_commits(run, fixer):
+@pytest.mark.parametrize("evidence_line", [
+    "2. adopted — ran <hook> e2e/sidepanel-word-highlight.spec.ts on the new teardown: 4 passed (28.4s)\n",
+    "2. adopted — ran the PR description check: 4 passed\n",
+], ids=["command-result", "mentions-pr-description"])
+def test_evidence_item_inline_result_pushes_with_commits(run, fixer, evidence_line):
     before = run.remote_head()
-    reply = ("## Must fix\n1. adopted — f1.txt — updated teardown\n"
-             "2. adopted — ran <hook> e2e/sidepanel-word-highlight.spec.ts on the new teardown: 4 passed (28.4s)\n")
+    reply = f"## Must fix\n1. adopted — f1.txt — updated teardown\n{evidence_line}"
     assert round_fix(run, fixer, reply, must_fix=EVIDENCE_SECTION) == 0
     assert run.pushed() and run.remote_head() != before and not handoff_reasons(run)
 
@@ -519,21 +522,25 @@ def test_non_evidence_result_item_publishes_description_and_pushes_commit(run, f
     )
     reply = ("## Must fix\n1. adopted — f1.txt — fixed instructions\n"
              "2. adopted — PR description — recorded command and fail/pass results\n")
-    assert round_fix(run, fixer, reply, must_fix=TEST_RESULT_SECTION, **_body_request(fixer, updated)) == 0
+    assert round_fix(run, fixer, reply, must_fix=TEST_RESULT_SECTION, **description_request(fixer, updated)) == 0
     assert run.pushed() and run.remote_head() != before and not handoff_reasons(run)
     assert "failed without instructions, passed on the real page" in run.body()
 
 
 @pytest.mark.parametrize("fixer", PROTOCOLS)
-@pytest.mark.parametrize("commit", [True, False], ids=["with-commit", "description-only"])
+@pytest.mark.parametrize("commit,where", [
+    (True, "PR description"),
+    (False, "PR description"),
+    (True, "PR description, f1.txt"),
+], ids=["with-commit", "description-only", "with-changed-file"])
 @pytest.mark.parametrize("kind", ["test", "evidence"])
-def test_claimed_description_edit_that_was_discarded_stays_unanswered(run, fixer, commit, kind, monkeypatch):
+def test_claimed_description_edit_that_was_discarded_stays_unanswered(run, fixer, commit, where, kind, monkeypatch):
     before = _owner_branch(run, monkeypatch, body=ISSUELESS_BODY)
     run.watch_pushes()
     must_fix = f"## Must fix\n1. [{kind}] run check and report result\n"
-    reply = "## Must fix\n1. adopted — PR description — recorded result\n"
+    reply = f"## Must fix\n1. adopted — {where} — recorded result\n"
     updated = f"{ISSUELESS_BODY}\nRan check: passed.\n"
-    assert round_fix(run, fixer, reply, must_fix=must_fix, commit=commit, **_body_request(fixer, updated)) == 1
+    assert round_fix(run, fixer, reply, must_fix=must_fix, commit=commit, **description_request(fixer, updated)) == 1
     assert sh(run.root / "origin.git", "git", "rev-parse", "owner-branch") == before
     assert not run.push_attempts() and handoff_reasons(run) == ["fix_unanswered"]
     assert "Must fix 1: adopted, but nothing changed at description" in handoff_text(run)

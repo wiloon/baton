@@ -100,9 +100,13 @@ def test_in_a_run_with_changes_an_adopted_line_naming_no_changed_place_stays_una
     assert [(n, w.split(" at ")[0]) for n, w in why] == [(1, "adopted, but nothing changed")]
 
 
-def test_evidence_item_with_inline_result_counts_in_a_run_with_changes():
-    reply = ("## Must fix\n1. adopted — a.py — fixed\n"
-             "2. adopted — ran <hook> e2e/sidepanel-word-highlight.spec.ts on the new teardown: 4 passed (28.4s)\n")
+@pytest.mark.parametrize("evidence_line", [
+    "2. adopted — ran <hook> e2e/sidepanel-word-highlight.spec.ts on the new teardown: 4 passed (28.4s)",
+    "2. adopted — ran the PR description check: 4 passed",
+    "2. adopted — ran the PR description check — 4 passed",
+], ids=["command-result", "mentions-pr-description", "mentions-pr-description-with-dash"])
+def test_evidence_item_with_inline_result_counts_in_a_run_with_changes(evidence_line):
+    reply = f"## Must fix\n1. adopted — a.py — fixed\n{evidence_line}\n"
     assert evaluate(reply, paths={"a.py"}, classes={1: "behaviour", 2: "evidence"}) == ([], True)
 
 
@@ -125,8 +129,21 @@ def test_claimed_pr_description_edit_that_did_not_land_stays_unanswered(unchange
     ]
 
 
-def test_evidence_item_with_inline_result_still_counts_when_unchanged():
-    reply = "## Must fix\n1. adopted — ran stat: inode 1234\n"
+@pytest.mark.parametrize("where", ["PR description, a.py", "a.py, PR description"],
+                         ids=["description-first", "path-first"])
+@pytest.mark.parametrize("kind", ["evidence", "test"])
+def test_claimed_pr_description_edit_with_another_changed_location_requires_description_to_land(where, kind):
+    reply = f"## Must fix\n1. adopted — {where} — recorded the result\n"
+    assert evaluate(reply, numbers=(1,), paths={"a.py"}, description=False, classes={1: kind}) == (
+        [(1, "adopted, but nothing changed at description")], True
+    )
+    assert evaluate(reply, numbers=(1,), paths={"a.py"}, description=True, classes={1: kind}) == ([], True)
+
+
+@pytest.mark.parametrize("text", ["ran stat: inode 1234", "ran the PR description check: 4 passed"],
+                         ids=["plain", "mentions-pr-description"])
+def test_evidence_item_with_inline_result_still_counts_when_unchanged(text):
+    reply = f"## Must fix\n1. adopted — {text}\n"
     assert evaluate(reply, numbers=(1,), unchanged=True, classes={1: "evidence"}) == ([], False)
 
 
