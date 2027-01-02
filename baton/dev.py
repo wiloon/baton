@@ -535,6 +535,8 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
         return "interrupted", outcome, out
     fail = check_result(tick, dev_vendor, outcome, str(wt), base, body)
     if fail:
+        if denial_note := dispatch.denial_quote_block(out.get("denial_quotes")):
+            fail += f"\n\n{denial_note}"
         reply = "\n".join(line for line in defang_markers(out.get("reply") or "").split("\n") if not line.startswith("RESULT: "))
         pr_helpers.gh("issue", "comment", issue, "-R", tick.gh_repo, "--body",
                       f"<!-- baton-note by={dev_vendor}{model_suffix(out.get('model'))} -->\n{dev_vendor} stopped: {fail}\n\n{reply[:REPLY_CAP]}")

@@ -555,9 +555,11 @@ def test_a_denied_run_still_retries_when_maintenance_turns_on_mid_call(agy_runne
     assert (agy_runner.state_dir / "maintenance").exists()
 
 
-def test_a_denied_action_is_sanitized_and_capped_in_the_retry_prompt(agy_runner):
+def test_a_denied_action_is_sanitized_and_capped_in_the_retry_prompt(agy_runner, monkeypatch):
     # U+2028 and a nested `<!-- baton` (revealed only after backtick removal) must not survive.
-    nasty = ("line1\u2028line2 `code` nested-`<!-- baton` <!-- baton-marker --> " + ("x" * 400))
+    secret = 'example-"denial"-credential'
+    monkeypatch.setenv("BATON_TEST_DENIAL_TOKEN", secret)
+    nasty = ("line1\u2028line2 `code` nested-`<!-- baton` <!-- baton-marker --> " + secret + ("x" * 400))
     step = {"event": "step_update", "step": {"message":
             'jetski: no output produced — a tool required the "read_file" permission that '
             "headless mode cannot prompt for, so it was auto-denied"}}
@@ -565,7 +567,7 @@ def test_a_denied_action_is_sanitized_and_capped_in_the_retry_prompt(agy_runner)
         {"event": "init", "conversation_id": "c1", "init": {"cwd": "/w", "model": REVIEW_MODEL}},
         step,
         {"event": "result", "result": {"status": "SUCCESS", "response": "", "conversation_id": "c1",
-                                      "denied_actions": [nasty],
+                                      "denied_actions": [nasty, {"path": f"/outside/{secret}"}],
                                       "usage": {"inputTokens": 1, "outputTokens": 0}}})
     agy_runner.plans(
         dict(stream=denied_stream),
@@ -576,6 +578,9 @@ def test_a_denied_action_is_sanitized_and_capped_in_the_retry_prompt(agy_runner)
     assert "\nline2" not in note and "\u2028" not in note
     assert "`code`" not in note and "<!-- baton" not in note
     assert "auto-denied" in note
+    for sink in (note, agy_runner.runner_log()):
+        assert "example-" not in sink
+        assert '"/outside/[redacted]"' in sink
     quoted = [line[2:] for line in note.splitlines() if line.startswith("- ") and line[2:].startswith("line1")]
     assert quoted and all(len(line) <= 300 for line in quoted)
     assert "xxx" in quoted[0] and len(quoted[0]) == 300
