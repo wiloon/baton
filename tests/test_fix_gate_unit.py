@@ -100,6 +100,49 @@ def test_in_a_run_with_changes_an_adopted_line_naming_no_changed_place_stays_una
     assert [(n, w.split(" at ")[0]) for n, w in why] == [(1, "adopted, but nothing changed")]
 
 
+def test_evidence_item_with_inline_result_counts_in_a_run_with_changes():
+    reply = ("## Must fix\n1. adopted — a.py — fixed\n"
+             "2. adopted — ran <hook> e2e/sidepanel-word-highlight.spec.ts on the new teardown: 4 passed (28.4s)\n")
+    assert evaluate(reply, paths={"a.py"}, classes={1: "behaviour", 2: "evidence"}) == ([], True)
+
+
+@pytest.mark.parametrize("reply, why", [
+    ("## Must fix\n1. adopted — a.py — fixed\n2. adopted\n", "adopted with no reason"),
+    ("## Must fix\n1. adopted — a.py — fixed\n2. adopted — ** —\n", "adopted with no reason"),
+    ("## Must fix\n1. adopted — a.py — fixed\n", "no answer line"),
+    ("## Must fix\n1. adopted — a.py — fixed\n2. adopted — ran a\n2. adopted — ran b\n", "answered more than once"),
+], ids=["bare", "punctuation-only", "missing", "duplicate"])
+def test_evidence_item_with_bare_missing_or_duplicate_answer_stays_unanswered(reply, why):
+    assert evaluate(reply, paths={"a.py"}, classes={1: "behaviour", 2: "evidence"})[0] == [(2, why)]
+
+
+@pytest.mark.parametrize("unchanged", [False, True], ids=["changed", "unchanged"])
+@pytest.mark.parametrize("kind", ["evidence", "test"])
+def test_claimed_pr_description_edit_that_did_not_land_stays_unanswered(unchanged, kind):
+    reply = "## Must fix\n1. adopted — PR description — ran check and recorded result\n"
+    assert evaluate(reply, numbers=(1,), description=False, unchanged=unchanged, classes={1: kind})[0] == [
+        (1, "adopted, but nothing changed at description")
+    ]
+
+
+def test_evidence_item_with_inline_result_still_counts_when_unchanged():
+    reply = "## Must fix\n1. adopted — ran stat: inode 1234\n"
+    assert evaluate(reply, numbers=(1,), unchanged=True, classes={1: "evidence"}) == ([], False)
+
+
+def test_non_evidence_adopted_item_naming_no_changed_place_in_a_run_with_changes_stays_unanswered():
+    reply = "## Must fix\n1. adopted — a.py — fixed\n2. adopted — ran pytest: 1 failed, 1 passed\n"
+    why = evaluate(reply, paths={"a.py"}, classes={1: "behaviour", 2: "test"})[0]
+    assert [(n, w.split(" at ")[0]) for n, w in why] == [(2, "adopted, but nothing changed")]
+
+
+def test_rule_and_retry_notice_carry_the_result_only_and_evidence_rules():
+    notice = fix_gate.retry_notice([(1, "no answer line")])
+    for text in (fix_gate.RULE, notice):
+        assert "PR description" in text and "[evidence]" in text
+        assert "pr_contract.relation" in text and "N. rejected" in text
+
+
 def test_without_design_drops_answered_ids_and_an_emptied_section():
     feedback = "## Must fix\n1. a\n\n## Open design findings\nD1.1. one\nD1.2. two\n\n## Nits\nnone"
     kept = fix_gate.without_design(feedback, {"D1.1"})

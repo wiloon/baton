@@ -454,6 +454,133 @@ def test_the_reply_prompt_keeps_screenshot_answers_out_of_the_must_fix_section()
     assert "`## Screenshot Must fix`" in text
 
 
+def _owner_branch(run, monkeypatch, *, body, issue=""):
+    """Switch the worktree and fake PR to a non-agent owner branch with BODY."""
+    sh(run.worktree, "git", "checkout", "-q", "-b", "owner-branch")
+    sh(run.worktree, "git", "push", "-q", "-u", "origin", "owner-branch")
+    run.fake_gh.set(body=body, headRefName="owner-branch")
+    monkeypatch.setenv("ISSUE", issue)
+    return sh(run.root / "origin.git", "git", "rev-parse", "owner-branch")
+
+
+def _body_request(fixer, body):
+    return {"request" if fixer == "grok" else "description": body}
+
+
+EVIDENCE_SECTION = (
+    "## Must fix\n"
+    "1. [behaviour] fix teardown\n"
+    "2. [evidence] Run it again on the new teardown and report the result\n"
+)
+TEST_RESULT_SECTION = (
+    "## Must fix\n"
+    "1. [behaviour] fix instructions\n"
+    "2. [test] show that the test fails on a page without the instructions and passes on the real one\n"
+)
+ISSUELESS_BODY = "## What changed\nDisabled buttons.\n\n## Checks to verify\nnone\n"
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+def test_evidence_item_inline_result_pushes_with_commits(run, fixer):
+    before = run.remote_head()
+    reply = ("## Must fix\n1. adopted — f1.txt — updated teardown\n"
+             "2. adopted — ran <hook> e2e/sidepanel-word-highlight.spec.ts on the new teardown: 4 passed (28.4s)\n")
+    assert round_fix(run, fixer, reply, must_fix=EVIDENCE_SECTION) == 0
+    assert run.pushed() and run.remote_head() != before and not handoff_reasons(run)
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+@pytest.mark.parametrize("second", ["2. adopted\n", "", "2. adopted — ran a\n2. adopted — ran b\n"],
+                         ids=["bare", "missing", "duplicate"])
+def test_invalid_evidence_answers_stay_unanswered_without_pushing(run, fixer, second):
+    run.watch_pushes()
+    reply = f"## Must fix\n1. adopted — f1.txt — updated teardown\n{second}"
+    assert round_fix(run, fixer, reply, must_fix=EVIDENCE_SECTION) == 1
+    assert not run.pushed() and not run.push_attempts() and handoff_reasons(run) == ["fix_unanswered"]
+    assert "Must fix 2" in handoff_text(run)
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+def test_non_evidence_result_item_original_reply_keeps_commit_unpushed(run, fixer):
+    run.watch_pushes()
+    reply = ("## Must fix\n1. adopted — f1.txt — fixed instructions\n"
+             "2. adopted — e2e/page.spec.ts — failed without instructions, passed on real page\n")
+    assert round_fix(run, fixer, reply, must_fix=TEST_RESULT_SECTION) == 1
+    assert not run.pushed() and not run.push_attempts() and handoff_reasons(run) == ["fix_unanswered"]
+    assert "Must fix 2" in handoff_text(run)
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+def test_non_evidence_result_item_publishes_description_and_pushes_commit(run, fixer):
+    before = run.remote_head()
+    updated = BODY.replace(
+        "Disabled buttons.",
+        "Disabled buttons.\n\nRan `pytest e2e/page.spec.ts`: failed without instructions, passed on the real page.",
+    )
+    reply = ("## Must fix\n1. adopted — f1.txt — fixed instructions\n"
+             "2. adopted — PR description — recorded command and fail/pass results\n")
+    assert round_fix(run, fixer, reply, must_fix=TEST_RESULT_SECTION, **_body_request(fixer, updated)) == 0
+    assert run.pushed() and run.remote_head() != before and not handoff_reasons(run)
+    assert "failed without instructions, passed on the real page" in run.body()
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+@pytest.mark.parametrize("commit", [True, False], ids=["with-commit", "description-only"])
+@pytest.mark.parametrize("kind", ["test", "evidence"])
+def test_claimed_description_edit_that_was_discarded_stays_unanswered(run, fixer, commit, kind, monkeypatch):
+    before = _owner_branch(run, monkeypatch, body=ISSUELESS_BODY)
+    run.watch_pushes()
+    must_fix = f"## Must fix\n1. [{kind}] run check and report result\n"
+    reply = "## Must fix\n1. adopted — PR description — recorded result\n"
+    updated = f"{ISSUELESS_BODY}\nRan check: passed.\n"
+    assert round_fix(run, fixer, reply, must_fix=must_fix, commit=commit, **_body_request(fixer, updated)) == 1
+    assert sh(run.root / "origin.git", "git", "rev-parse", "owner-branch") == before
+    assert not run.push_attempts() and handoff_reasons(run) == ["fix_unanswered"]
+    assert "Must fix 1: adopted, but nothing changed at description" in handoff_text(run)
+
+
+@pytest.mark.parametrize("fixer", PROTOCOLS)
+def test_issueless_pr_rejected_result_line_lets_verified_commit_push(run, fixer, monkeypatch):
+    before = _owner_branch(run, monkeypatch, body=ISSUELESS_BODY)
+    reply = ("## Must fix\n1. adopted — f1.txt — fixed instructions\n"
+             "2. rejected — PR has no linked issue so the description cannot be edited; "
+             "ran pytest e2e/page.spec.ts: failed without instructions, passed on the real page\n")
+    assert round_fix(run, fixer, reply, must_fix=TEST_RESULT_SECTION) == 0
+    pushed = sh(run.root / "origin.git", "git", "rev-parse", "owner-branch")
+    assert pushed == sh(run.worktree, "git", "rev-parse", "HEAD") != before
+    assert not handoff_reasons(run)
+
+
+def test_shared_partial_and_gate_rule_agree_on_result_only_and_relation_precheck():
+    partial = (Path(fix.__file__).parent.parent / "bin" / "partials" / "fix-reply.md").read_text()
+    from baton import fix_gate
+    for text in (partial, fix_gate.RULE, fix_gate.retry_notice([(1, "no answer line")])):
+        assert "N. adopted — PR description — <summary>" in text
+        assert "[evidence]" in text
+        assert "pr_contract.relation" in text
+        assert "N. rejected — <reason>" in text
+
+
+def test_rendered_stdout_prompt_points_to_current_description_for_body_only_issue_relation(run, monkeypatch):
+    from baton import pr_contract
+    body = "Refs #419\n\n## What changed\nDisabled buttons.\n\n## Checks to verify\nnone\n"
+    before = _owner_branch(run, monkeypatch, body=body, issue="419")
+    updated = body.replace("Disabled buttons.", "Disabled buttons.\n\nRan pytest: failed then passed.")
+    reply = ("## Must fix\n1. adopted — f1.txt — fixed instructions\n"
+             "2. adopted — PR description — recorded command and fail/pass results\n")
+    assert round_fix(run, "grok", reply, must_fix=TEST_RESULT_SECTION, request=updated) == 0
+    prompt = run.prompts[0]
+    feedback_files = list(Path(os.environ["CTX"]).glob(f"pr-{PR}-grok-fix-*.md"))
+    assert len(feedback_files) == 1
+    assert "<pr-description>\nRefs #419" in feedback_files[0].read_text()
+    assert f"the `<pr-description>` block of `{feedback_files[0]}`" in prompt and "owner-branch" in prompt
+    assert f"pr-{PR}-body.md` is only where a replacement is written" in prompt and "pr_contract.relation" in prompt
+    assert pr_contract.relation({"body": body, "headRefName": "owner-branch"}) == ("419", "partial")
+    assert "Ran pytest: failed then passed." in run.body()
+    assert sh(run.root / "origin.git", "git", "rev-parse", "owner-branch") != before
+    assert not handoff_reasons(run)
+
+
 @pytest.mark.parametrize("fixer", PROTOCOLS)
 def test_a_resume_from_a_no_change_snapshot_accepts_adopted_evidence(run, fixer, monkeypatch):
     clock, _ = _flaky_edits(monkeypatch)
