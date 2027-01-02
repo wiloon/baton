@@ -16,9 +16,9 @@ from baton import advisor, base_note, checkpoint, merge, pr_commands, quota, rev
 from baton import config
 from baton.config import load
 from baton.dispatch import dispatch as dispatch_run
-from baton.fix import fix_pr as fix_pr_run
+from baton.fix import append_verify_record, fix_pr as fix_pr_run
 from baton.common import Deferred, MARKER_PREFIX, defang_markers
-from conftest import full_text, sh
+from conftest import full_text, git_with_identity, sh
 from test_adapter_capabilities import with_stub
 
 REAL_MERGE = merge.Merger.merge_or_handoff
@@ -133,12 +133,96 @@ def loop(gh, worktree, tmp_path, monkeypatch):
 
 # --- the base note: the reviewer is told what the writer had (#412) -------------------------
 
-def review_prompt(loop, env=None):
+def review_prompt(loop, env=None, reviewer="claude"):
     env = env or loop.env
     hooks = review.telemetry.from_env(loop.env, issue="297", pr=PR)
     loop.reviews[:] = ["pass"]
-    assert review.Review(env, hooks, PR, str(loop.wt), "297").run_review(1, "", "claude") == "REVIEW: pass"
+    assert review.Review(env, hooks, PR, str(loop.wt), "297").run_review(1, "", reviewer) == "REVIEW: pass"
     return loop.agents[-1]["prompt"]
+
+
+def record_verify(loop, *, commit=None, disposition="passed", rc=0, command="task ci:changed",
+                  run_id="checks", scope="checks", by="runner", pr=PR):
+    commit = commit or loop.gh.pr["headRefOid"]
+    record = {"type": "run", "id": run_id, "pr": str(pr), "issue": "297", "by": by, "scope": scope,
+              "commit": commit, "tree": sh(loop.wt, "git", "rev-parse", f"{commit}^{{tree}}"),
+              "dirty": "no", "rc": rc}
+    if command is not None:
+        record["command"] = command
+    append_verify_record(loop.env["LOGS"], record)
+    if disposition is not None:
+        append_verify_record(loop.env["LOGS"], {"type": "disposition", "id": run_id, "disposition": disposition})
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("passed", "passed (rc=0)"),
+    ("failed", "failed (rc=1)"),
+    ("legacy", "rc=0, no disposition recorded"),
+    ("continued", "failed (continued, rc=1)"),
+    ("same-tree", "same tree as PR head"),
+    ("merge", "merge of the PR head"),
+    ("older", "latest ordinary checks ran on"),
+    ("none", "no runner verification recorded"),
+])
+def test_runner_verification_in_dispatched_review(loop, case, expected):
+    head = loop.gh.pr["headRefOid"]
+    base = sh(loop.wt, "git", "rev-parse", "origin/main")
+    checked = head
+    if case in ("same-tree", "older"):
+        if case == "same-tree":
+            git_with_identity(loop.wt, "commit", "--amend", "--signoff", "--no-edit")
+        else:
+            (loop.wt / "extra").write_text("extra")
+            sh(loop.wt, "git", "add", "extra")
+            git_with_identity(loop.wt, "commit", "-m", "new PR head")
+        head = sh(loop.wt, "git", "rev-parse", "HEAD")
+        loop.gh.set(headRefOid=head)
+    elif case == "merge":
+        checked = git_with_identity(loop.wt, "commit-tree", f"{base}^{{tree}}", "-p", head, "-p", base, "-m", "integration")
+    if case != "none":
+        result = case if case in ("failed", "continued") else "passed"
+        record_verify(loop, commit=checked, disposition=None if case == "legacy" else result,
+                      rc=int(result != "passed"), command=None if case == "legacy" else "task ci:changed",
+                      pr="" if case == "same-tree" else PR)
+    if case in ("none", "continued"):
+        record_verify(loop, disposition="gate_passed", scope="gate-only", run_id="gate")
+        record_verify(loop, by="agent", run_id="agent")
+        record_verify(loop, pr="1", run_id="other-pr")
+    prompt = review_prompt(loop, {**loop.env, "CI_COMMAND": "current-ci"})
+    facts = next(line for line in prompt.splitlines() if line.startswith("Runner verification:"))
+    assert expected in facts
+    assert head[:7] in facts and (case == "none" or checked[:7] in facts)
+    if case != "none":
+        assert ("command not recorded" if case == "legacy" else "`task ci:changed`") in facts
+        assert "current-ci" not in facts
+    if case == "passed":
+        assert "same commit as PR head" in facts
+
+
+@pytest.mark.parametrize("reviewer, override", [
+    ("claude", False), ("codex", False), ("grok", False), ("agy", False), ("codex", True),
+])
+def test_review_ci_exception_is_shared_across_vendors_and_overrides(loop, reviewer, override, tmp_path):
+    loop.gh.set(headRefName="agent/issue-297")
+    writer = "codex" if reviewer == "claude" else "claude"
+    vendors.record_author(loop.env["STATE"], PR, writer)
+    env = session.resolve({**loop.env, "CI_COMMAND": "task full-ci"})
+    if reviewer == "agy":
+        models = env.config.models
+        models = replace(models, routes=(*models.routes, ("review", "agy", config.ModelRoute("agy-review"))))
+        agy = config.Vendor("agy", "agy", ("reviewer",), "pool", 1, 30)
+        env = replace(env, config=replace(env.config, models=models, vendors=(*env.config.vendors, agy)))
+    if override:
+        (tmp_path / "codex-review-prompt.md").write_text("Custom code review")
+        env = replace(env, repo=replace(env.repo, prompt_dir=tmp_path))
+    record_verify(loop, command="verify_hook")
+    prompt = review_prompt(loop, env, reviewer)
+    assert prompt.count("The runner owns the full CI run") == 1
+    assert "`task full-ci`" in prompt and "`bin/agent-verify.sh`" in prompt
+    assert "host verify hook" in prompt and "passed (rc=0)" in prompt
+    assert "screenshots" in prompt and "red-first" in prompt and "false claim" in prompt
+    if override:
+        assert prompt.startswith("Custom code review")
 
 
 def write_base_record(loop, head, base):
@@ -1310,6 +1394,7 @@ def test_validate_passing_review_after_restart(loop, monkeypatch, subtests, scre
     captures = passing_ci_handoff(loop, monkeypatch)
     earlier = {"id": 123, "author": {"login": "owner"}, "body": "Earlier feedback"}
     loop.gh.set(comments=[earlier], inline=[])
+    record_verify(loop)
     run, shots = passing_round(loop, screenshots)
     env = {**loop.env, "SCREENSHOT_REVIEW": str(int(screenshots))}
     assert run(loop) == 75
@@ -1384,6 +1469,11 @@ def test_validate_passing_review_after_restart(loop, monkeypatch, subtests, scre
         (shots / "01-a.png").unlink()
         shoot(loop, "01-a.png")
     assert validate()
+    legacy = json.loads(saved["review_evidence"])
+    legacy["review"].pop("runner_verification_digest")
+    record_verify(loop, disposition="failed", rc=1, run_id="retry")
+    assert not validate()
+    assert validate({**saved, "review_evidence": json.dumps(legacy)})
     sh(loop.repo, "git", "commit", "-q", "--allow-empty", "-m", "advance base")
     sh(loop.repo, "git", "push", "-q", "origin", "HEAD:main")
     assert sh(loop.wt, "git", "rev-parse", "origin/main") == sh(loop.repo, "git", "rev-parse", "HEAD")

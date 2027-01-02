@@ -43,12 +43,17 @@ if commit=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) && tree=$(git -C "
 else
   commit= tree= dirty=
 fi
+scope=checks command_ran= command_kind=
 checks() {
   if [[ -n "${VERIFY_SKIP_CHECKS:-}" ]]; then   # the runner asks for the E2E gate alone, after a red check it judged
+    scope=gate-only
     return 0
   elif [[ -n "${VERIFY_HOOK:-}" ]]; then
+    command_kind=hook
     "$VERIFY_HOOK" "$wt" "$base"
   elif [[ -n "${CI_COMMAND:-}" ]]; then
+    command_kind=ci
+    command_ran=$CI_COMMAND
     (unset VERIFY_RESULTS; cd "$wt" && bash -c "$CI_COMMAND")
   else
     echo 'verify: neither VERIFY_HOOK nor CI_COMMAND is set'
@@ -87,23 +92,28 @@ else
 fi
 now=$(date '+%F %T')    # one reading names the day's file and stamps the line, at the completion time
 printf '%s %sverify tag=%s rc=%s duration=%ss log=%s\n' "$now" "$label" "$tag" "$rc" "$duration" "$file" >> "$runner_logs/runner-${now%% *}.log"
-# The run record (#724), one JSON line in verify-records.jsonl. Every value is validated or fixed here, so
-# printf builds it without escaping. Best effort: the lock and the append are silent and never change rc.
+# The run record (#724), one JSON line in verify-records.jsonl. Fixed and validated values use printf;
+# `command` (optional) is JSON-encoded with jq because CI_COMMAND is arbitrary shell text. Best effort:
+# the lock and the append are silent and never change rc.
 # The runner's Python writer follows the same protocol (baton/fix.py): an exclusive flock on the shared lock
 # file across the torn-tail check and the append, a leading newline after a fragment, one O_APPEND write.
 run_id=${VERIFY_RUN_ID:-}
 [[ "$run_id" =~ ^[A-Za-z0-9_.:-]+$ ]] || run_id="$stamp-$tag-$$"
-issue=${VERIFY_ISSUE:-} pr=${VERIFY_PR:-} by=agent scope=checks
+issue=${VERIFY_ISSUE:-} pr=${VERIFY_PR:-} by=agent
 [[ "$issue" =~ ^[0-9]+$ ]] || issue=
 [[ "$pr" =~ ^[0-9]+$ ]] || pr=
 [[ "${VERIFY_BY:-}" != runner ]] || by=runner
-[[ -z "${VERIFY_SKIP_CHECKS:-}" ]] || scope=gate-only
 if command -v flock >/dev/null; then
   (
-    records="$logs/verify-records.jsonl" lead=
+    records="$logs/verify-records.jsonl" lead= cmd_field=
     finished=$(date -u +%FT%TZ) && [[ -n "$finished" ]] || exit 0   # no timestamp, no record
-    record=$(printf '{"type": "run", "id": "%s", "tag": "%s", "issue": "%s", "pr": "%s", "by": "%s", "scope": "%s", "commit": "%s", "tree": "%s", "dirty": "%s", "rc": %s, "finished": "%s"}' \
-      "$run_id" "$tag" "$issue" "$pr" "$by" "$scope" "$commit" "$tree" "$dirty" "$rc" "$finished")
+    if [[ "$command_kind" == hook ]]; then
+      cmd_field=', "command": "verify_hook"'
+    elif [[ "$command_kind" == ci ]] && cmd_json=$(jq -Rn --arg v "$command_ran" '$v' 2>/dev/null); then
+      cmd_field=", \"command\": $cmd_json"
+    fi
+    record=$(printf '{"type": "run", "id": "%s", "tag": "%s", "issue": "%s", "pr": "%s", "by": "%s", "scope": "%s", "commit": "%s", "tree": "%s", "dirty": "%s", "rc": %s, "finished": "%s"%s}' \
+      "$run_id" "$tag" "$issue" "$pr" "$by" "$scope" "$commit" "$tree" "$dirty" "$rc" "$finished" "$cmd_field")
     exec {record_lock}>>"$logs/.verify-records.lock" && flock -x "$record_lock" || exit 0
     if [[ -s "$records" ]]; then
       # The last byte as hex, so a trailing NUL or newline survives; a failed read skips the record.

@@ -3,6 +3,7 @@
 {{READING_GUIDANCE}}
 
 {{> base-note}}
+{{> review-ci}}
 
 This directory ({{WORKTREE}}) is the PR branch checked out.
 
