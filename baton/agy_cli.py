@@ -488,7 +488,7 @@ def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None, focuse
     """Describe reads separately from the shell allowlist for this AGY role (#315, #1193)."""
     allow = json.loads(permissions_settings(role, ci_command, verify_hook, e2e_hook, focused_hook))["permissions"]["allow"]
     alternatives = {
-        "echo": "the file tool for text output", "nl": "`rg -n`",
+        "echo": "the file tool's line range", "nl": "`rg -n`",
         "cut": "`head` or `tail` for selecting lines", "sed": "the file tool's line range",
     }
     missing = [f"`{name}`: {alternative}" for name, alternative in alternatives.items()

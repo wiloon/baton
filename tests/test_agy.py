@@ -1028,6 +1028,7 @@ def test_every_agy_role_prompt_carries_the_path_rule_and_allowed_commands(agy_ru
     assert "Do not use process substitution." in prompt
     assert "The base allowlist excludes `echo`, `nl`, `cut` and `sed`." in prompt
     assert "For commands absent from this run's allowlist, use these alternatives" in prompt
+    assert "`echo`: the file tool's line range" in prompt
     assert "`nl`: `rg -n`" in prompt and "`cut`: `head` or `tail`" in prompt
     assert ("`sed`: the file tool's line range" in prompt) == (role not in ("dev", "fix"))
     args = agy_runner.args()
