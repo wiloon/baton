@@ -142,7 +142,7 @@ def test_a_failing_attempt_whose_hooks_wrote_nothing_leaves_no_directory_or_ment
 
 # --- the run record (#724) ---------------------------------------------------------------------
 
-FIELDS = ["type", "id", "tag", "issue", "pr", "by", "scope", "commit", "tree", "dirty", "rc", "finished"]
+FIELDS = ["type", "id", "tag", "issue", "pr", "by", "scope", "commit", "tree", "dirty", "rc", "finished", "command"]
 TIME = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
 
 
@@ -151,8 +151,17 @@ def test_a_run_appends_one_record_with_the_fields_and_types(world):
     (record,) = world.records()
     assert list(record) == FIELDS
     assert {**record, "finished": ""} == {"type": "run", "id": "run-1:a.b", "tag": "t", "issue": "7", "pr": "9", "by": "runner",
-                                          "scope": "checks", "commit": "", "tree": "", "dirty": "", "rc": 0, "finished": ""}
+                                          "scope": "checks", "commit": "", "tree": "", "dirty": "", "rc": 0, "finished": "",
+                                          "command": "verify_hook"}
+    assert str(world.verify_hook) not in record["command"]
     assert re.match(TIME, record["finished"]) and done.returncode == 0
+
+
+def test_the_run_record_captures_the_ci_command_safely_json_encoded(world):
+    ci = 'printf \'%s\\n\' "quoted \\"value\\""\ntrue'
+    done = world.verify(verify_hook=False, ci=ci)
+    (record,) = world.records()
+    assert done.returncode == 0 and record["command"] == ci
 
 
 def test_defaults_and_invalid_values_are_normalised(world):
@@ -160,6 +169,7 @@ def test_defaults_and_invalid_values_are_normalised(world):
     (record,) = world.records()
     assert record["id"] != "bad id!" and "-t-" in record["id"]
     assert (record["issue"], record["pr"], record["by"], record["scope"]) == ("", "", "agent", "gate-only")
+    assert "command" not in record
 
 
 def test_a_red_run_records_its_exit_code_as_an_integer(world):
