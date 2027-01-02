@@ -13,7 +13,7 @@ from baton.common import Deferred
 from conftest import fake_agent_run, sh
 from test_tick import (  # noqa: F401  (fixtures)
     DONE, REAL_VERIFY, _reasons, _watch_handoffs, advised_dev, assert_dev_base, body_of, ctx, devrun, env, fix_ctx,
-    implements, issue, move_main, pr_state,
+    implements, issue, move_main, pr_state, queue_dev_issue,
 )
 
 
@@ -375,13 +375,7 @@ def _wire_dev_denial_tick(devrun, monkeypatch, plans):
     """Run dev.run through real dispatch.dispatch with scripted RunResults and stateful GitHub labels."""
     monkeypatch.setattr(dev.dispatch, "dispatch", devrun.real_dispatch)
     monkeypatch.setattr(agents, "preflight", lambda *_: None)
-    labels = [{"name": "ready-for-agent"}]
-    candidate = {"number": 300, "author": {"login": "owner"}, "labels": labels, "blockedBy": []}
-    devrun.gh.answers["issue list"] = lambda args: [candidate] if "ready-for-agent" in args else []
-    devrun.gh.answers["pr list"] = lambda args: "" if "--jq" in args else []
-    devrun.gh.answers["issue view"].update(state="OPEN", labels=labels, blockedBy={"nodes": [], "totalCount": 0})
-    devrun.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
-    monkeypatch.setattr(tick.Tick, "owner_ready", lambda self, issue: True)
+    labels = queue_dev_issue(devrun, monkeypatch)
     monkeypatch.setattr(tick.Tick, "has_alternate", lambda self, role, cands, ineligible, env=None: True)
     monkeypatch.setattr(tick.Tick, "pick_vendor",
                         lambda self, role, mode, cands, **k: "codex" if "claude" in k.get("ineligible", ()) else "claude")
@@ -403,10 +397,16 @@ def _wire_dev_denial_tick(devrun, monkeypatch, plans):
     return launches
 
 
-def _form_denial(req):
+def _run_result(req, *, status="success", rc=0, outcome="RESULT: ready", reply="",
+                cooldown_until=None, model="claude-opus-5-5", **extra):
     return agents.RunResult(
-        status="success", rc=0, outcome="RESULT: blocked Bash denied", reply="stopped\nRESULT: blocked Bash denied",
-        usage="", log=str(req.log), cooldown_until=None, model="claude-opus-5-5", summary="", killed=False,
+        status=status, rc=rc, outcome=outcome, reply=reply, usage="", log=str(req.log),
+        cooldown_until=cooldown_until, model=model, summary="", killed=False, **extra)
+
+
+def _form_denial(req):
+    return _run_result(
+        req, outcome="RESULT: blocked Bash denied", reply="stopped\nRESULT: blocked Bash denied",
         denial=[{"denial": "cd /w && cat x", "retryable": True}], discard=True)
 
 
@@ -416,9 +416,7 @@ def test_dev_denial_retry_success_uses_usual_pr_checks(devrun, monkeypatch, comm
 
     def finish(req):
         implements(commit=commit)(req.cwd, devrun.body)
-        return agents.RunResult(
-            status="success", rc=0, outcome="RESULT: ready", reply="done\nRESULT: ready",
-            usage="", log=str(req.log), cooldown_until=None, model="claude-opus-5-5", summary="", killed=False)
+        return _run_result(req, reply="done\nRESULT: ready")
 
     launches = _wire_dev_denial_tick(devrun, monkeypatch, [_form_denial, finish])
     _, rc = devrun.go()
@@ -460,9 +458,7 @@ def test_dev_denial_retry_terminal_stop_hands_off_with_files_kept(devrun, monkey
         (req.cwd / "retry-edit.txt").write_text("kept from retry\n")
         devrun.body.write_text("Draft PR\n")
         (shots / "01.png").write_text("png-bytes")
-        return agents.RunResult(
-            status=status, rc=1, outcome=f"RESULT: failed {status}", reply="",
-            usage="", log=str(req.log), cooldown_until=1999999999, model="claude-opus-5-5", summary="", killed=False)
+        return _run_result(req, status=status, rc=1, outcome=f"RESULT: failed {status}", cooldown_until=1999999999)
 
     launches = _wire_dev_denial_tick(devrun, monkeypatch, [_form_denial, stopped_retry])
     _, rc = devrun.go()
@@ -480,9 +476,7 @@ def test_dev_denial_retry_terminal_stop_hands_off_with_files_kept(devrun, monkey
 
 def test_dev_first_run_quota_still_defers(devrun, monkeypatch):
     def quota_first(req):
-        return agents.RunResult(
-            status="quota", rc=1, outcome="RESULT: failed quota", reply="",
-            usage="", log=str(req.log), cooldown_until=1999999999, model="claude-opus-5-5", summary="", killed=False)
+        return _run_result(req, status="quota", rc=1, outcome="RESULT: failed quota", cooldown_until=1999999999)
 
     launches = _wire_dev_denial_tick(devrun, monkeypatch, [quota_first])
     _, rc = devrun.go()
@@ -495,17 +489,14 @@ def test_dev_interrupted_denial_retry_discards_and_redoes_with_alternate_vendor(
 
     def interrupted_retry(req):
         (req.cwd / "half.txt").write_text("interrupted retry edit\n")
-        return agents.RunResult(
-            status="failure", rc=1, outcome="RESULT: failed rc=1", reply="",
-            usage="", log=str(req.log), cooldown_until=None, model="claude-opus-5-5", summary="", killed=False,
+        return _run_result(
+            req, status="failure", rc=1, outcome="RESULT: failed rc=1",
             no_result_line=True, resume=Resume("sess-2", "claude-opus-5-5"))
 
     def alternate_redo(req):
         seen_clean.append(sh(req.cwd, "git", "status", "--porcelain"))
         implements()(req.cwd, devrun.body)
-        return agents.RunResult(
-            status="success", rc=0, outcome="RESULT: ready", reply="done\nRESULT: ready",
-            usage="", log=str(req.log), cooldown_until=None, model="gpt-x", summary="", killed=False)
+        return _run_result(req, reply="done\nRESULT: ready", model="gpt-x")
 
     launches = _wire_dev_denial_tick(devrun, monkeypatch, [_form_denial, interrupted_retry, alternate_redo])
     _, rc = devrun.go()
