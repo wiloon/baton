@@ -110,18 +110,36 @@ def test_dev_tool_denial_hands_off_with_edits_and_without_a_second_run(advised_d
     monkeypatch.setattr(dev.dispatch, "dispatch", advised_dev.real_dispatch)
     monkeypatch.setattr(tick.Tick, "pick_vendor", lambda self, role, mode, cands, **k: "claude")
     work = []
+    secret = "example-denial-credential"
+    monkeypatch.setenv("BATON_TEST_DENIAL_TOKEN", secret)
+    prefix = "git diff src/(app)/layout.tsx "
+    command = prefix + ("x" * (292 - len(prefix))) + secret + ("y" * 80)
+    reply = "partial progress " + ("z" * (59992 - len("partial progress "))) + secret + " after cap"
 
     def denied(req, real):
         assert req.role == "dev" and not work
         edit = Path(req.cwd) / "unfinished.txt"
         edit.write_text("work in progress")
         work.append(edit)
-        return agents.RunResult(status="failure", rc=0, outcome="RESULT: failed Bash denied", reply="",
-                                usage="", log=str(req.log), cooldown_until=None, model="m", summary="",
-                                killed=False, denial=["command denied"], discard=True)
+        outcome = f"RESULT: failed Bash denied {secret}"
+        return agents.RunResult(status="failure", rc=0, outcome=outcome, reply=reply,
+                                usage="", log=str(req.log), cooldown_until=None, model="m", summary=outcome,
+                                killed=False, denial=[command, "extra one", "extra two", "extra three"], discard=True)
 
     fake_agent_run(monkeypatch, denied)
     assert go(advised_dev)[1] == 80
     assert _reasons(seen) == ["dev_blocked"] and labelled(advised_dev)
     assert len(work) == 1 and work[0].read_text() == "work in progress"
-    assert any("tool permission denied" in body_of(c) for c in advised_dev.gh.ran("issue", "comment", "300"))
+    comments = [body_of(c) for c in advised_dev.gh.ran("issue", "comment", "300")]
+    comment = next(body for body in comments if "claude stopped: blocked tool permission denied" in body)
+    log = advised_dev.log()
+    [(snapshot, actions)] = advised_dev.advice_calls
+    assert tuple(actions) == ("handoff",)
+    expected = (command[:292] + "[redacted]")[:300]
+    for sink in (comment, log, snapshot):
+        line = next((line for line in sink.splitlines() if prefix in line), "")
+        assert expected in line and "untrusted" in sink
+        assert "extra one" in sink and "extra two" in sink and "extra three" not in sink
+        assert secret not in sink and secret[:8] not in sink
+    attached = next(line for line in comment.splitlines() if line.startswith("partial progress "))
+    assert len(attached) == 60000 and attached.endswith("[redacte")

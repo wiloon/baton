@@ -445,18 +445,56 @@ def _walk_strings(value):
 
 
 def denial_items(result, text):
-    """Raw quote sources for a SUCCESS result with denied_actions: each entry, plus step_update
-    strings that report a permission auto-denial. Dispatch sanitizes before the retry note (#315)."""
-    items = list(result.get("denied_actions") or [])
+    """Prioritize observed command denials over generic result and legacy step evidence."""
+    actions = list(result.get("denied_actions") or [])
+    legacy, commands = [], []
+    last_shell = None
+    saw_error = False
     for _, obj in events(text):
-        if isinstance(obj, dict) and obj.get("event") == "step_update":
-            items.extend(s for s in _walk_strings(obj) if AUTO_DENIED.search(s))
-    return items
+        if not isinstance(obj, dict) or obj.get("event") != "step_update":
+            continue
+        legacy.extend(s for s in _walk_strings(obj) if AUTO_DENIED.search(s))
+        step = obj.get("step_update")
+        if not isinstance(step, dict):
+            continue
+        saw_error |= step.get("state") == "ERROR"
+        if step.get("tool_name") != "run_command":
+            continue
+        info = step.get("tool_info")
+        info = info if isinstance(info, dict) else {}
+        params = info.get("parameters")
+        command = params.get("CommandLine") if isinstance(params, dict) else None
+        if step.get("step_type") != "tool" or not isinstance(command, str) or not command.strip():
+            command = None
+        last_shell = (step, info, command)
+        error = info.get("error")
+        saw_error |= "error" in info
+        if command and step.get("state") == "ERROR" and isinstance(error, dict):
+            message = error.get("message")
+            if (error.get("type") == "TOOL_ERROR" and isinstance(message, str)
+                    and message.startswith("permission check failed for command ")):
+                commands.append(f"Denied command: {command}")
+
+    # An allowed command interrupted by the denial can also be missing its output.
+    if (not saw_error and not legacy and last_shell and len(actions) == 1
+            and isinstance(actions[0], dict) and actions[0].get("action") == "command"):
+        step, info, command = last_shell
+        if step.get("state") == "DONE" and command and "output" not in info:
+            commands.append(f"Denied command (inferred): {command}")
+    return [*commands, *actions, *legacy]
 
 
 def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None, focused_hook=None):
     """Describe reads separately from the shell allowlist for this AGY role (#315, #1193)."""
     allow = json.loads(permissions_settings(role, ci_command, verify_hook, e2e_hook, focused_hook))["permissions"]["allow"]
+    alternatives = {
+        "echo": "the file tool's line range", "nl": "`rg -n`",
+        "cut": "`head` or `tail` for selecting lines", "sed": "the file tool's line range",
+    }
+    missing = [f"`{name}`: {alternative}" for name, alternative in alternatives.items()
+               if not any(rule == f"command({name})" or rule.startswith(f"command({name} ") for rule in allow)]
+    substitutes = (f"- For commands absent from this run's allowlist, use these alternatives: "
+                   f"{'; '.join(missing)}.\n" if missing else "")
     return (
         "\n\nPath and command rules for this run (a denied operation can end the run):\n"
         "- Read repository files by paths relative to the working directory. Use the repository's "
@@ -466,6 +504,9 @@ def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None, focuse
         "- Configured verify and E2E hooks listed as shell commands are invocation paths only. "
         "Do not open those hooks with read_file or shell readers. When asked to validate, run the "
         "validation command given in the task instructions and use its output.\n"
+        "- Quote any argument with parentheses, braces, brackets or spaces. Do not use process substitution.\n"
+        "- The base allowlist excludes `echo`, `nl`, `cut` and `sed`.\n"
+        f"{substitutes}"
         f"- Allowed shell commands: {', '.join(allow)}.\n"
     )
 
