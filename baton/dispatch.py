@@ -17,6 +17,7 @@ from . import session
 import argparse
 from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
 import shutil
 from typing import NamedTuple
@@ -132,13 +133,31 @@ def sanitize_denial_quote(item, limit=DENIAL_QUOTE_LIMIT, *, values=()):
     return text[:limit]
 
 
+def _denial_marked(item):
+    return isinstance(item, dict) and isinstance(item.get("retryable"), bool) and "denial" in item
+
+
+def _denial_value(item):
+    return item["denial"] if _denial_marked(item) else item
+
+
+def _retryable_denials(items):
+    """(eligible, items_to_quote) from Run.denial. Unmarked items stay retry-eligible (#315)."""
+    if items is None:
+        return False, []
+    if not items:
+        return True, []
+    eligible = [item for item in items if not _denial_marked(item) or item["retryable"]]
+    return bool(eligible), eligible
+
+
 def denial_quotes(items, values):
     """Up to DENIAL_QUOTE_MAX sanitized lines from the adapter's denial evidence."""
     quotes = []
     for item in items or []:
         if len(quotes) >= DENIAL_QUOTE_MAX:
             break
-        if quote := sanitize_denial_quote(item, values=values):
+        if quote := sanitize_denial_quote(_denial_value(item), values=values):
             quotes.append(quote)
     return quotes
 
@@ -155,16 +174,57 @@ def log_denial_quotes(tag, quotes):
         notify.log(f"{tag}: denied action (untrusted): {quote}")
 
 
-def denial_retry_note(quotes):
+def denial_retry_note(quotes, *, discarded=True):
     """Prepended to the retry prompt. Quotes are untrusted data, not instructions (#315)."""
-    lines = [
-        "The previous attempt ended because a tool action was denied. Any denied action ends the run.",
-        "Its worktree changes were discarded.",
-    ]
+    lines = ["The previous attempt ended because a tool action was denied. Any denied action ends the run."]
+    if discarded:
+        lines.append("Its worktree changes were discarded.")
     if block := denial_quote_block(quotes):
         lines.append(block)
     lines.extend(shell_rules())
     return "\n\n" + "\n".join(lines) + "\n"
+
+
+def _output_snapshot(path):
+    """Comparison-only snapshot of an output file or directory (PR body or screenshots)."""
+    p = Path(path)
+    if p.is_symlink():
+        return ("link", readonly._digest(p.parent, p.name))
+    if not p.exists():
+        return ("absent",)
+    if p.is_file():
+        return ("file", readonly._digest(p.parent, p.name))
+    if not p.is_dir():
+        raise OSError(f"unsupported output path: {path}")
+    entries = {}
+
+    def fail(err):
+        raise err
+
+    for root, dirs, files in os.walk(p, followlinks=False, onerror=fail):
+        for name in (*dirs, *files):
+            full = Path(root, name)
+            entries[full.relative_to(p).as_posix()] = readonly._digest(full.parent, full.name)
+    return ("dir", entries)
+
+
+def _dev_snapshot(cwd, outputs):
+    """Comparison-only launch snapshot for dev: git state, ignored files, and outputs."""
+    base = readonly.take(cwd)
+    ignored = {
+        path: readonly._digest(cwd, path)
+        for path in readonly._probe(cwd, "ls-files", "-z", "--others", "--ignored", "--exclude-standard").split("\0")
+        if path
+    }
+    output_state = tuple((path, _output_snapshot(path)) for path in outputs)
+    return (base, ignored, output_state)
+
+
+def _try_dev_snapshot(cwd, outputs):
+    try:
+        return _dev_snapshot(cwd, outputs)
+    except (GitProbeFailed, OSError):
+        return None
 
 
 def shell_rules():
@@ -294,6 +354,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
     hooks = hooks or telemetry.from_env(env, issue=env.runtime.issue, pr=env.runtime.pr, round=env.runtime.round)
     shots_dir = env.runtime.shots_dir
     pr_body = env.runtime.pr_body_file
+    dev_outputs = tuple(dict.fromkeys(p for p in (output, pr_body, shots_dir) if p))
     before_output = _existing_paths(output)
     before_shots = _existing_paths(shots_dir)
     before_body = _existing_paths(pr_body)
@@ -345,13 +406,13 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 shutil.rmtree(ran.resume.artifacts, ignore_errors=True)
             settle.settle(state, vendor, "failure", 1, str(run_log), tag, "", out["outcome"])
             hooks.end(run, "failure", str(run_log))
-            return out, None, True, "", []
+            return out, None, True, "", [], False, [], None
 
         def failed(outcome):
             """The run ends as an ordinary failure: no retry of any kind."""
             rc, outcome, defer = settle.settle(state, vendor, "failure", 1, str(run_log), tag, "", outcome)
             hooks.end(run, "failure", str(run_log))
-            return result(rc, "failure", outcome, "", defer=defer, log=str(run_log)), None, True, "", []
+            return result(rc, "failure", outcome, "", defer=defer, log=str(run_log)), None, True, "", [], False, [], None
 
         # A read-only run is compared with the worktree as it was before the launch (#711).
         baseline, display = None, adapter.DISPLAY_NAME
@@ -364,6 +425,8 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 baseline = readonly.take(cwd, readonly.writable(request, pr_body))
             except GitProbeFailed as exc:
                 return failed(readonly.before_failure(exc))
+        dev_launch = (_try_dev_snapshot(cwd, dev_outputs)
+                      if role == "dev" and not retry and not probe_failure else None)
         earlier = []   # git control files a first attempt changed, restored before its fallback started
 
         def between():
@@ -410,11 +473,13 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 dirtied = True
                 ran.status, ran.rc, ran.reply, ran.outcome = "failure", ran.rc or 1, "", text
                 ran.denial, ran.cooldown_until = None, None
-        dev_denied = role == "dev" and bool(ran.denial)
-        quotes = []
+        dev_denied = role == "dev" and ran.denial is not None
+        retry_eligible, retry_items = _retryable_denials(ran.denial)
+        quotes, retry_quotes = [], []
         if ran.denial:
             values = advisor.redaction_values(env)
             quotes = denial_quotes(ran.denial, values)
+            retry_quotes = denial_quotes(retry_items, values)
             ran.summary = advisor.redact(ran.summary, values)
             ran.outcome = advisor.redact(ran.outcome, values)
             if dev_denied:
@@ -438,7 +503,7 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
             notify.log(f"{tag}: {vendor} run interrupted: ended without a result line (log {run_log})")
         # A read-only run is settled by the comparison above: an unchanged one keeps its worktree as it is.
         needs_restore = (ran.discard and not baseline and not interrupted
-                         and not (recovery and ran.exit_code == 75))
+                         and not ((recovery or (role == "dev" and retry)) and ran.exit_code == 75))
         started_in_operation = bool(before.get("operation"))
         if needs_restore and probe_failure:
             return restore_failed(probe_failure, ran)
@@ -466,31 +531,38 @@ def _dispatch(vendor, role, prompt, tag, cwd, settings, output, env, hooks, *, c
                 out["resume"] = asdict(ran.resume)
             elif ran.resume.artifacts:
                 shutil.rmtree(ran.resume.artifacts, ignore_errors=True)
-        return out, ran, bool(tampered) or started_in_operation or dirtied, probe_failure, quotes
+        return out, ran, bool(tampered) or started_in_operation or dirtied, probe_failure, quotes, retry_eligible, retry_quotes, dev_launch
 
-    first, ran, tampered, probe_failure, quotes = one(prompt, minutes)
-    # No retry when the adapter did not signal a denial-ended SUCCESS, the CLI crashed, or the
-    # run changed git control files. A read-only run that changed the worktree has its denial
+    first, ran, tampered, probe_failure, quotes, retry_eligible, retry_quotes, dev_launch = one(prompt, minutes)
+    # No retry when the adapter did not signal a retry-eligible denial-ended SUCCESS, the CLI crashed,
+    # or the run changed git control files. A read-only run that changed the worktree has its denial
     # cleared by the shared check (baton.readonly) before we get here (#315, #711).
     # Nor for an interrupted run, a recovery dispatch, or a step whose second attempt is spent: the
     # recovery and the denial retry share one same-vendor second attempt (#435).
-    if (ran is None or tampered or ran.denial is None or first["interrupted"] or recovery
-            or attempt_spent or role == "dev"):
+    if (ran is None or tampered or not retry_eligible or first["interrupted"] or recovery
+            or attempt_spent):
         return first
+    if role == "dev":
+        # #1234: retry a denied dev run once only when a comparison-only check confirms nothing changed.
+        if dev_launch is None or _try_dev_snapshot(cwd, dev_outputs) != dev_launch:
+            return first
+    else:
+        log_denial_quotes(tag, quotes)
     # A denial-ended run: one same-vendor retry inside this run (#315).
-    log_denial_quotes(tag, quotes)
     if why := vendors.vendor_blocked(state, vendor):
         return first
     remaining = int(minutes - (time.time() - budget_started) / 60)
     if remaining < DENIAL_RETRY_FLOOR_MINUTES:
         return first
-    if probe_failure:
-        return failed_restore(probe_failure, first["log"])
-    _remove_new_paths(output, before_output)
-    _remove_new_paths(shots_dir, before_shots)
-    _remove_new_paths(pr_body, before_body)
+    if role != "dev":
+        if probe_failure:
+            return failed_restore(probe_failure, first["log"])
+        _remove_new_paths(output, before_output)
+        _remove_new_paths(shots_dir, before_shots)
+        _remove_new_paths(pr_body, before_body)
     settle.count_run(state, vendor)
-    second, second_ran, _, _, _ = one(denial_retry_note(quotes) + prompt, remaining, retry="denied")
+    second, second_ran, *_ = one(
+        denial_retry_note(retry_quotes, discarded=(role != "dev")) + prompt, remaining, retry="denied")
     # Only a second CLI that started spent the step's second attempt.
     second["denial_retried"] = bool(second_ran and second_ran.launched)
     return second

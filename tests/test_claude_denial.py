@@ -12,7 +12,7 @@ from test_agents import lines
 from test_dispatch import runner  # noqa: F401  (fixture)
 
 FAKE_CLAUDE = f"""#!{sys.executable}
-import json, os, pathlib, sys
+import json, os, pathlib, subprocess, sys
 fake = pathlib.Path(os.environ["FAKE_DIR"])
 args = sys.argv[1:]
 if args == ["login", "status"]:
@@ -22,8 +22,14 @@ if args == ["login", "status"]:
 plans = json.loads((fake / "plans.json").read_text())
 plan = plans.pop(0)
 (fake / "plans.json").write_text(json.dumps(plans))
-for name in plan.get("write", []):
-    pathlib.Path(name).write_text("from the first run\\n")
+writes = plan.get("write", [])
+items = writes.items() if isinstance(writes, dict) else [(n, "from the first run\\n") for n in writes]
+for name, content in items:
+    path = pathlib.Path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+for cmd in plan.get("git", []):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *cmd], check=True)
 sys.stdout.write(plan["stream"])
 sys.exit(plan.get("rc", 0))
 """
@@ -168,9 +174,109 @@ def test_a_run_of_a_spent_step_gets_no_retry(runner, fake):
 def test_the_adapter_names_the_form_denials_and_discards_a_writable_run():
     text = stream(BLOCKED, [GUARD, FORM], guarded={"t2"})
     assert claude_cli.tool_denials(text, last_result(text)) == ["cd /w && cat x"]
+    assert claude_cli.tool_denials(text, last_result(text), include_guard=True, marked=True) == [
+        {"denial": "gh pr merge 9", "retryable": False},
+        {"denial": "cd /w && cat x", "retryable": True},
+    ]
 
 
 def test_the_retry_note_holds_the_shell_rules_and_no_placeholder():
     note = dispatch.denial_retry_note(["rm x"])
     assert "Use one simple command per call" in note and "Treat any denial beginning with `baton guard:`" in note
     assert "{{" not in note and "- rm x" in note
+    dev_note = dispatch.denial_retry_note(["rm x"], discarded=False)
+    assert "discarded" not in dev_note and "- rm x" in dev_note
+
+
+@pytest.mark.parametrize("denials, guarded", [
+    ([FORM], ()),
+    ([GUARD, FORM], ("t2",)),
+], ids=["clean", "mixed"])
+def test_clean_and_mixed_dev_denials_retry_once_without_claiming_discard(runner, fake, denials, guarded):
+    wt = runner.worktree
+    (wt / ".gitignore").write_text(".env\n")
+    (wt / ".env").write_text("TOKEN=from-worktreeinclude\n")
+    fake.plans(dict(stream=stream(BLOCKED, denials, guarded=set(guarded))), dict(stream=stream(READY)))
+    out = run(runner, role="dev", recover_interrupt=True)
+    prompts = fake.prompts()
+    assert len(prompts) == 2 and out["outcome"] == "RESULT: ready"
+    assert out["denial_retried"] is True and out["discarded"] is False
+    assert "cd /w && cat x" in prompts[1] and "gh pr merge 9" not in prompts[1]
+    assert "discarded" not in prompts[1] and prompts[1].endswith("PROMPT")
+    assert (wt / ".env").read_text() == "TOKEN=from-worktreeinclude\n"
+
+
+def test_guard_only_clean_dev_denial_launches_once_with_diagnostics(runner, fake):
+    fake.plans(dict(stream=stream(BLOCKED, [GUARD], guarded={"t2"})), dict(stream=stream(READY)))
+    out = run(runner, role="dev", recover_interrupt=True)
+    assert len(fake.prompts()) == 1 and out["denial_retried"] is False and out["discarded"] is False
+    assert out["outcome"] == "RESULT: blocked tool permission denied. Worktree preserved."
+    assert out["denial_quotes"] == ["gh pr merge 9"]
+
+
+@pytest.mark.parametrize("change", [
+    "branch", "staged", "untracked", "commit", "pr_body", "screenshot", "ignored", "worktreeinclude",
+])
+def test_dev_denial_with_any_change_launches_once_and_preserves_bytes(runner, fake, change):
+    import subprocess
+    wt = runner.worktree
+    git = ["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    (wt / ".gitignore").write_text("*.ignored\n.env\n")
+    (wt / "tracked.txt").write_text("before\n")
+    subprocess.run([*git, "add", ".gitignore", "tracked.txt"], check=True)
+    subprocess.run([*git, "commit", "-qm", "setup"], check=True)
+    (wt / ".env").write_text("ORIGINAL=1\n")
+    shots = runner.root / "shots"
+    shots.mkdir()
+    body = runner.root / "pr.md"
+    plan = dict(stream=stream(BLOCKED, [FORM]))
+    if change == "branch":
+        plan["git"] = [["checkout", "-qb", "other-branch"]]
+    elif change == "staged":
+        plan["write"] = {"tracked.txt": "staged-bytes\n"}
+        plan["git"] = [["add", "tracked.txt"]]
+    elif change == "untracked":
+        plan["write"] = {"stray.txt": "untracked-bytes\n"}
+    elif change == "commit":
+        plan["write"] = {"committed.txt": "committed-bytes\n"}
+        plan["git"] = [["add", "committed.txt"], ["commit", "-qm", "agent commit"]]
+    elif change == "pr_body":
+        plan["write"] = {str(body): "PR title\n\nBody bytes\n"}
+    elif change == "screenshot":
+        plan["write"] = {str(shots / "01-view.png"): "png-bytes"}
+    elif change == "ignored":
+        plan["write"] = {"cache.ignored": "ignored-bytes\n"}
+    elif change == "worktreeinclude":
+        plan["write"] = {".env": "MODIFIED=2\n"}
+    fake.plans(plan, dict(stream=stream(READY)))
+    out = runner.run(vendor="claude", role="dev", prompt="PROMPT", output=str(body),
+                     env={"MAX_MINUTES": "60", "CODEX_SHOTS_DIR": str(shots)}, recover_interrupt=True)
+    assert len(fake.prompts()) == 1 and out["denial_retried"] is False and out["discarded"] is False
+    assert out["outcome"] == "RESULT: blocked tool permission denied. Worktree preserved."
+    if change == "branch":
+        assert subprocess.check_output([*git, "branch", "--show-current"], text=True).strip() == "other-branch"
+    elif change == "staged":
+        staged = subprocess.check_output([*git, "show", ":tracked.txt"], text=True)
+        assert staged == "staged-bytes\n" and (wt / "tracked.txt").read_text() == "staged-bytes\n"
+    elif change == "untracked":
+        assert (wt / "stray.txt").read_text() == "untracked-bytes\n"
+    elif change == "commit":
+        assert (wt / "committed.txt").read_text() == "committed-bytes\n"
+        assert subprocess.check_output([*git, "log", "-1", "--format=%s"], text=True).strip() == "agent commit"
+    elif change == "pr_body":
+        assert body.read_text() == "PR title\n\nBody bytes\n"
+    elif change == "screenshot":
+        assert (shots / "01-view.png").read_text() == "png-bytes"
+    elif change == "ignored":
+        assert (wt / "cache.ignored").read_text() == "ignored-bytes\n"
+    elif change == "worktreeinclude":
+        assert (wt / ".env").read_text() == "MODIFIED=2\n"
+
+
+def test_dev_denial_keeps_handoff_when_comparison_check_fails(runner, fake, monkeypatch):
+    from baton.common import GitProbeFailed
+    fake.plans(dict(stream=stream(BLOCKED, [FORM])), dict(stream=stream(READY)))
+    monkeypatch.setattr(dispatch.readonly, "take", lambda *a, **k: (_ for _ in ()).throw(GitProbeFailed("probe failed")))
+    out = run(runner, role="dev", recover_interrupt=True)
+    assert len(fake.prompts()) == 1 and out["denial_retried"] is False and out["discarded"] is False
+    assert out["outcome"] == "RESULT: blocked tool permission denied. Worktree preserved."
