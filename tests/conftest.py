@@ -209,6 +209,25 @@ def without_tier_tables(text):
     return re.sub(r'\[models\.routes\.\w+_(?:light|heavy)\]\n(?:(?!\[|\n#).*\n)*\n?', '', text)
 
 
+def with_loaded_vendors(base, loaded, *, vendors=None, **extra):
+    """Overlay vendors, models and quota settings from `loaded` onto `base` config."""
+    from dataclasses import replace
+
+    return replace(
+        base,
+        vendors=loaded.vendors if vendors is None else vendors,
+        models=loaded.models,
+        quota=replace(
+            base.quota,
+            vendor_pool=loaded.quota.vendor_pool,
+            vendor_extra=loaded.quota.vendor_extra,
+            caps=loaded.quota.caps,
+            five_hour_maxes=loaded.quota.five_hour_maxes,
+        ),
+        **extra,
+    )
+
+
 # Hooks in it are relative to its own directory, like a deployed config's.
 FULL = Path(tempfile.mkdtemp(prefix='baton-tests-')) / 'config.toml'
 atexit.register(shutil.rmtree, FULL.parent, ignore_errors=True)

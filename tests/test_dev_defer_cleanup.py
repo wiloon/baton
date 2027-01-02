@@ -3,16 +3,15 @@ retire the first-run journal, and hand off on cleanup or pre-run probe failure (
 
 from dataclasses import replace
 import json
-import os
 from pathlib import Path
 import time
 
 import pytest
 
 from baton import agents, config, dev, dispatch, maintenance, recovery_step, restart, session, tick
-from conftest import full_text, sh
+from conftest import full_text, sh, with_loaded_vendors
 from test_agents import lines
-from test_agy import FAKE_AGY, agy_runner, with_agy  # noqa: F401  (fixture)
+from test_agy import agy_runner, install_fake_agy, with_agy  # noqa: F401  (fixture)
 from test_tick import (  # noqa: F401  (fixtures)
     DONE, _reasons, _watch_handoffs, body_of, ctx, devrun, env, implements,
 )
@@ -35,14 +34,7 @@ def _backup_refs(wt):
 def _make_agy_dev(devrun, tmp_path, monkeypatch, *, dev_vendors=("agy", "claude")):
     """Real dispatch.dispatch + fake `agy` CLI + real Tick.pick_vendor on devrun's worktree."""
     fake, home = tmp_path / "fake-agy", Path(devrun.env["HOME"])
-    fake.mkdir()
-    (fake / "agy").write_text(FAKE_AGY)
-    (fake / "agy").chmod(0o755)
-    (fake / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
-    (fake / "timeout").chmod(0o755)
-    (home / ".gemini/antigravity-cli").mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_DIR", str(fake))
+    install_fake_agy(fake, home, monkeypatch)
 
     cfg_text = with_agy(full_text()).replace('quota = "extra"\ncap = 0.9', 'quota = "pool"\ncap = 0.9')
     cfg_path = Path(devrun.env["CTX"], "agy-dev.toml")
@@ -57,18 +49,7 @@ def _make_agy_dev(devrun, tmp_path, monkeypatch, *, dev_vendors=("agy", "claude"
 
     def make(*argv, **extra):
         t = real_make(*argv, **extra)
-        cfg = replace(
-            t.env.config,
-            vendors=vendors_cfg,
-            models=loaded.models,
-            quota=replace(
-                t.env.config.quota,
-                vendor_pool=loaded.quota.vendor_pool,
-                vendor_extra=loaded.quota.vendor_extra,
-                caps=loaded.quota.caps,
-                five_hour_maxes=loaded.quota.five_hour_maxes,
-            ),
-        )
+        cfg = with_loaded_vendors(t.env.config, loaded, vendors=vendors_cfg)
         t.env = replace(t.env, config=cfg)
         monkeypatch.setattr(session, "resolve", lambda value=None: t.env if value is None else real_resolve(value))
         return t
@@ -105,6 +86,19 @@ def _run_cleanup_failure(devrun, tmp_path, monkeypatch, stop_plan, fault):
     return h, rc, seen, launched
 
 
+def _assert_deferred_clean(h, rc, seen, *, backups):
+    """Assert a deferred first dev run kept its commit, cleaned the tree, and retired the journal."""
+    assert rc == 75, h.log()
+    assert _reasons(seen) == []
+    assert (h.wt / "committed.txt").read_text() == "x\n"
+    assert not (h.wt / "untracked.txt").exists()
+    assert sh(h.wt, "git", "status", "--porcelain") == ""
+    refs = _backup_refs(h.wt)
+    assert len(refs) == backups
+    assert not h.record.exists()
+    return refs
+
+
 @pytest.mark.parametrize("stop_plan", STOP_FORMATS)
 def test_first_dev_run_quota_keeps_commit_saves_backup_and_retires_journal_for_next_tick(
     devrun, tmp_path, monkeypatch, stop_plan
@@ -118,18 +112,12 @@ def test_first_dev_run_quota_keeps_commit_saves_backup_and_retires_journal_for_n
 
     _, rc = h.go()
 
-    assert rc == 75, h.log()
-    assert _reasons(seen) == []
+    refs = _assert_deferred_clean(h, rc, seen, backups=1)
     assert h.agy_calls() == ["agy"], h.log()
-    assert (h.wt / "committed.txt").read_text() == "x\n"
-    assert not (h.wt / "untracked.txt").exists()
-    assert sh(h.wt, "git", "status", "--porcelain") == ""
-    refs = _backup_refs(h.wt)
-    assert len(refs) == 1 and refs[0].startswith("refs/baton/backup/issue-300/")
+    assert refs[0].startswith("refs/baton/backup/issue-300/")
     assert sh(h.wt, "git", "show", f"{refs[0]}:untracked.txt") == "from denied run"
     patches = list(Path(h.env["LOGS"]).glob("*.uncommitted.patch"))
     assert len(patches) == 1 and "untracked.txt" in patches[0].read_text()
-    assert not h.record.exists()
 
     # Tick 2: claude is now eligible, agy is in cooldown; journal is gone before launch, no redo, no exclusion.
     claude_cd.unlink()
@@ -175,12 +163,7 @@ def test_first_dev_run_busy_or_login_cleans_up_and_waits_when_no_other_dev_vendo
     h.plan_agy(commit=True, write_files=["untracked.txt"], **stop_plan)
 
     _, rc = h.go()
-    assert rc == 75, h.log()
-    assert _reasons(seen) == []
-    assert (h.wt / "committed.txt").read_text() == "x\n"
-    assert sh(h.wt, "git", "status", "--porcelain") == ""
-    assert len(_backup_refs(h.wt)) == 1
-    assert not h.record.exists()
+    _assert_deferred_clean(h, rc, seen, backups=1)
 
     # Next tick: only agy is granted dev and it is in cooldown -> issue keeps waiting (ADR 0061), no handoff.
     _, rc2 = h.go()
@@ -196,13 +179,8 @@ def test_first_dev_run_quota_on_clean_worktree_makes_no_backup(devrun, tmp_path,
 
     _, rc = h.go()
 
-    assert rc == 75, h.log()
-    assert _reasons(seen) == []
-    assert (h.wt / "committed.txt").read_text() == "x\n"
-    assert sh(h.wt, "git", "status", "--porcelain") == ""
-    assert _backup_refs(h.wt) == []
+    _assert_deferred_clean(h, rc, seen, backups=0)
     assert list(Path(h.env["LOGS"]).glob("*.uncommitted.patch")) == []
-    assert not h.record.exists()
 
 
 @pytest.mark.parametrize("reason", ["cooldown", "maintenance", "credentials"])
@@ -280,40 +258,43 @@ def test_failed_backup_hands_off_and_launches_no_further_worker(devrun, tmp_path
     assert not h.record.exists()
 
 
-def test_git_failure_during_reset_after_backup_hands_off_naming_ref_and_log(devrun, tmp_path, monkeypatch):
-    def fail_hard_reset(real, self, cwd, *args, **env):
-        if args[:2] == ("reset", "--hard"):
-            raise restart.Failed("git reset: simulated reset failure")
-        return real(self, cwd, *args, **env)
+def _fail_hard_reset(real, self, cwd, *args, **env):
+    if args[:2] == ("reset", "--hard"):
+        raise restart.Failed("git reset: simulated reset failure")
+    return real(self, cwd, *args, **env)
 
-    h, rc, seen, launched = _run_cleanup_failure(
-        devrun, tmp_path, monkeypatch, {"rc": 0, "stream": QUOTA_RESULT_STREAM}, fail_hard_reset
-    )
+
+def _noop_clean(real, self, cwd, *args, **env):
+    if args and args[0] == "clean":
+        return b""
+    return real(self, cwd, *args, **env)
+
+
+@pytest.mark.parametrize("stop_plan,fault,expected_detail", [
+    pytest.param(
+        {"rc": 0, "stream": QUOTA_RESULT_STREAM},
+        _fail_hard_reset,
+        "simulated reset failure",
+        id="git-reset-error",
+    ),
+    pytest.param(
+        {"rc": 1, "stderr": "RESOURCE_EXHAUSTED: quota exceeded\n"},
+        _noop_clean,
+        "still dirty after the reset",
+        id="dirty-after-reset",
+    ),
+])
+def test_reset_failure_after_backup_hands_off_naming_ref_and_log(
+    devrun, tmp_path, monkeypatch, stop_plan, fault, expected_detail
+):
+    h, rc, seen, launched = _run_cleanup_failure(devrun, tmp_path, monkeypatch, stop_plan, fault)
 
     assert rc == 80 and _reasons(seen) == ["dev_run_failed"]
     assert launched == ["agy"]
     (ref,) = _backup_refs(h.wt)
     (log,) = list(Path(h.env["LOGS"]).glob("*-issue-300-dev*.jsonl"))
     notice = seen["notices"][-1][1]
-    assert ref in notice and str(log) in notice and "simulated reset failure" in notice
-
-
-def test_reset_leaving_worktree_dirty_after_backup_hands_off_naming_ref_and_log(devrun, tmp_path, monkeypatch):
-    def noop_clean(real, self, cwd, *args, **env):
-        if args and args[0] == "clean":
-            return b""
-        return real(self, cwd, *args, **env)
-
-    h, rc, seen, launched = _run_cleanup_failure(
-        devrun, tmp_path, monkeypatch, {"rc": 1, "stderr": "RESOURCE_EXHAUSTED: quota exceeded\n"}, noop_clean
-    )
-
-    assert rc == 80 and _reasons(seen) == ["dev_run_failed"]
-    assert launched == ["agy"]
-    (ref,) = _backup_refs(h.wt)
-    (log,) = list(Path(h.env["LOGS"]).glob("*-issue-300-dev*.jsonl"))
-    notice = seen["notices"][-1][1]
-    assert ref in notice and str(log) in notice and "still dirty after the reset" in notice
+    assert ref in notice and str(log) in notice and expected_detail in notice
 
 
 @pytest.mark.parametrize("role,recover_interrupt", [
