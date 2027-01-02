@@ -123,9 +123,10 @@ def render(template, pairs, env=None, shipped_name=None, adapter=None):
     text = shell_guidance(source.read_text().rstrip("\n"), adapter)
     used = set()
     text = expand_partials(text, shipped, repo, used)
-    if "BASE_FACTS" in given and "base-note" not in used:
-        # an override without the line still gets the rule and the facts
-        text += "\n\n" + expand_partials("{{> base-note}}", shipped, repo)
+    for field, partial in (("BASE_FACTS", "base-note"), ("RUNNER_VERIFICATION", "review-ci")):
+        if field in given and partial not in used:
+            # An override without the line still gets the rule and the facts.
+            text += "\n\n" + expand_partials("{{> " + partial + "}}", shipped, repo)
     notes = dict(repo.prompt_notes).get(name_of(template), "").strip()
     text = text.replace("{{REPO_NOTES}}", notes) if notes else NOTES_LINE.sub("", text)
     focused = getattr(adapter, "focused_test_guidance", None)

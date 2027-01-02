@@ -1486,6 +1486,8 @@ class Review:
             _, prompt = self.code_prompt_inputs(data, saved["reviewed_head"], local_base, note, suffix)
         current = self.dispatch_inputs(data, text, {**inputs, **prompt}, required, local_base, remote_base, shots)
         expected = {key: value for key, value in recorded.items() if key not in ("post", "outcome", "verdict_digest")}
+        if "runner_verification_digest" not in expected:
+            current.pop("runner_verification_digest", None)  # older checkpoints never saw these facts
         return current["complete"] and json.dumps(current, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
     def local_passing_evidence(self, saved, head):
@@ -1584,10 +1586,13 @@ class Review:
 
     def code_prompt_inputs(self, data, head, local_base, note, preflight):
         record = base_note.read_record(self.env.dirs.state, data["headRefName"])
-        facts = base_note.review_facts(record, head, local_base)
-        return facts, {"base_facts_digest": owner_handoff.body_digest(facts),
-                       "round_note_digest": owner_handoff.body_digest(note), "preflight": preflight,
-                       "preflight_digest": owner_handoff.body_digest(preflight)}
+        fields = {"BASE_FACTS": base_note.review_facts(record, head, local_base),
+                  "RUNNER_VERIFICATION": runner_facts.review_facts(
+                      self.env, self.wt, self.pr, data["linked_issue"] or self.issue, head)}
+        return fields, {"base_facts_digest": owner_handoff.body_digest(fields["BASE_FACTS"]),
+                        "runner_verification_digest": owner_handoff.body_digest(fields["RUNNER_VERIFICATION"]),
+                        "round_note_digest": owner_handoff.body_digest(note), "preflight": preflight,
+                        "preflight_digest": owner_handoff.body_digest(preflight)}
 
     def dispatch_reviewer(self, round, note, reviewer, head, data, text, followup, expected, same_vendor, *, preflight=""):
         """Write the context file and run REVIEWER on it; returns (the run, its review file or None).
@@ -1604,9 +1609,9 @@ class Review:
         path_field = {} if review_file is None else {"REVIEW_FILE": str(review_file)}
         local_base = base_note.current(wt)
         facts, prompt_inputs = self.code_prompt_inputs(data, head, local_base, note, preflight)
-        fields = {"BASE_FACTS": facts, **path_field, "PR": str(pr),"ISSUE": self.issue or "unknown", "GH_REPO": self.repo, "WORKTREE": str(wt),
+        fields = {**path_field, "PR": str(pr),"ISSUE": self.issue or "unknown", "GH_REPO": self.repo, "WORKTREE": str(wt),
                   "ROUND": str(round), "MAX_ROUNDS": str(self.max_rounds), "ROUND_NOTE": note,
-                  "CONTEXT_FILE": str(context), "NIT_RULE": nit_rule(self.repo, self.issue)}
+                  "CONTEXT_FILE": str(context), "NIT_RULE": nit_rule(self.repo, self.issue), **facts}
         runtime = self.env.with_runtime(review_followup=followup, review_model=expected if same_vendor else "")
         self.capture_dispatch("review", round, data, text, {**self.context_inputs, **prompt_inputs}, local_base)
         if review_file is None:

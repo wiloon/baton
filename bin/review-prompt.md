@@ -3,6 +3,7 @@ You are running unattended as a **read-only reviewer**: no human is watching and
 {{READING_GUIDANCE}}
 
 {{> base-note}}
+{{> review-ci}}
 
 The PR branch is checked out in {{WORKTREE}}. You must not edit files there, commit or push; you only read and write the review artifact.
 

@@ -43,12 +43,17 @@ if commit=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) && tree=$(git -C "
 else
   commit= tree= dirty=
 fi
+scope=checks command_ran= command_kind=
 checks() {
   if [[ -n "${VERIFY_SKIP_CHECKS:-}" ]]; then   # the runner asks for the E2E gate alone, after a red check it judged
+    scope=gate-only
     return 0
   elif [[ -n "${VERIFY_HOOK:-}" ]]; then
+    command_kind=hook
     "$VERIFY_HOOK" "$wt" "$base"
   elif [[ -n "${CI_COMMAND:-}" ]]; then
+    command_kind=ci
+    command_ran=$CI_COMMAND
     (unset VERIFY_RESULTS; cd "$wt" && bash -c "$CI_COMMAND")
   else
     echo 'verify: neither VERIFY_HOOK nor CI_COMMAND is set'
@@ -94,23 +99,17 @@ printf '%s %sverify tag=%s rc=%s duration=%ss log=%s\n' "$now" "$label" "$tag" "
 # file across the torn-tail check and the append, a leading newline after a fragment, one O_APPEND write.
 run_id=${VERIFY_RUN_ID:-}
 [[ "$run_id" =~ ^[A-Za-z0-9_.:-]+$ ]] || run_id="$stamp-$tag-$$"
-issue=${VERIFY_ISSUE:-} pr=${VERIFY_PR:-} by=agent scope=checks command_ran=
+issue=${VERIFY_ISSUE:-} pr=${VERIFY_PR:-} by=agent
 [[ "$issue" =~ ^[0-9]+$ ]] || issue=
 [[ "$pr" =~ ^[0-9]+$ ]] || pr=
 [[ "${VERIFY_BY:-}" != runner ]] || by=runner
-if [[ -n "${VERIFY_SKIP_CHECKS:-}" ]]; then
-  scope=gate-only
-elif [[ -n "${VERIFY_HOOK:-}" ]]; then
-  command_ran=verify_hook
-elif [[ -n "${CI_COMMAND:-}" ]]; then
-  command_ran=$CI_COMMAND
-fi
 if command -v flock >/dev/null; then
   (
     records="$logs/verify-records.jsonl" lead= cmd_field=
     finished=$(date -u +%FT%TZ) && [[ -n "$finished" ]] || exit 0   # no timestamp, no record
-    if [[ -n "$command_ran" ]]; then
-      cmd_json=$(jq -Rn --arg v "$command_ran" '$v') || exit 0
+    if [[ "$command_kind" == hook ]]; then
+      cmd_field=', "command": "verify_hook"'
+    elif [[ "$command_kind" == ci ]] && cmd_json=$(jq -Rn --arg v "$command_ran" '$v' 2>/dev/null); then
       cmd_field=", \"command\": $cmd_json"
     fi
     record=$(printf '{"type": "run", "id": "%s", "tag": "%s", "issue": "%s", "pr": "%s", "by": "%s", "scope": "%s", "commit": "%s", "tree": "%s", "dirty": "%s", "rc": %s, "finished": "%s"%s}' \
