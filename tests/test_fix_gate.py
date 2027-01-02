@@ -574,3 +574,29 @@ def test_external_feedback_after_the_initial_snapshot_refuses_a_gated_retry(gate
     assert fix_round(gated_advised_fix, "claude") == 1
     assert len(gated_advised_fix.agent_calls) == 1 and gated_advised_fix.labelled()
     assert any(STALE_FAILURE in line for line in gated_advised_fix.runner_log())
+
+
+def test_a_lost_gate_comment_response_does_not_adopt_a_matching_owner_comment(gated_advised_fix, monkeypatch):
+    import subprocess
+    owner_url = f"https://github.com/owner/app/pull/{PR}#issuecomment-999"
+    real_call = fix.pr_helpers.call
+
+    def lose_gate_comment(*args, **kwargs):
+        if args[:2] == ("pr", "comment") and "--body" in args:
+            body = args[args.index("--body") + 1]
+            if body.startswith("<!-- baton-e2e-gate -->"):
+                gated_advised_fix.fake_gh.set(comments=[
+                    *gated_advised_fix.fake_gh.pr.get("comments", []),
+                    {"author": {"login": "o"}, "body": body, "createdAt": "2026-11-29T10:00:00Z", "url": owner_url},
+                ])
+                return subprocess.CompletedProcess(["gh", *args], 1, "", "net/http: TLS handshake timeout")
+        return real_call(*args, **kwargs)
+
+    monkeypatch.setattr(fix.pr_helpers, "call", lose_gate_comment)
+    monkeypatch.setattr(fix.pr_helpers, "sleep", lambda _: None)
+    gated_advised_fix.advice = [{"action": "retry_step_other_vendor", "reason": "other", "evidence": ["Decision point: fix_no_commit"]}]
+    gated_advised_fix.agent(plan_for("claude", PARTIAL_ANSWER, commit=True),
+                            plan_for("codex", ANSWERED, commit=False))
+    assert fix_round(gated_advised_fix, "claude") == 1
+    assert len(gated_advised_fix.agent_calls) == 1 and gated_advised_fix.labelled()
+    assert any(STALE_FAILURE in line for line in gated_advised_fix.runner_log())

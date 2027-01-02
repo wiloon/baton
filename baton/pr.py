@@ -345,13 +345,11 @@ def _landed(args, input):
         if seen.returncode != 0:
             return UNKNOWN
         try:
-            comments = json.loads(seen.stdout)["comments"][-20:]
-            match = next((c for c in reversed(comments) if c["body"].strip() == text.strip()), None)
+            bodies = [c["body"].strip() for c in json.loads(seen.stdout)["comments"][-20:]]
         except (ValueError, KeyError, TypeError, AttributeError):
             return UNKNOWN
-        if match is not None:
-            url = match.get("url") if isinstance(match.get("url"), str) else ""
-            return subprocess.CompletedProcess(["gh", *args], 0, f"{url}\n" if url else "", "")
+        if text.strip() in bodies:
+            return subprocess.CompletedProcess(["gh", *args], 0, "", "")
         return None
     if args[:2] == ("pr", "create") and (head := _option(args, "--head")):
         found = gh("pr", "list", *scope, "--state", "open", "--head", head, "--json", "url", "--jq", ".[0].url // empty")
