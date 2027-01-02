@@ -120,6 +120,15 @@ def sync_executable_bits(wt):
             continue
 
 
+def _comment_identity(url):
+    """The comment's identity from a GitHub comment URL (`#issuecomment-<id>` when present)."""
+    url = url.strip() if isinstance(url, str) else ""
+    if not url:
+        return ""
+    match = re.search(r"#issuecomment-\d+$", url)
+    return match.group(0) if match else url
+
+
 class Runner:
     # Design findings (#96): the review loop sets these on the runner it hands to fix_pr.
     loop_id = ""        # the review loop's id, carried by every fix comment it posts
@@ -209,26 +218,34 @@ class Runner:
             if "remote_head" in current and (not pushed or "local_head" in current):
                 changed = changed or current["remote_head"] not in heads
             changed = changed or any(key in current and current[key] != start[key]
-                                     for key in ("base", "head_ref", "feedback"))
+                                     for key in ("base", "head_ref"))
+            if "feedback" in current:
+                feedback = recovery.pr_feedback(self.without_posted(state.data)) if state.data else current["feedback"]
+                changed = changed or feedback != start["feedback"]
         return state, changed, state.unreadable or (() if start else ("no retry start to compare with",))
 
-    def evidence_without_late_comments(self, seen, data):
-        """The pr_evidence of DATA without the comments this run posted that SEEN, the comments of
-        an earlier read, did not show yet (#417). Each posted body leaves out at most one."""
+    def without_posted(self, data, seen=()):
+        """DATA without the comments this run posted that SEEN, the comments of an earlier read,
+        did not show yet (#417). Each posted comment is matched by the identity returned on post
+        and its body, leaving out at most one matching comment."""
         def text(body):
             return body.replace("\r\n", "\n").rstrip()
 
+        def key(comment):
+            return (_comment_identity(comment.get("url")), text(comment["body"]))
+
         comments = list(data["comments"])
-        shown = [text(comment["body"]) for comment in seen]
-        for body in map(text, self.posted):
-            if body in shown:
-                shown.remove(body)
+        shown = [key(comment) for comment in seen]
+        for ident, body in self.posted:
+            target = (ident, text(body))
+            if target in shown:
+                shown.remove(target)
                 continue
             for index, comment in enumerate(comments):
-                if text(comment["body"]) == body:
+                if key(comment) == target:
                     del comments[index]
                     break
-        return recovery.pr_evidence({**data, "comments": comments})
+        return {**data, "comments": comments}
 
     def retry_picker(self, pr):
         return dict(mode="rate" if self.review_round_fix else "contrib",
@@ -262,7 +279,9 @@ class Runner:
             if saved is not None:
                 current = dict(state.current)   # without the fields that could not be read
                 if state.data:
-                    current["pr_evidence"] = self.evidence_without_late_comments(seen, state.data)
+                    reconciled = self.without_posted(state.data, seen)
+                    current["pr_evidence"] = recovery.pr_evidence(reconciled)
+                    current["feedback"] = recovery.pr_feedback(reconciled)
                 if any(saved.get(key) != value for key, value in current.items()):
                     return False
                 if not unavailable:
@@ -641,7 +660,10 @@ class Runner:
     def comment(self, pr, body, failed=""):
         posted = pr_helpers.gh("pr", "comment", str(pr), "-R", self.repo, "--body", body)
         if posted.returncode == 0:
-            self.posted.append(body)
+            lines = [line.strip() for line in (posted.stdout or "").splitlines() if line.strip()]
+            ident = _comment_identity(lines[-1]) if lines else ""
+            if ident:
+                self.posted.append((ident, body))
         elif failed:
             notify.log(f"{failed}{pr_helpers.why(posted)}")
 

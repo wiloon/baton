@@ -15,8 +15,8 @@ import pytest
 from baton import dispatch, fix, quota, session, vendors
 from baton.common import Deferred
 from test_fix import (  # noqa: F401  (fixtures)
-    BODY, COMPLETE, PR, _TASK_REPLY, advance_main, advised_fix, assert_writer_base, fix_worktree, grok_plan,
-    move_main, run,
+    BODY, COMPLETE, PR, _TASK_REPLY, _late_comment, _while_running, advance_main, advised_fix,
+    assert_writer_base, fix_worktree, grok_plan, move_main, run,
 )
 
 
@@ -641,15 +641,6 @@ def _advise(monkeypatch, action="retry_step_other_vendor", during=lambda: None):
     monkeypatch.setattr(advisor, "call_deepseek", call)
 
 
-def _while_running(run, monkeypatch, change):
-    """CHANGE() happens during the first agent run: after the run starts, before the first binding."""
-    def stub(*args, **kwargs):
-        if not run.agent_calls:
-            change()
-        return run.dispatch_agent(*args, **kwargs)
-    monkeypatch.setattr(fix.dispatch, "dispatch", stub)
-
-
 def _decision(run):
     from baton import advisor, session
     rows = [json.loads(line) for line in advisor.records_path(session.resolve(os.environ)).read_text().splitlines()]
@@ -789,19 +780,6 @@ def test_the_runners_own_late_comment_does_not_hide_why_nothing_could_be_compare
     advised_fix.agent(_failed_grok("No luck.\n\nRESULT: failed tests broke"))
     assert advised_fix.fix("grok")["rc"] == 1
     _assert_handoff(advised_fix, "revalidation unavailable: the worktree is dirty")
-
-
-def _late_comment(monkeypatch, visible):
-    """GitHub shows the runner's own fix comment only once VISIBLE is non-empty."""
-    from baton import pr as pr_helpers
-    real = pr_helpers.view
-
-    def view(pr, fields):
-        data = real(pr, fields)
-        if not visible and data and "comments" in data:
-            data["comments"] = [c for c in data["comments"] if "baton-fix" not in c["body"]]
-        return data
-    monkeypatch.setattr(pr_helpers, "view", view)
 
 
 @pytest.mark.parametrize("beside", ["nothing", "an owner comment", "a description edit", "a second copy"])

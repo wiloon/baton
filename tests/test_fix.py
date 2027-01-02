@@ -520,6 +520,28 @@ def _flaky_edits(monkeypatch, fail_until=1_060):
                      lambda args: args[:2] == ("pr", "edit") and "--body-file" in args, fail_until)
 
 
+def _while_running(run, monkeypatch, change):
+    """CHANGE() happens during the first agent run: after the run starts, before the first binding."""
+    def stub(*args, **kwargs):
+        if not run.agent_calls:
+            change()
+        return run.dispatch_agent(*args, **kwargs)
+    monkeypatch.setattr(fix.dispatch, "dispatch", stub)
+
+
+def _late_comment(monkeypatch, visible, hide=lambda comment: "baton-fix" in comment["body"]):
+    """GitHub hides comments matching HIDE until VISIBLE is non-empty."""
+    from baton import pr as pr_helpers
+    real = pr_helpers.view
+
+    def view(pr, fields):
+        data = real(pr, fields)
+        if not visible and data and "comments" in data:
+            data["comments"] = [c for c in data["comments"] if not hide(c)]
+        return data
+    monkeypatch.setattr(pr_helpers, "view", view)
+
+
 _TASK_REPLY = {"reply": "TASK: complete\nRESULT: fixed", "file": "## Must fix\nnone\n\nRESULT: fixed\n"}
 
 
