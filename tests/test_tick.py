@@ -1196,6 +1196,18 @@ def make_devrun(ctx, monkeypatch):
     return state
 
 
+def queue_dev_issue(devrun, monkeypatch, number=300):
+    """Put NUMBER on the tick's ready-for-agent queue and return its mutable labels list."""
+    labels = [{"name": "ready-for-agent"}]
+    candidate = {"number": number, "author": {"login": "owner"}, "labels": labels, "blockedBy": []}
+    devrun.gh.answers["issue list"] = lambda args: [candidate] if "ready-for-agent" in args else []
+    devrun.gh.answers["pr list"] = lambda args: "" if "--jq" in args else []
+    devrun.gh.answers["issue view"].update(state="OPEN", labels=labels, blockedBy={"nodes": [], "totalCount": 0})
+    devrun.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
+    monkeypatch.setattr(tick.Tick, "owner_ready", lambda self, issue: True)
+    return labels
+
+
 def body_of(call):
     return call[call.index("--body") + 1]
 

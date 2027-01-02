@@ -331,7 +331,8 @@ def run(req):
                                 model or (init.get("model") if not req.fallback else ""))
     denial = None
     if rc == 0 and outcome.startswith(("RESULT: blocked", "RESULT: failed")):
-        denial = tool_denials(text, result, include_guard=req.role == "dev") or None
+        dev = req.role == "dev"
+        denial = tool_denials(text, result, include_guard=dev, marked=dev) or None
     return Run(rc, outcome or f"RESULT: failed rc={rc} (log {req.log})", final, used,
                f"{outcome or 'no result line'} {used} effort={req.effort or 'default'}", model=model,
                no_result_line=no_result, no_verdict=rc == 0 and not outcome, resume=resume_data, denial=denial,
@@ -347,22 +348,36 @@ def _result_text(content):
     return ""
 
 
-def tool_denials(text, result, *, include_guard=False):
-    """Denied commands from the CLI result. Only dev includes guard denials for human handoff.
-    Other roles match tool results by tool_use_id to exclude guards from the form retry."""
+def _guarded_ids(text):
+    """tool_use_ids whose tool_result carried a baton guard refusal."""
+    guarded = set()
+    for _, row in events(text):
+        content = (row.get("message") or {}).get("content") if isinstance(row, dict) and row.get("type") == "user" else None
+        for part in content if isinstance(content, list) else []:
+            if (isinstance(part, dict) and part.get("type") == "tool_result"
+                    and "baton guard:" in _result_text(part.get("content"))):
+                guarded.add(part.get("tool_use_id"))
+    return guarded
+
+
+def tool_denials(text, result, *, include_guard=False, marked=False):
+    """Denied commands from the CLI result. Matches tool results by tool_use_id to tell guard
+    refusals from retry-eligible form denials. When MARKED is true (dev), returns
+    `{"denial": command, "retryable": bool}` entries so dispatch never infers eligibility."""
     denied = result.get("permission_denials")
     if not isinstance(denied, list):
         return []
-    guarded = set()
-    if not include_guard:
-        for _, row in events(text):
-            content = (row.get("message") or {}).get("content") if isinstance(row, dict) and row.get("type") == "user" else None
-            for part in content if isinstance(content, list) else []:
-                if (isinstance(part, dict) and part.get("type") == "tool_result"
-                        and "baton guard:" in _result_text(part.get("content"))):
-                    guarded.add(part.get("tool_use_id"))
-    return [(d.get("tool_input") or {}).get("command") or d.get("tool_name") or "?"
-            for d in denied if isinstance(d, dict) and d.get("tool_use_id") not in guarded]
+    guarded = _guarded_ids(text) if (marked or not include_guard) else set()
+    items = []
+    for d in denied:
+        if not isinstance(d, dict):
+            continue
+        retryable = d.get("tool_use_id") not in guarded
+        if not include_guard and not retryable:
+            continue
+        command = (d.get("tool_input") or {}).get("command") or d.get("tool_name") or "?"
+        items.append({"denial": command, "retryable": retryable} if marked else command)
+    return items
 
 
 def reconnect_row(row):

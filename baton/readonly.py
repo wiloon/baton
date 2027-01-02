@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
+import stat
 
 from . import common
 from .common import GitProbeFailed, git_operations, restore_run
@@ -93,15 +94,34 @@ def _status(cwd):
 
 def _digest(cwd, path):
     """A digest of PATH's content (a symlink's target); "" when it does not exist."""
+    return file_state(cwd, path)[1]
+
+
+def file_state(cwd, path):
+    """Return PATH's filesystem mode and content digest, or (None, "") if absent.
+    Reject unsupported file types before opening them."""
     full = Path(cwd, path)
     try:
-        if full.is_symlink():
-            return "link:" + hashlib.sha256(os.readlink(full).encode()).hexdigest()
-        if full.is_dir():
-            return "dir"
-        return "file:" + hashlib.sha256(full.read_bytes()).hexdigest()
+        st = os.lstat(full)
+        if stat.S_ISLNK(st.st_mode):
+            return st.st_mode, "link:" + hashlib.sha256(os.fsencode(os.readlink(full))).hexdigest()
+        if stat.S_ISDIR(st.st_mode):
+            return st.st_mode, "dir"
+        if not stat.S_ISREG(st.st_mode):
+            raise GitProbeFailed(f"unsupported file type: {path}")
+        fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            mode = os.fstat(fd).st_mode
+            if not stat.S_ISREG(mode):
+                raise GitProbeFailed(f"unsupported file type: {path}")
+            digest = hashlib.sha256()
+            while chunk := os.read(fd, 65536):
+                digest.update(chunk)
+            return mode, "file:" + digest.hexdigest()
+        finally:
+            os.close(fd)
     except FileNotFoundError:
-        return ""
+        return None, ""
     except OSError as exc:
         raise GitProbeFailed(f"read {path}: {exc.strerror or exc}") from exc
 

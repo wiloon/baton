@@ -20,7 +20,7 @@ import test_tick
 from conftest import fake_agent_run, sh
 from test_tick import (  # noqa: F401  (fixtures)
     DONE, REAL_VERIFY, STOP_QUOTE, _reasons, _watch_handoffs, advance_main, advised_dev, assert_dev_base,
-    assert_quote_defanged, body_of, ctx, devrun, env, implements, interrupted_run, issue, re_context,
+    assert_quote_defanged, body_of, ctx, devrun, env, implements, interrupted_run, issue, queue_dev_issue, re_context,
     ready_for_human, redo, stuck_records,
 )
 
@@ -28,13 +28,7 @@ from test_tick import (  # noqa: F401  (fixtures)
 def test_dev_restore_failure_closes_the_launch_and_hands_off_once(devrun, failed_restore, monkeypatch):
     monkeypatch.setattr(dev.dispatch, "dispatch", devrun.real_dispatch)
     record = devrun.path("dev-interrupted-300.json")
-    labels = [{"name": "ready-for-agent"}]
-    candidate = {"number": 300, "author": {"login": "owner"}, "labels": labels, "blockedBy": []}
-    devrun.gh.answers["issue list"] = lambda args: [candidate] if "ready-for-agent" in args else []
-    devrun.gh.answers["pr list"] = lambda args: "" if "--jq" in args else []
-    devrun.gh.answers["issue view"].update(state="OPEN", labels=labels, blockedBy={"nodes": [], "totalCount": 0})
-    devrun.gh.answers["api repos/owner/app/issues/300/comments"] = "[[]]"
-    monkeypatch.setattr(tick.Tick, "owner_ready", lambda self, issue: True)
+    labels = queue_dev_issue(devrun, monkeypatch)
     seen = _watch_handoffs(monkeypatch)
     calls = []
 

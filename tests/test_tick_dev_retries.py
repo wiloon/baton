@@ -13,7 +13,7 @@ from baton.common import Deferred
 from conftest import fake_agent_run, sh
 from test_tick import (  # noqa: F401  (fixtures)
     DONE, REAL_VERIFY, _reasons, _watch_handoffs, advised_dev, assert_dev_base, body_of, ctx, devrun, env, fix_ctx,
-    implements, issue, move_main, pr_state,
+    implements, issue, move_main, pr_state, queue_dev_issue,
 )
 
 
@@ -369,3 +369,139 @@ def test_a_diverged_fix_worktree_hands_off_once_with_its_reason(ctx, monkeypatch
     edits = [c for c in ctx.gh.ran("pr", "edit", "11") if "--add-label" in c and "ready-for-human" in c]
     assert edits == [["pr", "edit", "11", "-R", "owner/app", "--remove-label", "agent-fix",
                       "--add-label", "ready-for-human"]]
+
+
+def _wire_dev_denial_tick(devrun, monkeypatch, plans):
+    """Run dev.run through real dispatch.dispatch with scripted RunResults and stateful GitHub labels."""
+    monkeypatch.setattr(dev.dispatch, "dispatch", devrun.real_dispatch)
+    monkeypatch.setattr(agents, "preflight", lambda *_: None)
+    labels = queue_dev_issue(devrun, monkeypatch)
+    monkeypatch.setattr(tick.Tick, "has_alternate", lambda self, role, cands, ineligible, env=None: True)
+    monkeypatch.setattr(tick.Tick, "pick_vendor",
+                        lambda self, role, mode, cands, **k: "codex" if "claude" in k.get("ineligible", ()) else "claude")
+
+    def edit(args):
+        if "ready-for-human" in args:
+            labels[:] = [{"name": "ready-for-human"}]
+        return ""
+
+    devrun.gh.answers["issue edit"] = edit
+    launches = []
+
+    def run(req, real):
+        launches.append((req.vendor, req.role, req.resume))
+        req.log.write_text("{}\n")
+        return plans.pop(0)(req)
+
+    fake_agent_run(monkeypatch, run)
+    return launches
+
+
+def _run_result(req, *, status="success", rc=0, outcome="RESULT: ready", reply="",
+                cooldown_until=None, model="claude-opus-5-5", **extra):
+    return agents.RunResult(
+        status=status, rc=rc, outcome=outcome, reply=reply, usage="", log=str(req.log),
+        cooldown_until=cooldown_until, model=model, summary="", killed=False, **extra)
+
+
+def _form_denial(req):
+    return _run_result(
+        req, outcome="RESULT: blocked Bash denied", reply="stopped\nRESULT: blocked Bash denied",
+        denial=[{"denial": "cd /w && cat x", "retryable": True}], discard=True)
+
+
+@pytest.mark.parametrize("commit, expected_pr", [(True, True), (False, False)])
+def test_dev_denial_retry_success_uses_usual_pr_checks(devrun, monkeypatch, commit, expected_pr):
+    seen = _watch_handoffs(monkeypatch)
+
+    def finish(req):
+        implements(commit=commit)(req.cwd, devrun.body)
+        return _run_result(req, reply="done\nRESULT: ready")
+
+    launches = _wire_dev_denial_tick(devrun, monkeypatch, [_form_denial, finish])
+    _, rc = devrun.go()
+    assert rc == 80 and [v for v, _, _ in launches] == ["claude", "claude"]
+    assert bool(devrun.gh.ran("pr", "create")) is expected_pr
+    assert _reasons(seen) == ([] if expected_pr else ["dev_result_invalid"])
+
+
+def test_dev_second_denial_hands_off_with_files_kept_and_next_tick_starts_no_worker(devrun, monkeypatch):
+    seen = _watch_handoffs(monkeypatch)
+
+    def second_denial(req):
+        (req.cwd / "retry-edit.txt").write_text("kept from retry\n")
+        devrun.body.write_text("Draft PR\n")
+        return _form_denial(req)
+
+    launches = _wire_dev_denial_tick(devrun, monkeypatch, [_form_denial, second_denial])
+    _, rc = devrun.go()
+    wt = Path(devrun.env["WT_ROOT"], "agent-300")
+    assert rc == 80 and [v for v, _, _ in launches] == ["claude", "claude"]
+    assert _reasons(seen) == ["dev_blocked"]
+    assert (wt / "retry-edit.txt").read_text() == "kept from retry\n"
+    assert devrun.body.read_text() == "Draft PR\n"
+    devrun.make().run()
+    assert len(launches) == 2
+
+
+@pytest.mark.parametrize("status, cause", [
+    ("quota", "quota"),
+    ("busy", "capacity"),
+    ("auth", "login"),
+    ("auth_denied", "login"),
+])
+def test_dev_denial_retry_terminal_stop_hands_off_with_files_kept(devrun, monkeypatch, status, cause):
+    seen = _watch_handoffs(monkeypatch)
+    shots = Path(devrun.env["CTX"], "issue-300-shots")
+
+    def stopped_retry(req):
+        (req.cwd / "retry-edit.txt").write_text("kept from retry\n")
+        devrun.body.write_text("Draft PR\n")
+        (shots / "01.png").write_text("png-bytes")
+        return _run_result(req, status=status, rc=1, outcome=f"RESULT: failed {status}", cooldown_until=1999999999)
+
+    launches = _wire_dev_denial_tick(devrun, monkeypatch, [_form_denial, stopped_retry])
+    _, rc = devrun.go()
+    wt = Path(devrun.env["WT_ROOT"], "agent-300")
+    assert rc == 80 and [v for v, _, _ in launches] == ["claude", "claude"]
+    assert _reasons(seen) == ["dev_run_failed"]
+    assert cause in seen["notices"][-1][1].lower()
+    assert (wt / "retry-edit.txt").read_text() == "kept from retry\n"
+    assert devrun.body.read_text() == "Draft PR\n"
+    assert (shots / "01.png").read_text() == "png-bytes"
+    assert not devrun.path("dev-interrupted-300.json").exists()
+    devrun.make().run()
+    assert len(launches) == 2
+
+
+def test_dev_first_run_quota_still_defers(devrun, monkeypatch):
+    def quota_first(req):
+        return _run_result(req, status="quota", rc=1, outcome="RESULT: failed quota", cooldown_until=1999999999)
+
+    launches = _wire_dev_denial_tick(devrun, monkeypatch, [quota_first])
+    _, rc = devrun.go()
+    assert rc == 75 and [v for v, _, _ in launches] == ["claude"]
+
+
+def test_dev_interrupted_denial_retry_discards_and_redoes_with_alternate_vendor(devrun, monkeypatch):
+    from baton.common import Resume
+    seen_clean = []
+
+    def interrupted_retry(req):
+        (req.cwd / "half.txt").write_text("interrupted retry edit\n")
+        return _run_result(
+            req, status="failure", rc=1, outcome="RESULT: failed rc=1",
+            no_result_line=True, resume=Resume("sess-2", "claude-opus-5-5"))
+
+    def alternate_redo(req):
+        seen_clean.append(sh(req.cwd, "git", "status", "--porcelain"))
+        implements()(req.cwd, devrun.body)
+        return _run_result(req, reply="done\nRESULT: ready", model="gpt-x")
+
+    launches = _wire_dev_denial_tick(devrun, monkeypatch, [_form_denial, interrupted_retry, alternate_redo])
+    _, rc = devrun.go()
+    assert rc == 80
+    assert [(v, r) for v, _, r in launches] == [("claude", None), ("claude", None), ("codex", None)]
+    assert seen_clean == [""]
+    assert devrun.gh.ran("pr", "create")
+    assert not devrun.path("dev-interrupted-300.json").exists()
