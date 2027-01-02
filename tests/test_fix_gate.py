@@ -555,6 +555,15 @@ def test_a_late_gate_comment_during_revalidation_dispatches_unless_owner_comment
         assert any(STALE_FAILURE in line for line in gated_advised_fix.runner_log())
 
 
+def _assert_gated_retry_refused(gated_advised_fix):
+    gated_advised_fix.advice = [{"action": "retry_step_other_vendor", "reason": "other", "evidence": ["Decision point: fix_no_commit"]}]
+    gated_advised_fix.agent(plan_for("claude", PARTIAL_ANSWER, commit=True),
+                            plan_for("codex", ANSWERED, commit=False))
+    assert fix_round(gated_advised_fix, "claude") == 1
+    assert len(gated_advised_fix.agent_calls) == 1 and gated_advised_fix.labelled()
+    assert any(STALE_FAILURE in line for line in gated_advised_fix.runner_log())
+
+
 @pytest.mark.parametrize("external", ["owner_comment", "baton_command", "gate_notice", "review"])
 def test_external_feedback_after_the_initial_snapshot_refuses_a_gated_retry(gated_advised_fix, monkeypatch, external):
     def inject():
@@ -568,12 +577,7 @@ def test_external_feedback_after_the_initial_snapshot_refuses_a_gated_retry(gate
                 {"author": {"login": "o"}, "body": bodies[external], "createdAt": "2026-11-29T10:00:00Z"},
             ])
     _while_running(gated_advised_fix, monkeypatch, inject)
-    gated_advised_fix.advice = [{"action": "retry_step_other_vendor", "reason": "other", "evidence": ["Decision point: fix_no_commit"]}]
-    gated_advised_fix.agent(plan_for("claude", PARTIAL_ANSWER, commit=True),
-                            plan_for("codex", ANSWERED, commit=False))
-    assert fix_round(gated_advised_fix, "claude") == 1
-    assert len(gated_advised_fix.agent_calls) == 1 and gated_advised_fix.labelled()
-    assert any(STALE_FAILURE in line for line in gated_advised_fix.runner_log())
+    _assert_gated_retry_refused(gated_advised_fix)
 
 
 def test_a_lost_gate_comment_response_does_not_adopt_a_matching_owner_comment(gated_advised_fix, monkeypatch):
@@ -594,9 +598,4 @@ def test_a_lost_gate_comment_response_does_not_adopt_a_matching_owner_comment(ga
 
     monkeypatch.setattr(fix.pr_helpers, "call", lose_gate_comment)
     monkeypatch.setattr(fix.pr_helpers, "sleep", lambda _: None)
-    gated_advised_fix.advice = [{"action": "retry_step_other_vendor", "reason": "other", "evidence": ["Decision point: fix_no_commit"]}]
-    gated_advised_fix.agent(plan_for("claude", PARTIAL_ANSWER, commit=True),
-                            plan_for("codex", ANSWERED, commit=False))
-    assert fix_round(gated_advised_fix, "claude") == 1
-    assert len(gated_advised_fix.agent_calls) == 1 and gated_advised_fix.labelled()
-    assert any(STALE_FAILURE in line for line in gated_advised_fix.runner_log())
+    _assert_gated_retry_refused(gated_advised_fix)
