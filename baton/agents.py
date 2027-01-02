@@ -132,6 +132,19 @@ def diagnostics(text):
     return "\n".join(out)
 
 
+_DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+_DURATION_UNIT = r"(?:weeks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[wdhms])(?![A-Za-z_])"
+_DURATION_FIRST_PART = rf"\d+\s*{_DURATION_UNIT}"
+_DURATION_PART = rf"\d+[ \t]*{_DURATION_UNIT}"
+_DURATION_SEP = r"(?:[ \t]*,[ \t]*(?:and[ \t]+)?|[ \t]+and[ \t]+|[ \t]*)"
+_RELATIVE_DURATION = re.compile(
+    rf'(?:retry_after(?:_seconds)?["\s:]+|(?:retry|try again|resets?) (?:after|in)\s+)'
+    rf"({_DURATION_FIRST_PART}(?:{_DURATION_SEP}{_DURATION_PART})*|\d+)",
+    re.I,
+)
+_DURATION_PAIR = re.compile(rf"(\d+)\s*({_DURATION_UNIT})", re.I)
+
+
 def deadline(text, cooldown_hours=COOLDOWN_HOURS, now=None):
     """The epoch a quota error says it resets: explicit reset/retry fields or wording
     only; anything else waits cooldown_hours."""
@@ -143,10 +156,10 @@ def deadline(text, cooldown_hours=COOLDOWN_HOURS, now=None):
         if value > 10**12:
             value /= 1000
     if value is None:
-        m = re.search(r'(?:retry_after(?:_seconds)?["\s:]+|(?:retry|try again|resets?) (?:after|in)\s+)(\d+)\s*(seconds?|secs?|s\b|minutes?|mins?|m\b|hours?|hrs?|h\b|days?|d\b|weeks?|w\b)?', text, re.I)
+        m = _RELATIVE_DURATION.search(text)
         if m:
-            unit = (m[2] or 'seconds').lower()[0]
-            value = now + int(m[1]) * {'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800}[unit]
+            parts = _DURATION_PAIR.findall(m[1])
+            value = now + (sum(int(n) * _DURATION_UNITS[u.lower()[0]] for n, u in parts) if parts else int(m[1]))
     if value is None:
         m = re.search(r'(?:resets?(?:_at|_time)?|try again)\s*["\s:]*(?:at\s+)?(\d{4}-\d\d-\d\d[T ][\d:]+(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?)', text, re.I)
         if m:

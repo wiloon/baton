@@ -774,6 +774,24 @@ def test_deadline(text, expected):
     assert agents.deadline(text) == expected
 
 
+@pytest.mark.parametrize("text, seconds", [
+    ("Individual quota reached. Resets in 2h4m46s.", 7486),
+    ("Resets in 1h30m", 5400),
+    ("Resets in 1d 3h", 97200),
+    ("Resets in 2 hours 5 minutes", 7500),
+    ("Resets in 2 hours, 5 minutes and 10 seconds", 7510),
+    ("Resets in 45s", 45),
+    ("try again in 10 minutes", 600),
+    ("retry_after: 120", 120),
+    ("Resets in 1h 30", 3600),
+    ("Resets in 5m\n2h later", 300),
+    ("Resets in 2\nhours", 7200),
+    ("Resets in 2\nhours\n5 minutes", 7200),
+])
+def test_deadline_relative_durations(text, seconds):
+    assert agents.deadline(text, now=1_000) == 1_000 + seconds
+
+
 def test_deadline_reads_codex_usage_limit_wording_in_local_time():
     import datetime
     text = "You've hit your usage limit. ... or try again at Dec 13th, 2026 10:37 PM."
