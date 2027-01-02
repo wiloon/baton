@@ -67,8 +67,8 @@ def _make_agy_dev(devrun, tmp_path, monkeypatch, *, dev_vendors=("agy", "claude"
     return devrun
 
 
-def _run_cleanup_failure(devrun, tmp_path, monkeypatch, stop_plan, fault):
-    """Run one first-dev quota tick whose discard Step.raw hits FAULT; return (h, rc, seen, launched)."""
+def _run_cleanup_failure(devrun, tmp_path, monkeypatch, stop_plan, inject):
+    """Run one first-dev quota tick after INJECT(h, monkeypatch) installs a fault; return (h, rc, seen, launched)."""
     h = _make_agy_dev(devrun, tmp_path, monkeypatch, dev_vendors=("agy", "claude"))
     h.path("claude-cooldown-until").write_text(str(int(time.time()) + 3600))
     seen, launched = _watch_handoffs(monkeypatch), []
@@ -80,10 +80,16 @@ def _run_cleanup_failure(devrun, tmp_path, monkeypatch, stop_plan, fault):
 
     monkeypatch.setattr(dev.dispatch, "dispatch", spy_disp)
     h.plan_agy(commit=True, write_files=["untracked.txt"], **stop_plan)
-    real_raw = recovery_step.Step.raw
-    monkeypatch.setattr(recovery_step.Step, "raw", lambda self, cwd, *a, **e: fault(real_raw, self, cwd, *a, **e))
+    inject(h, monkeypatch)
     _, rc = h.go()
     return h, rc, seen, launched
+
+
+def _inject_step_raw(fault):
+    def inject(h, monkeypatch):
+        real_raw = recovery_step.Step.raw
+        monkeypatch.setattr(recovery_step.Step, "raw", lambda self, cwd, *a, **e: fault(real_raw, self, cwd, *a, **e))
+    return inject
 
 
 def _assert_deferred_clean(h, rc, seen, *, backups):
@@ -310,7 +316,7 @@ def test_failed_backup_hands_off_and_launches_no_further_worker(devrun, tmp_path
         return real(self, cwd, *args, **env)
 
     h, rc, seen, launched = _run_cleanup_failure(
-        devrun, tmp_path, monkeypatch, {"rc": 0, "stream": QUOTA_RESULT_STREAM}, fail_update_ref
+        devrun, tmp_path, monkeypatch, {"rc": 0, "stream": QUOTA_RESULT_STREAM}, _inject_step_raw(fail_update_ref)
     )
 
     assert rc == 80 and _reasons(seen) == ["dev_run_failed"]
@@ -332,24 +338,58 @@ def _noop_clean(real, self, cwd, *args, **env):
     return real(self, cwd, *args, **env)
 
 
-@pytest.mark.parametrize("stop_plan,fault,expected_detail", [
+def _fail_finish_write(h, monkeypatch):
+    real_write = recovery_step.Step.write
+
+    def write(self, label):
+        if label == "finish":
+            raise restart.Failed("writing journal: simulated finish write failure")
+        return real_write(self, label)
+
+    monkeypatch.setattr(recovery_step.Step, "write", write)
+
+
+def _fail_retire_unlink(h, monkeypatch):
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kw):
+        if self == h.record:
+            raise OSError("simulated retire failure")
+        return real_unlink(self, *args, **kw)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+@pytest.mark.parametrize("stop_plan,inject,expected_detail", [
     pytest.param(
         {"rc": 0, "stream": QUOTA_RESULT_STREAM},
-        _fail_hard_reset,
+        _inject_step_raw(_fail_hard_reset),
         "simulated reset failure",
         id="git-reset-error",
     ),
     pytest.param(
         {"rc": 1, "stderr": "RESOURCE_EXHAUSTED: quota exceeded\n"},
-        _noop_clean,
+        _inject_step_raw(_noop_clean),
         "still dirty after the reset",
         id="dirty-after-reset",
     ),
+    pytest.param(
+        {"rc": 0, "stream": QUOTA_RESULT_STREAM},
+        _fail_finish_write,
+        "simulated finish write failure",
+        id="journal-finish-write-error",
+    ),
+    pytest.param(
+        {"rc": 0, "stream": QUOTA_RESULT_STREAM},
+        _fail_retire_unlink,
+        "simulated retire failure",
+        id="journal-retire-error",
+    ),
 ])
-def test_reset_failure_after_backup_hands_off_naming_ref_and_log(
-    devrun, tmp_path, monkeypatch, stop_plan, fault, expected_detail
+def test_post_backup_failure_hands_off_naming_ref_and_log(
+    devrun, tmp_path, monkeypatch, stop_plan, inject, expected_detail
 ):
-    h, rc, seen, launched = _run_cleanup_failure(devrun, tmp_path, monkeypatch, stop_plan, fault)
+    h, rc, seen, launched = _run_cleanup_failure(devrun, tmp_path, monkeypatch, stop_plan, inject)
 
     assert rc == 80 and _reasons(seen) == ["dev_run_failed"]
     assert launched == ["agy"]
