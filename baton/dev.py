@@ -411,7 +411,8 @@ def discard_run(tick, issue, wt, record, kind, vendor, model, log, final=False):
         step.finish(kind, vendor, model, log, done.patch, final or not done.ok, done.backup, done.edits,
                     superproject_only=done.superproject_only, note=done.note or done.error)
     except restart.Failed as exc:
-        raise Handoff(f"Recording {vendor}'s interrupted run failed: {exc}. No other vendor was started.")
+        raise Handoff(f"Recording {vendor}'s interrupted run failed: {exc}. "
+                      f"No other vendor was started.\n{record.describe()}")
     if not done.ok:
         raise Handoff(f"Discarding {vendor}'s interrupted run failed: {done.error}. "
                       f"No other vendor was started.\n{record.describe()}")
@@ -467,7 +468,10 @@ def stop_retiring(tick, issue, title, text, retire):
     result = stop(tick, issue, "dev_run_failed", title, text,
                   after_labels=lambda done: labelled.append(done.returncode == 0))
     if result == 80 and labelled == [True]:
-        retire()
+        try:
+            retire()
+        except OSError as exc:
+            tick.log(f"#{issue}: handoff succeeded, but retiring the recovery record failed: {exc}")
     return result
 
 
@@ -491,6 +495,15 @@ def close_launch(issue, wt, record):
         raise Handoff(f"Closing the launch record failed: {exc}. No other vendor was started.")
 
 
+def retire_discard(record, vendor):
+    """A first run that deferred spent no interruption: retire its finished discard record."""
+    try:
+        record.clear()
+    except OSError as exc:
+        raise Handoff(f"Retiring {vendor}'s deferred run record failed: {exc}. "
+                      f"No other vendor was started.\n{record.describe()}")
+
+
 def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payload, resume_note, hooks, env, evidence,
                    *, redo=False, record=None):
     """Implementer dispatch and outcome check; returns fail text or '' when ready. REDO: the first
@@ -510,8 +523,10 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
     out = dispatch.dispatch(dev_vendor, "dev", prompt, first_tag, str(wt), settings, body,
                             run_env, hooks, recover_interrupt=True, **({"recovery": "redo"} if redo else {}))
     if out["rc"] == 75:
-        if redo:   # quota, busy or auth after editing is no interruption: clean up before deferring
+        if redo or out.get("defer_cleanup"):   # quota, busy or auth after editing is no interruption: clean up before deferring
             discard_run(tick, issue, wt, record, "deferred", dev_vendor, out.get("model") or "unknown", out.get("log", ""))
+            if not redo:
+                retire_discard(record, dev_vendor)
         else:
             close_launch(issue, wt, record)
         raise Deferred(dev_vendor, out["defer"])
@@ -953,9 +968,15 @@ def run(tick, issue):
     attempts = load_attempts(tick, issue)
     if pending and pending[0]["remaining_budget"].get("base_sha"):
         base = pending[0]["remaining_budget"]["base_sha"]   # a verification retry checks the same base
+    verification = bool(pending and pending[0]["reason"] == "dev_verify_failed")
+    worker_done = bool(pending and pending[0]["remaining_budget"].get("worker_done"))
+    # A granted dev worker that committed and deferred saved the grant as progressed without finishing
+    # the worker step; use normal vendor selection on the next tick while preserving the retry budget.
+    progressed_worker = bool(pending and pending[0]["state"] == "progressed" and not verification and not worker_done)
     tried = interruptions.vendors()
-    dev_vendor = tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
-                                  **({"ineligible": tried} if tried else {})) if tried or not pending else pending[1]
+    dev_vendor = (tick.pick_vendor("dev", "contrib", tick.all_vendors(), issue=issue, env=env,
+                                   **({"ineligible": tried} if tried else {}))
+                  if tried or not pending or progressed_worker else pending[1])
 
     def ask(reason, title, detail, *, budget=None, local=False, before_labels=None):
         return recovery.request(
@@ -1034,8 +1055,6 @@ def run(tick, issue):
 
     pr_helpers.gh("issue", "edit", issue, "-R", repo, "--add-label", "agent-wip")
     tick.notify(f"#{issue} started ({dev_vendor})", url)
-    verification = pending and pending[0]["reason"] == "dev_verify_failed"
-    worker_done = bool(pending and pending[0]["remaining_budget"].get("worker_done"))
     if not verification and not worker_done:
         while True:
             try:

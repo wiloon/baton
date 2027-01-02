@@ -742,7 +742,7 @@ def test_revision_admission_yields_when_agy_is_free_and_pool_is_blocked(ctx, mon
     from contextvars import ContextVar
     from dataclasses import replace
     from baton import config, session
-    from conftest import full_text
+    from conftest import full_text, with_loaded_vendors
     from test_agy import with_agy_reviser
 
     issues(ctx, ready=[issue(12)])
@@ -753,10 +753,7 @@ def test_revision_admission_yields_when_agy_is_free_and_pool_is_blocked(ctx, mon
     path = Path(ctx.env["CTX"], "agy-reviser.toml")
     path.write_text(with_agy_reviser(full_text()))
     loaded = config.load(path, home=Path(ctx.env["HOME"]))
-    cfg = replace(t.env.config, vendors=loaded.vendors, models=loaded.models,
-                  quota=replace(t.env.config.quota, vendor_pool=loaded.quota.vendor_pool,
-                                vendor_extra=loaded.quota.vendor_extra, caps=loaded.quota.caps,
-                                five_hour_maxes=loaded.quota.five_hour_maxes))
+    cfg = with_loaded_vendors(t.env.config, loaded)
     t.env = replace(t.env, config=cfg)
     monkeypatch.setattr(session, "resolve", resolve_session)
     monkeypatch.setattr(session, "_active", ContextVar("test_session", default=t.env))

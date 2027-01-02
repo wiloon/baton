@@ -128,19 +128,26 @@ def write(tmp_path, text):
     return config.load(path, home=tmp_path / "home")
 
 
+def install_fake_agy(fake, home, monkeypatch, *, set_home=False):
+    """Install fake `agy` and `timeout` shims in `fake` and wire PATH / FAKE_DIR."""
+    fake.mkdir(parents=True, exist_ok=True)
+    (fake / "agy").write_text(FAKE_AGY)
+    (fake / "agy").chmod(0o755)
+    (fake / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+    (fake / "timeout").chmod(0o755)
+    (home / ".gemini/antigravity-cli").mkdir(parents=True, exist_ok=True)  # cli.log lives here; no token file (#247)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DIR", str(fake))
+    if set_home:
+        monkeypatch.setenv("HOME", str(home))
+
+
 @pytest.fixture
 def agy_runner(tmp_path, monkeypatch):
     fake, state, logs, home = tmp_path / "fake", tmp_path / "state", tmp_path / "logs", tmp_path / "home"
     for directory in (fake, state, logs, home):
         directory.mkdir()
-    (fake / "agy").write_text(FAKE_AGY)
-    (fake / "agy").chmod(0o755)
-    (fake / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
-    (fake / "timeout").chmod(0o755)
-    (home / ".gemini/antigravity-cli").mkdir(parents=True)   # cli.log lives here; no token file (#247)
-    for name, value in (("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}"), ("FAKE_DIR", str(fake)),
-                        ("HOME", str(home))):
-        monkeypatch.setenv(name, value)
+    install_fake_agy(fake, home, monkeypatch, set_home=True)
     cfg = write(tmp_path, with_agy_reviser(full_text()))
     cfg = replace(cfg, paths=replace(cfg.paths, state=state, logs=logs, self_dir=tmp_path / "bin"))
     sess = session.create(cfg, repo=cfg.repos[0])
