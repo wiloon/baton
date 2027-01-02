@@ -9,7 +9,9 @@ from conftest import gh_outage
 
 from baton import design_findings, fix, handoff, session
 from baton.common import Deferred
-from test_fix import BODY, PR, _flaky_edits, sh, advised_fix, fix_worktree, grok_plan, run, section   # noqa: F401  (fixtures)
+from test_fix import (   # noqa: F401  (fixtures)
+    BODY, PR, _flaky_edits, _late_comment, _while_running, advised_fix, fix_worktree, grok_plan, run, section, sh,
+)
 
 SECTION = "## Must fix\n1. wrong colour\n2. missing test"
 ANSWERED = "## Must fix\n1. adopted — f1.txt — recoloured\n2. rejected — ADR 0008 says so\n"
@@ -517,15 +519,9 @@ def test_a_gate_comment_retry_resumes_after_vendor_deferral(gated_advised_fix, m
 
 @pytest.mark.parametrize("beside", ["nothing", "owner_comment"])
 def test_a_late_gate_comment_during_revalidation_dispatches_unless_owner_commented(gated_advised_fix, monkeypatch, beside):
-    from baton import advisor, pr as pr_helpers
-    visible, real_view = [], pr_helpers.view
-
-    def delayed_view(pr, fields):
-        data = real_view(pr, fields)
-        if not visible and data and "comments" in data:
-            data["comments"] = [c for c in data["comments"] if not c["body"].startswith("<!-- baton-e2e-gate -->")]
-        return data
-    monkeypatch.setattr(pr_helpers, "view", delayed_view)
+    from baton import advisor
+    visible = []
+    _late_comment(monkeypatch, visible, hide=lambda c: c["body"].startswith("<!-- baton-e2e-gate -->"))
 
     def advise(cfg, key, snapshot, actions, **_):
         visible.append(True)
@@ -549,21 +545,17 @@ def test_a_late_gate_comment_during_revalidation_dispatches_unless_owner_comment
 
 @pytest.mark.parametrize("external", ["owner_comment", "baton_command", "gate_notice", "review"])
 def test_external_feedback_after_the_initial_snapshot_refuses_a_gated_retry(gated_advised_fix, monkeypatch, external):
-    orig = gated_advised_fix.dispatch_agent
-
-    def inject_during_first(*args, **kwargs):
-        if not gated_advised_fix.agent_calls:
-            if external == "review":
-                gated_advised_fix.fake_gh.set(reviews=[{"author": {"login": "r"}, "body": "one more thing", "state": "COMMENTED"}])
-            else:
-                bodies = {"owner_comment": "please change approach", "baton_command": "/baton retry",
-                          "gate_notice": "<!-- baton-e2e-gate -->\nspoofed"}
-                gated_advised_fix.fake_gh.set(comments=[
-                    *gated_advised_fix.fake_gh.pr.get("comments", []),
-                    {"author": {"login": "o"}, "body": bodies[external], "createdAt": "2026-11-29T10:00:00Z"},
-                ])
-        return orig(*args, **kwargs)
-    monkeypatch.setattr(fix.dispatch, "dispatch", inject_during_first)
+    def inject():
+        if external == "review":
+            gated_advised_fix.fake_gh.set(reviews=[{"author": {"login": "r"}, "body": "one more thing", "state": "COMMENTED"}])
+        else:
+            bodies = {"owner_comment": "please change approach", "baton_command": "/baton retry",
+                      "gate_notice": "<!-- baton-e2e-gate -->\nspoofed"}
+            gated_advised_fix.fake_gh.set(comments=[
+                *gated_advised_fix.fake_gh.pr.get("comments", []),
+                {"author": {"login": "o"}, "body": bodies[external], "createdAt": "2026-11-29T10:00:00Z"},
+            ])
+    _while_running(gated_advised_fix, monkeypatch, inject)
     gated_advised_fix.advice = [{"action": "retry_step_other_vendor", "reason": "other", "evidence": ["Decision point: fix_no_commit"]}]
     gated_advised_fix.agent(plan_for("claude", PARTIAL_ANSWER, commit=True),
                             plan_for("codex", ANSWERED, commit=False))
