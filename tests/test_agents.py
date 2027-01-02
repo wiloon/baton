@@ -785,6 +785,8 @@ def test_deadline(text, expected):
     ("retry_after: 120", 120),
     ("Resets in 1h 30", 3600),
     ("Resets in 5m\n2h later", 300),
+    ("Resets in 2\nhours", 7200),
+    ("Resets in 2\nhours\n5 minutes", 7200),
 ])
 def test_deadline_relative_durations(text, seconds):
     assert agents.deadline(text, now=1_000) == 1_000 + seconds
