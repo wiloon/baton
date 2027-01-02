@@ -19,6 +19,7 @@ from . import intake, recovery_step
 from .common import Deferred, MAINTENANCE_PREFIX, PROFILE_MARKER, RestoreFailed, Resume, child_env, defang_markers, git, model_suffix, push
 
 REPLY_CAP = 60000
+RETRY_STOP_CAUSES = {"quota": "quota", "busy": "capacity", "auth": "login", "auth_denied": "login"}
 INTERRUPTED_RESUME_NOTE = ("Continue the interrupted turn under the instructions already given. Finish the task, "
                            "write the requested output files, and end with the required RESULT line.")
 RESUME_NOTE = ("This worktree already holds earlier work on this issue (an earlier run stopped early). "
@@ -510,6 +511,11 @@ def run_dev_worker(tick, issue, dev_vendor, wt, branch, body, base, plan, payloa
     out = dispatch.dispatch(dev_vendor, "dev", prompt, first_tag, str(wt), settings, body,
                             run_env, hooks, recover_interrupt=True, **({"recovery": "redo"} if redo else {}))
     if out["rc"] == 75:
+        if out.get("denial_retried"):
+            cause = RETRY_STOP_CAUSES.get(out.get("status"), out.get("status") or "deferral")
+            detail = out.get("defer") or out.get("outcome") or cause
+            return (f"The denial retry stopped on {cause} ({detail}). Worktree preserved; nothing was discarded.",
+                    out["outcome"], out)
         if redo:   # quota, busy or auth after editing is no interruption: clean up before deferring
             discard_run(tick, issue, wt, record, "deferred", dev_vendor, out.get("model") or "unknown", out.get("log", ""))
         else:
@@ -1020,6 +1026,8 @@ def run(tick, issue):
         note_attempt(dev_vendor, out.get("model") or "unknown", start)
         if out.get("interrupted"):
             return after_interruption(out, redo)
+        if out.get("rc") == 75 and out.get("denial_retried"):
+            raise Handoff(fail)
         interruptions.clear()   # the step ended with a result line: the recovery is over
         reason = worker_failure(fail, outcome)
         if reason:
