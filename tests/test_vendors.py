@@ -886,6 +886,14 @@ class VendorAliasTests(unittest.TestCase):
         self.assertEqual(common.parse_author_marker(text, ["grok"]), ("grok", "m"))
         self.assertEqual(text, author_marker("cursor"))
 
+    def test_parse_author_marker_accepts_company_aliases(self):
+        self.assertEqual(common.parse_author_marker(author_marker("anthropic"), ["claude"]), ("claude", "m"))
+        self.assertEqual(common.parse_author_marker(author_marker("openai"), ["codex"]), ("codex", "m"))
+        self.assertEqual(common.parse_author_marker(author_marker("anthropic"), ["codex"]), ("", ""))
+        self.assertEqual(common.parse_author_marker(author_marker("openai"), ["claude"]), ("", ""))
+        self.assertEqual(common.parse_author_marker(author_marker("google"), ["claude", "codex", "grok", "agy"]), ("", ""))
+        self.assertEqual(agents.VENDOR_ALIASES, {"cursor": "grok"})
+
 
 def author_marker(vendor):
     return "<!-- " + "baton" + f"-author: vendor={vendor} model=m -->"
