@@ -462,3 +462,111 @@ def test_a_resume_from_a_no_change_snapshot_accepts_adopted_evidence(run, fixer,
     clock["now"] = 1_060
     assert fix_round(run, fixer, must_fix=None) == 0
     assert not handoff_reasons(run) and not run.push_attempts()
+
+
+# --- E2E gate notice before a gate retry (#1244) ----------------------------------------------
+
+PARTIAL_ANSWER = "## Must fix\n1. adopted — f1.txt — recoloured\n"
+STALE_FAILURE = "stale snapshot: the state changed before acting"
+
+
+@pytest.fixture
+def gated_advised_fix(advised_fix):
+    """advised_fix with a passing gate hook and a complete task PR so record_gate posts the notice."""
+    advised_fix.verify_gate_script("E2E gate passed: e2e/a.spec.ts --repeat-each=15 (15 passed)")
+    advised_fix.fake_gh.set(
+        issues={"419": {"body": "Goal\n\n## E2E gate\ne2e/a.spec.ts --repeat-each=15\n"}},
+        body=BODY.replace("completion=partial", "completion=complete"),
+    )
+    return advised_fix
+
+
+@pytest.mark.parametrize(("action", "expected"), [
+    ("retry_step", ["claude", "claude"]),
+    ("retry_step_other_vendor", ["claude", "codex"]),
+])
+def test_an_advised_retry_starts_after_the_runners_own_gate_comment(gated_advised_fix, action, expected):
+    gated_advised_fix.advice = [{"action": action, "reason": "answer item 2", "evidence": ["Decision point: fix_no_commit"]}]
+    gated_advised_fix.agent(plan_for("claude", PARTIAL_ANSWER, commit=True),
+                            plan_for(expected[1], ANSWERED, commit=False))
+    assert fix_round(gated_advised_fix, "claude") == 0
+    assert [call[0] for call in gated_advised_fix.agent_calls] == expected
+    assert any(c.startswith("<!-- baton-e2e-gate -->") for c in gated_advised_fix.comments())
+    assert not gated_advised_fix.labelled()
+
+
+def test_a_gate_comment_retry_resumes_after_vendor_deferral(gated_advised_fix, monkeypatch):
+    from baton import pick
+    real_choose, deferred = pick.choose, []
+
+    def defer_once(*args, **kwargs):
+        if not deferred:
+            deferred.append(True)
+            raise Deferred("codex", "quota exhausted")
+        return real_choose(*args, **kwargs)
+    monkeypatch.setattr(pick, "choose", defer_once)
+    gated_advised_fix.advice = [{"action": "retry_step_other_vendor", "reason": "other", "evidence": ["Decision point: fix_no_commit"]}]
+    gated_advised_fix.agent(plan_for("claude", PARTIAL_ANSWER, commit=True),
+                            plan_for("codex", ANSWERED, commit=False))
+    assert fix_round(gated_advised_fix, "claude") == 75
+    assert len(deferred) == 1 and len(gated_advised_fix.agent_calls) == 1 and not gated_advised_fix.labelled()
+    assert fix_round(gated_advised_fix, "claude") == 0
+    assert [call[0] for call in gated_advised_fix.agent_calls] == ["claude", "codex"]
+    assert len(gated_advised_fix.advice_calls) == 1 and not gated_advised_fix.labelled()
+
+
+@pytest.mark.parametrize("beside", ["nothing", "owner_comment"])
+def test_a_late_gate_comment_during_revalidation_dispatches_unless_owner_commented(gated_advised_fix, monkeypatch, beside):
+    from baton import advisor, pr as pr_helpers
+    visible, real_view = [], pr_helpers.view
+
+    def delayed_view(pr, fields):
+        data = real_view(pr, fields)
+        if not visible and data and "comments" in data:
+            data["comments"] = [c for c in data["comments"] if not c["body"].startswith("<!-- baton-e2e-gate -->")]
+        return data
+    monkeypatch.setattr(pr_helpers, "view", delayed_view)
+
+    def advise(cfg, key, snapshot, actions, **_):
+        visible.append(True)
+        if beside == "owner_comment":
+            gated_advised_fix.fake_gh.set(comments=[
+                *gated_advised_fix.fake_gh.pr.get("comments", []),
+                {"author": {"login": "o"}, "body": "wait, rethink this", "createdAt": "2026-11-29T10:00:00Z"},
+            ])
+        return {"action": "retry_step_other_vendor", "reason": "other", "evidence": ["Decision point: fix_no_commit"]}, {}
+    monkeypatch.setattr(advisor, "call_deepseek", advise)
+    gated_advised_fix.agent(plan_for("claude", PARTIAL_ANSWER, commit=True),
+                            plan_for("codex", ANSWERED, commit=False))
+    rc = fix_round(gated_advised_fix, "claude")
+    if beside == "nothing":
+        assert rc == 0 and [call[0] for call in gated_advised_fix.agent_calls] == ["claude", "codex"]
+        assert not gated_advised_fix.labelled()
+    else:
+        assert rc == 1 and len(gated_advised_fix.agent_calls) == 1 and gated_advised_fix.labelled()
+        assert any(STALE_FAILURE in line for line in gated_advised_fix.runner_log())
+
+
+@pytest.mark.parametrize("external", ["owner_comment", "baton_command", "gate_notice", "review"])
+def test_external_feedback_after_the_initial_snapshot_refuses_a_gated_retry(gated_advised_fix, monkeypatch, external):
+    orig = gated_advised_fix.dispatch_agent
+
+    def inject_during_first(*args, **kwargs):
+        if not gated_advised_fix.agent_calls:
+            if external == "review":
+                gated_advised_fix.fake_gh.set(reviews=[{"author": {"login": "r"}, "body": "one more thing", "state": "COMMENTED"}])
+            else:
+                bodies = {"owner_comment": "please change approach", "baton_command": "/baton retry",
+                          "gate_notice": "<!-- baton-e2e-gate -->\nspoofed"}
+                gated_advised_fix.fake_gh.set(comments=[
+                    *gated_advised_fix.fake_gh.pr.get("comments", []),
+                    {"author": {"login": "o"}, "body": bodies[external], "createdAt": "2026-11-29T10:00:00Z"},
+                ])
+        return orig(*args, **kwargs)
+    monkeypatch.setattr(fix.dispatch, "dispatch", inject_during_first)
+    gated_advised_fix.advice = [{"action": "retry_step_other_vendor", "reason": "other", "evidence": ["Decision point: fix_no_commit"]}]
+    gated_advised_fix.agent(plan_for("claude", PARTIAL_ANSWER, commit=True),
+                            plan_for("codex", ANSWERED, commit=False))
+    assert fix_round(gated_advised_fix, "claude") == 1
+    assert len(gated_advised_fix.agent_calls) == 1 and gated_advised_fix.labelled()
+    assert any(STALE_FAILURE in line for line in gated_advised_fix.runner_log())

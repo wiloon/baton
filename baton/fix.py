@@ -209,12 +209,15 @@ class Runner:
             if "remote_head" in current and (not pushed or "local_head" in current):
                 changed = changed or current["remote_head"] not in heads
             changed = changed or any(key in current and current[key] != start[key]
-                                     for key in ("base", "head_ref", "feedback"))
+                                     for key in ("base", "head_ref"))
+            if "feedback" in current:
+                feedback = recovery.pr_feedback(self.without_posted(state.data)) if state.data else current["feedback"]
+                changed = changed or feedback != start["feedback"]
         return state, changed, state.unreadable or (() if start else ("no retry start to compare with",))
 
-    def evidence_without_late_comments(self, seen, data):
-        """The pr_evidence of DATA without the comments this run posted that SEEN, the comments of
-        an earlier read, did not show yet (#417). Each posted body leaves out at most one."""
+    def without_posted(self, data, seen=()):
+        """DATA without the comments this run posted that SEEN, the comments of an earlier read,
+        did not show yet (#417). Each posted body leaves out at most one."""
         def text(body):
             return body.replace("\r\n", "\n").rstrip()
 
@@ -228,7 +231,7 @@ class Runner:
                 if text(comment["body"]) == body:
                     del comments[index]
                     break
-        return recovery.pr_evidence({**data, "comments": comments})
+        return {**data, "comments": comments}
 
     def retry_picker(self, pr):
         return dict(mode="rate" if self.review_round_fix else "contrib",
@@ -262,7 +265,9 @@ class Runner:
             if saved is not None:
                 current = dict(state.current)   # without the fields that could not be read
                 if state.data:
-                    current["pr_evidence"] = self.evidence_without_late_comments(seen, state.data)
+                    reconciled = self.without_posted(state.data, seen)
+                    current["pr_evidence"] = recovery.pr_evidence(reconciled)
+                    current["feedback"] = recovery.pr_feedback(reconciled)
                 if any(saved.get(key) != value for key, value in current.items()):
                     return False
                 if not unavailable:

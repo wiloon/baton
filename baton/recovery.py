@@ -328,6 +328,11 @@ def pr_evidence(data):
     return feedback_digest(json.dumps(evidence, sort_keys=True))
 
 
+def pr_feedback(data):
+    feedback = [comment for comment in data["comments"] if not comment["body"].startswith("<!-- baton-fix by=")]
+    return feedback_digest(json.dumps([feedback, data.get("reviews")], sort_keys=True))
+
+
 def worker_state(wt, pr, *, round_s="", extra=None, head_ref="", required_label=""):
     seen = []
     data = open_pr_head(pr, seen) or {}
@@ -350,8 +355,7 @@ def worker_state(wt, pr, *, round_s="", extra=None, head_ref="", required_label=
     if data:
         current["pr_evidence"] = pr_evidence(data)
         current["head_ref"] = data.get("headRefName")
-        feedback = [comment for comment in data["comments"] if not comment["body"].startswith("<!-- baton-fix by=")]
-        current["feedback"] = feedback_digest(json.dumps([feedback, data.get("reviews")], sort_keys=True))
+        current["feedback"] = pr_feedback(data)
     else:
         del current["remote_head"], current["base"]
     return WorkerState(changed, tuple(unreadable), current, data)
