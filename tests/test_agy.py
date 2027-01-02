@@ -1014,7 +1014,7 @@ def test_every_agy_role_prompt_carries_the_path_rule_and_allowed_commands(agy_ru
     repo = agy_runner.env.repo
     verify_hook = agy_runner.root / "host-hooks/verify.sh"
     e2e_hook = agy_runner.root / "host-hooks/e2e.sh"
-    ci_command = "sed -n '1,5p' README.md"
+    ci_command = "task ci"
     agy_runner.env.repo = replace(repo, ci_command=ci_command, verify_hook=verify_hook, e2e_hook=e2e_hook)
     agy_runner.plan(stream=stream(reply, model=model))
     assert agy_runner.run(role)["status"] == "success"
@@ -1026,16 +1026,11 @@ def test_every_agy_role_prompt_carries_the_path_rule_and_allowed_commands(agy_ru
     assert "validation command given in the task instructions" in prompt
     assert "Quote any argument with parentheses, braces, brackets or spaces." in prompt
     assert "Do not use process substitution." in prompt
-    assert "The base allowlist excludes `echo`, `nl`, `cut` and `sed`." in prompt
-    assert "For commands absent from this run's allowlist, use these alternatives" in prompt
-    assert "`echo`: the file tool's line range" in prompt
-    assert "`nl`: `rg -n`" in prompt and "`cut`: `head` or `tail`" in prompt
-    assert ("`sed`: the file tool's line range" in prompt) == (role not in ("dev", "fix"))
     args = agy_runner.args()
     settings = json.loads(args[args.index("--settings") + 1])
     base = json.loads(agy_cli.permissions_settings(role, None))
     hook_rules = [f"command({hook})" for hook in (verify_hook, e2e_hook)] if role in ("dev", "fix") else []
-    ci_rules = ["command(sed)"] if role in ("dev", "fix") else []
+    ci_rules = ["command(task ci)"] if role in ("dev", "fix") else []
     assert settings == {"permissions": {"allow": [*base["permissions"]["allow"], *ci_rules, *hook_rules]}}
     rules = ", ".join(settings["permissions"]["allow"])
     assert f"Allowed shell commands: {rules}." in prompt
@@ -1451,13 +1446,22 @@ def test_allowlist_is_derived_from_the_ci_command():
     assert allow("review", "task ci && rm -rf /") == reads   # read roles ignore the CI command
     assert allow("spec", "task ci && rm -rf /") == reads   # reviser: read allowlist, no CI (#324)
     assert {"command(find)", "command(sort)", "command(grep)", "command(head)"} <= set(reads)   # PR #244
-    assert not {"command(rm)", "command(sed)", "command(python3)", "command(task ci)"} & set(reads)
+    # Text tools a model reaches for while reading: one denial ends the whole run (#1233).
+    assert {"command(echo)", "command(nl)", "command(cut)", "command(sed)"} <= set(reads)
+    assert not {"command(rm)", "command(python3)", "command(task ci)"} & set(reads)
     got = allow("dev", "uv run --frozen pytest -q && task ci:changed BASE=x; FOO=1 bash bin/verify.sh | tee out",
                 "/r/hooks/verify.sh")
     assert got == [*reads, "command(python3)",
                    "command(mkdir)", "command(uv run)", "command(task ci:changed)", "command(bash bin/verify.sh)",
                    "command(tee out)", "command(/r/hooks/verify.sh)"]
     assert all("*" not in rule for rule in got)
+
+
+def test_the_review_and_spec_prompts_name_exactly_the_read_commands():
+    names = ", ".join(f"`{name}`" for name in agy_cli.READ_COMMANDS)
+    rule = f"Shell commands are limited to an exact allowlist: {names}. Any other command is denied"
+    assert rule in (ROOT / "bin" / agy_cli.REVIEW_TEMPLATE).read_text()
+    assert rule in agy_cli.SPEC_TEXT["SPEC_SHELL_RULES"]
 
 
 def test_agy_spec_run_uses_accept_edits_read_allowlist_and_restores_on_failure(agy_runner):

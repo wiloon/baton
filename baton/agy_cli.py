@@ -82,17 +82,20 @@ SPEC_TEMPLATE = "agy-spec-prompt.md"
 SPEC_TEXT = {
     "SPEC_WRITE_TOOL": "", "SPEC_FILE_NOTE": " Write files with your file tools.",
     "SPEC_SHELL_RULES": ("Shell commands are limited to an exact allowlist: `git`, `rg`, `grep`, `ls`, `cat`, `head`, "
-                         "`tail`, `wc`, `find`, `sort`, `uniq`, `diff`. Any other command is denied and ends your run "
-                         "with no reply, so use only these (and your file tools). A check that needs another command "
-                         "is reported as not run.")}
+                         "`tail`, `wc`, `find`, `sort`, `uniq`, `diff`, `echo`, `nl`, `cut`, `sed`. Any other command "
+                         "is denied and ends your run with no reply, so use only these (and your file tools). A check "
+                         "that needs another command is reported as not run.")}
 SPEC_UNMARKED_REVIEWER = False
 
 CLI_LOG = ".gemini/antigravity-cli/cli.log"
-# Read-only commands every role needs, and what dev/fix add on top. The repository's CI command
-# and verify hook are appended per run (permissions_settings).
-# Read-only inspection commands. A headless agy run stops with an empty reply at the first denied
-# command, so a reviewer exploring with `find ... | sort` failed the whole review (PR #244).
-READ_COMMANDS = ("git", "rg", "grep", "ls", "cat", "head", "tail", "wc", "find", "sort", "uniq", "diff")
+# Commands every role may run, and what dev/fix add on top. The repository's CI command and
+# verify hook are appended per run (permissions_settings).
+# A headless agy run stops with an empty reply at the first denied command, so the list covers the
+# text tools a model reaches for while reading, even when its prompt names the allowed ones. A rule
+# matches the program, not its arguments: `find -delete` and `sed -i` pass it, and baton.readonly
+# reverts and fails a read-only run that changed the worktree.
+READ_COMMANDS = ("git", "rg", "grep", "ls", "cat", "head", "tail", "wc", "find", "sort", "uniq", "diff",
+                 "echo", "nl", "cut", "sed")
 WRITE_COMMANDS = READ_COMMANDS + ("python3", "mkdir")
 EFFORT = re.compile(r"-(?:low|medium|high|xhigh)$")
 
@@ -487,14 +490,6 @@ def denial_items(result, text):
 def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None, focused_hook=None):
     """Describe reads separately from the shell allowlist for this AGY role (#315, #1193)."""
     allow = json.loads(permissions_settings(role, ci_command, verify_hook, e2e_hook, focused_hook))["permissions"]["allow"]
-    alternatives = {
-        "echo": "the file tool's line range", "nl": "`rg -n`",
-        "cut": "`head` or `tail` for selecting lines", "sed": "the file tool's line range",
-    }
-    missing = [f"`{name}`: {alternative}" for name, alternative in alternatives.items()
-               if not any(rule == f"command({name})" or rule.startswith(f"command({name} ") for rule in allow)]
-    substitutes = (f"- For commands absent from this run's allowlist, use these alternatives: "
-                   f"{'; '.join(missing)}.\n" if missing else "")
     return (
         "\n\nPath and command rules for this run (a denied operation can end the run):\n"
         "- Read repository files by paths relative to the working directory. Use the repository's "
@@ -505,8 +500,6 @@ def path_commands_note(role, ci_command, verify_hook=None, e2e_hook=None, focuse
         "Do not open those hooks with read_file or shell readers. When asked to validate, run the "
         "validation command given in the task instructions and use its output.\n"
         "- Quote any argument with parentheses, braces, brackets or spaces. Do not use process substitution.\n"
-        "- The base allowlist excludes `echo`, `nl`, `cut` and `sed`.\n"
-        f"{substitutes}"
         f"- Allowed shell commands: {', '.join(allow)}.\n"
     )
 
